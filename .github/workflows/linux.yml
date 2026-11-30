@@ -10,6 +10,11 @@ on:
     tags: ['v*']
   pull_request:
 
+# Creating the release and attaching the tarball needs write access to the
+# repository's contents (the default token is read-only).
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
