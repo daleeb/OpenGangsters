@@ -131,9 +131,11 @@ GOC_TEST(v2_shoot_keeps_a_target_who_rides) {
                 all[vic].alive ? 1 : 0);
     EXPECT(kept || !all[vic].alive);
     // Held (custody, +0x24 state 3) still ends it: the 0x38000000 test.
+    // SHOOT-ANIM: a goal ending from draw / aim / fire puts the gun away first
+    // (0x6F22D0 phase 5; the pistol's row 69 is 2 frames), so the Shoot ends within 8 ticks.
     if (all[vic].alive) {
         all[vic].custody = true;
-        w.debug_run_ticks(2);
+        w.debug_run_ticks(8);
         const auto* q2 = w.orders().queue(atk);
         EXPECT(!(q2 && q2->has_current() && q2->current()->kind == OrderKind::Shoot));
         all[vic].custody = false;

@@ -281,6 +281,37 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
         wl.add(id, frame_rect(a, ps, bank, rec_fr(r, ps, 0), r.b),
                std::move(fn));
     };
+    // The price clip's accept / reject (265 / 266). Accept is off with no
+    // quote or while a buy's price beats the cash (0x530E00 / 0x5306E0
+    // psL95-98); Reject clears the quote (0x531830). The
+    // hit-test 0x591B10 then tests the clip plate (+346, LieutLeft fr97,
+    // 0x62A670): a press there is dead (returns 0), so nothing drawn under
+    // the clip takes it.
+    const auto add_clip = [&] {
+        if (st.res_price == 0) return;
+        const bool acc_on =
+            !(st.res_buy && w.gangs()[g].cash < st.res_price) &&
+            st.res_kind >= 0;
+        add(kResAcceptId, kRAccept, a.mg_ll, acc_on, [this, sec] {
+            const BookState& s = bx_.st;
+            const bool wpn = sec == kResBlackMarket;
+            if (s.res_buy)
+                run(wpn ? 29 : 33, s.res_kind);
+            else if (s.res_sell)
+                run(wpn ? 30 : 34, s.res_kind);
+        });
+        add(kResRejectId, kRReject, a.mg_ll, true, [this] {
+            reset_quote(bx_.st);
+            bx_.cues.play(UiCue::Click);
+        });
+        wl.add(kResClipPlateId, frame_rect(a, ps, a.mg_ll, 97, kRClipPlate))
+            .live = false;
+    };
+    // The hit chain's order is 0x591B10's. The Vehicle Purchase
+    // tests the clip (Accept 422, Reject 436, the plate 346) BEFORE its picks
+    // 640 / 654 / 668 (at 640 pick 2 covers most of Accept and all of Reject);
+    // the Black Market tests its picks 304..318 first, the clip after them.
+    if (sec == kResVehiclePurchase) add_clip();
     if (sec == kResWeaponPool) {
         for (int k = 0; k < W::kResKinds; ++k) {
             const bool on = w.res_weapon_pool(g, k) > 0 &&
@@ -334,6 +365,8 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
             bx_.cues.play(UiCue::Click);
         });
     } else {
+        // The Black Market's hit chain ends Accept, Reject, the plate, Back.
+        if (sec == kResBlackMarket) add_clip();
         add(kResBackId, sec == kResBlackMarket ? kRBmBack : kRVpBack,
             a.mg_spres, true, [this, sec] {
                 BookState& s = bx_.st;
@@ -342,26 +375,6 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
                 reset_quote(s);
                 bx_.cues.play(UiCue::Click);
             });
-        // The price clip's accept / reject (265 / 266). Accept is off with
-        // no quote or while a buy's price beats the cash (0x530E00 /
-        // 0x5306E0 psL95-98); Reject clears the quote (0x531830).
-        if (st.res_price != 0) {
-            const bool acc_on =
-                !(st.res_buy && w.gangs()[g].cash < st.res_price) &&
-                st.res_kind >= 0;
-            add(kResAcceptId, kRAccept, a.mg_ll, acc_on, [this, sec] {
-                const BookState& s = bx_.st;
-                const bool wpn = sec == kResBlackMarket;
-                if (s.res_buy)
-                    run(wpn ? 29 : 33, s.res_kind);
-                else if (s.res_sell)
-                    run(wpn ? 30 : 34, s.res_kind);
-            });
-            add(kResRejectId, kRReject, a.mg_ll, true, [this] {
-                reset_quote(bx_.st);
-                bx_.cues.play(UiCue::Click);
-            });
-        }
     }
     // The left page's Move/Sell column (234+2k): the pool sections return
     // one to the pool (cmd 28 / 32); in a shop section the click does
@@ -666,6 +679,15 @@ int ResourcesPage::drag_source(const PageSpace& ps, float x, float y) const {
                 if (acc_on && over(a.mg_spres, rec_fr(pk.r, ps, 0), pk.r.b))
                     return kResDragShopWeapon + kBmKind[pk.id - kResPickId0];
         } else {
+            // The drag arms off the hit id +148, and
+            // 0x591B10 gives the Vehicle Purchase clip (Accept, Reject, the
+            // dead plate) the point before the picks.
+            const bool on_clip =
+                acc_on &&
+                (over(a.mg_ll, rec_fr(kRAccept, ps, 0), kRAccept.b) ||
+                 over(a.mg_ll, rec_fr(kRReject, ps, 0), kRReject.b) ||
+                 over(a.mg_ll, 97, kRClipPlate));
+            if (on_clip) return 0;
             for (int r = 0; r < W::kResVehicleRows; ++r)
                 if (acc_on &&
                     over(a.mg_spres, rec_fr(kRVpPick[r], ps, 0), kRVpPick[r].b))

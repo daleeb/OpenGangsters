@@ -1,0 +1,45 @@
+# Linux build: compiles the game and the test suite on every push and pull
+# request, runs the tests that need no game files (the rest skip themselves:
+# the Gangsters data is not on GitHub), and on a v* tag attaches the Linux
+# tarball to the release.
+name: Linux
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools and SDL3 dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake ninja-build pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libasound2-dev libpulse-dev \
+            libpipewire-0.3-dev libdbus-1-dev libudev-dev libdrm-dev libgbm-dev libdecor-0-dev
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test (no game data)
+        run: ./build/bin/goc_tests
+
+      - name: Package
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: bash installer/package_linux.sh
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/OpenGangsters-*-linux-x86_64.tar.gz

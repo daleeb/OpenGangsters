@@ -28,24 +28,45 @@
 //     binary: circles mark HQs, stars mark the other gang assets).
 //
 // Colour rows: the bank's row order is red, green, blue, orange (rings fr
-// 0-3, circles fr 9-12, stars fr 34-37 — pixel-probed). The original
-// indirection is colourIdx = game+0x214[gang] (a per-gang binding assigned
-// at session setup; identity 0,1,2,3 in stock sessions). The recode's
-// established per-gang binding (hud_gang_colour: markers, wash, book,
-// minimap) is red, BLUE, GREEN, yellow — so the port of the +0x214
-// indirection maps each gang to the bank row matching its recode colour,
-// keeping one gang = one colour across every surface.
+// 0-3, circles fr 9-12, stars fr 34-37 — pixel-probed; the New Game swatch
+// order of DEFAULT_COLOUR 0..3 and the text LUT byte_7AF9FC agree). The
+// original indirection is colourIdx = game+0x214[gang] (0x666AB0), a
+// per-gang binding assigned at session setup: a scenario's section-6 colour
+// map (identity 0,1,2,3 in the stock files), a generated city's 0x46B7C0
+// fill (the player's pick, the rivals the colours left in slot order).
+// Every draw site now reads that binding
+// (GangDef::colour_index through GangRows) — the recode's old fixed slot
+// binding red / BLUE / GREEN / yellow ({0, 2, 1, 3}) ignored the pick and
+// swapped gangs 1 and 2 against retail.
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace goc::present::poi {
 
-// Gang index -> Dots/Headquarters colour ROW (bank order red/green/blue/
-// orange). Recode binding red/blue/green/yellow -> rows {0, 2, 1, 3}.
-// The art authors four colour rows; a session with more gangs
-// (gang count) reuses them in slot order (gang & 3) — the gang
-// colour lookups (dots, HQ rings, text, roofs) go through here.
+// city+0x214: gang slot -> colour row (GangDef::colour_index & 3), filled by
+// the caller from the world. The art authors four colour rows; a
+// session with more gangs reuses the four bytes in slot order (gang & 3).
+using GangRows = std::array<std::uint8_t, 4>;
+inline constexpr GangRows kIdentityRows{0, 1, 2, 3};
+constexpr int row_of(const GangRows& rows, int gang) {
+    return rows[static_cast<std::size_t>(gang & 3)] & 3;
+}
+
+// Frame picks by colour ROW (the +0x214 byte), every draw site's lookup.
+constexpr int dots_ring_row(int row) { return row & 3; }
+constexpr int hq_circle_row(int row, bool hot66 = false) {
+    return (hot66 ? 13 : 9) + (row & 3);
+}
+constexpr int gang_star_row(int row, bool hot66 = false) {
+    return (hot66 ? 17 : 34) + (row & 3);
+}
+
+// LEGACY (pre-PT2 slot binding, gang -> rows {0, 2, 1, 3}): no draw site
+// reads these; they stay only for the pins that encode
+// them (test_poi_icons, test_ngang_ui) until main retires those pins.
 constexpr int gang_colour_row(int gang) {
     constexpr int kRow[4] = {0, 2, 1, 3};
     return kRow[gang & 3];
@@ -55,7 +76,7 @@ constexpr int gang_colour_row(int gang) {
 constexpr int kDotsRingPolice = 4;    // light-blue ring (kinds 0x11/0x12/0x21)
 constexpr int kDotsRingUnknown = 5;   // grey ring (seen, gang unidentified)
 constexpr int kDotsRingFbi = 6;       // white ring (kinds 0x13/0x14/0x22)
-constexpr int dots_ring_gang(int gang) { return gang_colour_row(gang); }
+constexpr int dots_ring_gang(int gang) { return gang_colour_row(gang); }   // LEGACY
 // Anonymous-person crowd dot: 7 + (entity id & 15).
 constexpr int dots_crowd(std::uint32_t entity_id) {
     return 7 + static_cast<int>(entity_id & 15u);
@@ -64,10 +85,12 @@ constexpr int dots_crowd(std::uint32_t entity_id) {
 // --- Headquarters.spr ----------------------------------------------------
 // Gang HQ circle. hot66 selects the strategic-panel twin set (fr 13-16,
 // hotspot (6,6)); default = the rooftop/squad-watch set (fr 9-12, hot(0,0)).
+// LEGACY slot binding (hq_circle_row is the draw sites' pick).
 constexpr int hq_circle(int gang, bool hot66 = false) {
     return (hot66 ? 13 : 9) + gang_colour_row(gang);
 }
 // Other gang-owned site star (fr 34-37 hot(0,0) / strategic twin 17-20).
+// LEGACY slot binding (gang_star_row is the draw sites' pick).
 constexpr int gang_star(int gang, bool hot66 = false) {
     return (hot66 ? 17 : 34) + gang_colour_row(gang);
 }

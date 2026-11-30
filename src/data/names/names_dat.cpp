@@ -65,7 +65,16 @@ std::optional<NamesDat> NamesDat::load(const std::string& path) {
 }
 
 std::string NamesDat::pick_full_name(std::uint32_t seed, bool female) const {
-    if (groups_.empty()) return "";
+    std::string fore, sur;
+    if (!pick_name_parts(seed, female, fore, sur)) return "";
+    return fore + " " + sur;
+}
+
+bool NamesDat::pick_name_parts(std::uint32_t seed, bool female, std::string& fore_out,
+                               std::string& sur_out) const {
+    fore_out.clear();
+    sur_out.clear();
+    if (groups_.empty()) return false;
     // Knuth multiplicative fan-out: three independent lanes off one seed.
     const std::uint32_t h1 = seed * 2654435761u;
     const std::uint32_t h2 = (seed ^ 0x9E3779B9u) * 2246822519u;
@@ -76,10 +85,10 @@ std::string NamesDat::pick_full_name(std::uint32_t seed, bool female) const {
     const std::size_t gn = groups_.size() < 8 ? groups_.size() : 8;
     const NameGroup& g = groups_[h1 % gn];
     const auto& fore_pool = female && !g.female.empty() ? g.female : g.male;
-    if (fore_pool.empty() || g.surname.empty()) return "";
-    const std::string& fore = fore_pool[h2 % fore_pool.size()];
-    const std::string& sur = g.surname[h3 % g.surname.size()];
-    return fore + " " + sur;
+    if (fore_pool.empty() || g.surname.empty()) return false;
+    fore_out = fore_pool[h2 % fore_pool.size()];
+    sur_out = g.surname[h3 % g.surname.size()];
+    return true;
 }
 
 std::string NamesDat::pick_nickname(std::uint32_t seed) const {

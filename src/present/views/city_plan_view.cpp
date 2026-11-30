@@ -259,7 +259,8 @@ int CityPlanView::corner_bits(int g, int bc, int br, int local) const {
     return bits;
 }
 
-int CityPlanView::hq_marker_frame(int bc, int br, int local) const {
+int CityPlanView::hq_marker_frame(int bc, int br, int local,
+                                  const poi::GangRows& rows) const {
     const goc::core::Cell* c = grid_.at(static_cast<std::uint32_t>(5 * bc + 2),
                                         static_cast<std::uint32_t>(5 * br + 2));
     if (c == nullptr || c->type != 2) return -1;
@@ -275,7 +276,8 @@ int CityPlanView::hq_marker_frame(int bc, int br, int local) const {
                           : m->runner_gang;
     if (owner < 0 || owner > 3) return -1;
     const bool office = m->premises && m->premises->ill_type == 10;
-    return office ? poi::hq_circle(owner, true) : poi::gang_star(owner, true);
+    const int row = poi::row_of(rows, owner);   // map+0x214[owner]
+    return office ? poi::hq_circle_row(row, true) : poi::gang_star_row(row, true);
 }
 
 void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
@@ -399,7 +401,7 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             }
             // The HQ marker, at the block's top-left.
             if (art_.hq) {
-                const int fr = hq_marker_frame(col, row, f.local_gang);
+                const int fr = hq_marker_frame(col, row, f.local_gang, f.gang_rows);
                 if (fr >= 0) sprite(fb, clip, *art_.hq, fr, sx, sy);
             }
             // Layer 0x800: the territory planes.
@@ -420,7 +422,7 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                         const int g = (f.plane_phase + k) & 3;
                         if (bits[g] & bit) {
                             fill(fb, clip, ex, ey, ew, eh,
-                                 pal[RooftopView::kGangLut[poi::gang_colour_row(g)]]);
+                                 pal[RooftopView::kGangLut[poi::row_of(f.gang_rows, g)]]);
                             return;
                         }
                     }

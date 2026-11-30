@@ -4,12 +4,41 @@
 
 #include "assets/heads/photo_remap.h"
 
+#include <cctype>
 #include <cstring>
+#include <exception>
+#include <filesystem>
 #include <fstream>
 
 namespace goc::assets {
 
 namespace {
+
+// `dir` + `name`, matching the file name without regard to case when the
+// exact spelling is absent. Heads.dat names its parts as the 1998 game
+// shipped them (the 640 catalog says "aaf1.SPR", the file is aaf1.spr),
+// which only a case-insensitive file system (Windows) opens as written.
+std::string face_file(const std::string& dir, const std::string& name) {
+    namespace fs = std::filesystem;
+    std::string exact = dir + name;
+    std::error_code ec;
+    if (dir.empty() || fs::exists(exact, ec)) return exact;
+    const auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string want = lower(name);
+    for (fs::directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec)) {
+        std::string fname;
+        try {
+            fname = it->path().filename().string();
+        } catch (const std::exception&) {
+            continue;
+        }
+        if (lower(fname) == want) return it->path().string();
+    }
+    return exact;
+}
 
 // Little cursor over the Heads.dat bytes; hard-fails by returning false.
 struct Cur {
@@ -148,14 +177,14 @@ const SpriteBank* HeadsCatalog::bank(const std::string& name, bool outfit) const
     auto it = bank_cache_.find(name);
     if (it == bank_cache_.end()) {
         std::optional<SpriteBank> b = SpriteBank::load(
-            faces_dir_ + name, outfit ? outfit_pal_ : head_pal_);
+            face_file(faces_dir_, name), outfit ? outfit_pal_ : head_pal_);
         // Not every referenced .spr ships in the primary Faces dir: head 60's
         // lucky.spr only exists under Graphics\Interface\640\Faces. Those
         // in-game interface banks are authored against game.pal, not the menu
         // BMP ramps (lucky.spr fr0 is a full pre-composed portrait — natural
         // skin under game.pal, garbage under the menu ramps).
         if (!b && !fallback_faces_dir_.empty())
-            b = SpriteBank::load(fallback_faces_dir_ + name, outfit_pal_);
+            b = SpriteBank::load(face_file(fallback_faces_dir_, name), outfit_pal_);
         it = bank_cache_.emplace(name, std::move(b)).first;
     }
     return it->second ? &*it->second : nullptr;
@@ -172,8 +201,8 @@ const SpriteBank* HeadsCatalog::index_bank(const std::string& name) const {
         const Palette id = Palette::from_entries(ent, true);
         std::optional<SpriteBank> b;
         if (!fallback_faces_dir_.empty())
-            b = SpriteBank::load(fallback_faces_dir_ + name, id);
-        if (!b) b = SpriteBank::load(faces_dir_ + name, id);
+            b = SpriteBank::load(face_file(fallback_faces_dir_, name), id);
+        if (!b) b = SpriteBank::load(face_file(faces_dir_, name), id);
         it = index_cache_.emplace(name, std::move(b)).first;
     }
     return it->second ? &*it->second : nullptr;
@@ -319,8 +348,9 @@ Sprite HeadsCatalog::compose(const Appearance& a, int cell_size,
     // every layer pass; retail's "hatless" property is DATA (the separate
     // Hatless catalog's assemblies), not a composer branch. The over list
     // also carries the suit/collar art (slot semantics are data, spec
-    // A.8#5), so skipping it strips the suits — the un-RE'd hatless
-    // assembly split stays a filed residue.
+    // A.8#5), so skipping it strips the suits — the paper
+    // passes the Hatless Heads.dat catalog, whose assemblies drop the
+    // hat's under / over slot pair.
     for (std::size_t i = 0; i < asmb.frame_b.size(); ++i) {
         if (asmb.frame_b[i].empty()) continue;
         const std::uint32_t v =

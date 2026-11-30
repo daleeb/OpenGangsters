@@ -203,6 +203,9 @@ void StallWatchdog::start() {
                     std::chrono::milliseconds(kAnimMs));
             std::fprintf(stderr, "[watchdog] main-loop stall %llu ms\n",
                          static_cast<unsigned long long>(now_ms() - last));
+            // As on Windows: every episode is noted, so the app re-asserts
+            // its cursor once the loop is back.
+            im.override_note.store(true, std::memory_order_release);
         }
     });
 }

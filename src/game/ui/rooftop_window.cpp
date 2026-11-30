@@ -155,6 +155,7 @@ void RooftopWindow::draw(present::Framebuffer& fb, int S,
     f.cam_y = cam_y_;
     f.layers = layers;
     f.local_gang = local_gang;
+    f.gang_rows = gang_rows;
     f.plane_phase = phase_;
     f.kind_pick = legends.kind_pick();
     f.control_mode = legends.control_mode();

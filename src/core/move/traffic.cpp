@@ -29,6 +29,7 @@ struct TrafficDebugWindow {
 const TrafficDebugWindow& traffic_debug_window() {
     static const TrafficDebugWindow w = [] {
         TrafficDebugWindow out;
+#if defined(_MSC_VER)
         char buf[64]{};
         std::size_t len = 0;
         if (getenv_s(&len, buf, sizeof(buf), "GOC_TRAFFIC_DEBUG") != 0 ||
@@ -36,6 +37,12 @@ const TrafficDebugWindow& traffic_debug_window() {
             return out;
         out.on = sscanf_s(buf, "%d,%d,%d", &out.col, &out.row,
                           &out.radius) == 3;
+#else
+        const char* buf = std::getenv("GOC_TRAFFIC_DEBUG");
+        if (!buf || !*buf) return out;
+        out.on = std::sscanf(buf, "%d,%d,%d", &out.col, &out.row,
+                             &out.radius) == 3;
+#endif
         return out;
     }();
     return w;

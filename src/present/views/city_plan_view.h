@@ -57,6 +57,7 @@
 #include "core/map/city_grid.h"
 #include "data/xtx/xtx_tables.h"
 #include "present/views/iso_view.h"
+#include "present/views/poi_icons.h"
 
 namespace goc::present {
 
@@ -74,6 +75,8 @@ struct CityPlanFrame {
     int cam_x = 0, cam_y = 0;    // this[70]/[71], map px
     std::uint32_t layers = 0;    // +456, the 108-117 filter bits
     int local_gang = -1;         // map+0x505
+    // map+0x214, each gang's colour row.
+    poi::GangRows gang_rows = poi::kIdentityRows;
     int plane_phase = 0;         // +408, the 0x800 rotation (0..3)
     // The rest of the tint chain (0x4EE5B0, the Rooftop's picks).
     int kind_pick = -1;
@@ -128,8 +131,10 @@ public:
     int corner_bits(int g, int bc, int br, int local) const;
     // 0x4EC3D0: the click label of a block zone (block+0x64); "" = none.
     static const char* zone_label(std::uint32_t zone);
-    // The HQ-marker frame of block (bc, br) for the local gang (-1 = none).
-    int hq_marker_frame(int bc, int br, int local) const;
+    // The HQ-marker frame of block (bc, br) for the local gang (-1 = none),
+    // in the owner's colour row (map+0x214).
+    int hq_marker_frame(int bc, int br, int local,
+                        const poi::GangRows& rows = poi::kIdentityRows) const;
 
     // Draw the map into fb's rect (x0,y0,w,h) — the map client below the
     // strip — at 1:1 design px.

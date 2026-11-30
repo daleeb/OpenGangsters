@@ -36,6 +36,10 @@ struct MobileRecord {
     std::uint8_t frame = 0;
     std::uint8_t detail = 0;
     std::uint8_t anim_id = 0;
+    // The CO family's +88 byte, the anim set +0x58
+    // (Actions.xtx row). Read for the police / F.B.I. walks (tags 17-20); every stock
+    // scene authors a constable's set as his weapon +0x73 (rifle 1 / shotgun 2 / pistol 9).
+    std::uint8_t anim_set = 0;
     // / (I19/K21): the PCORE (small family,
     // tags 8/9/11/12/13) flag bits the per-tick mover 0x611300 reads
     // (@0x6113B6: suppressed and not mounted -> return before movement).

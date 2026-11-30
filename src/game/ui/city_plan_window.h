@@ -52,6 +52,7 @@ public:
 
     bool active() const { return active_; }
     std::uint32_t layers = 0;   // +456 (the 108-117 filter word)
+    present::poi::GangRows gang_rows = present::poi::kIdentityRows;   // map+0x214
 
     // vt+0x74 0x4EBB10: open (or re-centre) on a world point (96 px per
     // cell). `mode` 1/2 = a Street footprint flash, 3 = a Rooftop

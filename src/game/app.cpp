@@ -207,7 +207,7 @@ const char* outcome_label(core::Outcome o) {
 using core::sanitize_save_stem;
 
 // Bottom-left selection panel (in-window version of the click printf).
-void draw_selection_panel(present::Framebuffer& fb, const Selection& sel,
+[[maybe_unused]] void draw_selection_panel(present::Framebuffer& fb, const Selection& sel,
                           const SprFont* font) {
     if (!sel.active) return;
     const int pad = 10, scale = 2;
@@ -275,7 +275,13 @@ int run(const AppConfig& cfg) {
             game_dir +
             "\n\nOpenGangsters plays from an installed copy of "
             "Gangsters: Organised Crime. Check that install, or start the "
-            "game with --game-root <folder>.");
+            "game with --game-root <folder>."
+#ifndef _WIN32
+            "\n\nOn Linux, copy the game's folder (from a Windows install, a "
+            "Wine prefix, or the GOG installer unpacked with innoextract) to "
+            "the folder named above, or set OPENGANGSTERS_GAME_ROOT."
+#endif
+            );
     auto& pal = app_assets.pal; auto& names_dat = app_assets.names_dat;
     auto& ui_font = app_assets.ui_font; auto& menu_font = app_assets.menu_font;
     // (tip_font: read by the StreetScreen's chip sizing.)
@@ -579,7 +585,7 @@ int run(const AppConfig& cfg) {
         ui::book::kCfBtnW, ui::book::kCfBtnH, ui::book::kCfNoX,
         ui::book::kCfNoY, ui::book::kDragGhostPortrait;
     // Ink colours = game.pal indices (spec §2.2 notes).
-    const Rgba kInk = (*pal)[21], kInkBlue = (*pal)[87], kInkRed = (*pal)[176];
+    [[maybe_unused]] const Rgba kInk = (*pal)[21], kInkBlue = (*pal)[87], kInkRed = (*pal)[176];
 
     // The roster rows — game/ui/book/book_state (rebuild_roster).
     auto clip_rebuild_roster = [&]() { ui::book::rebuild_roster(clip, world); };
@@ -606,7 +612,7 @@ int run(const AppConfig& cfg) {
     const WorldQueries wq{world, names_dat ? &*names_dat : nullptr,
                           econ ? &*econ : nullptr};
     // The panel font as the text queries' measure (null when absent).
-    const auto ui_font_ptr = [&]() -> const SprFont* {
+    [[maybe_unused]] const auto ui_font_ptr = [&]() -> const SprFont* {
         return ui_font ? &*ui_font : nullptr;
     };
 
@@ -847,34 +853,28 @@ int run(const AppConfig& cfg) {
                     std::clamp(cfg.menu_page[4] - '0', 0, 6);
         }
         if (cfg.menu_page == "newsphotos") {
-            // Photo-layout smoke (the jobcard staging precedent): a
-            // person-led headline (the election-result channel carries the
-            // lead photo) + staged casualty ids on the secondary grid, so
-            // the dump shows the v2 layout + both photo surfaces without
-            // waiting out an organic election/kill window.
-            // The staging rides a QA-only copy of the digest (the
-            // sim-side feed stays untouched).
+            // Photo-layout smoke (the jobcard staging precedent).
+            // The grid's one writer is VICTIMS OF HATE! 0x59D310
+            // (the old staged casualty ids drew a grid retail never draws
+            // behind another lead), so the stage builds that lead over eight
+            // gang members, whose own faces fill the grid - without waiting
+            // out a week of eight deaths. A QA-only copy of the digest
+            // keeps the ladder's other channels as the boot scene has them.
             clip.news_tab = 0;
             news_qa_stage = world.news_digest();
+            core::World::NewsLead hate;
+            hate.headline = "VICTIMS OF HATE!";
+            hate.subline = "THE LATEST DEATH TOLL IN THE GANG WARS";
+            hate.week = world.week();
             const auto& all = world.entities().all();
-            for (std::size_t i = 0; i < all.size(); ++i) {
+            for (std::size_t i = 0; i < all.size() && hate.photos.size() < 8;
+                 ++i) {
                 const auto& e = all[i];
-                if (e.kind == core::EntityKind::Person && e.alive) {
-                    news_qa_stage->election_result = 3;   // official seated
-                    news_qa_stage->result_person =
-                        static_cast<std::uint32_t>(i) + 1;
-                    break;
-                }
-            }
-            int staged = 0;
-            for (const auto& e : all) {
-                if (staged >= 8) break;
                 if (e.kind == core::EntityKind::Person && e.gang >= 0 &&
-                    e.raw_tag >= 26) {
-                    news_qa_stage->dead_faces.push_back(e.id);
-                    ++staged;
-                }
+                    e.raw_tag >= 26)
+                    hate.photos.push_back(static_cast<std::uint32_t>(i) + 1);
             }
+            qa_world.debug_set_news_late_lead(hate);
         }
         if (cfg.menu_page.rfind("ledger", 0) == 0) {
             // The ledger is the accountant page's Finances report

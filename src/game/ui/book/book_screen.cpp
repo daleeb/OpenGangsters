@@ -178,7 +178,7 @@ bool BookScreen::live(const PageSpace& cps, float mx, float my) const {
     // over.grid(...): the rung-NATIVE grid probe (authored 800
     // berths that moved off the 1.25 line). Shared with the click
     // chain's `hit` (ui/page_space.h).
-    const ui::PageProbe over{cps, mx, my};
+    [[maybe_unused]] const ui::PageProbe over{cps, mx, my};
     // + §1.4: a pending confirm verb denies the WHOLE
     // book except the dialog's two buttons (the retail "+272 net
     // verb pending" window — live here whenever a drag/sack confirm
@@ -270,10 +270,15 @@ bool BookScreen::live(const PageSpace& cps, float mx, float my) const {
          clip.right_mode == BookRight::Personnel) &&
         page_live(hire, cps, mx, my))
         return true;
-    if (clip.right_mode == BookRight::Resources &&
-        page_live(resources, cps,
-                                        mx, my))
-        return true;   // The Resources buttons + picks
+    // The Resources buttons + picks. The front-most
+    // widget decides (0x591B10's chain), so the price clip's dead plate reads
+    // dead over the purchase pick drawn under it.
+    if (clip.right_mode == BookRight::Resources) {
+        WidgetList wl;
+        page_layout(resources, cps, wl, mx, my);
+        const Widget* w = wl.at(mx, my);
+        if (w != nullptr && w->live) return true;
+    }
     // City-map page/spread: zoom strip (779-781), filter strip
     // (782-785 + 791 clear-all), and the map client itself with the
     // armed-order grading cursor (game/ui/book/map_page).

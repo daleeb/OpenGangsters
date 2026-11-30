@@ -13,7 +13,8 @@
 //    (thunk 0x4028BA, @0x680B79) takes the hire;
 //  - the team assignment 0x67ED30 (the selected tab @0x67ED63, as the book's drag).
 //
-// The recode's +0xFC list (U13 / U17 / T1 / G2): the gang's live rank-28 men,
+// The recode's +0xFC list (U13 / U17 / T1 / G2): the gang's rank-28 men (live, or a dead
+// lieutenant the rollover has not released yet),
 // less the section-15 team and owner records (on the city's mobile list, not a
 // gang list), the authored owners (+0x1BC) and second list (+0x11C), a man the raid
 // re-made onto +0x11C (0x6F8F90 @0x6F9239, Entity::second_list), and a
@@ -47,7 +48,17 @@ inline std::vector<std::size_t> command_tabs(const World& w, int g, std::size_t 
     }
     for (std::size_t i = 0; i < all.size() && out.size() < cap; ++i) {
         const Entity& e = all[i];
-        if (e.kind != EntityKind::Person || !e.alive) continue;
+        if (e.kind != EntityKind::Person) continue;
+        // (the user's ruling 2026-11-29): 0x5FF5E0 takes every
+        // non-null +0xFC entry with no life test, and the Die writes no gang list, so a
+        // dead lieutenant keeps his tab (his team listed under it) until the rollover's
+        // release unlists him (0x48E140 L1247 / 0x6DF710, World::release_dead_heads:
+        // Entity::delisted). A body (the death column, a fall, a burning run) only: a man
+        // the verdict removed (alive cleared, no Die) or the card's execution (card_kill,
+        // which releases his team at once) shows no tab, as before.
+        if (!e.alive &&
+            (e.delisted || !(e.action == 13 || e.falling || e.burning)))
+            continue;
         if (e.gang != g) continue;
         if (e.raw_tag != 28) continue;
         // T1: a section-15 team / owner record (stream tags 31 / 28) is on the city's

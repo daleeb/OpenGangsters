@@ -77,12 +77,25 @@ std::vector<core::OrderSystem::RevealFlip> SimCommands::take_reveal_flips() {
 // Both paths run the 0x5B9C00 booking gate first (0x4917D0
 // GroupTime, World::booking_refusal) — a refused order is not kept and the
 // result carries the 0x5BBEE0 reason for the order-refused voice.
+// A -10 hands the 0x492E80 trim back (0x5B9C00 copies the trimmed
+// area into the job card, +11768) on both paths.
 int SimCommands::route_order(std::size_t gang, std::size_t unit,
-                             const core::Order& o) {
-    if (w_.planning()) return w_.plan_assign(gang, unit, o);
+                             const core::Order& o, core::Order* trimmed) {
+    // (the user's ruling 2026-11-29): a dead lieutenant keeps his
+    // page tab until the rollover. CHOICE (retail's job card on a dead man's tab is not read):
+    // his book takes no order; refused as -2, "not enough people".
+    {
+        const auto& all = w_.entities().all();
+        if (unit < all.size() && all[unit].kind == core::EntityKind::Person && !all[unit].alive)
+            return core::kRefusalNotEnoughPeople;
+    }
+    if (w_.planning()) return w_.plan_assign(gang, unit, o, trimmed);
     core::Order probe = o;
     const int r = w_.booking_refusal(gang, unit, probe);
-    if (r != core::kRefusalNone) return r;
+    if (r != core::kRefusalNone) {
+        if (trimmed && r == core::kRefusalOnlyThisMuch) *trimmed = probe;
+        return r;
+    }
     w_.orders().clear(unit);
     w_.orders().assign(unit, o);
     return core::kRefusalNone;
@@ -90,8 +103,13 @@ int SimCommands::route_order(std::size_t gang, std::size_t unit,
 
 CmdResult SimCommands::issue_order(const IssueOrderCmd& c) {
     note(c);
-    const int r = route_order(c.gang, c.unit, c.order);
-    if (r != core::kRefusalNone) return fire(CmdId::IssueOrder, refused({}, r));
+    core::Order trimmed;
+    const int r = route_order(c.gang, c.unit, c.order, &trimmed);
+    if (r != core::kRefusalNone) {
+        CmdResult res = refused({}, r);
+        if (r == core::kRefusalOnlyThisMuch) res.area = trimmed.area;
+        return fire(CmdId::IssueOrder, res);
+    }
     return fire(CmdId::IssueOrder, done());
 }
 
@@ -328,6 +346,14 @@ CmdResult SimCommands::hire_as_member(const HireAsMemberCmd& c) {
 
 CmdResult SimCommands::dismiss(const DismissCmd& c) {
     note(c);
+    // CHOICE (the card's Sack on a dead man's tab is not read):
+    // a dead man is not sacked; the rollover's release takes him off the lists.
+    {
+        const auto& all = w_.entities().all();
+        if (c.unit < all.size() && all[c.unit].kind == core::EntityKind::Person &&
+            !all[c.unit].alive)
+            return fire(CmdId::Dismiss, refused());
+    }
     w_.dismiss(c.unit);
     return fire(CmdId::Dismiss, done());
 }

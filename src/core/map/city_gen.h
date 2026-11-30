@@ -114,6 +114,13 @@ struct CityGenParams {
     // starting car on the recode's lane berth by the HQ, not 0x6161E0's spiral from the HQ
     // position (VictoryInfo::starting_cars_at_hq off).
     bool generator_pre_v93 = false;
+    // / (GOCS v105): true for a pre-v105 save's city, whose
+    // roster men took row 3 and no 0x666CC0 look or pose roll (PT3).
+    bool generator_pre_v105 = false;
+    // (GOCS v108): true for a pre-v108 save's city, whose department the
+    // generator built as max(24, Constants[8] / 2) men with two tag-18 sergeants (PT12);
+    // a v108 city builds 0x56D040's Constants[8] tag-17 constables.
+    bool generator_pre_v108 = false;
 };
 
 // One placed point of interest (block coords; the city+9200.. table of §5.9).

@@ -73,9 +73,21 @@ WidgetRect tab_rect(const PageSpace& ps, const B& base, int i) {
 WidgetRect btn_rect(const PageSpace& ps, const B& b, int w6, int h6) {
     return {ps.BX(b), ps.BY(b), ps.W(w6), ps.W(h6)};
 }
-B row_b(int i) {
+[[maybe_unused]] B row_b(int i) {
     return {kBRow0.x6, static_cast<short>(kBRow0.y6 + kRowPitch6 * i), kBRow0.x8,
             static_cast<short>(kBRow0.y8 + kRowPitch8 * i)};
+}
+// Tab k's art is colour k's (the hat bands red / green / blue /
+// orange, fr 1 + k / 6 + k), so it names the live gang of colour row k, city+0x214[g] == k
+// (the clipboard's strips and list 13 + k key the same way); -1 = none. Was: gang slot k, so
+// in an Orange game the red tab opened the player. REDUCTION: the writer of the page's
+// per-tab leader table +17084 (read by 0x750D70 / 0x751820 / 0x686A90) is not in the corpus;
+// the tab art is the evidence.
+int gang_of_tab(const core::World& w, int tab) {
+    for (std::size_t g = 0; g < w.gangs().size() && g < 4; ++g)
+        if (w.gangs()[g].active && (w.gangs()[g].colour_index & 3) == tab)
+            return static_cast<int>(g);
+    return -1;
 }
 }  // namespace
 
@@ -136,10 +148,11 @@ void DiplomacyPage::layout(const PageSpace& ps, WidgetList& wl) const {
     const std::vector<std::size_t> rivals = rival_rows();
     // 709-713: the gang tabs (Red, Green, Blue, Orange; 713 Unattached has no
     // recode list). 0x5ECBA0 L165: picks the gang, leaves the snitch.
-    for (int i = 0; i < 4 && i < static_cast<int>(world.gangs().size()); ++i) {
-        if (!world.gangs()[static_cast<std::size_t>(i)].active) continue;
-        wl.add(kDiploTabId0 + i, tab_rect(ps, kBGangTabs, i), [this, i] {
-            bx_.st.dip_gang = i;
+    for (int i = 0; i < 4; ++i) {
+        const int g = gang_of_tab(world, i);
+        if (g < 0) continue;
+        wl.add(kDiploTabId0 + i, tab_rect(ps, kBGangTabs, i), [this, g] {
+            bx_.st.dip_gang = g;
             bx_.st.dip_snitch = -1;
             bx_.st.dip_offer = -1;
             bx_.cues.play(UiCue::Click);
@@ -405,10 +418,9 @@ void DiplomacyPage::draw(const BookPaint& p, float mx_, float my_) const {
                  ps.oy + static_cast<int>(static_cast<float>(y) * ps.s), true);
     };
     for (int i = 0; i < 5; ++i) {
-        const bool live = i < 4 && static_cast<std::size_t>(i) < world.gangs().size() &&
-                          world.gangs()[static_cast<std::size_t>(i)].active;
-        if (!live) item(kBGangTabs, i, 6 + static_cast<std::size_t>(i));
-        else if (st.dip_gang == i) item(kBGangTabs, i, 1 + static_cast<std::size_t>(i));
+        const int g = i < 4 ? gang_of_tab(world, i) : -1;
+        if (g < 0) item(kBGangTabs, i, 6 + static_cast<std::size_t>(i));
+        else if (st.dip_gang == g) item(kBGangTabs, i, 1 + static_cast<std::size_t>(i));
     }
     const std::vector<std::size_t> rivals = rival_rows();
     p.put_hotB(a.mg_dp, 35, kBSnitchTabs);

@@ -63,6 +63,7 @@
 #include "core/map/city_grid.h"
 #include "data/xtx/xtx_tables.h"
 #include "present/views/iso_view.h"
+#include "present/views/poi_icons.h"
 
 namespace goc::present {
 
@@ -82,6 +83,9 @@ struct RooftopFrame {
     int cam_x = 0, cam_y = 0;    // this[70]/[71], map px
     std::uint32_t layers = 0;    // +0x200, the 108-117 filter bits
     int local_gang = -1;         // map+0x505
+    // map+0x214, each gang's colour row (the rings,
+    // HQ circles, stars and plane edges all index their art by it).
+    poi::GangRows gang_rows = poi::kIdentityRows;
     int plane_phase = 0;         // +484, the 0x800 rotation (0..3)
     // The legend picks (0x756FE0). Rows of the shared kind
     // index (core/sim/business_rows.h): -1 v199 = all for 0x20, none for

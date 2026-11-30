@@ -23,6 +23,7 @@
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
 #include "present/camera/camera.h"
+#include "present/views/poi_icons.h"
 
 namespace goc::core {
 struct Projectile;   // core/fire/fire_system.h (projectile pass)
@@ -98,7 +99,7 @@ public:
     // (the top one swaps to the interior cap).
     static int cut_keep(int sx, int sy, bool flip, int ring,
                         bool buildings_removed, std::size_t levels);
-    // The 0x5C7430 5x5 feather alone: the keep for ing and whether the
+    // The 0x5C7430 5x5 feather alone: the keep for `ring` and whether the
     // sub-cell is CORE (the v137 flag; edges keep 1). The count==1
     // arm swaps a core cell's level 0 to the ground stub.
     static int cut_feather(int sx, int sy, bool flip, int ring, bool& core);
@@ -286,6 +287,10 @@ public:
     // their visible-to-me byte +0x5C+local (Entity::seen_cooldown) is set.
     // Incident marker = flags84 bit 7 (Entity::arrested).
     void set_local_gang(int gang) { local_gang_ = gang; }
+    // The D[p] / D[p+6] / D[p+12] / D[p+16] marker
+    // index p is the gang's colour row, map+0x214[gang] (0x5C8F80 @L1427 /
+    // @L973: `v23 = 0x666AB0(flags84 & 0x1F)`), not its slot.
+    void set_gang_rows(const poi::GangRows& rows) { gang_rows_ = rows; }
     bool seen_by_local(const goc::core::Entity& e) const {
         return local_gang_ >= 0 && local_gang_ <= 3 &&
                e.seen_cooldown[static_cast<std::size_t>(local_gang_)] != 0;
@@ -468,6 +473,7 @@ private:
     // state — the original stores it in the entity status dword and the DRAW
     // pass advances it, so the recode's equivalent lives in the view).
     int local_gang_ = 0;
+    poi::GangRows gang_rows_ = poi::kIdentityRows;   // map+0x214
     std::vector<std::uint32_t> selection_;
     std::vector<std::uint32_t> guard_ids_;   // D[11]
     mutable std::unordered_map<std::uint32_t, std::uint32_t> pulse_;

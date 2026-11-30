@@ -76,25 +76,59 @@ const char* Newspaper::masthead(int& ear1, int& ear2) const {
     return kNames[i];
 }
 
-const assets::Sprite* Newspaper::photo(std::uint32_t seed) {
-    const auto& heads_cat = app_.assets.heads_cat;
+// Every photo is the person's own face. Retail builds each one
+// from the person (the lead's subject; VICTIMS OF HATE!'s grid from its death
+// records' +8 / +13 / +14 via 0x43A1A0 -> 0x5A30A0, a temp person with the
+// record's +0x24 parts, kind +0x0A and id +0x40) and composes it in the photo
+// style 0x53F4E0 -> 0x53E090: srand(id + city+0x16E0), the kind's outfit class
+// (0x53D690's switch) - book::person_appearance - on the rung's catalog at its
+// own cell (0x5FDF90: 64 at 640, 80 at 800 / 1024). A seed with no person (a
+// earlier save's subject_name, book::name_seed) keeps the hashed stand-in.
+// The catalog is the rung's Hatless Heads.dat (dword_7AFA04,
+// 0x5FDF90) - every 0x53F4E0 call (the fifteen lead builders
+// 0x5983D0..0x59D310) loads ecx from 0x7AFA04, never the hatted 0x7AFA00.
+// Its assemblies drop the hat slot; a missing file falls back to the rung's
+// Heads.dat catalog.
+const assets::Sprite* Newspaper::photo(std::uint32_t seed, bool hi) {
+    const auto& lo_cat =
+        app_.assets.hatless_cat ? app_.assets.hatless_cat : app_.assets.heads_cat;
+    const auto& hi_cat = app_.assets.hatless_cat_hi ? app_.assets.hatless_cat_hi
+                                                    : app_.assets.heads_cat_hi;
+    const bool use_hi = hi && hi_cat;
+    const auto& heads_cat = use_hi ? hi_cat : lo_cat;
     if (!heads_cat || heads_cat->heads().empty()) return nullptr;
+    const std::uint64_t key =
+        std::uint64_t{seed} | (use_hi ? (std::uint64_t{1} << 32) : 0u);
     for (auto& [k, s] : photos_)
-        if (k == seed) return s.w > 0 ? &s : nullptr;
-    const auto& cats = heads_cat->categories();
+        if (k == key) return s.w > 0 ? &s : nullptr;
+    const core::World& world = app_.world;
+    const core::Entity* who = nullptr;
+    for (const core::Entity& e : world.entities().all())
+        if (e.kind == core::EntityKind::Person && e.id + 1 == seed) {
+            who = &e;
+            break;
+        }
     assets::Appearance a;
-    const std::uint32_t eth =
-        cats.empty() ? 0 : seed % static_cast<std::uint32_t>(cats.size());
-    if (!cats.empty() && !cats[eth].male_heads.empty())
-        a.head = cats[eth].male_heads[seed % cats[eth].male_heads.size()];
-    else
-        a.head = seed % static_cast<std::uint32_t>(heads_cat->heads().size());
-    a.hair = seed / 7 % heads_cat->feat(a.head, 4);
-    a.eyes = seed / 3 % heads_cat->feat(a.head, 3);
-    a.mouth = seed / 5 % heads_cat->feat(a.head, 5);
-    a.outfit_class = 6;
-    a.seed = seed;
-    photos_.emplace_back(seed, heads_cat->compose(a, 64, /*photo*/ true));
+    if (who != nullptr) {
+        a = book::person_appearance(*heads_cat, *who,
+                                    book::face_seed_bias(world));
+    } else {
+        const auto& cats = heads_cat->categories();
+        const std::uint32_t eth =
+            cats.empty() ? 0 : seed % static_cast<std::uint32_t>(cats.size());
+        if (!cats.empty() && !cats[eth].male_heads.empty())
+            a.head = cats[eth].male_heads[seed % cats[eth].male_heads.size()];
+        else
+            a.head =
+                seed % static_cast<std::uint32_t>(heads_cat->heads().size());
+        a.hair = seed / 7 % heads_cat->feat(a.head, 4);
+        a.eyes = seed / 3 % heads_cat->feat(a.head, 3);
+        a.mouth = seed / 5 % heads_cat->feat(a.head, 5);
+        a.outfit_class = 6;
+        a.seed = seed;
+    }
+    photos_.emplace_back(key, heads_cat->compose(a, use_hi ? 80 : 64,
+                                                 /*photo*/ true));
     if (photos_.size() > 24) photos_.erase(photos_.begin());
     const assets::Sprite& s = photos_.back().second;
     return s.w > 0 ? &s : nullptr;
@@ -665,7 +699,7 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
         // shifts headline/body to the v2 records — x 106, width 468 — with
         // the 64x64 hatless portrait at (41,158).
         const assets::Sprite* lead_photo =
-            lead.photo_seed ? photo(lead.photo_seed) : nullptr;
+            lead.photo_seed ? photo(lead.photo_seed, ps.hi) : nullptr;
         const B& head_b = lead_photo ? kBNewsHeadP : kBNewsHead;
         const B& body_b = lead_photo ? kBNewsBodyP : kBNewsBody;
         const int text_w = lead_photo ? rung_w(468, 579) : rung_w(534, 664);
@@ -734,16 +768,17 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
         // ends above the photo's 222 / 282 bottom when it wraps once).
         if (lead_photo) body_bottom = std::max(body_bottom, ps.hi ? 282 : 222);
         // Secondary photos (rec +0x146 grid, 4x2 at x 142/229/316/
-        // 403, y 258/370): the week's casualties' hatless photos. Retail
-        // draws the divider rule ONLY when the grid is empty
-        // (mgmt+0x3C14[0]==0 — 0x477910 @0x477BFA/0x477C49).
-        // VICTIMS OF HATE!'s eight photos own the grid when it leads.
-        std::vector<std::uint32_t> grid = lead.grid_seeds;
-        if (grid.empty())
-            for (std::uint32_t id : d.dead_faces) grid.push_back(id + 1);
+        // 403, y 258/370). Retail draws the divider rule ONLY when the grid is
+        // empty (mgmt+0x3C14[0]==0 - 0x477910 @0x477BFA/0x477C49), and the
+        // only writer of the grid is VICTIMS OF HATE! 0x59D310 (its eight
+        // death records' photos). The old fill from the week's
+        // casualties (NewsDigest::dead_faces - anyone who died) behind any
+        // other lead was a pre-0x59D310 guess; retail draws the rule there.
+        const std::vector<std::uint32_t>& grid = lead.grid_seeds;
         if (!grid.empty()) {
             for (std::size_t i = 0; i < grid.size() && i < 8; ++i) {
-                const assets::Sprite* pt = grid[i] ? photo(grid[i]) : nullptr;
+                const assets::Sprite* pt =
+                    grid[i] ? photo(grid[i], ps.hi) : nullptr;
                 if (!pt) continue;
                 draw_sprite_scaled(out, *pt, ps.BX(kBNewsGrid[i]),
                                    ps.BY(kBNewsGrid[i]), ps.W(64), ps.W(64));

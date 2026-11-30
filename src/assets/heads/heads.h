@@ -75,6 +75,11 @@ public:
 
     const std::vector<HeadsHead>& heads() const { return heads_; }
     const std::vector<HeadsCategory>& categories() const { return categories_; }
+    // The parsed file table / assemblies / wardrobes (the
+    // pins re-serialise the catalog against the file's SHA-256).
+    const std::vector<std::string>& files() const { return files_; }
+    const std::vector<HeadsAssembly>& assemblies() const { return assemblies_; }
+    const std::vector<HeadsWardrobe>& wardrobes() const { return wardrobes_; }
 
     // Variant counts for the current head (mixed-radix UI decomposition
     // fe_SaveFaceParts 0x6475D0: hair -> eyes -> nose -> mouth).
@@ -85,9 +90,10 @@ public:
     // `photo` = the newspaper PHOTO style (0x53E090, spec §A.5/§B.4): flat
     // palette-100 fill instead of the painterly backdrop; every layer pass
     // still runs (byte-verified). Retail feeds photos from the
-    // separate "Hatless" catalog (dword_7AFA04) whose ASSEMBLY DATA lacks
-    // hats — that data split is un-RE'd (filed residue), so photo composes
-    // ride the main catalog's assemblies.
+    // separate "Hatless" catalog (dword_7AFA04, Hatless Heads.dat: the same
+    // layout, its assemblies drop the hat slot - scripts/
+    // probe_hatless_heads.py); the caller passes that catalog
+    // (AppAssets::hatless_cat / hatless_cat_hi).
     // The photo style composes in the palette-INDEX domain, as the
     // retail 8-bit surface does: the in-game Faces banks (the fallback dir,
     // Graphics\Interface\640\Faces — game.pal indices; a file missing

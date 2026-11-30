@@ -252,6 +252,23 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         if (hd8 && fd8)
             heads_cat_hi = assets::HeadsCatalog::load(
                 hd8->string(), fd8->string(), *pal, *pal, std::string());
+        // 0x5FDF90 loads the twin manager
+        // dword_7AFA04 from "%sHatless Heads.dat" under the same rung prefix
+        // (this+4588 = Graphics\Interface\<640|800>\) and cell (64 / 80);
+        // the paper's photo style 0x53F4E0 -> 0x53E090 runs on it alone. Same
+        // on-disk layout as Heads.dat (only
+        // the assemblies differ, the hat slot dropped). Each rides its rung
+        // twin's Faces dirs and palettes; absent, the paper falls back to
+        // the Heads.dat catalog.
+        auto hl = vfs.resolve("Graphics/Interface/640/Hatless Heads.dat");
+        if (hl && fd)
+            hatless_cat = assets::HeadsCatalog::load(
+                hl->string(), fd->string(), hp, *pal,
+                fb ? fb->string() : std::string());
+        auto hl8 = vfs.resolve("Graphics/Interface/800/Hatless Heads.dat");
+        if (hl8 && fd8)
+            hatless_cat_hi = assets::HeadsCatalog::load(
+                hl8->string(), fd8->string(), *pal, *pal, std::string());
         if (heads_cat)
             std::printf("[app] Heads.dat: %zu heads, %zu categories\n",
                         heads_cat->heads().size(), heads_cat->categories().size());

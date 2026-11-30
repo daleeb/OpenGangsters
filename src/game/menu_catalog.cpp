@@ -85,7 +85,7 @@ std::string short_date(std::filesystem::file_time_type ft) {
 #else
     localtime_r(&tt, &tm);
 #endif
-    char buf[16];
+    char buf[40];
     std::snprintf(buf, sizeof(buf), "%02d/%02d/%04d", tm.tm_mday,
                   tm.tm_mon + 1, tm.tm_year + 1900);
     return buf;

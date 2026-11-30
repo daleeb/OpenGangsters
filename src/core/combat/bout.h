@@ -109,4 +109,15 @@ bool bout_pick(const BoutTables& t, Entity& attacker, const Entity& opponent,
 void bout_apply(const BoutTables& t, Entity& defender, BoutRecord& rec,
                 BoutRecord* att_rec, IRng& rng);
 
+// 0x5D7110 L315's hood arm (classes 28 / 29 / 31, phase 7 with an opponent): set 0 when
+// +0xB8 bit 1 is set (his last order ended, 0x4C5D70), else 11 when Fists <= Knives or
+// +0x28 bit 0 (a woman), else rng(0x297) & 1 ? 4 : 5. the female bit
+// is Entity::gender == 2 (0 unauthored / 1 male / 2 female); `gender & 1` read every man
+// as a woman.
+inline std::uint8_t bout_hood_set(const Entity& e, IRng& rng) {
+    if (e.order_ended) return 0;
+    if (e.skills_aux[1] <= e.skills_aux[4] || e.gender == 2) return 11;
+    return (rng.next_u32() & 1u) == 0 ? 5 : 4;   // 0x297
+}
+
 }  // namespace goc::core

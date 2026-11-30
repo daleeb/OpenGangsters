@@ -239,3 +239,10 @@ if(TARGET SDL3::SDL3 AND WIN32)
             $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:OpenGangsters>
         VERBATIM)
 endif()
+
+# Linux: the fetched libSDL3.so lands in bin/ beside the executables; an
+# $ORIGIN rpath finds it there, in the build tree and in the release tarball.
+if(UNIX AND NOT APPLE)
+    set_target_properties(OpenGangsters goc_render_scene PROPERTIES
+        BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")
+endif()

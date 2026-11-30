@@ -10,6 +10,7 @@
 
 #include "data/xtx/scenario_manifest.h"
 #include "platform/audio/audio.h"
+#include "platform/vfs/vfs.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -99,13 +100,13 @@ GOC_TEST(tutpages_stock_deck_complete) {
     EXPECT(l->pages().front().wav == "Tutorials\\WAV\\00000.wav");
     EXPECT(l->pages().back().bmp == "Tutorials\\BMP\\00924 End.bmp");
     EXPECT(l->pages().back().wav == "Tutorials\\WAV\\00924.wav");
+    // Resolved as the briefing deck does (menu_screen: vfs.resolve), so the
+    // install's "00000.WAV" answers the manifest's ".wav" off Windows too.
+    const goc::platform::Vfs vfs{root};
     std::size_t missing = 0;
     for (const goc::data::TutorialPage& pg : l->pages()) {
-        std::string b = pg.bmp, w = pg.wav;
-        for (char& c : b) if (c == '\\') c = '/';
-        for (char& c : w) if (c == '\\') c = '/';
-        if (!fs::exists(root / b, ec)) ++missing;
-        if (!fs::exists(root / w, ec)) ++missing;
+        if (!vfs.resolve(pg.bmp)) ++missing;
+        if (!vfs.resolve(pg.wav)) ++missing;
     }
     EXPECT_EQ(missing, 0u);
 }

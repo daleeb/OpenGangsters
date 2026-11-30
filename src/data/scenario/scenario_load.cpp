@@ -513,6 +513,11 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
             e.business = m.business;
             e.organisation = m.organisation;
             e.police_stats = m.police_stats;
+            // The CO loader takes the stream's +88 into
+            // +0x58 (the anim set). A constable's / agent's is his weapon +0x73 in every
+            // stock scene, and nothing but a shoot goal or a bout moves it, so the rifle,
+            // shotgun and tommy men walk with the gun out (Actions sets 1-3).
+            if (m.tag >= 17 && m.tag <= 20) e.anim_set = m.anim_set;
             // The stream's per-gang attitude pair (+0x18 / +0x1C).
             for (std::size_t g = 0; g < 4; ++g) {
                 e.attitude_hostility[g] = m.hostility[g];

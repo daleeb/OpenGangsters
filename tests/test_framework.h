@@ -12,6 +12,31 @@
 #include <process.h>
 #else
 #include <unistd.h>
+#include <strings.h>
+#endif
+
+#if !defined(_MSC_VER)
+#include <cstdlib>
+// Non-MSVC builds (Linux): the MSVC CRT's getenv_s / _stricmp, which the
+// test sources use directly. Same contract: 0 on success, *len counts the
+// terminating NUL (0 when the variable is unset), value truncated to fit.
+inline int getenv_s(std::size_t* len, char* buf, std::size_t size, const char* name) {
+    const char* v = std::getenv(name);
+    if (!v) {
+        *len = 0;
+        if (buf && size) buf[0] = '\0';
+        return 0;
+    }
+    const std::size_t n = std::strlen(v);
+    *len = n + 1;
+    if (buf && size) {
+        const std::size_t c = n < size - 1 ? n : size - 1;
+        std::memcpy(buf, v, c);
+        buf[c] = '\0';
+    }
+    return 0;
+}
+inline int _stricmp(const char* a, const char* b) { return strcasecmp(a, b); }
 #endif
 
 namespace goctest {

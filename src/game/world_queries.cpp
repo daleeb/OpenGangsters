@@ -27,6 +27,18 @@ std::size_t human_gang_slot(const core::World& w) {
     return h < 0 ? 0 : static_cast<std::size_t>(h);
 }
 
+int gang_colour_row(const core::World& w, int g) {
+    if (g < 0 || static_cast<std::size_t>(g) >= w.gangs().size()) return g & 3;
+    return w.gangs()[static_cast<std::size_t>(g)].colour_index & 3;
+}
+
+present::poi::GangRows gang_rows(const core::World& w) {
+    present::poi::GangRows rows = present::poi::kIdentityRows;
+    for (int g = 0; g < 4; ++g)
+        rows[static_cast<std::size_t>(g)] = static_cast<std::uint8_t>(gang_colour_row(w, g));
+    return rows;
+}
+
 // ---- the HoF scorer's inputs ----------------------------------
 
 HofLiveMetrics hof_live_metrics(const core::World& w, std::size_t g) {
@@ -678,7 +690,8 @@ std::vector<BizLine> WorldQueries::biz_body_lines(const CellInfo& info,
                 const std::string who =
                     ours ? "You are" : w_.gangs()[g].name + " is";
                 out.push_back({who + " in control of this place.",
-                               present::gang_text_colour(g)});   // T22 text LUT
+                               present::gang_text_colour_row(gang_colour_row(
+                                   w_, static_cast<int>(g)))});   // T22 text LUT
             }
             char pl[64];
             std::snprintf(

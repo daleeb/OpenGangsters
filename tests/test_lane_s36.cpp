@@ -368,7 +368,7 @@ GOC_TEST(s36_savestate_v76_priest_anchor_ladder) {
     p->anchor_row = 20;
     const std::string tmp = goctest::temp_fixture("goc_s36_v76_anchor");
     EXPECT(goc::core::save_world_state(w, "Scene1", tmp));
-    EXPECT_EQ(s36_stamp(tmp), 103u);   // the current stamp (v76 S36; chained to v103 at merge 45)
+    EXPECT_EQ(s36_stamp(tmp), 108u);   // the current stamp (v76 S36; chained to v108 at merge 48)
     {
         World w2;
         EXPECT(w2.load(*secs));
@@ -440,7 +440,7 @@ GOC_TEST(s36_savestate_v76_generated_city_anchor_round_trip) {
     p->anchor_row = 44;
     const std::string tmp = goctest::temp_fixture("goc_s36_v76_gen_anchor");
     EXPECT(goc::core::save_world_state(w, "New City #76", tmp));
-    EXPECT_EQ(s36_stamp(tmp), 103u);   // the current stamp (v76 S36; chained to v103 at merge 45)
+    EXPECT_EQ(s36_stamp(tmp), 108u);   // the current stamp (v76 S36; chained to v108 at merge 48)
     auto r2 = s36_gen(76);
     EXPECT(r2.has_value());
     if (!r2) return;

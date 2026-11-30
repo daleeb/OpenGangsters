@@ -355,9 +355,11 @@ Place13 rd_m48(Cur& r, std::uint32_t& id, std::uint8_t* hostility = nullptr,
     return p;
 }
 
-Place13 rd_co(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr) {
+Place13 rd_co(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr,
+              std::uint8_t* anim_set = nullptr) {
     Place13 p = rd_m48(r, id);
-    r.skip(1);                    // +88 (anim set)
+    const std::uint8_t a88 = r.u8();
+    if (anim_set) *anim_set = a88;  // +88 = anim set (Actions.xtx row)
     const std::uint8_t a89 = r.u8();
     if (anim_id) *anim_id = a89;  // +89 = anim row id
     if (r.u32()) rd_order(r);
@@ -365,8 +367,8 @@ Place13 rd_co(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr) {
 }
 
 Place13 rd_actor(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr,
-                 std::uint32_t* flags64 = nullptr) {
-    Place13 p = rd_co(r, id, anim_id);
+                 std::uint32_t* flags64 = nullptr, std::uint8_t* anim_set = nullptr) {
+    Place13 p = rd_co(r, id, anim_id, anim_set);
     r.skip(4 + 1 + 1);            // +92; +108; +96
     // The 12-byte +0x64 bit-pack; the owner-gang field is bits 13..15
     // (0 = none, 1..4 = gang+1). Reconstructed only when
@@ -466,8 +468,9 @@ void rd_tagged_vehicle(Cur& r, std::size_t& embedded, MobileRecord* out = nullpt
 }
 
 Place13 rd_tag17(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr,
-                 OrderArea* area = nullptr, std::uint8_t* stats = nullptr) {
-    Place13 p = rd_actor(r, id, anim_id);
+                 OrderArea* area = nullptr, std::uint8_t* stats = nullptr,
+                 std::uint8_t* anim_set = nullptr) {
+    Place13 p = rd_actor(r, id, anim_id, nullptr, anim_set);
     for (int i = 0; i < 4; ++i) {   // +0x70..+0x73 stat quartet (spec §4.2)
         const std::uint8_t v = r.u8();
         if (stats) stats[i] = v;
@@ -478,8 +481,8 @@ Place13 rd_tag17(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr,
 }
 
 Place13 rd_tag19(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr,
-                 std::uint8_t* stats = nullptr) {
-    Place13 p = rd_actor(r, id, anim_id);
+                 std::uint8_t* stats = nullptr, std::uint8_t* anim_set = nullptr) {
+    Place13 p = rd_actor(r, id, anim_id, nullptr, anim_set);
     for (int i = 0; i < 4; ++i) {   // +0x70..+0x73 stat quartet
         const std::uint8_t v = r.u8();
         if (stats) stats[i] = v;
@@ -676,11 +679,13 @@ void rd_tag17_nested(Cur& r, std::size_t& embedded,
     std::uint32_t id = 0;
     std::uint8_t anim = 0;
     std::uint8_t stats[4] = {0, 0, 0, 0};
-    const Place13 p = rd_tag17(r, id, &anim, with_area ? &area : nullptr, stats);
+    std::uint8_t set = 0;
+    const Place13 p = rd_tag17(r, id, &anim, with_area ? &area : nullptr, stats, &set);
     ++embedded;
     if (out && r.ok) {
         MobileRecord e = mob_from(tag, p, id, -1);
         e.anim_id = anim;
+        e.anim_set = set;
         e.police_stats = {stats[0], stats[1], stats[2], stats[3]};
         e.area_w = area.w;
         e.area_h = area.h;
@@ -695,11 +700,13 @@ void rd_tag19_nested(Cur& r, std::size_t& embedded,
     std::uint32_t id = 0;
     std::uint8_t anim = 0;
     std::uint8_t stats[4] = {0, 0, 0, 0};
-    const Place13 p = rd_tag19(r, id, &anim, stats);
+    std::uint8_t set = 0;
+    const Place13 p = rd_tag19(r, id, &anim, stats, &set);
     ++embedded;
     if (out && r.ok) {
         MobileRecord e = mob_from(tag, p, id, -1);
         e.anim_id = anim;
+        e.anim_set = set;
         e.police_stats = {stats[0], stats[1], stats[2], stats[3]};
         out->push_back(std::move(e));
     }
@@ -1164,14 +1171,14 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                 p = rd_actor(r, e.id, &e.anim_id); break;
             case 17: {
                 OrderArea area;
-                p = rd_tag17(r, e.id, &e.anim_id, &area, e.police_stats.data());
+                p = rd_tag17(r, e.id, &e.anim_id, &area, e.police_stats.data(), &e.anim_set);
                 e.area_w = area.w; e.area_h = area.h;
                 e.area_bits = std::move(area.bits);
                 break;
             }
             case 18: {
                 OrderArea area;
-                p = rd_tag17(r, e.id, &e.anim_id, &area, e.police_stats.data());
+                p = rd_tag17(r, e.id, &e.anim_id, &area, e.police_stats.data(), &e.anim_set);
                 e.area_w = area.w; e.area_h = area.h;
                 e.area_bits = std::move(area.bits);
                 std::uint32_t m = r.u32();
@@ -1185,10 +1192,10 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                 break;
             }
             case 19:
-                p = rd_tag19(r, e.id, &e.anim_id, e.police_stats.data());
+                p = rd_tag19(r, e.id, &e.anim_id, e.police_stats.data(), &e.anim_set);
                 break;
             case 20: {
-                p = rd_tag19(r, e.id, &e.anim_id, e.police_stats.data());
+                p = rd_tag19(r, e.id, &e.anim_id, e.police_stats.data(), &e.anim_set);
                 std::uint32_t m = r.u32();
                 if (m > 100000) { r.ok = false; break; }
                 while (r.ok && m--) {

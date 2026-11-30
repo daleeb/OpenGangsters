@@ -99,6 +99,10 @@ std::filesystem::path pick_game_root(const std::optional<std::filesystem::path>&
     if (g::looks_like_gangsters(kDefaultGameRoot)) return kDefaultGameRoot;
     if (auto found = g::first_gangsters_dir(g::registry_game_dirs())) return *found;
     if (installed && !installed->empty()) return *installed;
+#ifndef _WIN32
+    // Off Windows the boot error names the folder a player can fill.
+    if (const auto data = g::user_data_dir(); !data.empty()) return data / "Gangsters";
+#endif
     return kDefaultGameRoot;
 }
 }  // namespace

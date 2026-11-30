@@ -278,6 +278,14 @@ bool regen_pre_v91(const SaveGenIdentity& gi);
 // on the recode's lane berth, not 0x6161E0's spiral from the HQ), which the
 // regeneration must rebuild (CityGenParams::generator_pre_v93).
 bool regen_pre_v93(const SaveGenIdentity& gi);
+// PT3 (GOCS v105): true when the save was written by the pre-v105 generator (the roster men's
+// row 3, no 0x666CC0 look or pose roll; PT3), which the regeneration must rebuild
+// (CityGenParams::generator_pre_v105).
+bool regen_pre_v105(const SaveGenIdentity& gi);
+// PT12 (GOCS v108): true when the save was written by the pre-v108 generator (a department of
+// max(24, Constants[8] / 2) men with two tag-18 sergeants; PT12), which the
+// regeneration must rebuild (CityGenParams::generator_pre_v108).
+bool regen_pre_v108(const SaveGenIdentity& gi);
 // The GOCS stamp this build writes.
 std::uint32_t current_save_version();
 

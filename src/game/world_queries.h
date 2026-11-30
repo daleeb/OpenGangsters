@@ -18,6 +18,7 @@
 #include "game/cell_info.h"
 #include "game/hof.h"
 #include "game/ui/verb_picker.h"
+#include "present/views/poi_icons.h"
 
 namespace goc::game {
 
@@ -33,6 +34,11 @@ int human_gang_idx(const core::World& w);
 // The same lookup with the per-gang-table fallback the book/HoF surfaces
 // use: the human gang's slot, 0 when none.
 std::size_t human_gang_slot(const core::World& w);
+// Gang g's colour row, game+0x214[g] (0x666AB0) =
+// GangDef::colour_index & 3 (the slot's own row when g names no gang), and
+// the four bytes as the map views take them.
+int gang_colour_row(const core::World& w, int g);
+present::poi::GangRows gang_rows(const core::World& w);
 
 // The management-book roster (clip_rebuild_roster's query): the human
 // gang's lieutenant list (U13: retail's gang +0xFC, 0x5FF5E0) - its live

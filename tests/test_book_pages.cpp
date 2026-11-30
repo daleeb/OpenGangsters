@@ -462,7 +462,8 @@ GOC_TEST(book_lawyer_page_chips_rows_and_plates) {
     EXPECT(confirmed);
     if (r.confirm.active) {
         EXPECT(r.confirm.on_yes != nullptr);
-        r.confirm.on_yes();
+        auto fn = std::move(r.confirm.on_yes);   // as the book's YES calls it
+        fn();
         EXPECT(r.world.politics().straight[goc::game::human_gang_slot(r.world)]);
     } else {
         EXPECT(!r.st.lawyer_status.empty());

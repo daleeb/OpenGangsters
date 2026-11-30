@@ -714,6 +714,9 @@ public:
     }
     // Test/debug hook: the rollover's closing paper step alone.
     void debug_close_front_page() { close_front_page(); }
+    // QA hook: the late lead as a rollover builds it (the
+    // --dump-clipboard newsphotos stage's VICTIMS OF HATE!).
+    void debug_set_news_late_lead(const NewsLead& l) { news_late_lead_ = l; }
     // ---- the HoF scorer feeds (0x667DA0 inputs) --------------------
     // The crime composite is `+1248 + +1264 + +1268` = the
     // weekly HIGH-WATER of legal + illegal income (raised at the finance
@@ -1099,7 +1102,9 @@ public:
     // `flags & 0xFEFF | 0x40` (vt+0x88 / vt+0x8C only: no occupier or racket write). The
     // cell is the panel's (its master). False = no cell there.
     bool set_trading(std::uint32_t fc, std::uint32_t fr, bool on);
-    // R8: the Change Details colour onto the human gang's slot.
+    // R8 / the Change Details colour onto the human gang's slot and
+    // the colours left onto the rivals in slot order (0x46B7C0's single-player fill of
+    // city+0x214). A colour outside 0..3 picks nothing: every slot takes the next in turn.
     void set_human_gang_colour(int colour);
     // The reader's second toggle row: flip one generation mute
     // (inbox+146..151). False = no such slot.
@@ -1495,7 +1500,7 @@ public:
     int rival_stance_lagged(std::size_t rival, std::size_t g) const {
         return (rival < 4 && g < 4)
                    ? stance_lagged_[rival][g]
-                   : kStanceCeaseFire;
+                   : static_cast<int>(kStanceCeaseFire);
     }
 
     // ---- armory (resources page; strategic type 45/46 stock model) ---------
@@ -1984,6 +1989,14 @@ private:
     // original's organic downsizing: sustained under-pay sheds the roster
     // before the payroll bankrupts the gang.
     void run_weekly_crew_morale();
+    // Gang g's dead lieutenants and dead +0x1C0 heads at the
+    // rollover (the dead arm of 0x48E140 L1247, Gang_PurgeDeadMembers 0x6DF710): each one's
+    // release 0x48D8F0 / 0x4D9720 puts his men, his heads (re-made hoods) and his heir in
+    // the pool and his arms and cars back with the gang (world.cpp).
+    void release_dead_heads(std::size_t g);
+    // The stock half of 0x48D8F0 (0x48D830 and the +0x220 loop): a head's arms and cars
+    // back to gang g's stock and garage.
+    void hand_back_head_stock(std::size_t g, Entity& e);
     // The human men's weekly order delete (0x4C3AA0, 0x460300)
     // for the men run_weekly_crew_morale's reset leaves holding one.
     void delete_human_week_orders();

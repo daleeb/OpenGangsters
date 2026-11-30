@@ -44,10 +44,11 @@ std::string roster_tab_tip(const BookContext& bx, std::size_t ent);
 void roster_tab_anchor(const AppAssets& a, const PageSpace& ps, int i, int& x, int& y);
 
 // Confirm dialog furniture (640-space; shared by draw / click / cursor).
-inline constexpr int kCfPlX = 170, kCfPlY = 200, kCfPlW = 300, kCfPlH = 86;
-inline constexpr int kCfYesX = 205, kCfYesY = 254, kCfBtnW = 60,
-                     kCfBtnH = 22;
-inline constexpr int kCfNoX = 375, kCfNoY = 254;
+[[maybe_unused]] inline constexpr int kCfPlX = 170, kCfPlY = 200, kCfPlW = 300,
+                                      kCfPlH = 86;
+[[maybe_unused]] inline constexpr int kCfYesX = 205, kCfYesY = 254, kCfBtnW = 60,
+                                      kCfBtnH = 22;
+[[maybe_unused]] inline constexpr int kCfNoX = 375, kCfNoY = 254;
 // A one-button message box (MsgBoxWindow_Build 0x4A5830 codes 0 /
 // 9000) centres its Buttons.spr face on the plaque (the retail single-
 // button berth: (width - margins - button) / 2 + left margin), on the
@@ -60,7 +61,7 @@ WidgetRect confirm_single_rect(const PageSpace& ps, const AppAssets& a,
 // unambiguous, matches the recode's portrait language); false = the
 // byte-true Sprites.spr frame drag.ghost_frame (fr 0 for person codes, a
 // 68x22 beige chrome plate whose on-screen look retail never showed).
-inline constexpr bool kDragGhostPortrait = true;
+[[maybe_unused]] inline constexpr bool kDragGhostPortrait = true;
 
 // Widget ids: the retail tab / bookmark / roster ids; recode ids for the
 // confirm buttons and the curls' context-return slot.

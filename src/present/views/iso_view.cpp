@@ -1343,11 +1343,13 @@ void IsoView::draw_territory(Framebuffer& fb, const Camera& cam) const {
             }
         return best;
     };
-    // Colours follow the marker/minimap gang palette (present-layer consts).
-    static const goc::assets::Rgba kGang[4] = {{230, 60, 60, 255},
-                                               {60, 120, 230, 255},
-                                               {70, 200, 90, 255},
-                                               {230, 200, 60, 255}};
+    // Colours follow the marker/minimap gang palette (present-layer consts),
+    // by colour ROW (red / green / blue / orange, map+0x214).
+    static const goc::assets::Rgba kRow[4] = {{230, 60, 60, 255},
+                                              {70, 200, 90, 255},
+                                              {60, 120, 230, 255},
+                                              {230, 200, 60, 255}};
+    const auto gang_tone = [&](int g) { return kRow[poi::row_of(gang_rows_, g)]; };
     const float z = cam.zoom() == 0.0f ? 1.0f : cam.zoom();
 
     if (z <= kTerritoryTintZoom) {
@@ -1385,7 +1387,7 @@ void IsoView::draw_territory(Framebuffer& fb, const Camera& cam) const {
                     last_g = dominant(bc, br);
                 }
                 if (last_g < 0) continue;
-                const goc::assets::Rgba t = kGang[last_g & 3];
+                const goc::assets::Rgba t = gang_tone(last_g);
                 goc::assets::Rgba& d = row[px];
                 d.r = static_cast<std::uint8_t>(
                     (d.r * kArtDim * (255 - kTintNum) / 255 + t.r * kTintNum) /
@@ -1431,7 +1433,7 @@ void IsoView::draw_territory(Framebuffer& fb, const Camera& cam) const {
         for (int bc = 0; bc < bw; ++bc) {
             const int g = dominant(bc, br);
             if (g < 0) continue;
-            const goc::assets::Rgba c = kGang[g & 3];
+            const goc::assets::Rgba c = gang_tone(g);
             const float u0 = 480.0f * bc, u1 = u0 + 480.0f;
             const float v0 = 480.0f * br, v1 = v0 + 480.0f;
             if (dominant(bc, br - 1) != g) edge(u0, v0, u1, v0, c);   // N side
@@ -1769,13 +1771,14 @@ void IsoView::draw_template(Framebuffer& fb, const Camera& cam, std::size_t tidx
 }
 
 namespace {
-// Distinct per-gang marker colours (index -1 = neutral grey).
-Rgba gang_colour(int gang) {
-    static const Rgba kC[] = {
-        {230, 60, 60, 255}, {60, 120, 230, 255}, {70, 200, 90, 255},
-        {230, 200, 60, 255}, {200, 90, 220, 255}, {90, 220, 220, 255}};
-    if (gang < 0) return Rgba{200, 200, 200, 255};
-    return kC[static_cast<std::size_t>(gang) % (sizeof(kC) / sizeof(kC[0]))];
+// Distinct per-gang marker colours by colour ROW (red / green /
+// blue / orange, map+0x214; -1 = neutral grey).
+Rgba gang_row_colour(int row) {
+    static const Rgba kC[4] = {
+        {230, 60, 60, 255}, {70, 200, 90, 255}, {60, 120, 230, 255},
+        {230, 200, 60, 255}};
+    if (row < 0) return Rgba{200, 200, 200, 255};
+    return kC[static_cast<std::size_t>(row & 3)];
 }
 
 void fill_marker(Framebuffer& fb, int cx, int cy, int r, Rgba c) {
@@ -1899,7 +1902,8 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
     if (furniture_) {
         const bool law = e.raw_tag >= 17 && e.raw_tag <= 20;
         if (!law && e.gang >= 0 && e.gang <= 3) {
-            const std::size_t p = static_cast<std::size_t>(e.gang);
+            // D[map+0x214[gang]] (0x5C8F80 @L1427).
+            const std::size_t p = static_cast<std::size_t>(poi::row_of(gang_rows_, e.gang));
             if (e.gang == local_gang_) {
                 // The incident marker takes precedence over
                 // the D[11] guard / stand hand (an else-if, @).
@@ -1946,10 +1950,16 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
         top_y = std::min(top_y, ay + s.yoff - s.ybase);
         drew = true;
     }
-    // Gang-id diamond (6id.spr, person overlay drawer): 5 colours x 6 frames;
-    // hovers just over the head, centred on the anchor column.
+    // Gang-id diamond (6id.spr, person overlay drawer); hovers just over the
+    // head, centred on the anchor column. the bank is
+    // fr 0-5 single diamonds (red, green, blue, yellow, navy, black) and then
+    // four 6-frame runs fr 6-29 in the colour-row order red / green / blue /
+    // yellow (pixel-probed), so the gang's run is 6 + 6 * its colour row
+    // (map+0x214). The old `gang * 6` gave slots 0 and 1 the same red. No
+    // retail draw site for this bank is anchored (the recode's extension).
     if (drew && gang_flags_ && e.gang >= 0 && e.gang < 5) {
-        const std::size_t fl = static_cast<std::size_t>(e.gang) * 6;
+        const std::size_t fl =
+            6 + 6 * static_cast<std::size_t>(poi::row_of(gang_rows_, e.gang));
         if (fl < gang_flags_->size()) {
             const goc::assets::Sprite& d = (*gang_flags_)[fl];
             if (d.w > 0 && d.h > 0) {
@@ -2021,7 +2031,8 @@ bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
         static_cast<std::size_t>(e.driver_index1) <= entities_->size()) {
         const goc::core::Entity& drv = entities_->all()[e.driver_index1 - 1];
         if (drv.gang >= 0 && drv.gang <= 3) {
-            const std::size_t p = static_cast<std::size_t>(drv.gang);
+            // D[map+0x214[gang] + 12] (0x5C8F80 @L973).
+            const std::size_t p = static_cast<std::size_t>(poi::row_of(gang_rows_, drv.gang));
             const bool sel = is_selected(e.id) || is_selected(drv.id);
             if (drv.gang == local_gang_) {
                 if (sel)
@@ -2084,7 +2095,7 @@ void IsoView::render_entities(Framebuffer& fb, const Camera& cam,
         // Marker styling for kinds without sprites yet: buildings = big
         // gang-coloured square; vehicles/trains = white; police = blue.
         int r = 2;
-        Rgba c = gang_colour(e.gang);
+        Rgba c = gang_row_colour(e.gang < 0 ? -1 : poi::row_of(gang_rows_, e.gang));
         if (e.kind == goc::core::EntityKind::Building) {
             r = 4;
         } else if (e.kind == goc::core::EntityKind::Vehicle) {

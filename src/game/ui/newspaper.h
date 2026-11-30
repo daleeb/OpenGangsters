@@ -55,7 +55,8 @@ public:
         std::string headline, body;
         std::uint32_t photo_seed = 0;
         // The +0x3C14 photo grid's portrait seeds when the lead story
-        // owns it (VICTIMS OF HATE! 0x59D310); empty = the week's casualties.
+        // owns it (VICTIMS OF HATE! 0x59D310); empty = no grid, the divider
+        // rule (0x477910 @0x477C49).
         std::vector<std::uint32_t> grid_seeds;
     };
     Lead front_page_lead(const core::NewsDigest& d) const;
@@ -111,12 +112,17 @@ public:
     // catalog — flat colour-100 fill, no hat over-layers) for a stable seed,
     // cached (same seed as the book's portraits, a distinct style — the
     // retail catalogs 0x7AFA00 / 0x7AFA04 are likewise distinct).
-    const assets::Sprite* photo(std::uint32_t seed);
+    // a seed naming a person (his id + 1) composes HIS face (+0x24 parts,
+    // kind outfit, srand(id + city+0x16E0)); `hi` = the 800 / 1024 rung's
+    // catalog at its 80-px cell (0x5FDF90), else 64 px. The
+    // catalog is AppAssets::hatless_cat(_hi) (Hatless Heads.dat), else the
+    // rung's Heads.dat catalog when that file is missing.
+    const assets::Sprite* photo(std::uint32_t seed, bool hi = false);
 
 private:
     const AppContext& app_;
     const WorldQueries& wq_;
-    std::vector<std::pair<std::uint32_t, assets::Sprite>> photos_;
+    std::vector<std::pair<std::uint64_t, assets::Sprite>> photos_;
 };
 
 }  // namespace goc::game::ui

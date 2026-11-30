@@ -9,7 +9,8 @@ const assets::Sprite* cached_portrait(BookState& st, const AppAssets& a,
     const bool hi = st.face_hi && a.heads_cat_hi;   // The rung's art
     const auto& heads_cat = hi ? a.heads_cat_hi : a.heads_cat;
     if (!heads_cat || heads_cat->heads().empty()) return nullptr;
-    const std::uint32_t key = seed ^ (hi ? 0x80000000u : 0u);
+    const std::uint64_t key =   // bit 32: the seed space (book_state.h)
+        (1ull << 32) | (seed ^ (hi ? 0x80000000u : 0u));
     for (auto& [k, s] : st.faces)
         if (k == key) return s.w > 0 ? &s : nullptr;
     const auto& cats = heads_cat->categories();
@@ -67,7 +68,12 @@ assets::Appearance person_appearance(const assets::HeadsCatalog& cat,
         const auto& cats = cat.categories();
         const std::uint32_t eth =
             cats.empty() ? 0 : seed % static_cast<std::uint32_t>(cats.size());
-        if (!cats.empty() && !cats[eth].male_heads.empty())
+        // A woman (gender 2) takes a head of the group's female
+        // list, as 0x666CC0 picks from the +0x28 bit 0 list.
+        const bool female = e.gender == 2 && !cats.empty() && !cats[eth].female_heads.empty();
+        if (female)
+            ap.head = cats[eth].female_heads[seed % cats[eth].female_heads.size()];
+        else if (!cats.empty() && !cats[eth].male_heads.empty())
             ap.head = cats[eth].male_heads[seed % cats[eth].male_heads.size()];
         else
             ap.head = seed % nheads;
@@ -87,7 +93,7 @@ const assets::Sprite* person_portrait(BookState& st, const AppAssets& a,
     const bool hi = st.face_hi && a.heads_cat_hi;
     const auto& heads_cat = hi ? a.heads_cat_hi : a.heads_cat;
     if (!heads_cat || heads_cat->heads().empty()) return nullptr;
-    const std::uint32_t key = (e.id + 1) | (hi ? 0x80000000u : 0u);
+    const std::uint64_t key = (e.id + 1) | (hi ? 0x80000000u : 0u);
     for (auto& [k, s] : st.faces)
         if (k == key) return s.w > 0 ? &s : nullptr;
     st.faces.emplace_back(

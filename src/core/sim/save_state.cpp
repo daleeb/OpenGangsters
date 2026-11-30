@@ -687,7 +687,39 @@ constexpr char kMagic[4] = {'G', 'O', 'C', 'S'};
 //       0x6D1410 wrote both before and its HQ was not carried). Tail: {u32 n = gangs, n x
 //       {i32 hq col, i32 hq row, i32 hideaway col, i32 hideaway row}}. Pre-v103: what the
 //       scene load gave (the scenario's records; a generated city's HQ point for both).
-constexpr std::uint32_t kVersion = 103;
+// v104: each gang's colour row, city+0x214[g] (GangDef::colour_index:
+//       the section-6 preamble's u8[4] colour map in a scenario, 0x46B7C0's fill in a
+//       generated city). Tail: {u32 n = gangs, n x u8 colour}. Pre-v104: what the scene load
+//       gave (a generated city regenerates the identity map; a session's reload applies the
+//       live session's pick, as before).
+// v105 (chained after PT2's v104): the person sprite
+//       word +0x0C of every non-runtime person (source < 0xFE; the runtime record already
+//       carries the word of the 0xFE / 0xFF men). Its low two bits are the long-gun pose,
+//       which Hood_SetWeapon 0x6F9970 / 0x6F8D70 now move at run time. Tail: {u32 n, n x
+//       {u32 entity index, u16 sprite_row}} over those persons. Pre-v105: what the scene load
+//       gave. The generator also changed: a v105 city rolls each roster man's 0x666CC0 look
+//       and pose (PT3), so a pre-v105 "New City #<seed>" save regenerates the old
+//       roster rows (regen_pre_v105 -> CityGenParams::generator_pre_v105).
+// v106 (chained after v104 / v105): the dead men taken off
+//       their gang's lists (Entity::delisted): a dead lieutenant keeps his page tab until the
+//       rollover's release (0x48E140 L1247 / 0x6DF710) unlists him. Tail: {u32 n, n x u32
+//       entity index} over the marked persons. Pre-v106: none marked (a dead lieutenant of
+//       such a save shows his tab until the next rollover releases him and his men).
+// v107: the order record's +32 class byte (Order::recruit_class;
+//       0x566900 sets 16, the job card's Recruit 0x5B8DC0 case 0xB writes the card's class).
+//       Tail: the orders whose class is not 16, sparse in v77's three parts (week plans
+//       {u32 gang, u32 entry}, the order book {u32 entity, u32 slot (0 current, k+1 pending
+//       k)}, the meetings' captured orders {u32 meeting, u32 entry}), each followed by u8
+//       class. Pre-v107: a Recruit with a man of class 26 / 27 / 29 takes his class (lane
+//       PT9's reading); every other order keeps 16.
+// v108: no new state. The generator changed: a v108 city's
+//       department is 0x56D040's Constants[8] (400) tag-17 constables on the Police HQ's
+//       door cell (PT12), where the pre-v108 generator built max(24, Constants[8] /
+//       2) men with two tag-18 sergeants. The saved store is positional, so a pre-v108 "New
+//       City #<seed>" save regenerates the old department (regen_pre_v108 ->
+//       CityGenParams::generator_pre_v108); its runtime constables (the load-time top-up's)
+//       come back from the runtime records as before.
+constexpr std::uint32_t kVersion = 108;
 
 // FNV-1a-32 over the save body (everything after the header's
 // checksum field). Cheap (one pass over ~1 MB), byte-order independent,
@@ -3396,6 +3428,82 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
         }
     }
     mk("v103");
+    // ---- v104 tail: each gang's colour row (city+0x214[g]).
+    {
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(w.gangs_.size()));
+        for (const GangDef& gd : w.gangs_)
+            o.put<std::uint8_t>(static_cast<std::uint8_t>(gd.colour_index));
+    }
+    mk("v104");
+    // ---- v105 tail: the non-runtime persons' sprite words (the long-gun pose).
+    {
+        const auto& pall = w.entities_.all();
+        std::vector<std::uint32_t> rows;
+        for (std::size_t i = 0; i < pall.size(); ++i)
+            if (pall[i].kind == EntityKind::Person && pall[i].source_section < 0xFE)
+                rows.push_back(static_cast<std::uint32_t>(i));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(rows.size()));
+        for (const std::uint32_t i : rows) {
+            o.put<std::uint32_t>(i);
+            o.put<std::uint16_t>(pall[i].sprite_row);
+        }
+    }
+    mk("v105");
+    // ---- v106 tail: the dead men off their gang's lists, sparse.
+    {
+        const auto& all = w.entities_.all();
+        std::uint32_t n = 0;
+        for (const Entity& e : all)
+            if (e.delisted) ++n;
+        o.put<std::uint32_t>(n);
+        for (std::size_t i = 0; i < all.size(); ++i)
+            if (all[i].delisted) o.put<std::uint32_t>(static_cast<std::uint32_t>(i));
+    }
+    mk("v106");
+    // ---- v107 tail, the orders' +32 class byte, sparse over the
+    // orders not holding the ctor's 16, in v77's three parts.
+    {
+        const auto has_class = [](const Order& od) { return od.recruit_class != 16; };
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> pk;
+        for (std::size_t g = 0; g < w.week_plans_.size(); ++g)
+            for (std::size_t k = 0; k < w.week_plans_[g].entries.size(); ++k)
+                if (has_class(w.week_plans_[g].entries[k].order))
+                    pk.emplace_back(static_cast<std::uint32_t>(g), static_cast<std::uint32_t>(k));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(pk.size()));
+        for (const auto& [g, k] : pk) {
+            o.put<std::uint32_t>(g);
+            o.put<std::uint32_t>(k);
+            o.put<std::uint8_t>(w.week_plans_[g].entries[k].order.recruit_class);
+        }
+        std::vector<std::tuple<std::uint32_t, std::uint32_t, const Order*>> sk;
+        for (const auto& sl : w.orders_.slots_) {
+            if (const Order* cur = sl.q.current(); cur && has_class(*cur))
+                sk.emplace_back(sl.entity_index, 0u, cur);
+            std::uint32_t k = 1;
+            for (const Order& od : sl.q.pending()) {
+                if (has_class(od)) sk.emplace_back(sl.entity_index, k, &od);
+                ++k;
+            }
+        }
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(sk.size()));
+        for (const auto& [ei, k, od] : sk) {
+            o.put<std::uint32_t>(ei);
+            o.put<std::uint32_t>(k);
+            o.put<std::uint8_t>(od->recruit_class);
+        }
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> mkp;
+        for (std::size_t mi = 0; mi < w.meetings_.meetings_.size(); ++mi)
+            for (std::size_t k = 0; k < w.meetings_.meetings_[mi].captured.size(); ++k)
+                if (has_class(w.meetings_.meetings_[mi].captured[k].order))
+                    mkp.emplace_back(static_cast<std::uint32_t>(mi), static_cast<std::uint32_t>(k));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(mkp.size()));
+        for (const auto& [mi, k] : mkp) {
+            o.put<std::uint32_t>(mi);
+            o.put<std::uint32_t>(k);
+            o.put<std::uint8_t>(w.meetings_.meetings_[mi].captured[k].order.recruit_class);
+        }
+    }
+    mk("v107");
     // Hash mode (debug_save_section_hashes): the marks are recorded off the
     // finished image; hand the bytes out and skip checksum + file IO.
     if (g_hash_mode) {
@@ -7179,6 +7287,104 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             if (!in.ok) return false;
         }
     }
+    // ---- v104 tail: each gang's colour row. Pre-v104: the scene load's.
+    if (version >= 104) {
+        const std::uint32_t n = in.get<std::uint32_t>();
+        if (!in.ok || n != w.gangs_.size()) return false;
+        for (GangDef& gd : w.gangs_) {
+            gd.colour_index = in.get<std::uint8_t>();
+            if (!in.ok) return false;
+        }
+    }
+    // ---- v105 tail: the non-runtime persons' sprite words. Pre-v105: the scene
+    // load's.
+    if (version >= 105) {
+        auto& all = w.entities_.all_mutable();
+        const std::uint32_t n = in.get<std::uint32_t>();
+        if (!in.ok || n > all.size()) return false;
+        for (std::uint32_t k = 0; k < n; ++k) {
+            const std::uint32_t i = in.get<std::uint32_t>();
+            const std::uint16_t row = in.get<std::uint16_t>();
+            if (!in.ok || i >= all.size()) return false;
+            all[i].sprite_row = row;
+        }
+    }
+    // ---- v106 tail: the dead men off their gang's lists. Pre-v106: none.
+    {
+        auto& all = w.entities_.all_mutable();
+        for (Entity& e : all) e.delisted = false;
+        if (version >= 106) {
+            const std::uint32_t nd = in.get<std::uint32_t>();
+            if (!in.ok || nd > all.size()) return false;
+            for (std::uint32_t k = 0; k < nd; ++k) {
+                const std::uint32_t i = in.get<std::uint32_t>();
+                if (!in.ok || i >= all.size()) return false;
+                all[i].delisted = true;
+            }
+        }
+    }
+    // ---- v107 tail, the orders' +32 class byte. The order book
+    // and the meetings are still staged (v13_slots / v13_meetings), as for v77.
+    if (version >= 107) {
+        const std::uint32_t np = in.get<std::uint32_t>();
+        if (!in.ok) return false;
+        for (std::uint32_t k = 0; k < np; ++k) {
+            const std::uint32_t g = in.get<std::uint32_t>();
+            const std::uint32_t e = in.get<std::uint32_t>();
+            const std::uint8_t cls = in.get<std::uint8_t>();
+            if (!in.ok) return false;
+            if (g < w.week_plans_.size() && e < w.week_plans_[g].entries.size())
+                w.week_plans_[g].entries[e].order.recruit_class = cls;
+        }
+        const std::uint32_t ns = in.get<std::uint32_t>();
+        if (!in.ok) return false;
+        for (std::uint32_t k = 0; k < ns; ++k) {
+            const std::uint32_t ei = in.get<std::uint32_t>();
+            const std::uint32_t pos = in.get<std::uint32_t>();
+            const std::uint8_t cls = in.get<std::uint8_t>();
+            if (!in.ok) return false;
+            for (OrderSystem::Slot& slot : v13_slots) {
+                if (slot.entity_index != ei) continue;
+                Order* od = nullptr;
+                if (pos == 0)
+                    od = slot.q.current_mutable();
+                else if (pos - 1 < slot.q.pending().size())
+                    od = &slot.q.pending_mutable()[pos - 1];
+                if (od) od->recruit_class = cls;
+                break;
+            }
+        }
+        const std::uint32_t nm = in.get<std::uint32_t>();
+        if (!in.ok) return false;
+        for (std::uint32_t k = 0; k < nm; ++k) {
+            const std::uint32_t mi = in.get<std::uint32_t>();
+            const std::uint32_t e = in.get<std::uint32_t>();
+            const std::uint8_t cls = in.get<std::uint8_t>();
+            if (!in.ok) return false;
+            if (mi < v13_meetings.size() && e < v13_meetings[mi].captured.size())
+                v13_meetings[mi].captured[e].order.recruit_class = cls;
+        }
+    } else {
+        // Pre-v107: no class was kept. A Recruit with a man reads his class (the
+        // reading: the card's Clipboard lists only its class's men); the rest keep 16.
+        const auto& all = w.entities_.all();
+        const auto derive = [&](Order& od) {
+            if (od.kind != OrderKind::Recruit || od.target_index1 == 0 ||
+                od.target_index1 > all.size())
+                return;
+            const int tag = all[od.target_index1 - 1].raw_tag;
+            if (tag == 26 || tag == 27 || tag == 29)
+                od.recruit_class = static_cast<std::uint8_t>(tag);
+        };
+        for (WeekPlan& wp : w.week_plans_)
+            for (CapturedOrder& c : wp.entries) derive(c.order);
+        for (OrderSystem::Slot& slot : v13_slots) {
+            if (Order* cur = slot.q.current_mutable()) derive(*cur);
+            for (Order& od : slot.q.pending_mutable()) derive(od);
+        }
+        for (Meeting& m : v13_meetings)
+            for (CapturedOrder& c : m.captured) derive(c.order);
+    }
     // The v25 tail's booked disposals as the bookings' own writes (the
     // Shut Down 0x686610 `& 0xFEFF | 0xC0`, the Sell 0x686740 `& 0xFCBF | 0x240`), on a
     // word that does not carry the bit yet (a save written); a save's word
@@ -7468,6 +7674,14 @@ bool regen_pre_v91(const SaveGenIdentity& gi) {
 
 bool regen_pre_v93(const SaveGenIdentity& gi) {
     return gi.version != 0 && gi.version < 93;
+}
+
+bool regen_pre_v105(const SaveGenIdentity& gi) {
+    return gi.version != 0 && gi.version < 105;
+}
+
+bool regen_pre_v108(const SaveGenIdentity& gi) {
+    return gi.version != 0 && gi.version < 108;
 }
 
 std::uint32_t current_save_version() { return kVersion; }

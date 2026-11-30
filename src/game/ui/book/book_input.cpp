@@ -68,7 +68,7 @@ bool BookScreen::cancel(ModalLayer top) {
     auto clip_set_pages = [&](BookLeft l, BookRight r) {
         ui::book::set_pages(clip, book_confirm, l, r);
     };
-    auto clip_rebuild_roster = [&]() { ui::book::rebuild_roster(clip, world); };
+    [[maybe_unused]] auto clip_rebuild_roster = [&]() { ui::book::rebuild_roster(clip, world); };
     if (top == ModalLayer::BookConfirm) {
         // The pending confirm (begin-week / drag verbs) is the
         // front-most modal: ESC = the NO option (tear down,

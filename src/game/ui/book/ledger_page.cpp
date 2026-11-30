@@ -70,22 +70,22 @@ void LedgerPage::layout(const PageSpace& ps, WidgetList& wl) const {
 void LedgerPage::draw(const BookPaint& p) const {
     const core::World& world = bx_.app.world;
     const auto& pal = bx_.app.assets.pal;
-    const Rgba kInk = bx_.inks.ink;
-    const Rgba kInkBlue = bx_.inks.blue;
-    const Rgba kInkRed = bx_.inks.red;
+    [[maybe_unused]] const Rgba kInk = bx_.inks.ink;
+    [[maybe_unused]] const Rgba kInkBlue = bx_.inks.blue;
+    [[maybe_unused]] const Rgba kInkRed = bx_.inks.red;
     const auto& mg_ll = bx_.app.assets.mg_ll;
     const auto putB = [&](const std::optional<assets::SpriteBank>& b0,
                           std::size_t fr, const ui::B& b) {
         p.putB(b0, fr, b);
     };
-    const auto put = [&](const std::optional<assets::SpriteBank>& b0,
+    [[maybe_unused]] const auto put = [&](const std::optional<assets::SpriteBank>& b0,
                          std::size_t fr, int x, int y) {
         p.put(b0, fr, x, y);
     };
-    const auto text = [&](int x, int y, const std::string& t, Rgba ink) {
+    [[maybe_unused]] const auto text = [&](int x, int y, const std::string& t, Rgba ink) {
         p.text(x, y, t, ink);
     };
-    const auto bk = [&](const std::optional<assets::SpriteBank>& b)
+    [[maybe_unused]] const auto bk = [&](const std::optional<assets::SpriteBank>& b)
         -> const std::optional<assets::SpriteBank>& { return p.bk(b); };
     // Accountant ledger (mode 7 right, §7): named label rows at the
     // ctor positions, colour 146. Values come from the HUMAN gang's
@@ -95,7 +95,7 @@ void LedgerPage::draw(const BookPaint& p) const {
     const Rgba inkLedger = (*pal)[146];
     const auto& r = world.last_week();
     std::int64_t gang_cash = 0;   // treasury is 64-bit (GangDef::cash)
-    long week_take = 0;
+    [[maybe_unused]] long week_take = 0;
     std::size_t hg = 0;
     if (const int h8 = human_gang_idx(world); h8 >= 0) {
         hg = static_cast<std::size_t>(h8);

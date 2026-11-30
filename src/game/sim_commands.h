@@ -170,6 +170,10 @@ struct CmdResult {
     // The entity the verb created or acted on (hire verbs: the new member;
     // the panel sack: the manager); SIZE_MAX otherwise.
     std::size_t entity = SIZE_MAX;
+    // An order refused -10 "Only this much" hands back the area
+    // 0x492E80 trimmed it to (0x5B9C00 copies it into the job card's
+    // selection +11768); empty otherwise.
+    core::OrderArea area;
 };
 
 // ---- payloads (plain data: the net / replay record) --------------------------
@@ -419,8 +423,9 @@ private:
     void note();
     void commit_log(CmdId id);
     // Returns the booking refusal (core::OrderRefusal; 0 = ok).
+    // On -10 `*trimmed` (when given) receives the trimmed order.
     int route_order(std::size_t gang, std::size_t unit,
-                    const core::Order& o);
+                    const core::Order& o, core::Order* trimmed = nullptr);
 
     core::World& w_;
     SoundEventService* snd_;

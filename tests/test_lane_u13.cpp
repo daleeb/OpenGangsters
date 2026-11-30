@@ -231,7 +231,13 @@ GOC_TEST(u13_savename_legacy_slot_lists_loads_and_renames) {
     r.st.slot_sel = slot;
     EXPECT(press(v, ps, book::kVaultAcceptId));
     EXPECT(r.confirm.active && r.confirm.on_yes);
-    if (r.confirm.on_yes) r.confirm.on_yes();
+    // Moved out before the call, as the book's YES does (spread_chrome.cpp): the
+    // load raises its result box into the same slot, which would destroy the
+    // running callback in place.
+    if (r.confirm.on_yes) {
+        auto fn = std::move(r.confirm.on_yes);
+        fn();
+    }
     EXPECT(loaded == legacy);
     r.confirm = book::BookConfirm{};
     // The save list: the slot's pick builds the edit (a legacy file has no name).
@@ -258,7 +264,10 @@ GOC_TEST(u13_savename_legacy_slot_lists_loads_and_renames) {
     book::save_name_type(r.st, name + "  ");
     EXPECT(press(v, ps, book::kVaultAcceptId));   // a used slot: the overwrite ask
     EXPECT(r.confirm.active && r.confirm.text.find(v.slot_label(slot)) != std::string::npos);
-    if (r.confirm.on_yes) r.confirm.on_yes();
+    if (r.confirm.on_yes) {
+        auto fn = std::move(r.confirm.on_yes);
+        fn();
+    }
     r.confirm = book::BookConfirm{};
     EXPECT(saved == book::SaveLoadPage::named_slot_path(name, slot));
     EXPECT(!fs::exists(legacy, ec));

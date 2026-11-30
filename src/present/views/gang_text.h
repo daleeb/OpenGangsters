@@ -14,12 +14,10 @@
 //   row 2: pal 227 = (107, 156, 211)  blue
 //   row 3: pal 209 = (242, 144,  25)  orange
 //
-// The recode's per-gang colour binding is red/BLUE/GREEN/yellow
-// (hud_gang_colour markers/washes) — gang_text_colour maps each gang to
-// the bank row of its established colour via poi::gang_colour_row (rows
-// {0,2,1,3}), keeping one gang = one colour family across every surface
-// while the TEXT tone is the retail palette entry. The marker/wash/graph
-// palette stays hud_gang_colour (ring/dot ART colours, not the text LUT).
+// The row is the gang's own colour row
+// (GangDef::colour_index = game+0x214[gang]) — gang_text_colour_row is
+// every caller's lookup. gang_text_colour (gang slot through the old fixed
+// binding {0,2,1,3}) is LEGACY, kept only for the pins that encode it.
 #pragma once
 
 #include <cstdint>
@@ -40,7 +38,12 @@ constexpr goc::assets::Rgba kGangTextRowRgba[4] = {
     {242, 144, 25, 255},   // pal 209
 };
 
-// Gang index -> retail text colour (through the recode's row binding).
+// Colour row (GangDef::colour_index) -> retail text colour.
+constexpr goc::assets::Rgba gang_text_colour_row(int row) {
+    return kGangTextRowRgba[static_cast<std::size_t>(row & 3)];
+}
+
+// LEGACY: gang slot -> text colour through the pre-PT2 slot binding.
 constexpr goc::assets::Rgba gang_text_colour(std::size_t gang) {
     return kGangTextRowRgba[poi::gang_colour_row(static_cast<int>(gang & 3))];
 }

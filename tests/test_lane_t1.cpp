@@ -186,7 +186,7 @@ GOC_TEST(t1_savestate_v75_nickname_ladder) {
         std::vector<char> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
         std::uint32_t stamp = 0;
         if (bytes.size() >= 8) std::memcpy(&stamp, bytes.data() + 4, 4);
-        EXPECT_EQ(stamp, 103u);   // S38: v78; S40: v79 (tip marks); -45: v80-v103
+        EXPECT_EQ(stamp, 108u);   // S38: v78; S40: v79 (tip marks); -48: v80-v108
     }
     {
         BookRig r2("t1lad2");

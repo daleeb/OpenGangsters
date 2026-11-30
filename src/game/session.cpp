@@ -272,6 +272,11 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     params.generator_pre_v91 = ident && core::regen_pre_v91(*ident);
     // Y4 ((3), GOCS v93): a pre-v93 save's starting cars are on the lane berth.
     params.generator_pre_v93 = ident && core::regen_pre_v93(*ident);
+    // PT3 (GOCS v105): a pre-v105 save's roster has the old rows.
+    params.generator_pre_v105 = ident && core::regen_pre_v105(*ident);
+    // PT12 (GOCS v108): a pre-v108 save's department is the old 200 with two
+    // sergeants.
+    params.generator_pre_v108 = ident && core::regen_pre_v108(*ident);
     if (ident && ident->version >= 88) {
         params.leader.first = ident->leader_first;
         params.leader.nick = ident->leader_nick;
@@ -500,7 +505,13 @@ bool Session::reload_from_save(const std::string& spath,
         const bool own = ok && gi.has_session;
         cmd_.set_economy_strength({own ? world_.economy_strength() : eco});
         cmd_.set_opponents_ai({own ? world_.opponents_ai() : opp});
-        if (colour >= 0) cmd_.set_gang_colour({colour});
+        // A v104 file carries every gang's colour row (the loader
+        // applied them); an older one keeps the live session's pick, as before. Only a
+        // generated city takes the pick at all (0x46B7C0 runs on the mode-2 build alone; a
+        // scenario's colours are its section-6 map).
+        const bool own_colours = ok && gi.version >= 104;
+        if (colour >= 0 && !own_colours && sscene.rfind("New City #", 0) == 0)
+            cmd_.set_gang_colour({colour});
     }
     return ok;
 }

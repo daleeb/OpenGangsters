@@ -58,7 +58,7 @@ inline std::string person_display_name(const data::NamesDat* names,
 // groups[ethnic].{male | female}[first-name index], whole (a forename may hold a space,
 // "Li Jian"). CHOICE: a person without a rolled identity (ethnic, first and surname bytes all
 // 0: the generated city's persons outside its gang rosters) or with an index
-// outside the pools keeps the id-keyed display forename, cut at its first space.
+// outside the pools keeps the id-keyed Names.dat pick's whole forename cell.
 inline std::string person_forename(const data::NamesDat* names, const Entity& e) {
     if (!e.name_first.empty() || !e.name_last.empty()) return e.name_first;   // G2B: +2036
     if (names && (e.ethnic != 0 || e.first_name != 0 || e.second_name != 0) &&
@@ -68,7 +68,15 @@ inline std::string person_forename(const data::NamesDat* names, const Entity& e)
         if (e.first_name < pool.size() && !pool[e.first_name].empty())
             return pool[e.first_name];
     }
-    std::string fore = person_display_name(names, e.id);
+    // The id-keyed stand-in names a woman (gender 2) from the
+    // female forenames, as 0x58DD20 does with the +0x28 bit (the man's lane is unchanged).
+    // The pick's whole forename cell (a forename may hold a space: "Fu Ying"), not the
+    // joined name cut at its first space (the user's ruling 2026-11-29).
+    std::string fore, sur;
+    if (names && names->pick_name_parts(person_identity_seed(e.id), e.gender == 2, fore, sur) &&
+        !fore.empty())
+        return fore;
+    fore = person_display_name(names, e.id);
     const std::size_t sp = fore.find(' ');
     if (sp != std::string::npos) fore.resize(sp);
     return fore;
@@ -111,11 +119,10 @@ inline bool person_name_parts(const data::NamesDat* names, const Entity& e, Pers
     }
     if (!names) return false;
     const std::uint32_t seed = person_identity_seed(e.id);
-    const std::string full = names->pick_full_name(seed, false);
-    if (full.empty()) return false;
-    const std::size_t sp = full.find(' ');
-    out.first = full.substr(0, sp);
-    out.sur = sp == std::string::npos ? std::string() : full.substr(sp + 1);
+    // A woman's stand-in forename from the female pool.
+    // The pick's two cells whole (a forename may hold a space), as person_forename.
+    if (!names->pick_name_parts(seed, e.gender == 2, out.first, out.sur) || out.first.empty())
+        return false;
     out.nick = names->pick_nickname(seed);
     return true;
 }

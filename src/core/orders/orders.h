@@ -201,6 +201,15 @@ struct Order {
     std::uint16_t door_row = 0xFFFF;
     std::int8_t door_sx = 48;
     std::int8_t door_sy = 48;
+    // (PT11): the record's +32 byte, the class a Recruit is
+    // for. The ctor 0x566900 sets 16 (no class) on every record and the copy 0x567220 carries
+    // it; only the job card's Recruit (0x5B8DC0 case 0xB) writes it, from the card's +12649
+    // (the type strip 754 / 755 / 756 = 26 / 27 / 29, 0x5B10E0; 29 when the card opens,
+    // 0x5B1D70 / 0x5B85F0). Read by the booked card's browse (0x5B3440 case 0xF -> 0x5BB570,
+    // the caption; Edit restores the card's class from it) and the duplicate compare
+    // 0x5671B0. The executor 0x4CF0A0 never reads it (its sweep takes any free tag 26 / 27 /
+    // 29; the class only shaped the area the card let the player pick). GOCS v107 tail.
+    std::uint8_t recruit_class = 16;
 
     // Exec phase machine state, stored in flags bits 10-14 exactly like the
     // original OTGT (phase 0 = regroup/approach for every multi-phase exec).

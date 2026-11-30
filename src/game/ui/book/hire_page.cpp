@@ -494,7 +494,6 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
         const std::size_t r = rows[static_cast<std::size_t>(scroll + k)];
         p.putB(a.mg_lr1, 4, hp_slot(kBHpPlate, k));
         NameTriple nm;
-        std::uint32_t seed = 0;
         bool jailed = false, kidnapped = false, red = false;
         int key_byte_hs = 0;
         {
@@ -509,7 +508,6 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
             } else {
                 nm.last = wq.member_label(r, st.roster);
             }
-            seed = e.id + 1;
         }
         if (!pers) {
             const core::Entity& e = world.entities().all()[r];
@@ -522,8 +520,13 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
         if (kidnapped) {
             p.putB(a.mg_ll, 29, pb);
         } else {
-            if (const assets::Sprite* pt =
-                    cached_portrait(bx_.st, bx_.app.assets, seed))
+            // The row's face is the person's own 0x53D690
+            // composition (his +0x24 parts, his kind's outfit class), the
+            // one the gang page and the Resources card draw - not the
+            // id-hashed stand-in, which showed a different face per page.
+            if (const assets::Sprite* pt = person_portrait(
+                    bx_.st, bx_.app.assets, world.entities().all()[r],
+                    face_seed_bias(world)))
                 draw_sprite_scaled(out, *pt, ps.BX(pb), ps.BY(pb), ps.W(64),
                                    ps.W(64));
             if (jailed) p.putB(a.mg_ll, 28, pb);

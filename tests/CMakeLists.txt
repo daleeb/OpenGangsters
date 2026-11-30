@@ -140,8 +140,12 @@ add_executable(goc_tests
     test_lane_n4.cpp
     test_lane_o1.cpp
     test_lane_t1b.cpp
+    test_lane_pt4.cpp
     test_lane_e4.cpp
     test_lane_h2.cpp
+    test_lane_pt5.cpp
+    test_lane_pt8.cpp
+    test_lane_pt10.cpp
     test_lane_k1.cpp
     test_lane_o5.cpp
     test_lane_m4.cpp
@@ -158,9 +162,12 @@ add_executable(goc_tests
     test_lane_e1.cpp
     test_lane_e2.cpp
     test_lane_e3.cpp
+    test_lane_pt3.cpp
+    test_lane_pt7.cpp
     test_lane_h1.cpp
     test_lane_j1.cpp
     test_lane_j2.cpp
+    test_lane_pt2.cpp
     test_lane_b13.cpp
     test_lane_b17.cpp
     test_lane_b10_route.cpp
@@ -266,6 +273,11 @@ add_executable(goc_tests
     test_rev5_section15_persons.cpp
     test_rev5_authored_loyalty.cpp
     test_rev5_weekly_reset.cpp
+    test_lane_pt1.cpp
+    test_lane_pt6.cpp
+    test_lane_pt9.cpp
+    test_lane_pt11.cpp
+    test_lane_pt12.cpp
     sha256.cpp)
 target_include_directories(goc_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"

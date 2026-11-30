@@ -204,10 +204,12 @@ GOC_TEST(y3_human_extort_marks_refusals_and_clears_on_a_win) {
     EXPECT_EQ(static_cast<int>(shops.size()), 3);
     if (shops.size() != 3) return;
     const auto hostile = [&](Cell& c, int g) {   // resistance 255: every roll refuses
+        if (g < 0 || g >= 4) return;   // (GCC cannot see `human` is 0-3)
         c.occ_hostility[g] = 255;
         c.occ_fear[g] = 0;
     };
     const auto meek = [&](Cell& c, int g) {      // resistance 0: every roll wins
+        if (g < 0 || g >= 4) return;
         c.occ_hostility[g] = 0;
         c.occ_fear[g] = 255;
     };

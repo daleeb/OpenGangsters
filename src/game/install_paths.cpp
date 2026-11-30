@@ -166,7 +166,39 @@ fs::path exe_dir() {
     return ec ? fs::path{} : p.parent_path();
 }
 
-std::vector<fs::path> registry_game_dirs() { return {}; }
+// No registry off Windows: the usual places a Linux player keeps a copy of
+// the game instead. GOG's Gangsters is a Windows game, so it arrives either
+// unpacked from the GOG installer (innoextract), inside a Wine prefix, or
+// copied over from a Windows install.
+std::vector<fs::path> registry_game_dirs() {
+    std::vector<fs::path> out;
+    if (const char* env = std::getenv("OPENGANGSTERS_GAME_ROOT"); env && *env)
+        out.emplace_back(env);
+    const fs::path exe = exe_dir();
+    if (!exe.empty()) {
+        out.push_back(exe / "Gangsters");
+        out.push_back(exe.parent_path() / "Gangsters");
+    }
+    const fs::path data = user_data_dir();
+    if (!data.empty()) out.push_back(data / "Gangsters");
+    const char* home = std::getenv("HOME");
+    if (home && *home) {
+        const fs::path h(home);
+        out.push_back(h / "GOG Games" / "Gangsters");
+        out.push_back(h / "Games" / "Gangsters");
+        out.push_back(h / "Games" / "gog" / "gangsters-organized-crime");
+        out.push_back(h / "Gangsters");
+    }
+    std::vector<fs::path> prefixes;
+    if (const char* wp = std::getenv("WINEPREFIX"); wp && *wp) prefixes.emplace_back(wp);
+    if (home && *home) prefixes.push_back(fs::path(home) / ".wine");
+    for (const fs::path& p : prefixes) {
+        out.push_back(p / "drive_c" / "Program Files (x86)" / "GOG.com" / "Gangsters");
+        out.push_back(p / "drive_c" / "Program Files" / "GOG.com" / "Gangsters");
+        out.push_back(p / "drive_c" / "GOG Games" / "Gangsters");
+    }
+    return out;
+}
 
 fs::path user_data_dir() {
     if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg)

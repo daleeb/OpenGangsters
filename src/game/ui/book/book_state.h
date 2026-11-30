@@ -371,8 +371,12 @@ struct BookState {
     bool map_dirty = true;
     int map_w = 0, map_h = 0;    // cache size (window px)
     std::vector<std::size_t> roster;   // human-gang unit entity indices
-    // Composed-portrait cache (gang page, hire list, personnel rows).
-    std::vector<std::pair<std::uint32_t, assets::Sprite>> faces;
+    // Composed-portrait cache (gang page, hire list, personnel rows). Keys:
+    // a person's face = his id + 1 (| bit 31 at the 800 rung, person_portrait);
+    // a seed-only face (cached_portrait: name hashes) carries bit 32, so the
+    // two never share a slot (a seed id+1 used to hit a
+    // person's slot and swap his face for the hash one, or back).
+    std::vector<std::pair<std::uint64_t, assets::Sprite>> faces;
     bool face_hi = false;        // the draw pass's rung (the 800 face art)
     int card_idx = 0;            // the job card shown while browsing booked cards
     // Squad slot L[+40] (ids 121-129): the hood's sheet, or with a job

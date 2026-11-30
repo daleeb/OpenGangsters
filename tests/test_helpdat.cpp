@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "assets/tooltips_dat.h"
+#include "platform/vfs/vfs.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -18,7 +19,11 @@ bool install_present() {
     std::error_code ec;
     return fs::is_directory(fs::path(GOC_GAME_ROOT) / "Help", ec);
 }
+// Through the game's own case-insensitive lookup (the install ships
+// help.dat / help.idx in lower case; Windows opens either spelling).
 std::string help_path(const char* name) {
+    const goc::platform::Vfs vfs{GOC_GAME_ROOT};
+    if (auto p = vfs.resolve(std::string("Help/") + name)) return p->string();
     return (fs::path(GOC_GAME_ROOT) / "Help" / name).string();
 }
 }  // namespace

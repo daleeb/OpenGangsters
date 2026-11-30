@@ -11,7 +11,6 @@
 
 namespace goc::game::ui::book {
 
-using goc::present::gang_text_colour;
 
 // Right page 8 = the Most Wanted report (0x475DA0
 // psL22-103) - up to six LieutRight1 fr4 cards at (387, 49+69i).
@@ -45,7 +44,7 @@ void CourtPage::draw(const BookPaint& p) const {
         const auto& e = all[rows[i]];
         const assets::Rgba ink =
             (e.gang >= 0 && e.gang < 4)
-                ? gang_text_colour(static_cast<std::size_t>(e.gang))
+                ? goc::present::gang_text_colour_row(gang_colour_row(world, e.gang))
                 : pal[3];
         std::string fore, nick, sur;
         const std::string boss = bx_.wq.designated_boss_name(rows[i]);

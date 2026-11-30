@@ -692,9 +692,15 @@ GOC_TEST(r4_a8_card_kill_and_team_drop_take_the_humans_own_people_only) {
     EXPECT_EQ(w.entities().all()[mine].crew_leader_index1, 0u);
     EXPECT_EQ(w.assign_to_team(mine, lts[0]), 0);
     w.debug_kill_person(static_cast<std::uint32_t>(lts[1]) + 1, 2);
-    EXPECT_EQ(w.assign_to_team(mine, lts[1]), World::kTeamRefused);
+    // (the user's ruling 2026-11-29): a dead lieutenant keeps his tab
+    // until the rollover, and 0x67ED30 / 0x48DE90 test no life: he takes the hood.
+    EXPECT_EQ(w.assign_to_team(mine, lts[1]), 0);
     EXPECT_EQ(w.entities().all()[mine].crew_leader_index1,
-              static_cast<std::uint32_t>(lts[0]) + 1);
+              static_cast<std::uint32_t>(lts[1]) + 1);
+    // Released at a rollover (Entity::delisted): no tab, refused.
+    w.entities_mutable().all_mutable()[lts[1]].delisted = true;
+    EXPECT_EQ(w.assign_to_team(mine, lts[0]), 0);
+    EXPECT_EQ(w.assign_to_team(mine, lts[1]), World::kTeamRefused);
 
     EXPECT(w.card_kill(mine));          // the human's own live man: as before
     EXPECT(!w.entities().all()[mine].alive);

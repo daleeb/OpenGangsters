@@ -129,9 +129,7 @@ void OrderSystem::bout_refresh(std::size_t i, MovementSystem& movement, IRng& rn
                 e.anim_set = e.police_stats[3];
                 break;
             case 28: case 29: case 31:
-                if (e.order_ended) e.anim_set = 0;
-                else if (e.skills_aux[1] <= e.skills_aux[4] || (e.gender & 1) != 0) e.anim_set = 11;
-                else e.anim_set = (rng.next_u32() & 1u) == 0 ? 5 : 4;   // 0x297
+                e.anim_set = bout_hood_set(e, rng);
                 break;
             default:
                 e.anim_set = 0;

@@ -326,6 +326,7 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
             f.cam_y = pj.cam_y;
             f.layers = clip.map_layers;
             f.local_gang = human_g;
+            f.gang_rows = gang_rows(world);   // map+0x214
             f.econ = as.econ ? &*as.econ : nullptr;
             if (!clip.roster.empty() && (clip.map_layers & 8u))
                 f.lt_blocks = world.lieutenant_area(
@@ -373,6 +374,7 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
             f.cam_y = pj.cam_y;
             f.layers = clip.map_layers;
             f.local_gang = human_g;
+            f.gang_rows = gang_rows(world);   // map+0x214
             f.econ = as.econ ? &*as.econ : nullptr;
             f.entities = &world.entities().all();
             if (!clip.roster.empty() && (clip.map_layers & 8u))

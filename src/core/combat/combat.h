@@ -21,9 +21,9 @@ enum class ShotResult { MissOrGraze, Killed };
 // (SoundMgr_UpdateEntitySound 0x6A89D0, the person classes 0x10..0x22: not
 // yet latched and the owner's anim frame +0x0F < 5, then the latch bit 0x10
 // of ev+0x0A is set — ONE one-shot per firing cycle, no machine-gun spam,);
-// the recode's firing cycle IS the per-weapon release
-// cadence (fire_cadence_ticks), so the feed carries one row per shot the
-// resolver releases, positioned where the shooter stood when it fired.
+// the recode's firing cycle is the shoot goal's fire anim
+// cycle (SHOOT-ANIM, one roll per cycle), so the feed carries one row per shot
+// the resolver releases, positioned where the shooter stood when it fired.
 struct ShotRelease {
     std::uint32_t shooter_index = 0;   // entity index
     std::uint32_t target_index1 = 0;   // entity index + 1
@@ -75,15 +75,49 @@ bool cc_swing(const data::HitDamageTables& t, int atk_class, int def_class,
 bool los_clear(const CityGrid& grid, int col_a, int row_a, int sub_ax,
                int sub_ay, int col_b, int row_b, int sub_bx, int sub_by);
 
-// Per-weapon fire cadence in BASE sim ticks between released shots. The
-// original releases on fixed frames of the weapon's FIRE anim cycle
-// (discharge gate anim_FireDischargeGate 0x6AC6D0; anim phase advances one
-// frame per HEAVY tick = every other base tick): rifle/shotgun release
-// frame 5 of an 8-frame cycle (anims 60/59), tommy frame 1 of a 2-frame
-// cycle (anim 58), pistol frame 1 of a 7-frame cycle (anim 68), twin
-// pistols frames 0 AND 3 of a 6-frame cycle (anim 71 — double rate).
-// Cycle lengths read from Actions.xtx row (action 7 "use") x the
-// PeopleSprites anim bank frame counts (identical across all four banks).
+// SHOOT-ANIM: the shoot goal's anim rows (Actions.xtx rows 1 rifle, 2 shotgun,
+// 3 tommy, 9 pistol, 10 twin pistols x columns 6 "get out" / 8 "use 2" (aim) / 7 "use"
+// (fire) / 10 "put away") and their PeopleSprites bank shape (facings, frames; identical
+// across the four banks): draw 57 / 57 / 56 / 67 / 70 (8 facings; 10, 10, 10, 2, 2
+// frames), aim 64 / 64 / 63 / 65 / 66 (16 facings, 1 frame), fire 60 / 59 / 58 / 68 / 71
+// (16 facings; 8, 8, 2, 7, 6 frames), put away 62 / 62 / 61 / 69 / 72 (8 facings; 10, 10,
+// 10, 2, 2 frames). The bank is the authority when loaded; this table stands in for
+// headless worlds with no bank (MovementSystem::anim_frames falls back to 8 there).
+// Returns false for any other row.
+inline bool shoot_anim_shape(int anim_id, int& facings, int& frames) {
+    switch (anim_id) {
+        case 56: case 57: case 61: case 62: facings = 8; frames = 10; return true;
+        case 67: case 69: case 70: case 72: facings = 8; frames = 2; return true;
+        case 63: case 64: case 65: case 66: facings = 16; frames = 1; return true;
+        case 58: facings = 16; frames = 2; return true;
+        case 59: case 60: facings = 16; frames = 8; return true;
+        case 68: facings = 16; frames = 7; return true;
+        case 71: facings = 16; frames = 6; return true;
+        default: return false;
+    }
+}
+// The same rows by (animSet, action) for worlds with no Actions table loaded: -1 off them.
+inline int shoot_anim_row(int anim_set, int action) {
+    const int col = action == 6 ? 0 : action == 7 ? 1 : action == 8 ? 2 : action == 10 ? 3 : -1;
+    if (col < 0) return -1;
+    static constexpr int kRows[5][4] = {
+        {57, 60, 64, 62}, {57, 59, 64, 62}, {56, 58, 63, 61}, {67, 68, 65, 69}, {70, 71, 66, 72}};
+    switch (anim_set) {
+        case 1: return kRows[0][col];
+        case 2: return kRows[1][col];
+        case 3: return kRows[2][col];
+        case 9: return kRows[3][col];
+        case 10: return kRows[4][col];
+        default: return -1;
+    }
+}
+
+// Per-weapon fire cadence in BASE sim ticks between released shots: the legacy stand-in,
+// which SHOOT-ANIM retired from both gunfire sites (the shoot goal's anim phases pace the
+// roll now, OrderSystem::shoot_goal). The 0x6AC6D0 gate frames named here (rifle /
+// shotgun frame 5 of 8, tommy 1 of 2, pistol 1 of 7, twin pistols 0 AND 3 of 6) only
+// bump the event counter +0xC5 (the gunshot sound's cue); the roll 0x6F7490 runs once per
+// fire cycle, at the wrap (0x6F22D0 case 3 phase 3).
 inline int fire_cadence_ticks(int weapon_id) {
     switch (weapon_id) {
         case 1: case 2: return 16;   // rifle / shotgun: 8-frame cycle

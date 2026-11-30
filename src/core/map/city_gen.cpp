@@ -14,8 +14,10 @@
 
 #include "core/economy/economy.h"
 #include "core/economy/lot_churn.h"
+#include "core/entity/weapon_pose.h"
 #include "core/move/template_exits.h"
 #include "core/move/walk_quads.h"
+#include "core/police/police_roll.h"
 #include "core/sim/name_roll.h"
 #include "core/sim/person_identity.h"
 #include "core/sim/world.h"
@@ -3323,14 +3325,32 @@ std::optional<CityGenResult> generate_city(
     // turf plane at this point, so every k takes the + 20. On the private stream
     // (its CHOICE); not for the pre-v91 generator.
     const int hood_squeal_base = data::constant_or(constants, 69, 100);
+    // / (GOCS v105, PT3): the roster men's looks.
+    // 0x460640 runs the appearance pick 0x666CC0 right after its gender roll (L29: face +0x24
+    // from the gender's heads of his ethnic group, +0x0C := 4 * a group of the face's pool);
+    // the hood randomizer 0x6F1BE0 / 0x6F1CD0 then picks again and rolls the pose
+    // (rand(0x184) % 3 + 1, his +0xC4 the ctor's 0: the long gun until his gang's first
+    // SetWeapon), and 0x6CC190 makes v74 / v73 male only after it (L269 / L466), so their
+    // outfit follows the rolled gender. The command (0x6CBE10 -> 0x460640 only) takes the one
+    // pick. The pre-v105 generator gave every roster man row 3 (group 0, the long gun) and no
+    // face. On the private stream (its CHOICE); without the tables no draw.
+    const bool roster_looks = !params.generator_pre_v105 && params.person_looks &&
+                              params.person_looks->ready();
+    const auto name_draw = [&name_rng]() { return static_cast<std::uint32_t>(name_rng.next_u32()); };
+    // look: 0 none, 1 = 0x460640's pick (the command), 2 = that and the randomizer's pick + pose.
     const auto roll_roster_identity = [&](Entity& e, bool force_male,
                                           bool command_draws = false,
-                                          int roster_squeal = -1) {
+                                          int roster_squeal = -1, int look = 2) {
         bool female = (name_rng.next_u32() % 2u) == 0;   // 0x5A2CD0 rand(0x1BC)
         const std::uint8_t ethnic = NameRoller::roll_ethnic(name_rng);
         std::uint8_t f = 0, s2 = 0;
         if (!name_roller.roll(ethnic, female, name_rng, f, s2)) return;
         female = (name_rng.next_u32() % 10u) < 1u;          // 0x460640 rand(0x18C)
+        if (roster_looks && look > 0) {   // PT3: 0x460640 L29 0x666CC0
+            e.ethnic = ethnic;
+            e.gender = female ? 2 : 1;
+            (void)pick_appearance_fn(e, *params.person_looks, name_draw);
+        }
         if (roster_squeal >= 0 && !params.generator_pre_v91) {
             for (std::size_t k = 0; k < 4; ++k) {
                 const int h = (static_cast<int>(name_rng.next_u32() %
@@ -3359,6 +3379,12 @@ std::optional<CityGenResult> generate_city(
         (void)name_roller.roll(ethnic, female, name_rng, f, s2);
         std::uint8_t nick = Entity::kNoNick;
         (void)name_roller.roll_nick(name_rng, nick);
+        if (roster_looks && look > 1) {   // PT3: the randomizer's 0x666CC0, then its pose
+            e.ethnic = ethnic;
+            e.gender = female ? 2 : 1;
+            (void)pick_appearance_fn(e, *params.person_looks, name_draw);
+            hood_roll_pose_fn(e, name_draw);
+        }
         if (force_male) {
             female = false;
             (void)name_roller.roll(ethnic, false, name_rng, f, s2);
@@ -3454,7 +3480,7 @@ std::optional<CityGenResult> generate_city(
                 c.home_row = static_cast<std::uint8_t>(gd.hq_row);
                 c.has_home = true;
             }
-            roll_roster_identity(c, false, true);   // 0x460640 (a command is not made male)
+            roll_roster_identity(c, false, true, -1, 1);   // 0x460640 (a command is not made male)
             c.loyalty = static_cast<std::uint8_t>(
                 static_cast<int>(name_rng.next_u32() %
                                  static_cast<std::uint32_t>(loy_range)) +
@@ -3637,15 +3663,41 @@ std::optional<CityGenResult> generate_city(
             if (q.content == kPoliceHQ) { police_bx = q.bx; police_by = q.by; }
         if (police_bx >= 0) {
             const int fc = 5 * police_bx + 2, fr = 5 * police_by + 1;
-            const int force = std::max(
-                24, data::constant_or(constants, data::GameConstants::kPoliceInCity,
-                                      400) /
-                        2);
+            // (PT12): the new-game builder 0x654C50 makes the
+            // department (new(0xEFC), ctor 0x402FCC, city+0x29C) and calls its chief's vt+0x0C,
+            // 0x56D040 (@0x655C92). Its one loop builds dword_902804 = Constants[8] (400) men,
+            // each new(0x98) + ctor 0x404075 (tag 17) + vt+0x0C 0x516240, placed by vt+4 on the
+            // department's HQ +0xEE8 (city+9200, the Police HQ's door cell), home bytes := the
+            // HQ's low bytes, appended to the constable pool +0x1B8 with +0x8C := the
+            // department. No tag-18 man is built there (the squads are the weekly formers').
+            // The CountPolice 0x573720 that the top-up 0x56D5E0 reads then gives 1 + 400, so
+            // the build's top-up mints nobody. Before this lane the force was max(24,
+            // Constants[8] / 2) with two tag-18 sergeants, and the World's top-up minted the
+            // other half at the HQ on the sim stream; a pre-v108 save rebuilds that.
+            const int dept = data::constant_or(constants, data::GameConstants::kPoliceInCity,
+                                               400);
+            const int force = params.generator_pre_v108 ? std::max(24, dept / 2) : dept;
+            const int sergeants = params.generator_pre_v108 ? 2 : 0;
+            // (PT10): retail's department init 0x56D040 makes
+            // each constable with new(0x98) + vt+0x0C 0x516240 (the sergeant's 0x743C70 runs
+            // it too): the quartet by the AI difficulty city+0x25BD, the weapon from +0x70,
+            // the four attitude pairs and +0x58 := +0x73 (core/police/police_roll.h). Before
+            // this lane every generated constable carried a pistol with three stand-in
+            // draws. The quartet's three draws stay on the decor stream (the same count, so
+            // no civilian after the roster moves); CHOICE: the eight attitude draws ride a
+            // private police stream for the same reason. Reductions (named): the base
+            // 0x5D1FB0's draws (face, +0x60, the
+            // appearance picks, its civilian attitude pairs) and 0x58DD20's home pair are
+            // not taken; the uniform row is the fixed 1620. A pre-PT10 save of a generated
+            // city regenerates this roll (the quartet of a non-runtime man is not saved).
+            Msvc1998Rng police_rng((params.seed ? params.seed : 1u) * 1103515245u +
+                                   0x504F4C43u);   // 'POLC'
+            const int police_difficulty = std::clamp(params.ai_difficulty, 0, 3);
             for (int i = 0; i < force; ++i) {
                 Entity e;
                 e.id = next_id++;
                 e.kind = EntityKind::Person;
-                e.raw_tag = static_cast<std::uint8_t>(i < 2 ? 18 : 17);
+                e.raw_tag = static_cast<std::uint8_t>(i < sergeants ? 18 : 17);
                 e.source_section = 15;
                 e.gang = -1;
                 e.fine_col = static_cast<std::uint16_t>(fc);
@@ -3654,12 +3706,11 @@ std::optional<CityGenResult> generate_city(
                 e.sub_y = 48;
                 e.sprite_row = 1620;    // uniform appearance
                 e.anim_id = 16;
-                // Stat quartet (+0x70..+0x73) in the stock scenes' authored
-                // ranges; generated constables carry pistols.
-                e.police_stats = {static_cast<std::uint8_t>(64 + g.D() % 128u),
-                                  static_cast<std::uint8_t>(20 + g.D() % 28u),
-                                  static_cast<std::uint8_t>(12 + g.D() % 38u),
-                                  9};
+                // The stat quartet +0x70..+0x73, the attitudes and (PT8) +0x58 := +0x73.
+                roll_police_officer(
+                    e, police_difficulty, constants, e.raw_tag == 18,
+                    [&g]() { return static_cast<std::uint32_t>(g.D()); },
+                    [&police_rng]() { return police_rng.next_u32(); });
                 out.entities.push_back(e);
             }
         }
@@ -3794,6 +3845,15 @@ std::optional<CityGenResult> generate_city(
         e.sub_x = 48;
         e.sub_y = 48;
         e.sprite_row = 3;
+        // (GOCS v105): after his vt+0xC, 0x6566A0 makes him male
+        // (L434 `+0x28 &= ~1`) and runs 0x666CC0 on him (L435): a male face and the outfit
+        // group with variant 0 (no long gun). On the private stream, which nothing
+        // reads after the rosters; his vt+0xC randomizer draws are not taken (the loyalty
+        // reduction below). Not for the pre-v105 generator, nor without the tables.
+        if (roster_looks) {
+            e.gender = 1;
+            (void)pick_appearance_fn(e, *params.person_looks, name_draw);
+        }
         // +0xAC..+0xB5 = 4, 8, 0, 40, 20, 8, 16, 4, 8, 40, in
         // Entity::hood_skills() order.
         e.skills_aux = {4, 8, 0, 8, 8};   // arson fists driving explosives knives

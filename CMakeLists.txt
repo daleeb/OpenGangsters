@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(OpenGangsters
-    VERSION 1.0
+    VERSION 1.1
     DESCRIPTION "Faithful C++/x64 reimplementation of Gangsters: Organised Crime"
     LANGUAGES C CXX)   # C: the vendored libsmacker decoder
 
@@ -26,8 +26,6 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(MSVC)
     add_compile_options(/W4 /permissive- /Zc:preprocessor /utf-8 /EHsc)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
-else()
-    add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
 option(GOC_BUILD_TESTS "Build the test suite" ON)
@@ -69,6 +67,20 @@ if(NOT SDL3_FOUND AND GOC_FETCH_SDL)
         URL      https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz
         URL_HASH SHA256=f07b958a9ac5020fb7a44cadb957f658b2149c3c8abb4f63145fac9303249db7)
     FetchContent_MakeAvailable(SDL3)
+endif()
+
+# GCC / Clang warnings: set after the SDL fetch so they cover our targets
+# only, not SDL's own sources. Partial aggregate initialisers ({a, b} with
+# later members defaulted) are a deliberate idiom here and MSVC /W4 accepts
+# them, so -Wmissing-field-initializers stays off.
+if(NOT MSVC)
+    add_compile_options(-Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+    # GCC 12-13 at -O3 report -Wstringop-overflow inside libstdc++'s vector growth
+    # (vector<LaneGoal>::push_back in MovementSystem::lane_route): a known false
+    # positive of that pass, not a write past any buffer of ours.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options(-Wno-stringop-overflow)
+    endif()
 endif()
 
 # ---- Subprojects -----------------------------------------------------------

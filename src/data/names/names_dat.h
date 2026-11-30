@@ -41,6 +41,11 @@ public:
     // fans out over group (the 8 general pools 0..7 by default), forename
     // and surname; the same seed always yields the same name.
     std::string pick_full_name(std::uint32_t seed, bool female = false) const;
+    // The same pick as its two cells: pick_full_name == fore + " " + sur. A forename may
+    // hold a space ("Fu Ying", "Li Jian"), so a caller that needs the parts takes them
+    // here rather than splitting the joined string. false (both empty) without pools.
+    bool pick_name_parts(std::uint32_t seed, bool female, std::string& fore,
+                         std::string& sur) const;
     // Deterministic nickname off the SAME seed (an independent hash lane —
     // pick_full_name's forename/surname stay identical): the retail person
     // identity is a first/`nick'/last TRIPLE (0x5FF5E0 name rows; the

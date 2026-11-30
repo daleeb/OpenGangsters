@@ -12,6 +12,7 @@
 #include "core/economy/gang_finance.h"
 #include "core/economy/lot_churn.h"
 #include "core/entity/person_class.h"
+#include "core/entity/weapon_pose.h"
 #include "core/map/city_gen.h"
 #include "core/map/gang_host.h"
 #include "core/map/ring_walk.h"
@@ -19,6 +20,7 @@
 #include "core/sim/command_tabs.h"   // Group D
 #include "core/sim/election.h"
 #include "core/police/payroll.h"
+#include "core/police/police_roll.h"
 #include "core/sim/keeper_attitudes.h"
 #include "core/sim/person_identity.h"
 #include "core/sim/save_state.h"
@@ -3411,9 +3413,14 @@ bool World::promote_member(std::size_t unit, int wage) {
 int World::assign_to_team(std::size_t unit, std::size_t leader) {
     if (!human_member_live(unit)) return kTeamRefused;
     const auto& all = entities_.all();
-    // The leader is a live man of the human's too (was: any index
-    // with the tag, so a dead or a rival lieutenant took the hood).
-    if (!human_member_live(leader) || leader == unit) return kTeamRefused;
+    // The leader is a man of the human's too (was: any index with the tag, so a
+    // rival lieutenant took the hood). (the user's ruling
+    // 2026-11-29): a dead lieutenant still on +0xFC is a tab, and neither the drag 0x67ED30
+    // nor the team join 0x48DE90 tests the leader's life (00067ED30, 0048DE90),
+    // so a hood dropped on his tab joins his team (the rollover then releases it with him).
+    if (leader >= all.size() || leader == unit || all[leader].kind != EntityKind::Person ||
+        all[leader].gang != all[unit].gang)
+        return kTeamRefused;
     // (group D): the leader is the gang page's selected tab
     // (0x67ED30), a man of the command's +0xFC list (0x5FF5E0 @0x5FF644-@0x5FF66F): never the
     // boss (class 30), who was taken on the raw_tag-31 arm.
@@ -3471,6 +3478,9 @@ bool World::card_kill(std::size_t unit) {
     // index, so a rival, a corpse or a car had its alive flag cleared).
     if (!human_member_live(unit)) return false;
     am[unit].alive = false;
+    // The card's execution releases his team here (below), so his
+    // tab goes with it (CHOICE: retail's 0x680730 path after the voice is not read).
+    am[unit].delisted = true;
     const std::uint32_t l1 = static_cast<std::uint32_t>(unit) + 1;
     for (Entity& m2 : am)
         if (m2.crew_leader_index1 == l1) {
@@ -3496,12 +3506,40 @@ bool World::set_trading(std::uint32_t fc, std::uint32_t fr, bool on) {
     return true;
 }
 
+// The single-player arm of 0x46B7C0 (thunk 0x407E4B, run by the
+// session build 0x72BA90 case 2 before the new-city build 0x654C50; asm 0x46B9DA-0x46BAB3).
+// The menu blob's colour byte (unk_902944 +0x20 = menu +0xA1C DEFAULT_COLOUR, 0..3 in the
+// swatch order red / green / blue / orange) + 1 goes on the human's seat; the pool
+// v38[0..3] = 1..4 loses that colour (`v37[v26 + 3] = 0`) and the human's city+0x214 byte
+// takes it; then each seat with no pick, in seat order, takes the lowest colour left
+// (`while (!v38[++v29])`, `city+0x214[i] = v38[v29] - 1`). So Orange (3) gives
+// +0x214 = {3, 0, 1, 2}: the rivals keep distinct colours and none shares the player's.
+// A colour byte of 0xFF (v26 == 0) picks nothing and every seat takes the next colour in
+// turn. Every colour consumer reads +0x214[gang] (0x666AB0 / 0x6DDEE0) = colour_index.
+// The recode's seats are its gang slots (retail's SP human is slot 0, city+0x505 = 0);
+// slots past the fourth keep what the city gave them.
 void World::set_human_gang_colour(int colour) {
-    for (GangDef& gd : gangs_)
-        if (gd.human) {
-            gd.colour_index = colour;
+    const bool pick = colour >= 0 && colour <= 3;
+    std::array<bool, 4> free{true, true, true, true};
+    std::size_t human = gangs_.size();
+    for (std::size_t g = 0; g < gangs_.size() && g < 4; ++g)
+        if (gangs_[g].human) {
+            human = g;
             break;
         }
+    if (pick && human < gangs_.size()) {
+        gangs_[human].colour_index = colour;
+        free[static_cast<std::size_t>(colour)] = false;
+    }
+    for (std::size_t g = 0; g < gangs_.size() && g < 4; ++g) {
+        if (pick && g == human) continue;
+        for (int c = 0; c < 4; ++c)
+            if (free[static_cast<std::size_t>(c)]) {
+                gangs_[g].colour_index = c;
+                free[static_cast<std::size_t>(c)] = false;
+                break;
+            }
+    }
 }
 
 bool World::toggle_gen_mute(std::size_t slot) {
@@ -3665,6 +3703,7 @@ bool World::set_prisoner_action(std::size_t abduction_index, int action,
             // old gang-book +64 and the captor's kill are gone.
             captive.alive = false;   // off the lists first (0x6D80A0)
             captive.action = 13;
+            captive.delisted = true;   // 0x6D80A0 unlists him, no page tab
             if (vg >= 0 && vg <= 3) {   // the captive's +0x74 command
                 for (Entity& m : entities_.all_mutable()) {
                     if (m.kind != EntityKind::Person || m.gang != vg || !m.alive ||
@@ -4720,15 +4759,26 @@ void World::police_weekly_upkeep() {
             uniform_anim = e.anim_id;
             break;
         }
-    // Fresh constables roll a stat quartet in the scenario data's authored
-    // ranges (probe_police_stats.py over the stock scenes: melee 23..252,
-    // firearms 20..47, dodge 11..50); street replacements carry pistols.
-    const auto roll_police_stats = [&]() {
-        return std::array<std::uint8_t, 4>{
-            static_cast<std::uint8_t>(64 + rng_->below(128)),
-            static_cast<std::uint8_t>(20 + rng_->below(28)),
-            static_cast<std::uint8_t>(12 + rng_->below(38)),
-            9};
+    // (PT10): each fresh constable is new(0x98) + vt+0x0C
+    // 0x516240 (0x56D5E0's top-up). Its civilian base 0x5D1FB0 rolls the face first
+    // (0x4A4380 -> 0x5A2CD0), then 0x516240 rolls the stat quartet by the AI
+    // difficulty (city+0x25BD), the weapon from +0x70, the four attitude pairs and ends
+    // +0x58 := +0x73 (core/police/police_roll.h; PT8 ported the last line). Before this
+    // lane every replacement carried a pistol and rolled 3 stand-in draws. Reductions
+    // (named): 0x5D1FB0's +0x60 roll, its 0x666CC0 pick and its four civilian attitude
+    // pairs (which 0x516240's own overwrite), 0x58DD20's home pair and 0x516240's 0x666CC0
+    // pick are not drawn; the uniform row is copied from a live constable (above).
+    const auto mint_police = [&](Entity& e) {
+        roll_minted_face(e);   // 0x5D1FB0 -> 0x5A2CD0's +0x24 roll
+        if (rng_) {
+            const auto draw = [this]() { return rng_->next_u32(); };
+            roll_police_officer(e, victory_.opponents_ai, constants_, e.raw_tag == 18, draw,
+                                draw);
+        }
+        // The stand row of the weapon's set (the pistol's
+        // set 9 walks in set 0's cells), not the copied constable's (his may be a rifle's).
+        e.anim_set = e.police_stats[3];
+        if (actions_table_) e.anim_id = actions_table_->anim_for(e.anim_set, e.action);
     };
     int spawned = 0;
     for (std::size_t s = 0; s < police_stations_.size(); ++s) {
@@ -4747,8 +4797,7 @@ void World::police_weekly_upkeep() {
             e.sprite_row = uniform_row;
             e.anim_id = uniform_anim;
             e.action = static_cast<std::uint8_t>(data::PersonAction::Stand);
-            e.police_stats = roll_police_stats();
-            roll_minted_face(e);   // Mobile_init2's +0x24 roll
+            mint_police(e);
             entities_.add(e);
             PoliceDuty duty;
             duty.role = 0;                // replacements join the reserve
@@ -4762,9 +4811,16 @@ void World::police_weekly_upkeep() {
     // (the largest station) INTO THE POOL — they wait indoors, so honoring
     // the constant no longer recreates the caa05eb patrol swarm.
     if (!police_stations_.empty()) {
-        int count_police = 0;
+        // CountPolice 0x573720 (@0x573721 mov eax, 1): 1 for the department chief, plus
+        // each of the five squad lists (head + members +0xA4) and the pool count +0x1C4 -
+        // the department's own men only, tags 17 / 18; the F.B.I. (tags 19 / 20, the
+        // 0x4F3EA0 office) is not in it. Before the recode counted every live
+        // tag 17-20 man and no chief, so it refilled one man more (Scene1: 22 vs 21).
+        int count_police = 1;
         for (const Entity& e : all)
-            if (is_police(e) && e.alive) ++count_police;
+            if (e.alive && e.kind == EntityKind::Person &&
+                (e.raw_tag == 17 || e.raw_tag == 18))
+                ++count_police;
         std::size_t hq = 0;
         for (std::size_t s = 1; s < police_stations_.size(); ++s)
             if (police_stations_[s].baseline > police_stations_[hq].baseline)
@@ -4785,8 +4841,7 @@ void World::police_weekly_upkeep() {
             e.sprite_row = uniform_row;
             e.anim_id = uniform_anim;
             e.action = static_cast<std::uint8_t>(data::PersonAction::Stand);
-            e.police_stats = roll_police_stats();
-            roll_minted_face(e);   // Mobile_init2's +0x24 roll
+            mint_police(e);
             entities_.add(e);
             PoliceDuty duty;
             duty.role = kPoliceReserve;
@@ -5235,7 +5290,7 @@ void World::police_form_details() {
     const auto pop = [&]() -> std::size_t {
         return next < pool.size() ? pool[next++] : SIZE_MAX;
     };
-    const auto econ_row = [&](std::uint8_t kind) -> const data::EconomicsRow* {
+    [[maybe_unused]] const auto econ_row = [&](std::uint8_t kind) -> const data::EconomicsRow* {
         if (!economics_ || kind >= economics_->rows().size()) return nullptr;
         return &economics_->rows()[kind];
     };
@@ -7308,7 +7363,7 @@ void World::raid_hold_crew(std::size_t captive, std::size_t officer) {
     Entity& head = all[captive];
     if (head.kind != EntityKind::Person || (head.raw_tag != 28 && head.raw_tag != 31)) return;
     drop_weapon_stock(head);
-    head.weapon = 0;
+    hood_drop_weapon(head);   // 0x6F8D70's tail, +0xC4 := 0 and the pose 0
     int held = 0;
     for (const std::uint32_t m1 : head.squad) {
         if (m1 == 0 || m1 > all.size()) continue;
@@ -7316,7 +7371,7 @@ void World::raid_hold_crew(std::size_t captive, std::size_t officer) {
         if (m.kind != EntityKind::Person || !m.on_map() || m.arrested) continue;
         m.arrested = true;
         drop_weapon_stock(m);
-        m.weapon = 0;
+        hood_drop_weapon(m);   // 0x6F8D70's tail
         ++held;
     }
     const int taken =
@@ -8048,8 +8103,14 @@ void World::rebuild_hood_list() {
 // - The death unlink (0x6F22D0's dead arm) runs in retail as the hood dies; the recode takes
 //   the dead and destroyed off here, ahead of the count (nothing else reads the list's dead).
 // CHOICE (the supply's precedent, run_recruit_supply): of 0x6F1BE0's draws only the two
-// placement picks are made; its gender, name, nickname, appearance, Character Generation and
-// attitude rolls, all overwritten from the record, and the +0x60 rank roll are not drawn.
+// placement picks are made; its name, nickname, Character Generation and attitude rolls, all
+// overwritten from the record, are not drawn.
+// / (PT3): the record does NOT overwrite the
+// sprite word +0x0C, so the randomizer's 0x460640 gender roll, its 0x666CC0 pick and the
+// pose rand(0x184) % 3 + 1 are drawn (the outfit group comes from a face of the ROLLED
+// gender, the face word itself from the record; +0xC4 is 0, so the long gun shows until
+// his first SetWeapon). Reduction: the pick reads the record's ethnic group where retail's
+// is Mobile_init2's own roll (not modelled).
 // +0x84's 0x400000 bit has no recode field. With no Hoods table wired (fixtures) nothing is
 // minted and nothing is drawn.
 int World::run_hood_top_up() {
@@ -8106,7 +8167,13 @@ int World::run_hood_top_up() {
             e.fine_col = static_cast<std::uint16_t>(pc);
             e.fine_row = static_cast<std::uint16_t>(pr);
         }
-        e.gender = rec.gender ? 2 : 1;
+        if (appearance_.ready()) {   // 0x460640, then 0x666CC0
+            e.gender = static_cast<std::uint8_t>((rng_->next_u32() % 10u) >= 1u ? 1 : 2);
+            e.ethnic = rec.ethnic;
+            (void)pick_appearance(e, appearance_, *rng_);
+        }
+        hood_roll_pose(e, *rng_);   // 0x6F1BE0 @0x6F1C15
+        e.gender = rec.gender ? 2 : 1;   // 0x6A24C0: the record's +0x28 bit 0 and face
         e.intelligence = rec.intelligence;
         e.organisation = rec.skills[data::HoodsTable::kOrganisation];
         e.business = rec.skills[data::HoodsTable::kBusiness];
@@ -8409,15 +8476,27 @@ int World::run_recruit_supply(bool rebind) {
                 // down seven men a visit and struck the leader. The
                 // accountant (0x110 object, vt+0x0C = 0x4BEF00) and the lawyer (0x128,
                 // 0x75C850) take no such roll. Named columns as ai_recruit has them.
-                // Not modelled here and so not drawn: 0x6F1BE0's gender roll 0x460640
-                // and appearance 0x666CC0 before the fill; after it rand(0x184) % 3 for
-                // +0x60 and four hostility / fear pairs (rand 0x18F / 0x190), which the
-                // jitter below overwrites.
+                // / (PT3): before the fill,
+                // 0x460640's gender roll (rand(0x18C) % 10 < 1: a woman) and the
+                // appearance pick 0x666CC0 (face +0x24 from the gender's heads, the
+                // outfit group +0x0C from the face's pool), the civilians' order;
+                // after it the randomizer's pose rand(0x184) % 3 + 1 (+0xC4 is the ctor's
+                // 0: the long gun, until his first SetWeapon). Reductions (named):
+                // 0x5D1FB0's own +0x60 roll and 0x666CC0, 0x460640's attitude pairs,
+                // names, nickname, loyalty and Intelligence, and the randomizer's second
+                // 0x666CC0 (whose words the last pick overwrites) are not drawn, nor the
+                // four hostility / fear pairs after the pose, which the jitter below
+                // overwrites. Without the appearance tables (fixtures) no gender or pick
+                // is drawn.
                 // CHOICE: with no table wired (fixtures; retail always has the file)
-                // the skills stay as they were and nothing is drawn, so no table-less
-                // fixture's random stream moves.
+                // the skills and the pose stay as they were and nothing is drawn, so no
+                // table-less fixture's random stream moves.
                 if (r->tag == 29) {
                     e.order_ended = true;
+                    if (appearance_.ready()) {
+                        e.gender = static_cast<std::uint8_t>((rng_->next_u32() % 10u) >= 1u ? 1 : 2);
+                        (void)pick_appearance(e, appearance_, *rng_);   // 0x666CC0
+                    }
                     if (chargen_table_ && chargen_table_->size() > 0) {
                         const data::CharGenRecord& rec = chargen_table_->record(
                             chargen_table_->pick_archetype(rng_->next_u32()));
@@ -8437,6 +8516,7 @@ int World::run_recruit_supply(bool rebind) {
                         e.stealth = col[data::CharGenTable::kStealth];
                         static constexpr std::size_t kAux[5] = {5, 3, 8, 6, 4};
                         for (std::size_t k = 0; k < 5; ++k) e.skills_aux[k] = col[kAux[k]];
+                        hood_roll_pose(e, *rng_);   // 0x6F1BE0 @0x6F1C15: +0x60, the fold
                     }
                 }
                 // 3. the minted agent's attitude jitter + home.
@@ -9281,7 +9361,12 @@ void World::push_week_stat() {
     // 8-week
     // window is the UI's slice of this ring).
     const std::size_t n = gangs_.size();
-    s.gang_power = gang_power_ratings();
+    {
+        // std::int64_t is long on Linux and long long on Windows; the sample
+        // keeps long long on both.
+        const std::vector<std::int64_t> pw = gang_power_ratings();
+        s.gang_power.assign(pw.begin(), pw.end());
+    }
     s.gang_assets.assign(n, 0);
     s.gang_territory.assign(n, 0);
     s.gang_manpower.assign(n, 0);
@@ -9506,8 +9591,9 @@ bool World::hire_listed(std::size_t entity_index, ListedHire how, std::size_t ga
         // +0x13C), whose 0x284 takes the man through its team method 0x48DE90 (@0x680B79).
         // (group D): a tab of the human's page (0x5FF5E0
         // @0x5FF644-@0x5FF66F), never the boss (class 30; was: any live tag 28 / 31 man).
-        if (!human_member_live(gangster) || !is_command_tab(*this, human, gangster))
-            return false;
+        // A dead lieutenant's tab takes the hire too (0x680980 and
+        // 0x48DE90 test no life; command_tabs keeps him until the rollover).
+        if (gangster >= all.size() || !is_command_tab(*this, human, gangster)) return false;
     }
     // The unlink (0x680980 and its twins): off the human's +0x27C list.
     std::vector<std::uint32_t>& list = recruit_lists_[hg];
@@ -9820,9 +9906,22 @@ std::string World::news_chief_name(std::int32_t roll) const {
 }
 
 // 0x6F84B0's gun destruction (see the advance() call site).
+// A class-31 lieutenant's Die is 0x496FF0, not 0x6F84B0. Its
+// tail takes the gun he carried (+0xC4) out of his own armory first: the
+// dword +0x184..+0x194 for that code, when above 0, is decremented and +0xC4 := 0; only
+// when it held none is the gang's word (+0x74's +0x32C..+0x33C) decremented, when above
+// 0. The rest of his armory waits for his weekly's release (release_dead_heads).
 void World::reap_dead_weapons() {
     for (Entity& e : entities_.all_mutable()) {
         if (e.alive || e.weapon == 0) continue;
+        if (e.raw_tag == 28 && e.type_index == 31) {   // person_class 31
+            const int own = lt_armory_slot(e.weapon);
+            if (own >= 0 && e.lt_armory[static_cast<std::size_t>(own)] > 0) {
+                --e.lt_armory[static_cast<std::size_t>(own)];
+                e.weapon = 0;
+                continue;
+            }
+        }
         const int slot = gun_armory_slot(e.weapon);
         if (slot >= 0 && e.gang >= 0) {
             const std::size_t g = static_cast<std::size_t>(e.gang);
@@ -9854,6 +9953,13 @@ void World::arm_dispatched_members(std::size_t g,
                              {2, arm[gun_armory_slot(2)]},
                              {9, arm[gun_armory_slot(9)]}}};
     auto& all = entities_.all_mutable();
+    // Every arming is a Hood_SetWeapon 0x6F9970 call, which also
+    // sets the long-gun pose (core/entity/weapon_pose.h; one draw for a rifle / shotgun /
+    // tommy gun). Without a stream (no RNG wired) the code alone is stored.
+    const auto set_weapon_pose = [this](Entity& e, std::uint8_t code) {
+        if (rng_) hood_set_weapon(e, code, *rng_);
+        else e.weapon = code;
+    };
     std::vector<std::uint32_t> done;
     for (const CapturedOrder& c : planned) {
         if (c.unit_index1 == 0 || c.unit_index1 > all.size()) continue;
@@ -9864,7 +9970,7 @@ void World::arm_dispatched_members(std::size_t g,
         std::uint8_t code = 9;           // every count spent: still a pistol
         for (Gun& gun : guns)
             if (gun.left > 0) { --gun.left; code = gun.code; break; }
-        e.weapon = code;                 // Hood_SetWeapon 0x6F9970
+        set_weapon_pose(e, code);        // Hood_SetWeapon 0x6F9970
     }
     // 0x6DBFE0 does not arm the dispatched only. Its node
     // list is every crew head on the gang's +0xFC list, each head's +0x114 men, his
@@ -9889,7 +9995,7 @@ void World::arm_dispatched_members(std::size_t g,
         std::uint8_t code = 9;
         for (Gun& gun : guns)
             if (gun.left > 0) { --gun.left; code = gun.code; break; }
-        e.weapon = code;
+        set_weapon_pose(e, code);        // Hood_SetWeapon 0x6F9970
     }
 }
 
@@ -10131,7 +10237,9 @@ void World::arm_human_gang(std::size_t g, const std::vector<CapturedOrder>& plan
             std::uint8_t code = 0;   // stock spent: SetWeapon(0)
             for (Gun& gun : guns)
                 if (gun.left > 0) { --gun.left; code = gun.code; break; }
-            all[n.idx1 - 1].weapon = code;   // Hood_SetWeapon 0x6F9970
+            // The setter's pose with the code (weapon_pose.h).
+            if (rng_) hood_set_weapon(all[n.idx1 - 1], code, *rng_);   // Hood_SetWeapon 0x6F9970
+            else all[n.idx1 - 1].weapon = code;
         }
     }
 }
@@ -10243,6 +10351,27 @@ constexpr int kResVehicleSlot[World::kResVehicleRows] = {
 // go before his first reset costs nothing; the reset's own release always costs it (L106
 // sets the bit just ahead of the leave test). The bit stays on him after the release
 // (no writer in 0x6D87A0).
+// The stock half of a head's release 0x48D8F0: 0x48D830 (thunk 0x409313) adds his arms
+// +0x184..+0x198 to the command's words +0x32C..+0x340 and zeroes his; the last loop moves
+// each car of his +0x220 onto the garage list +0x19C (0x4A2700, then 0x42C4B0 with ecx =
+// command + 0x19C, @0x48DBDA-@0x48DBEC). The recode keeps per-row counts on both sides.
+void World::hand_back_head_stock(std::size_t g, Entity& e) {
+    if (g >= gangs_.size() || armories_.size() < (g + 1) * kArmorySlots) return;
+    for (int kind = 0; kind < kResKinds; ++kind) {
+        int gs = 0, hs = 0;
+        if (!weapon_type_slots(kind, gs, hs)) continue;
+        std::int32_t& held = e.lt_armory[static_cast<std::size_t>(hs)];
+        armories_[g * kArmorySlots + static_cast<std::size_t>(gs)] += held;
+        held = 0;
+    }
+    for (int row = 0; row < kResVehicleRows; ++row) {
+        std::int32_t& held = e.lt_vehicles[static_cast<std::size_t>(row)];
+        armories_[g * kArmorySlots + static_cast<std::size_t>(kResVehicleSlot[row])] += held;
+        gangs_[g].garage_vehicles += held;
+        held = 0;
+    }
+}
+
 void World::release_gang_member(std::size_t entity_index, bool retail_release) {
     auto& all = entities_.all_mutable();
     if (entity_index >= all.size()) return;
@@ -10253,21 +10382,7 @@ void World::release_gang_member(std::size_t entity_index, bool retail_release) {
     if (retail_release && e.settled) gang_lists_loyalty_add(all, e.gang, -2);
     orders_.clear(entity_index);
     e.parked = false;   // Off every list of the gang, +0x15C included
-    if (g < gangs_.size() && armories_.size() >= (g + 1) * kArmorySlots) {
-        for (int kind = 0; kind < kResKinds; ++kind) {
-            int gs = 0, hs = 0;
-            if (!weapon_type_slots(kind, gs, hs)) continue;
-            std::int32_t& held = e.lt_armory[static_cast<std::size_t>(hs)];
-            armories_[g * kArmorySlots + static_cast<std::size_t>(gs)] += held;
-            held = 0;
-        }
-        for (int row = 0; row < kResVehicleRows; ++row) {
-            std::int32_t& held = e.lt_vehicles[static_cast<std::size_t>(row)];
-            armories_[g * kArmorySlots + static_cast<std::size_t>(kResVehicleSlot[row])] += held;
-            gangs_[g].garage_vehicles += held;
-            held = 0;
-        }
-    }
+    hand_back_head_stock(g, e);
     // His team's men lose both links (the lists' release 0x48D8F0
     // writes +0xC0 and +0xBC of each man). CHOICE: a man whose +0xBC alone names him (a
     // meeting or squad of his, not his team) drops it too; the +0x114 walk of the class
@@ -10378,6 +10493,10 @@ bool World::res_apply(int cmd, std::uint32_t index1, int item,
     if (p.kind != EntityKind::Person || p.gang < 0 ||
         static_cast<std::size_t>(p.gang) >= gangs_.size())
         return false;
+    // A dead lieutenant's tab stays up until the rollover. CHOICE
+    // (retail's 0x683270 / 0x683F10 family not read for a dead holder): no stock moves to or
+    // from a dead man; the rollover's release hands his back (hand_back_head_stock).
+    if (!p.alive) return false;
     const std::size_t g = static_cast<std::size_t>(p.gang);
     if (armories_.size() < (g + 1) * kArmorySlots) return false;
     GangDef& gang = gangs_[g];
@@ -10385,8 +10504,12 @@ bool World::res_apply(int cmd, std::uint32_t index1, int item,
     if (weapon ? (item < 0 || item >= kResKinds)
                : (item < 0 || item >= kResVehicleRows))
         return false;
+    // Every kind 0-5 has a head slot (weapon_type_slots); the check only lets an -O3 build
+    // see that the -1 "no slot" return never indexes lt_armory.
+    const int head_slot = weapon ? res_person_weapon_slot(item) : 0;
+    if (head_slot < 0) return false;
     std::int32_t& held =
-        weapon ? p.lt_armory[static_cast<std::size_t>(res_person_weapon_slot(item))]
+        weapon ? p.lt_armory[static_cast<std::size_t>(head_slot)]
                : p.lt_vehicles[static_cast<std::size_t>(item)];
     std::int32_t& pool =
         armories_[g * kArmorySlots +
@@ -15469,10 +15592,130 @@ void World::run_weekly_crew_morale() {
             e.parked = true;
             sim_log("reset: g%zu lieutenant #%zu held at the rollover, parked on +0x15C", g, i);
         }
+        // The dead arm of the same weekly and the gang's purge.
+        release_dead_heads(g);
         if (defected > 0)
             sim_log("defection: g%zu sheds %d unpaid member(s) (pay level "
                     "%d)",
                     g, defected, static_cast<int>(me.ledger.pay_level));
+    }
+}
+
+// (PT4): a dead head's men come back at the rollover.
+// The Die writes no gang list: a class-31 lieutenant's 0x496FF0 hands his +0x114 crew to
+// an heir on his own +0x1C0 (hand_over_team) and leaves himself on +0xFC / +0x11C with his
+// +0x1A0 team and +0x1C0 heads (the gang page's tab builder 0x5FF5E0 takes every non-null
+// +0xFC entry, @0x5FF644-@0x5FF66F). His record goes at the next rollover, from two places
+// in the gang weekly 0x6CFB30 (run for every gang slot, the human's included, under its
+// L661 gate: command alive and not convicted):
+//  - his own weekly 0x48E140 (the +0xFC / +0x11C walks' vt+0x50, no life
+//    test): the tail's dead arm runs his vt+0x158 0x48D8F0, takes him off
+//    both lists (0x406EC4 twice) and deletes him (vt+8). His box is not banked (the bank
+//    sits under the life test L260);
+//  - Gang_PurgeDeadMembers 0x6DF710 (thunk 0x403B70, L1338): per lieutenant of +0xFC and
+//    +0x11C, his dead +0x114 / +0x1A0 men are unlinked and deleted, each dead head of his
+//    +0x1C0 takes his vt+0x158 (0x4D9720) and is deleted, then a dead lieutenant takes his
+//    vt+0x158, leaves the list (0x4A2910) and is deleted.
+// 0x48D8F0: 0x48D830 hands his arms to the command (and the last loop his cars to the
+// garage +0x19C: hand_back_head_stock); 0x4D9720 (thunk 0x402A95) sends his +0x114 men to
+// the pool +0x13C with +0xBC / +0xC0 := 0; his +0x1A0 men go to the pool the same way
+// (@0x48D958-@0x48D984); his +0x1E0 men to +0x15C (@0x48DA12-@0x48DA3E); each +0x1C0 head
+// takes his own vt+0x158 and is re-made a 0xCC hood (0x6F1AC0 / 0x6F8B60) on the pool
+// (@0x48DAD3-@0x48DB45). So the whole team, the heir among them, is back in the pool, and
+// the stock with the gang, once the week turns.
+// The recode: the lieutenants are the rank-28 class-31 men of the gang (a section-15 owner
+// stands on no gang list), his +0x1A0 men the men whose crew link names him, his +0x1C0
+// heads the rank-28 class-28 men whose crew link names him, a head's +0x114 crew his squad
+// and the men whose +0xBC names him. Reductions, as succession_release_teams: the dead
+// keep their body (links cleared, record not deleted), a re-made head keeps his
+// id and place, a held man of the dead lieutenant's team stands for his +0x1E0 (parked).
+// CHOICE: a dead man removed by a verdict (alive = false too) is released the same way.
+void World::release_dead_heads(std::size_t g) {
+    auto& all = entities_.all_mutable();
+    const int gi = static_cast<int>(g);
+    const std::size_t n = all.size();
+    const auto in_gang = [&](const Entity& e) {
+        return e.kind == EntityKind::Person && e.gang == gi;
+    };
+    const auto is_lieutenant = [&](const Entity& e) {
+        return in_gang(e) && e.raw_tag == 28 && e.type_index == 31 && e.source_section != 15;
+    };
+    const auto is_head_of = [&](const Entity& e, std::uint32_t l1) {
+        return in_gang(e) && e.raw_tag == 28 && e.type_index != 31 && e.crew_leader_index1 == l1;
+    };
+    // vt+0x158 of a head (0x4D9720): his +0x114 men to the pool, both links cleared. His
+    // order goes with the record (the squad's copies with it, OrderSystem::clear).
+    const auto release_crew = [&](std::size_t h) {
+        const auto h1 = static_cast<std::uint32_t>(h + 1);
+        const std::vector<std::uint32_t> crew = all[h].squad;
+        orders_.clear(h);
+        for (std::size_t i = 0; i < n; ++i) {
+            Entity& m = all[i];
+            if (i == h || !in_gang(m)) continue;
+            const auto m1 = static_cast<std::uint32_t>(i + 1);
+            if (m.head_index1 != h1 && m.squad_leader1 != h1 &&
+                std::find(crew.begin(), crew.end(), m1) == crew.end())
+                continue;
+            m.crew_leader_index1 = 0;
+            m.head_index1 = 0;
+            m.squad_leader1 = 0;
+        }
+        all[h].squad.clear();
+        all[h].squad_released = false;
+    };
+    const auto drop_record = [&](Entity& e) {   // vt+8: off every list
+        e.delisted = true;   // the page tab goes (command_tabs)
+        e.crew_leader_index1 = 0;
+        e.head_index1 = 0;
+        e.squad_leader1 = 0;
+        e.team_box = 0;
+    };
+    for (std::size_t li = 0; li < n; ++li) {
+        if (!is_lieutenant(all[li])) continue;
+        const auto l1 = static_cast<std::uint32_t>(li + 1);
+        // 0x6DF710: a dead head of his +0x1C0.
+        for (std::size_t hi = 0; hi < n; ++hi) {
+            if (hi == li || all[hi].alive || !is_head_of(all[hi], l1)) continue;
+            release_crew(hi);
+            drop_record(all[hi]);
+            sim_log("purge: g%zu dead head #%zu of lieutenant #%zu released (0x6DF710 -> "
+                    "0x4D9720)",
+                    g, hi, li);
+        }
+        if (all[li].alive) continue;
+        // The dead lieutenant: vt+0x158 = 0x48D8F0. His +0x1C0 is read first so that the
+        // +0x114 walk below cannot strand a head (it clears the links it walks).
+        std::vector<std::size_t> heads_v;
+        for (std::size_t hi = 0; hi < n; ++hi)
+            if (hi != li && is_head_of(all[hi], l1)) heads_v.push_back(hi);
+        hand_back_head_stock(g, all[li]);   // 0x48D830 and the +0x220 loop
+        release_crew(li);                   // 0x4D9720
+        int pooled = 0, heads = 0;
+        for (std::size_t i = 0; i < n; ++i) {   // +0x1A0 -> +0x13C, +0x1E0 -> +0x15C
+            Entity& m = all[i];
+            if (i == li || !in_gang(m) || m.crew_leader_index1 != l1) continue;
+            if (std::find(heads_v.begin(), heads_v.end(), i) != heads_v.end()) continue;
+            if (m.alive && (m.arrested || m.custody)) m.parked = true;
+            m.crew_leader_index1 = 0;
+            m.head_index1 = 0;
+            if (m.alive) ++pooled;
+        }
+        for (const std::size_t hi : heads_v) {   // +0x1C0: vt+0x158, a 0xCC hood on +0x13C
+            release_crew(hi);
+            Entity& h = all[hi];
+            h.raw_tag = 29;
+            h.type_index = 29;
+            h.crew_leader_index1 = 0;
+            h.head_index1 = 0;
+            h.team_box = 0;
+            h.team_name.clear();
+            if (h.alive) ++heads;
+        }
+        drop_record(all[li]);
+        lieutenant_areas_.erase(l1);   // The +0x164 grid goes with the record
+        sim_log("purge: g%zu dead lieutenant #%zu released at the rollover: %d man/men and %d "
+                "head(s) to the pool (0x48E140 L1247 / 0x6DF710 -> 0x48D8F0)",
+                g, li, pooled, heads);
     }
 }
 

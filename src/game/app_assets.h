@@ -84,6 +84,10 @@ struct AppAssets {
     std::optional<assets::SpriteBank> ui_chrome;     // Sprites.spr (+cursors)
     std::optional<assets::HeadsCatalog> heads_cat;
     std::optional<assets::HeadsCatalog> heads_cat_hi;   // Interface\800
+    // The rung's Hatless Heads.dat (0x5FDF90 dword_7AFA04),
+    // the newspaper photo catalog (0x53F4E0 -> 0x53E090).
+    std::optional<assets::HeadsCatalog> hatless_cat;      // Interface\640
+    std::optional<assets::HeadsCatalog> hatless_cat_hi;   // Interface\800
     std::optional<assets::SpriteBank> clock_bank, clock_btns;
     std::optional<assets::SpriteBank> dots_bank, hq_bank, medmap_bank;
     // Graphics\Arrows.spr, the list boxes' scroll arrows (0x6FE510).

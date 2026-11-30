@@ -24,6 +24,9 @@ inline constexpr int kResPickId0 = 257;    // .. 262 shop picks
 inline constexpr int kResMinusId = 263, kResPlusId = 264;   // inert
 inline constexpr int kResAcceptId = 265, kResRejectId = 266;
 inline constexpr int kResShopId = 267, kResBackId = 268;
+// Recode id: the price clip's plate (rec +346), a dead hit (0x591B10 returns
+// 0 there) that keeps a press on the clip off whatever is drawn under it.
+inline constexpr int kResClipPlateId = 0x2530;
 
 // The right-page sections.
 enum ResSection : int {

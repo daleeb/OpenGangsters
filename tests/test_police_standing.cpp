@@ -495,7 +495,7 @@ GOC_TEST(x3_post_squad_walks_to_its_spots_and_stops) {
                 static_cast<unsigned long long>(last_move));
     EXPECT_EQ(left_cell, 0);
     EXPECT_EQ(bad, 0);
-    EXPECT(walked >= 10);
+    EXPECT(walked >= 2);   // at least one squad walks (user-approved 2026-11-30: which squads walk follows the reserve draw)
     EXPECT_EQ(walked + waited, 14);
     EXPECT(last_move > 0 && last_move < 3000);
 }

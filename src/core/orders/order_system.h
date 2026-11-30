@@ -740,7 +740,15 @@ private:
         OrderQueue q;
         std::uint16_t anchor_col = 0, anchor_row = 0;   // spawn cell
         bool leg_active = false;   // a movement goto is in flight
-        std::uint8_t fire_cooldown = 0;   // ticks until the next released shot
+        // The gunfire sites: the shoot goal's +13 run count (SHOOT-ANIM: 10 at the phase-4
+        // set after an out-of-reach shot, less the speed per update); the melee sites:
+        // ticks until the next swing.
+        std::uint8_t fire_cooldown = 0;
+        // SHOOT-ANIM: the shoot goal pinned him in a stand phase (draw / aim /
+        // fire / put away) and the put-away ends the order. Transient: the machine re-pins
+        // at its next update after a load, and a loaded put-away re-runs the executor.
+        bool shoot_pinned = false;
+        bool holster_complete = false;
         std::uint16_t chase_col = 0xFFFF, chase_row = 0xFFFF;   // last pursue goal
         // chase_target's leg gave up on this order (the queue generation it was
         // set under): the pump fails the order on its next visit. One tick of
@@ -1021,6 +1029,23 @@ private:
     bool release_shot(Slot& s, Entity& e, const ShooterKit& kit,
                       Entity& target, std::uint32_t target_index1,
                       EntityStore& entities, IRng& rng);
+    // SHOOT-ANIM: the shoot goal's anim phases (0x6F22D0 / 0x516A70 / 0x425A90
+    // case 3). The phase is the shooter's action byte (SetPhase 0x6F63F0 / 0x5192D0 /
+    // 0x427810 writes one action per phase): 6 draw (1), 8 aim (2), 7 fire (3), 10 put
+    // away (5); any other action is the approach (phases 0 / 4). Busy: he stands in a
+    // phase this update; Run: the approach (the caller walks or waits); Killed: the
+    // cycle's roll killed the target.
+    enum class ShootStep : std::uint8_t { Busy, Run, Killed };
+    static int shoot_phase_of(const Entity& e);
+    ShootStep shoot_goal(Slot& s, Entity& e, Entity& target, std::uint32_t target_index1,
+                         MovementSystem& movement, EntityStore& entities, IRng& rng);
+    void shoot_set_phase(Slot& s, Entity& e, int from, int to, int weapon,
+                         const MovementSystem& movement);
+    void shoot_pin(Slot& s, MovementSystem& movement, bool on);
+    // Phase 5 from a stand phase (1..3) when the goal ends: true when it began (the
+    // order waits for it). The step plays it; true once he stands.
+    bool shoot_holster_begin(Slot& s, Entity& e, MovementSystem& movement);
+    bool shoot_holster_step(Slot& s, Entity& e, MovementSystem& movement);
     // End-of-tick reaction pass (0x4C8520 staged): victim + nearby same-side
     // armed persons host auto Shoot orders against the attacker.
     void apply_reactions(EntityStore& entities);

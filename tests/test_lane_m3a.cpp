@@ -187,6 +187,7 @@ GOC_TEST(m3a_avenue_records_census) {
             }
         }
     }
+    if (files == 0) { std::printf("  (skipped: no install)\n"); return; }   // as its siblings (user-approved 2026-11-30)
     std::printf("  %d files: band %d, median %d, names %d mismatches\n", files, bad_band,
                 bad_median, bad_names);
     EXPECT(files >= 20);

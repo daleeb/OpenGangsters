@@ -8,6 +8,7 @@
 #include <cstdio>
 
 #include "core/economy/economy.h"
+#include "core/entity/weapon_pose.h"
 #include "core/entity/person_class.h"
 #include "core/map/ring_walk.h"   // 0x60AD60, the bar spiral
 #include "core/orders/group_time.h"   // 0x608B00's snap
@@ -511,6 +512,7 @@ void OrderSystem::reset_slot(Slot& s) {
     s.hold_ticks = 0;
     s.served_mask = 0;
     s.scan_count = 0;
+    s.holster_complete = false;   // SHOOT-ANIM: the pin goes at the next tick
     // The arrest machine's stage byte goes too — a cleared
     // escort (phase 1) used to leave the NEXT ArrestEscort starting at
     // the drag stage with a never-cuffed target. Its cuffed captive is
@@ -1209,34 +1211,31 @@ bool OrderSystem::execute_kill(Slot& s, Entity& e, Order& o,
         return resolve_enter_building(s, e, o, *target, entities, rng);
     }
 
-    // Weapon kit (police stat weapon / armory pick): shots release whenever
-    // the target is in hit-table range WITH line of sight — the original's
-    // shoot phase fires first, THEN moves closer when range > chaseRange
-    // (spec §3.3 step 4; Shoot ph0 drops/holds on LOS fail @0x6F22D0
-    // ln 732-737 — the recode keeps pursuing instead, closing until the
-    // ray clears).
+    // Weapon kit (police stat weapon / armory pick). SHOOT-ANIM: the shoot
+    // goal's phases (shoot_goal, 0x6F22D0 case 3): in the hit table's reach with line of
+    // sight (vt+0xC0) he stops, draws, aims and fires; the roll runs once per fire cycle.
+    // After a shot out of the weapon's reach he runs at the man (phase 4) for the +13
+    // count before he stops again. The approach keeps pursuing on a failed line (Shoot
+    // ph0 drops the target on it @0x6F22D0 ln 732-737; the recode closes until the ray
+    // clears).
     const ShooterKit kit = shooter_kit(e);
     const int chase_range = kit.chase;
-    const int table_range = 7;
     const int range = range_cells(e.fine_col, e.fine_row, e.sub_x, e.sub_y,
                                   target->fine_col, target->fine_row,
                                   target->sub_x, target->sub_y);
     const bool los = los_between(e, *target);
-    if (range <= table_range && los) {
+    const ShootStep step = shoot_goal(s, e, *target, ti1, movement, entities, rng);
+    if (step == ShootStep::Killed) {
+        // The strike killed him — ph2's dead check runs the
+        // cascade at 200 (@0x4D78C0).
+        person_cascade(world_, e.gang, 200, *target, o);
+        o.set_phase(4);   // kill confirmed — complete (the put-away plays first)
+        return true;
+    }
+    if (step == ShootStep::Busy) {
         o.set_phase(3);   // strike window
-        if (cooling(s.fire_cooldown)) {
-            // cadence counter still running (steps by tickScale)
-        } else {
-            s.fire_cooldown = static_cast<std::uint8_t>(kit.cadence);
-            if (release_shot(s, e, kit, *target, ti1, entities, rng)) {
-                movement.cancel_goto(s.entity_index);
-                // The strike killed him — ph2's dead check runs the
-                // cascade at 200 (@0x4D78C0).
-                person_cascade(world_, e.gang, 200, *target, o);
-                o.set_phase(4);   // kill confirmed — complete
-                return true;
-            }
-        }
+        s.leg_active = false;
+        return false;
     }
     if (range > chase_range || !los) {
         if (o.phase() == 3) o.set_phase(2);   // target broke off: re-approach
@@ -1570,9 +1569,12 @@ bool OrderSystem::resolve_enter_building(Slot& s, Entity& e, Order& o,
 // The heir's own +0xBC is not written for a class-28 heir. Returns the heir's
 // entity index, SIZE_MAX when there is none (the head had no live man; the dead
 // men then go to his +0x1A0 pool, @0x49778C, which the recode does not keep).
+// The fallen man stays on his gang's lists with his team (the Die writes no gang
+// list) until his weekly releases them (World::release_dead_heads).
 // Not ported: the head's +0x154 group and his +0x68 seat object moving to the
-// heir (the recode's riders are DrivingSystem's). Only the 0x665A90 port calls
-// it: the recode's other death sites do not run a head's vt+0x30 yet.
+// heir (the recode's riders are DrivingSystem's). The callers: the 0x665A90 port,
+// the strike, the released shot, the burning run's end and the fire tick's Dies
+// (head_fell).
 std::size_t OrderSystem::hand_over_team(std::size_t dead_index, EntityStore& entities,
                                         bool* promoted) {
     auto& all = entities.all_mutable();
@@ -1624,6 +1626,22 @@ std::size_t OrderSystem::hand_over_team(std::size_t dead_index, EntityStore& ent
         m.head_index1 = heir1;
         if (std::find(h.squad.begin(), h.squad.end(), m1) == h.squad.end())
             h.squad.push_back(m1);
+    }
+    // The heir joins a +0x1C0 head list with 0x45C970 (the
+    // unique append, thunk 0x408BA7): a class-31 Die puts him on the fallen man's own
+    // +0x1C0 (0x496FF0 @0x497714-@0x49771E, ecx = esi + 0x1C0), a class-28 Die on his
+    // team's (0x4C7700 @0x4C7C76-@0x4C7C86, ecx = [esi+0xC0] + 0x1C0). The recode's
+    // +0x1C0 heads are the rank-28 class-28 men whose crew link names the lieutenant, so
+    // the heir's crew link is that list's owner; the men keep theirs (the Die writes only
+    // their +0xBC). The fallen lieutenant's weekly then releases the heir with the rest of
+    // his team (World::release_dead_heads). CHOICES: only a class-28 heir is re-linked (a
+    // class-31 man in the squad keeps his own +0xFC place); a class-28 head with no team
+    // (crew link 0, where retail's null +0xC0 would fault) leaves the heir's link alone.
+    if (person_class(h, heir1, world_.gang_command) == 28) {
+        if (cls == 31)
+            h.crew_leader_index1 = head1;
+        else if (head.crew_leader_index1 != 0 && head.crew_leader_index1 != heir1)
+            h.crew_leader_index1 = head.crew_leader_index1;
     }
     // The heir runs the order himself now (no longer a member); retail's gather
     // gate sits in the execs' phases 0 / 1 only, so a copy past them is not held
@@ -1864,8 +1882,7 @@ bool OrderSystem::release_shot(Slot& s, Entity& e, const ShooterKit& kit,
                 fo ? static_cast<int>(fo->kind) : -1, fo ? fo->phase() : -1,
                 fo ? static_cast<unsigned>(fo->flags) : 0u);
     }
-    e.facing = MovementSystem::facing_from_delta(
-        target.fine_col - e.fine_col, target.fine_row - e.fine_row);
+    // SHOOT-ANIM: the roll 0x6F7490 turns nobody; the aim phase faced him (0x5D7BE0).
     if (released_shots_.size() < 256)   // The shot's audio row
         released_shots_.push_back({s.entity_index, target_index1,
                                    static_cast<std::uint8_t>(kit.weapon),
@@ -1920,6 +1937,237 @@ bool OrderSystem::release_shot(Slot& s, Entity& e, const ShooterKit& kit,
                                    entities, s.entity_index, target_index1,
                                    target.fine_col, target.fine_row,
                                    world_.grid, rng);
+    return true;
+}
+
+// ---- SHOOT-ANIM: the shoot goal's anim phases ----------------------------
+// Retail's three shoot goals, all case 3 of a person Update: the hood / lieutenant / boss
+// 0x6F22D0 (SetPhase 0x6F63F0), the constable 0x516A70 (SetPhase
+// 0x5192D0) and the F.B.I. 0x425A90 (SetPhase 0x427810). Per update (the recode's person
+// update, every other base tick; frames step by the speed byte city+0x16D8):
+//   phase 0 / 4  the approach: in the hit table's reach with the line (vt+0xC0) and the
+//                goal's +13 count spent -> phase 1 if the gun is not out (animSet 0 or 7),
+//                else phase 2. Out of reach, +13 := 0.
+//   phase 1      draw (action 6): frame += speed; at the row's end -> phase 2.
+//   phase 2      aim (action 8): one facing step at the man a call (0x5D7BE0); facing
+//                him -> phase 3.
+//   phase 3      fire (action 7): frame += speed, wrapping at the row's end; the gate
+//                0x6AC6D0 bumps the event count +0xC5 (the gunshot sound's cue); on the
+//                wrapped frame 0 the roll 0x6F7490: a kill ends the target,
+//                else dist / 96 within the weapon's reach {1:4, 2:2, 3:4, 9:1, 10:3}
+//                -> phase 2, else phase 4 (+13 := 10, action 1).
+//   phase 5      put away (action 10) when the goal ends from 1..3: the row plays, then
+//                stand (action 2) with animSet 0 (+0x64 bit 18's set 7 not modelled)
+//                and the goal pops (the F.B.I. the same). The constable
+//                stands at once with animSet := +0x73 (0x516A70).
+// SetPhase zeroes the frame and +0xC5; it doubles the facing into the 16-facing rows
+// (1 -> 2, 4 -> 2: 0x5D7A30) and halves it out (2 -> 5, 3 -> 4 / 5: 0x5D7A10), then halves
+// a facing past the new row's count. The hood's SetPhase writes animSet := +0xC4 in
+// phases 1, 2, 3, 5 (0 or 7 in phase 0); the F.B.I.'s the same from +0x73, and both turn
+// a phase-1 request into phase 2 when animSet already holds the weapon. The constable's
+// SetPhase leaves animSet alone; his vt+0x80 0x519470 (the F.B.I.'s 0x4279C0) writes
+// animSet := +0x73 whenever it runs with goal 3 on top, so he aims without a draw.
+// Reductions (named): when retail first calls that vt+0x80 after the push is not read
+// (the recode writes the set when he engages); the hood's phase 0 draws even with the
+// gun out (a goal pushed over a lost one), the recode reads the phase-4 test only; the
+// constable's phase-4 action 50 (run pointing) and the hood's phase-4 run in a Shoot
+// order (no walk: he stands for the +13 count); the every-8th-update target test and
+// the next-target pick 0x404EB2 (the executors end the goal on a dead or lost man).
+namespace {
+
+enum class ShooterFamily { Hood, Police, Fbi };
+
+ShooterFamily shooter_family(const Entity& e) {
+    if (e.raw_tag == 17 || e.raw_tag == 18) return ShooterFamily::Police;
+    if (e.raw_tag == 19 || e.raw_tag == 20) return ShooterFamily::Fbi;
+    return ShooterFamily::Hood;
+}
+
+// The anim row's facing count and its frame count at his facing (anim table +4 / the
+// facing record +4), the bank when loaded, else the SHOOT-ANIM stand-in table.
+void shoot_row_shape(const MovementSystem& movement, const Entity& e, int& facings,
+                     int& frames) {
+    const AnimBankShape& bank = movement.anim_shapes();
+    if (e.anim_id < bank.size() && !bank[e.anim_id].empty()) {
+        const auto& row = bank[e.anim_id];
+        facings = static_cast<int>(row.size());
+        const std::size_t f = e.facing < row.size() ? e.facing : 0;
+        frames = row[f].n_frames > 0 ? row[f].n_frames : 1;
+        return;
+    }
+    if (shoot_anim_shape(e.anim_id, facings, frames)) return;
+    facings = 8;
+    frames = 8;
+}
+
+}  // namespace
+
+int OrderSystem::shoot_phase_of(const Entity& e) {
+    switch (e.action) {
+        case 6: return 1;
+        case 8: return 2;
+        case 7: return 3;
+        case 10: return 5;
+        default: return 0;
+    }
+}
+
+void OrderSystem::shoot_pin(Slot& s, MovementSystem& movement, bool on) {
+    if (on) {
+        if (!s.shoot_pinned || !movement.pinned(s.entity_index))
+            movement.set_pinned(s.entity_index, true);
+        s.shoot_pinned = true;
+    } else if (s.shoot_pinned) {
+        movement.set_pinned(s.entity_index, false);
+        s.shoot_pinned = false;
+    }
+}
+
+void OrderSystem::shoot_set_phase(Slot& s, Entity& e, int from, int to, int weapon,
+                                  const MovementSystem& movement) {
+    const ShooterFamily fam = shooter_family(e);
+    e.frame = 0;   // +0x0F := 0 (and +0xC5 := 0)
+    if (to == 2 && (from == 1 || from == 0 || from == 4))
+        e.facing = static_cast<std::uint8_t>((e.facing * 2) & 15);   // 0x5D7A30
+    else if ((from == 2 && to == 5) || (from == 3 && (to == 4 || to == 5)))
+        e.facing = static_cast<std::uint8_t>((e.facing >> 1) & 7);   // 0x5D7A10
+    const auto armed_set = [&] {
+        if (fam != ShooterFamily::Police) e.anim_set = static_cast<std::uint8_t>(weapon);
+    };
+    switch (to) {
+        case 1: e.action = 6; armed_set(); break;
+        case 2: e.action = 8; armed_set(); break;
+        case 3: e.action = 7; armed_set(); break;
+        case 4:
+            e.action = 1;
+            s.fire_cooldown = 10;   // goal +13
+            break;
+        case 5: e.action = 10; armed_set(); break;
+        default: break;
+    }
+    if (const data::ActionsTable* t = movement.actions())
+        e.anim_id = t->anim_for(e.anim_set, e.action);
+    else if (const int row = shoot_anim_row(e.anim_set, e.action); row >= 0)
+        e.anim_id = static_cast<std::uint8_t>(row);   // tables-less worlds (the same cells)
+    int facings = 8, frames = 8;
+    shoot_row_shape(movement, e, facings, frames);
+    if (e.facing >= facings) e.facing = static_cast<std::uint8_t>((e.facing >> 1) & 7);
+}
+
+OrderSystem::ShootStep OrderSystem::shoot_goal(Slot& s, Entity& e, Entity& target,
+                                               std::uint32_t target_index1,
+                                               MovementSystem& movement,
+                                               EntityStore& entities, IRng& rng) {
+    const ShooterKit kit = shooter_kit(e);
+    const ShooterFamily fam = shooter_family(e);
+    const int range = range_cells(e.fine_col, e.fine_row, e.sub_x, e.sub_y, target.fine_col,
+                                  target.fine_row, target.sub_x, target.sub_y);
+    // vt+0xC0 (0x51B220 for the constable): the line and a hit-table band above 0 (the
+    // recode's 8 bands, 0..7 cells).
+    const bool reach = range <= 7 && los_between(e, target);
+    const int speed = tick_scale_;
+    int facings = 8, frames = 8;
+    switch (shoot_phase_of(e)) {
+        case 1:   // draw
+            shoot_pin(s, movement, true);
+            e.frame = static_cast<std::uint8_t>(std::min(255, e.frame + speed));
+            shoot_row_shape(movement, e, facings, frames);
+            if (e.frame >= frames) shoot_set_phase(s, e, 1, 2, kit.weapon, movement);
+            return ShootStep::Busy;
+        case 2: {   // aim: one facing step a call (0x5D7BE0)
+            shoot_pin(s, movement, true);
+            shoot_row_shape(movement, e, facings, frames);
+            const int dx = 96 * (static_cast<int>(target.fine_col) - e.fine_col) +
+                           target.sub_x - e.sub_x;
+            const int dy = 96 * (static_cast<int>(target.fine_row) - e.fine_row) +
+                           target.sub_y - e.sub_y;
+            std::uint8_t want = 0, flip = 0;
+            const int n = facings == 8 ? 8 : 16;
+            MovementSystem::face_toward(dx, dy, n, want, flip);
+            const int cur = e.facing;
+            if (cur == want) {
+                shoot_set_phase(s, e, 2, 3, kit.weapon, movement);
+                return ShootStep::Busy;
+            }
+            const int d = cur - want;
+            const int half = n / 2;
+            const int ad = d < 0 ? -d : d;
+            const int next = d >= 0 ? (ad > half ? cur + 1 : cur - 1)
+                                    : (ad > half ? cur - 1 : cur + 1);
+            e.facing = static_cast<std::uint8_t>(next & (n - 1));
+            return ShootStep::Busy;
+        }
+        case 3: {   // fire: the roll on the cycle's wrap
+            shoot_pin(s, movement, true);
+            shoot_row_shape(movement, e, facings, frames);
+            const int f = e.frame + speed;
+            e.frame = static_cast<std::uint8_t>(f >= frames ? 0 : f);
+            if (e.frame != 0) return ShootStep::Busy;
+            if (release_shot(s, e, kit, target, target_index1, entities, rng))
+                return ShootStep::Killed;
+            if (range <= kit.chase) {
+                shoot_set_phase(s, e, 3, 2, kit.weapon, movement);
+                return ShootStep::Busy;
+            }
+            shoot_set_phase(s, e, 3, 4, kit.weapon, movement);
+            shoot_pin(s, movement, false);
+            return ShootStep::Run;
+        }
+        case 5:   // a put-away left under a live goal: the approach takes him again
+        default:
+            break;
+    }
+    // Phases 0 / 4: the approach.
+    shoot_pin(s, movement, false);
+    if (!reach) {
+        s.fire_cooldown = 0;
+        return ShootStep::Run;
+    }
+    if (s.fire_cooldown != 0) {
+        s.fire_cooldown = static_cast<std::uint8_t>(
+            s.fire_cooldown > speed ? s.fire_cooldown - speed : 0);
+        if (s.fire_cooldown != 0) return ShootStep::Run;
+    }
+    movement.cancel_goto(s.entity_index);
+    s.leg_active = false;
+    shoot_pin(s, movement, true);
+    bool draw;
+    if (fam == ShooterFamily::Hood) {
+        draw = e.anim_set == 0 || e.anim_set == 7;
+    } else {
+        e.anim_set = static_cast<std::uint8_t>(kit.weapon);   // vt+0x80 0x519470 / 0x4279C0
+        draw = false;   // SetPhase(1) with animSet == +0x73 is phase 2
+    }
+    shoot_set_phase(s, e, 4, draw ? 1 : 2, kit.weapon, movement);
+    return ShootStep::Busy;
+}
+
+bool OrderSystem::shoot_holster_begin(Slot& s, Entity& e, MovementSystem& movement) {
+    const int ph = shoot_phase_of(e);
+    if (ph < 1 || ph > 3 || !e.alive) return false;
+    shoot_set_phase(s, e, ph, 5, shooter_kit(e).weapon, movement);
+    shoot_pin(s, movement, true);
+    s.holster_complete = true;
+    return true;
+}
+
+bool OrderSystem::shoot_holster_step(Slot& s, Entity& e, MovementSystem& movement) {
+    shoot_pin(s, movement, true);
+    const ShooterFamily fam = shooter_family(e);
+    if (fam != ShooterFamily::Police) {
+        int facings = 8, frames = 8;
+        shoot_row_shape(movement, e, facings, frames);
+        e.frame = static_cast<std::uint8_t>(std::min(255, e.frame + tick_scale_));
+        if (e.frame < frames) return false;
+        e.anim_set = 0;
+    } else {
+        e.anim_set = static_cast<std::uint8_t>(shooter_kit(e).weapon);
+    }
+    e.action = 2;
+    e.frame = 0;
+    if (const data::ActionsTable* t = movement.actions())
+        e.anim_id = t->anim_for(e.anim_set, e.action);
+    shoot_pin(s, movement, false);
     return true;
 }
 
@@ -2944,10 +3192,19 @@ bool OrderSystem::execute_shoot(Slot& s, Entity& e, const Order& o,
         chase_target(s, e, *target, movement, 5);
         return false;
     }
-    if (cooling(s.fire_cooldown)) return false;
-    const ShooterKit kit = shooter_kit(e);
-    s.fire_cooldown = static_cast<std::uint8_t>(kit.cadence);
-    return release_shot(s, e, kit, *target, ti1, entities, rng);
+    // SHOOT-ANIM: draw, aim and fire through the goal's phases (shoot_goal);
+    // the roll runs on the fire cycle's wrap.
+    const ShootStep step = shoot_goal(s, e, *target, ti1, movement, entities, rng);
+    if (step == ShootStep::Killed) return true;
+    if (step == ShootStep::Run && e.action != 2) {
+        // The phase-4 count after an out-of-reach shot: this goal does not walk (the
+        // reduction above), so he stands with the gun out until the count is spent.
+        e.action = 2;
+        e.frame = 0;
+        if (const data::ActionsTable* t = movement.actions())
+            e.anim_id = t->anim_for(e.anim_set, e.action);
+    }
+    return false;
 }
 
 // Assault (0x18, close combat — NON-LETHAL, 0x4D6060). Chase to contact,
@@ -7663,6 +7920,11 @@ void OrderSystem::tick(MovementSystem& movement, EntityStore& entities, IRng& rn
             gen_shadow_[slot_i] = s.q.generation();
         }
         Order* o = s.q.current_mutable();
+        // SHOOT-ANIM: a shoot goal that left without its put-away (the order cleared,
+        // replaced or ended under him) gives his walk back.
+        if (s.shoot_pinned &&
+            (!o || (o->kind != OrderKind::KillPerson && o->kind != OrderKind::Shoot)))
+            shoot_pin(s, movement, false);
         if (!o) continue;
         if (s.entity_index >= all.size()) { s.q.clear(); continue; }
         Entity& e = all[s.entity_index];
@@ -7818,7 +8080,10 @@ void OrderSystem::tick(MovementSystem& movement, EntityStore& entities, IRng& rn
                     }
                     // Return-to-base 0x4E0AB0 calls SetWeapon(0)
                     // on the person the gun goes home.
-                    e.weapon = 0;
+                    // The setter clears the pose too
+                    // (code 0: no draw). Reduction kept: retail also clears his
+                    // +0x114 men there; the recode clears the walker only.
+                    hood_set_weapon(e, 0, rng);
                 }
                 // (Buy) extended by the partial-effect
                 // probe to the WHOLE family: every kind here either claims
@@ -8147,8 +8412,20 @@ void OrderSystem::tick(MovementSystem& movement, EntityStore& entities, IRng& rn
                     movement.set_controlled(s.entity_index, true);
                 }
                 break;
-            case OrderKind::KillPerson:
-                if (execute_kill(s, e, *o, movement, entities, rng)) {
+            case OrderKind::KillPerson: {
+                // SHOOT-ANIM: a goal ending from draw / aim / fire puts the gun away
+                // first (phase 5); the order ends when he stands.
+                bool done = false;
+                if (e.action == 10) {
+                    if (!shoot_holster_step(s, e, movement)) break;
+                    done = s.holster_complete;
+                    s.holster_complete = false;
+                }
+                if (!done) {
+                    done = execute_kill(s, e, *o, movement, entities, rng);
+                    if (done && shoot_holster_begin(s, e, movement)) break;
+                }
+                if (done) {
                     // The mission debrief (0x49B700 case 0x1A ->
                     // 0x4D79E0) - a target still alive takes the cascade at
                     // 50; settled at completion (the kidnap convention).
@@ -8162,18 +8439,30 @@ void OrderSystem::tick(MovementSystem& movement, EntityStore& entities, IRng& rn
                     s.q.complete_current();
                 }
                 break;
+            }
             case OrderKind::ArrestEscort:
                 if (execute_arrest(s, e, *o, movement, entities, rng)) {
                     s.leg_active = false;
                     s.q.complete_current();
                 }
                 break;
-            case OrderKind::Shoot:
-                if (execute_shoot(s, e, *o, movement, entities, rng, false)) {
+            case OrderKind::Shoot: {
+                bool done = false;   // SHOOT-ANIM: the put-away first, as the Kill above
+                if (e.action == 10) {
+                    if (!shoot_holster_step(s, e, movement)) break;
+                    done = s.holster_complete;
+                    s.holster_complete = false;
+                }
+                if (!done) {
+                    done = execute_shoot(s, e, *o, movement, entities, rng, false);
+                    if (done && shoot_holster_begin(s, e, movement)) break;
+                }
+                if (done) {
                     s.leg_active = false;
                     s.q.complete_current();
                 }
                 break;
+            }
             case OrderKind::Recruit:
                 // 0x4CF0A0 (adjudicated RECRUIT this wave): destination
                 // sweep or targeted poach — both live in the executor.

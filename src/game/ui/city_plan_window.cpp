@@ -193,6 +193,7 @@ void CityPlanWindow::draw(present::Framebuffer& fb, int S,
     f.cam_y = cam_y_;
     f.layers = layers;
     f.local_gang = local_gang;
+    f.gang_rows = gang_rows;
     f.plane_phase = phase_;
     if (fp_x0_ != -1) {
         f.fp_x0 = fp_x0_;

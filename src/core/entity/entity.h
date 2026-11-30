@@ -362,6 +362,13 @@ struct Entity {
     // second list +0x11C, appended at run time (0x6F8F90's +0x74 arm, 0x68BE60 @0x6F9239),
     // so not one of the gang page's +0xFC tabs. GOCS v98.
     bool second_list = false;
+    // (PT4): a dead man taken off his gang's lists. Retail's
+    // Die writes no gang list, so a dead class-31 lieutenant stays on +0xFC (a page tab: the
+    // tab builder 0x5FF5E0 has no life test) until his weekly's dead arm (0x48E140 L1247) or
+    // Gang_PurgeDeadMembers 0x6DF710 unlists and deletes him at the rollover
+    // (World::release_dead_heads sets this). The recode keeps the body, so the mark ends the
+    // tab. GOCS v106.
+    bool delisted = false;
     // The squad of a crew order. The
     // leader's member list (+0x114 CList; entity index + 1 per member) and
     // the member's squad-leader backref (+0xBC as the 0x48FF60 assembly

@@ -49,11 +49,14 @@ std::filesystem::path exe_dir();
 std::optional<std::filesystem::path> read_installed_marker(
     const std::filesystem::path& dir);
 
-// Gangsters folders named by the registry, in the order to try them. Empty
-// off Windows.
+// Gangsters folders named by the registry, in the order to try them. Off
+// Windows: $OPENGANGSTERS_GAME_ROOT, a Gangsters folder beside or above the
+// executable or in the per-user data folder, the usual home folders and the
+// Wine prefix ($WINEPREFIX, ~/.wine).
 std::vector<std::filesystem::path> registry_game_dirs();
 
-// %APPDATA%\OpenGangsters (empty if the folder cannot be found).
+// %APPDATA%\OpenGangsters; off Windows $XDG_DATA_HOME/OpenGangsters or
+// ~/.local/share/OpenGangsters (empty if the folder cannot be found).
 std::filesystem::path user_data_dir();
 
 // The product was called OpenGOC before 2026-11-28, and its data folder was

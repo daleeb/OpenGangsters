@@ -164,6 +164,7 @@ void WatchWindows::draw_mini_map(present::Framebuffer& fbr, int S, WatchWin& w,
     present::RooftopFrame f;
     mini_map_camera(at, vw, vh, f.cam_x, f.cam_y);
     f.local_gang = human_gang_idx(world_);
+    f.gang_rows = gang_rows(world_);   // map+0x214
     f.borders = false;
     f.marker = &watched;
     f.marker_colour = w.blink == 0 ? present::RooftopFrame::kMarkerColour0

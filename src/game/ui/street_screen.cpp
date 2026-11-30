@@ -74,6 +74,7 @@ void StreetScreen::feed_markers(const std::vector<std::size_t>& roster,
             guard_ids.push_back(ge.id);
     }
     view->set_guard_markers(guard_ids);
+    view->set_gang_rows(gang_rows(world_));   // The rings' map+0x214
 }
 
 void StreetScreen::clamp_camera(FrameContext& fc) const {
@@ -115,6 +116,7 @@ void StreetScreen::draw(FrameContext& fc) {
                                                          : Rgba{0, 0, 0, 255});
     if (city_plan_.active() && world_.grid()) {
         // The City Plan replaces the street render (0x4EE5B0).
+        city_plan_.gang_rows = gang_rows(world_);   // map+0x214
         city_plan_.draw(fb, kWndScale, *world_.grid(), human_gang_idx(world_));
     } else if (rooftop_.active() && world_.grid()) {
         // The Rooftop replaces the street render (0x756FE0).
@@ -122,6 +124,7 @@ void StreetScreen::draw(FrameContext& fc) {
                               fb.h, kWndScale);
         rooftop_.lt_blocks =
             world_.lieutenant_area(rooftop_.legends.lieutenant());
+        rooftop_.gang_rows = gang_rows(world_);   // map+0x214
         rooftop_.draw(fb, kWndScale, *world_.grid(),
                       &world_.entities().all(), human_gang_idx(world_));
         rooftop_.legends.draw(fb, kWndScale);

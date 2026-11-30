@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <string>
 
 #include "game/ui/book/book_page.h"
 #include "game/ui/book/edit_line.h"
@@ -22,6 +23,7 @@ struct Sprite;
 }
 namespace goc::core {
 class World;
+struct Order;
 }
 
 namespace goc::game::ui {
@@ -79,6 +81,29 @@ inline constexpr int kRecruitTypeId0 = 754;
 inline constexpr int kSetupBackId = 0x2460;
 inline constexpr int kRecruitClassOf[3] = {26, 27, 29};
 const char* recruit_class_caption(int cls);
+
+// (item 5): the book's duplicate-order box (0x5B9C00, the string at
+// the 0x406F32(text, 0, 4, book) calls; yes / no).
+inline constexpr const char* kDuplicateOrderText =
+    "You've already got someone doing that this week boss. Sure you wanna do it again?";
+// 0x5671B0 (0x48F860's walk of the team's list +0x200): the same order = kind
+// +12, place +16 (col, row and the sub offsets, 0x6090F0), target +24, amount
+// +28 and area +36 (0x412280). The options (+8) and crew (+13) are not
+// compared. Reduction: the recode's Order has no +32 byte (the Recruit class),
+// so it is not compared.
+bool same_booked_order(const core::Order& a, const core::Order& b);
+// Is `o` the same as an order already booked this week on `leader`'s team (the
+// planning book's list, 0x5B9C00 book mode 1)?
+bool card_order_is_duplicate(const core::World& w, std::size_t gang, std::size_t leader,
+                             const core::Order& o);
+// (item 4): a booked card's second line - the Recruit's class caption
+// (0x5B3440 case 0xF: record +32 -> 0x404C96; the recode reads the class off
+// the man it is for), else the order's name.
+std::string booked_card_order_line(const core::World& w, const core::Order& o);
+// A booked card's third line: the person it is on (0x5B8920), else an area
+// kind's 0x5B7AD0 area arm ("Territory selected" / "Select territory"), else
+// the place. Empty when it names nothing.
+std::string booked_card_target_line(const WorldQueries& wq, const core::Order& o);
 
 // The shell-owned state the page reads (held by reference).
 struct GangShell {
@@ -210,6 +235,11 @@ private:
     void confirm_fire(std::size_t ent, bool kill) const;
     // The hood whose sheet is up (SIZE_MAX none).
     std::size_t hood_sheet() const;
+    // Book the job card's order for `unit` of gang `hg` through the
+    // booking gate (0x5B9C00 from the GroupTime check on). Kept: the card
+    // closes. Refused: the reason is voiced, a -10 trim goes back into the
+    // card's selection and the card stays up.
+    void book_card(std::size_t hg, std::size_t unit, const core::Order& o) const;
 
     const BookContext& bx_;
     GangShell sh_;

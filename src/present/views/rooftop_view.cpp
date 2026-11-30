@@ -414,11 +414,11 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                                       : m->runner_gang;
                 if (owner >= 0 && m->known_to(lg)) {
                     if (m->premises && m->premises->ill_type == 10)
-                        icon = poi::hq_circle(owner);
+                        icon = poi::hq_circle_row(poi::row_of(f.gang_rows, owner));
                     else if (owner == lg)
                         icon = 38;
                     else
-                        icon = poi::gang_star(owner);
+                        icon = poi::gang_star_row(poi::row_of(f.gang_rows, owner));
                 }
             } else if (c->type == 3 || c->type == 9) {
                 if (lg >= 0 && m->runner_gang == lg) icon = 38;
@@ -497,7 +497,7 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                     } else if (g != f.local_gang && !known) {
                         fr = crowd;
                     } else {
-                        fr = poi::dots_ring_gang(g);
+                        fr = poi::dots_ring_row(poi::row_of(f.gang_rows, g));
                     }
                     break;
                 }
@@ -506,8 +506,9 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                     const bool known = f.local_gang >= 0 &&
                                        e.identity_known_to(f.local_gang);
                     if (g == f.local_gang || known)
-                        fr = (g >= 0 && g <= 3) ? poi::dots_ring_gang(g)
-                                                : poi::kDotsRingUnknown;
+                        fr = (g >= 0 && g <= 3)
+                                 ? poi::dots_ring_row(poi::row_of(f.gang_rows, g))
+                                 : poi::kDotsRingUnknown;
                     else
                         fr = crowd;
                     break;
@@ -594,7 +595,7 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                         const int g = (f.plane_phase + k) & 3;
                         if (bits[g] & bit) {
                             fill(fb, clip, ex, ey, ew, eh,
-                                 pal[kGangLut[poi::gang_colour_row(g)]]);
+                                 pal[kGangLut[poi::row_of(f.gang_rows, g)]]);
                             return;
                         }
                     }
