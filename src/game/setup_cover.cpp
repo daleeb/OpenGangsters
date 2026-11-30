@@ -1,6 +1,8 @@
 #include "game/setup_cover.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <utility>
 
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
@@ -160,7 +162,7 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
     for (SiteMask* m : {&s.ill, &s.s1, &s.s3, &s.s8, &s.s9, &s.held, &s.exp, &s.buy,
                         &s.adjust, &s.patrol, &s.ambush, &s.go_to, &s.explore, &s.run,
                         &s.collect, &s.guard, &s.extort, &s.bribe, &s.smash, &s.assault,
-                        &s.intimidate, &s.kill})
+                        &s.intimidate, &s.kill, &s.kidnap})
         m->reset(W, H);
     // 0x411F60: the default arm's plane, every bit (whatever the gang).
     s.full.reset(W, H);
@@ -202,7 +204,10 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
         const bool church = hc && hc->type == 7 &&
                             grid.charity_subkind(static_cast<std::uint32_t>(hx),
                                                  static_cast<std::uint32_t>(hy)) == 1;
-        if (marked || church) bribe_hit(hx, hy);
+        if (marked || church) {
+            bribe_hit(hx, hy);
+            s.bribe_men.push_back(static_cast<std::size_t>(&e - ents.data()));
+        }
     }
     // The tag-15 keepers with the tip mark, at their cell (the recode keeps the
     // keeper on the cell that carries his attitude pair).
@@ -467,8 +472,12 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
                     const core::Entity& e = ents[i];
                     const int t = e.raw_tag;
                     if (((t == 16 || t == 36) && witness_or_tip(e)) || (t >= 19 && t <= 22) ||
-                        t == 25 || (t >= 32 && t <= 35) || known_rival_man(e))
+                        t == 25 || (t >= 32 && t <= 35) || known_rival_man(e)) {
                         men_ak = true;
+                        // Each arm lists its man (0x407A13) as it tests him.
+                        s.assault_men.push_back(i);
+                        s.kill_men.push_back(i);
+                    }
                 }
                 if (men_ak && m.type == 2 && !known) men_ak = false;
                 {   // +0x1BC (pseudocode)
@@ -493,10 +502,37 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
                     for (const std::size_t i : men) {
                         const core::Entity& e = ents[i];
                         const int t = e.raw_tag;
-                        if ((t == 16 && witness_or_tip(e)) || t == 24 || t == 25 || t == 35)
+                        if ((t == 16 && witness_or_tip(e)) || t == 24 || t == 25 || t == 35) {
                             lit = true;
+                            s.intimidate_men.push_back(i);   // The page list
+                        }
                     }
                     if (lit) paint(s.intimidate, m);
+                }
+            }
+        // (person picks): +0x30C, page 17 Kidnap (0x5AB500 pseudocode,
+        // 0x5AEA92-0x5AECBE; 0x5B1D70 case 0x11 hands it to 0x5AB150 with panel+12472). Every
+        // type 1..10 cell, held or not (no vt+0x5C test), walks its occupant chain: a man of
+        // tag 0x1A..0x1D or 0x1F (26..29, 31; not the tag-30 command) of another gang (+0x84 &
+        // 0x1F != city+0x505, not 15), not under the local command (+0x74 != map+0x210),
+        // whose identity the human knows (0x404C32 = 0x461600) joins the page's list, and the
+        // cell lights (0x405420 on cell+4 / +5, then its footprint vt+0x70) when the human
+        // knows the cell (vt+0x90). No cell term: only buildings that hold such a man.
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const core::Cell* c = cell_at(grid, x, y);
+                if (!c || c->master_col != 0xFFFF || c->master_row != 0xFFFF) continue;
+                const core::Cell& m = *c;
+                if (m.type < 1 || m.type > 10) continue;
+                // The list takes every such man (0x407A13 @L2851), the bit only a known cell.
+                for (const std::size_t i : chain[static_cast<std::size_t>(y) * W + x]) {
+                    const core::Entity& e = ents[i];
+                    const int t = e.raw_tag;
+                    if (((t >= 26 && t <= 29) || t == 31) && e.gang >= 0 && e.gang != human &&
+                        e.gang != 15 && e.identity_known_to(human)) {
+                        s.kidnap_men.push_back(i);
+                        if (m.known_to(human)) paint(s.kidnap, m);
+                    }
                 }
             }
     }
@@ -567,8 +603,72 @@ const SiteMask* target_page_plane(const SetupSites& s, int kind) {
         case 0x18: return &s.assault;      // page 19
         case 0x13: return &s.intimidate;   // page 14
         case 0x1A: return &s.kill;         // page 22
+        // (person picks): Bribe (page 13, 0x5B1D70 case 0xD, panel+12376 = +0x2AC)
+        // and Kidnap (page 17, case 0x11, panel+12472 = +0x30C).
+        case 0x11: return &s.bribe;
+        case 0x14: return &s.kidnap;
         default: return nullptr;
     }
+}
+
+const std::vector<std::size_t>* target_page_list(const SetupSites& s, int kind) {
+    switch (kind) {
+        case 0x11: return &s.bribe_men;
+        case 0x13: return &s.intimidate_men;
+        case 0x14: return &s.kidnap_men;
+        case 0x18: return &s.assault_men;
+        case 0x1A: return &s.kill_men;
+        default: return nullptr;
+    }
+}
+
+std::size_t page_row_person(const SetupSites& s, int kind, const core::CityGrid& grid,
+                            const std::vector<core::Entity>& ents, int fc, int fr) {
+    const SiteMask* plane = target_page_plane(s, kind);
+    const std::vector<std::size_t>* list = target_page_list(s, kind);
+    if (!plane || !list || !plane->test(fc, fr)) return SIZE_MAX;
+    const core::Cell* tc = cell_at(grid, fc, fr);
+    // vt+0x11C: a part's master, else the cell itself.
+    const auto master_xy = [&](const core::Cell& c, int x, int y) {
+        return c.master_col != 0xFFFF && c.master_row != 0xFFFF
+                   ? std::pair<int, int>{c.master_col, c.master_row}
+                   : std::pair<int, int>{x, y};
+    };
+    // Does 0x528C00 for an entry standing on (sx, sy) reach (fc, fr)?
+    const auto covers = [&](int sx, int sy) {
+        const core::Cell* sc = cell_at(grid, sx, sy);
+        if (!sc || !tc || sx / 5 != fc / 5 || sy / 5 != fr / 5) return false;
+        const int t = sc->type;
+        if (t == 3 || t == 5 || t == 9) {
+            const auto sm = master_xy(*sc, sx, sy);
+            if (sm.first == fc && sm.second == fr) return true;   // the master's slot
+            return (tc->type == 3 || tc->type == 5 || tc->type == 9) &&
+                   master_xy(*tc, fc, fr) == sm;
+        }
+        if (t == 6 || t == 8 || t == 10) return tc->type == t;
+        if (t == 7) {
+            // 0x528500 == 9: the size-9 charity (the block's whole inner 3x3). REDUCTION:
+            // read as the block holding nine type-7 cells.
+            int n7 = 0;
+            for (int yy = sy - sy % 5; yy < sy - sy % 5 + 5; ++yy)
+                for (int xx = sx - sx % 5; xx < sx - sx % 5 + 5; ++xx) {
+                    const core::Cell* p = cell_at(grid, xx, yy);
+                    n7 += (p && p->type == 7) ? 1 : 0;
+                }
+            return n7 >= 9 && tc->type == 7;
+        }
+        return false;
+    };
+    std::size_t own = SIZE_MAX, first_cover = SIZE_MAX;
+    for (const std::size_t i : *list) {
+        if (i >= ents.size()) continue;
+        const core::Entity& e = ents[i];
+        const int ex = e.fine_col, ey = e.fine_row;
+        if (!plane->test(ex, ey)) continue;   // 0x5AB150: only on a set cell
+        if (ex == fc && ey == fr) own = i;    // stored unconditionally: the last wins
+        else if (first_cover == SIZE_MAX && covers(ex, ey)) first_cover = i;   // fills empties
+    }
+    return own != SIZE_MAX ? own : first_cover;
 }
 
 StripCover strip_cover_of(const SetupSites& s) {

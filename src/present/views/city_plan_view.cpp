@@ -9,9 +9,10 @@
 //    Controlled / Business legend picks over the block's 3x3 inner lots,
 //    tint 8), 0x80 (block+0x73 security), 0x200 (block+0x72 hostility,
 //    gated by 0x407F3B), 0x400 (block+0x74 when +0x76 != 0
-//    disputed) and the view-request grids 1/2/4/0x1000 (job-card pickers,)
-//    have no recode source yet: their blocks draw untinted
-//    (the Rooftop's reduction, present/views/rooftop_view.cpp).
+//    disputed). The view-request grids 4 / 2 / 1+mode 7 / 1 (the
+//    job card's selection, site mask, protection ramp and eligibility;)
+//    light a block when any of its 25 cells is set, with the
+//    bit-1 co-gate on 2 and every layer arm; 0x1000 has no recode source.
 //  * The 0x40 event icons (each cell's vt+0x28 flags -> Headquarters fr
 //    7/6/5/4 at the block origin + 6) are not drawn: no per-cell event flag
 //    word in the recode (as the Rooftop).
@@ -325,9 +326,44 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             // hostility and security read the known lots' strongest value.
             int tint = -1;
             const int lg = f.local_gang;
+            // The job-card grids, 0x411D80 over the block's 5x5.
+            const int fw = static_cast<int>(grid_.fine_width());
+            const auto on = [&](const std::vector<std::uint8_t>* gm) {
+                if (gm == nullptr) return false;
+                for (int rr = 5 * row; rr < 5 * row + 5; ++rr)
+                    for (int cc = 5 * col; cc < 5 * col + 5; ++cc) {
+                        const std::size_t ix = static_cast<std::size_t>(rr) *
+                                                   static_cast<std::size_t>(fw) +
+                                               static_cast<std::size_t>(cc);
+                        if (ix < gm->size() && (*gm)[ix] != 0) return true;
+                    }
+                return false;
+            };
+            const bool bit1 = (f.layers & kLayerEligible) != 0;
+            // `(v95 & 1) == 0 || 0x408BFC(+0x1C0)` on bit 2 and every layer arm.
+            const bool gate = !bit1 || on(f.elig);
             if ((f.layers & RooftopView::kLayerLieutenant) && f.lt_blocks &&
                 blk < f.lt_blocks->size() && (*f.lt_blocks)[blk])
                 tint = 0xFF;
+            // bit 4, the selection -> 0xBC (overrides bit 8).
+            if ((f.layers & kLayerSelection) && on(f.sel))
+                tint = RooftopView::kTintSelection;
+            // bit 2, the site mask -> 0xB7, bit-1 gated. (
+            // 0x1000 -> 0xD6 has no recode source.)
+            if (tint < 0 && (f.layers & kLayerSites) && on(f.sites) && gate)
+                tint = RooftopView::kTintSites;
+            // bit 1 + eligible + mode 7 + bit 4 -> v110[block+0x79+g]
+            // (= ramp[level + 1]).
+            if (tint < 0 && bit1 && on(f.elig) &&
+                f.pick_mode == RooftopView::kPickModeProtection &&
+                (f.layers & kLayerSelection)) {
+                const auto* pl = grid_.block_prot_levels(static_cast<std::uint32_t>(col),
+                                                         static_cast<std::uint32_t>(row));
+                const int lv = (pl && lg >= 0 && lg < 4)
+                                   ? (*pl)[static_cast<std::size_t>(lg)]
+                                   : 0;
+                tint = RooftopView::kRamp[std::min(lv + 1, 7)];
+            }
             const auto lots = [&](auto&& fn) {
                 for (int dr = 1; dr <= 3; ++dr)
                     for (int dc = 1; dc <= 3; ++dc) {
@@ -342,7 +378,7 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                         fn(*m);
                     }
             };
-            if (tint < 0 && f.econ &&
+            if (tint < 0 && gate && f.econ &&
                 (f.layers & (RooftopView::kLayerControlled | RooftopView::kLayerTypes))) {
                 lots([&](const goc::core::Cell& m) {
                     const int kind = biz_rows.row_of(grid_, m);
@@ -358,7 +394,7 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                     if ((f.layers & RooftopView::kLayerTypes) && f.kind_pick == kind) tint = 8;
                 });
             }
-            if (tint < 0 && (f.layers & kLayerLandValue)) {
+            if (tint < 0 && gate && (f.layers & kLayerLandValue)) {
                 const bool tram = (z >= 34 && z <= 37) || z == 41;
                 const goc::core::Cell* c =
                     grid_.at(static_cast<std::uint32_t>(5 * col),
@@ -366,25 +402,29 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                 if (!tram && c)
                     tint = RooftopView::kRamp[c->land_value >> 5];
             }
-            if (tint < 0 && (f.layers & RooftopView::kLayerSecurity)) {
+            if (tint < 0 && gate && (f.layers & RooftopView::kLayerSecurity)) {
                 int best = -1;
                 lots([&](const goc::core::Cell& m) {
                     if (m.known_to(lg)) best = std::max(best, RooftopView::security(m, f.entities));
                 });
                 if (best >= 0) tint = RooftopView::kRamp[best >> 1];
             }
-            if (tint < 0 && (f.layers & RooftopView::kLayerHostility)) {
+            if (tint < 0 && gate && (f.layers & RooftopView::kLayerHostility)) {
                 int best = -1;
                 lots([&](const goc::core::Cell& m) {
                     if (m.known_to(lg)) best = std::max(best, RooftopView::hostility(m, lg, f.entities));
                 });
                 if (best >= 0) tint = RooftopView::kRamp[best >> 5];
             }
-            if (tint < 0 && (f.layers & RooftopView::kLayerHotSpots)) {
+            if (tint < 0 && gate && (f.layers & RooftopView::kLayerHotSpots)) {
                 const auto be = grid_.block_events(static_cast<std::uint32_t>(col),
                                                    static_cast<std::uint32_t>(row));
                 if (be.count != 0) tint = RooftopView::kRamp[be.heat >> 5];
             }
+            // untinted, bit 1, eligible, mode != 7 -> 0xE3.
+            if (tint < 0 && bit1 && on(f.elig) &&
+                f.pick_mode != RooftopView::kPickModeProtection)
+                tint = RooftopView::kTintEligible;
             // The ground.
             const goc::assets::Tile* eco =
                 (art_.eco && z < art_.eco->size()) ? &(*art_.eco)[z] : nullptr;

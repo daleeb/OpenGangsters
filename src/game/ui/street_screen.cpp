@@ -374,6 +374,9 @@ bool StreetScreen::team_key(int n, present::Camera& cam) {
 
 void StreetScreen::box_track(const FrameContext& fc,
                              const platform::InputFrame& in, bool armed) {
+    // Under the fast-forward lock 0x709380 returns at L591, before
+    // this block: the drag box neither grows nor drops (it resumes after).
+    if (input_lock_) return;
     // 0x709380. Held and moved (0x62F820), no order mode armed
     // (this[120] == -1): the box runs from the press point to the pointer.
     if (in.lmb_down && box_armed_ && !armed && !rooftop_.active() &&
@@ -721,6 +724,9 @@ bool StreetScreen::box_press(FrameContext& fc, const platform::InputFrame& in,
                              PickMode& pick, std::size_t actor,
                              SimCommands& cmd, UiCues& cues) {
     if (rooftop_.active() || city_plan_.active() || !box_.open()) return false;
+    // 413-418 are 0x709380's press cases, past the L591 lock. The
+    // press is the window's all the same (the Order Box is the street's).
+    if (input_lock_) return box_.hit(in.click_x, in.click_y, fc.wnd_scale) != 0;
     const int id = box_.hit(in.click_x, in.click_y, fc.wnd_scale);
     if (id == 0) return false;
     box_hover_t_ = -1.0;   // a press dismisses the caption (0x739130)
@@ -745,10 +751,11 @@ bool StreetScreen::box_press(FrameContext& fc, const platform::InputFrame& in,
 void StreetScreen::box_frame(const platform::InputFrame& in,
                              const PickMode& pick, double dt) {
     // with the left button up and the box open, the armed mode's
-    // button is the lit one (no state is ever 2 here).
+    // button is the lit one (no state is ever 2 here). Past the
+    // L591 lock, so the lit face holds while it is on.
     if (!box_.open()) {
         box_mode_ = -1;
-    } else if (!in.lmb_down) {
+    } else if (!in.lmb_down && !input_lock_) {
         box_mode_ = armed_mode_of(pick);
     }
     // The caption: the hovered id's 400 ms arm (the strip's tooltip rule).
@@ -812,6 +819,7 @@ bool StreetScreen::armed_click(FrameContext& ctx,
                                UiCues& ui_cues) {
     (void)zoom;   // the pick no longer scales a radius
     if (!pick_armed(pick)) return true;   // Nothing armed
+    if (input_lock_) return true;   // SP1: the client press is past L591
     // Armed clicks consume the world click. Retail routes
     // client clicks through the armed machines first (rotate pivot block
     // @0x70A0CB; armed orders 0x708470 -> ArmedOrder_IssueOnTarget
@@ -985,6 +993,8 @@ bool StreetScreen::armed_click(FrameContext& ctx,
 void StreetScreen::world_click(FrameContext& ctx,
                                const platform::InputFrame& in, ChipState& chip,
                                BizPopupWindow& popup, bool qa_diag) {
+    // The client press (hit 9) is past 0x709380's L591 lock.
+    if (input_lock_) return;
     const present::Framebuffer& fb = ctx.fb;
     const present::Camera& cam = ctx.cam;
     const core::World& world = world_;
@@ -1155,7 +1165,8 @@ void StreetScreen::view_input(FrameContext& fc, const ActionFrame& act,
         }
     }
     if (city_plan_.active() && !book_open) {
-        if (in.clicked && !window_hit && world_.grid()) {
+        // 0x4EC770's client press is past its L151 lock.
+        if (in.clicked && !window_hit && world_.grid() && !input_lock_) {
             int wx = 0, wy = 0;
             const auto pr = city_plan_.click(*world_.grid(), in.click_x,
                                              in.click_y, kWndScale, wx, wy);
@@ -1174,7 +1185,8 @@ void StreetScreen::view_input(FrameContext& fc, const ActionFrame& act,
         in.zoom_mul = 1.0f;
     }
     if (rooftop_.active() && !book_open) {
-        if (in.clicked && !window_hit) {
+        // 0x754E30's client press is past its L406 lock.
+        if (in.clicked && !window_hit && !input_lock_) {
             int wx = 0, wy = 0;
             if (rooftop_.legends.click(in.click_x, in.click_y, kWndScale)) {
                 in.clicked = false;

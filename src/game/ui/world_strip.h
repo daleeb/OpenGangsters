@@ -213,6 +213,13 @@ public:
     int hit(const FrameContext& fc, float x, float y) const override;
     bool click(FrameContext& fc, float x, float y) override;
 
+    // The fast-forward input lock (game/ui/fast_forward_lock.h).
+    // The strip's presses are the views' (0x709380 / 0x754E30 / 0x4EC770
+    // press switches), past their speed >= 5 locks: a press on the strip's
+    // frame is still the window's, but nothing acts (no slot, no '?' topic,
+    // no close box). The tooltips (the window manager's hit walk) stay.
+    bool locked = false;
+
 private:
     bool help_armed() const { return help_mode_ && *help_mode_; }
     void open_help(int topic);

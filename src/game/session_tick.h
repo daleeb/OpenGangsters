@@ -56,8 +56,10 @@ public:
 
     // The one owner-side sim step: advance the World by `dt`
     // (its fixed-step scheduler), timing it into `perf_sim`. Returns the
-    // week before the step.
-    std::uint32_t step(double dt, double& perf_sim);
+    // week before the step. `fast_path`: hand the World the wall
+    // clock for retail's speed-10 fast path (0x729DD0) - off under --fixed-dt
+    // QA, where every frame must run the same ticks.
+    std::uint32_t step(double dt, double& perf_sim, bool fast_path = false);
     // The rollover chain when the step crossed a week (stop-all,
     // the HoF re-score, the digest, the ledger bank, the
     // weekly autosave), the Weekly report + the interstitial / paper, the

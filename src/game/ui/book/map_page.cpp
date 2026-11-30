@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/sim/world.h"
@@ -305,6 +307,126 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
         clip.map_blink = 0;
         clip.map_blink_due = 0;
     }
+    // ARMED-ORDER target highlight ("areas that are or possess valid
+    // targets for the order... are highlighted in blue"; the selected target
+    // turns red). Retail draws it inside the City Plan /
+    // Rooftop draws themselves (0x4EE5B0, 0x756FE0): the
+    // job card installs three fine-cell grids by the view message 0x759DA0
+    // and a tinted cell is a COLORFILL of its palette
+    // index under the keyed overlay (EcoOverlay / mediumroofs B) - bit 1 the
+    // eligibility (the page open 0x5B1D70 {3, 1, panel+0x2E08}) 0xE3, bit 4
+    // the selection (the senders 0x5B6DA0 family, flags 4; panel+0x2DF8)
+    // 0xBC, bit 2 the book's site mask (0x50ED00 {5, 2, book+11644}) 0xB7.
+    // It replaces the recorded wash stand-in (interior 4:4 / rim 2:6 toward
+    // {70,110,220}, red 3:5 / 1:7 toward {205,60,40}). Retail frames:
+    // *.png.
+    std::vector<std::uint8_t> ok;      // bit 1: view +0x1F8 / plan +0x1C0
+    std::vector<std::uint8_t> sites;   // bit 2: view +0x1F4 / plan +0x1BC
+    std::vector<std::uint8_t> sel;     // bit 4: view +0x1F0 / plan +0x1B8
+    std::uint32_t grid_bits = 0;
+    const bool cb_lit = clip.cb.open && !clip.cb.highlight.empty();
+    if ((clip.order_pending >= 0 || cb_lit) && grid) {
+        const int fw = static_cast<int>(grid->fine_width());
+        const int fh = static_cast<int>(grid->fine_height());
+        const int human = human_gang_idx(world);
+        // (person picks): the person pages light their 0x5AB500 planes too
+        // (0x5B1D70 hands each page's bitmap to 0x5AB150, which copies it into the
+        // eligibility plane; the person list only fills the row table 0x5AB150 paints over
+        // the footprints, the click's lookup): Bribe +0x2AC, Intimidate +0x1CC, Kidnap
+        // +0x30C, Assault +0x1BC, Kill +0x31C (game::target_page_plane). The recode's 6-cell
+        // diamond around every stage_person_ok person is retired.
+        if (clip.order_pending >= 0) {
+            // Per-FINE-CELL eligibility, not block
+            // centres — retail's candidate machine paints each
+            // candidate's own footprint into the pick map (0x5AB150 ->
+            // 0x528C00), so off-centre eligible targets (the Scene1
+            // soup kitchens) tint too. Kind-aware: Buy Premises lights
+            // exactly the settlement contract. U8: the set is
+            // the click's own (pick_mask), so the Ground verbs light too -
+            // Recruit the card class's sites (U11.1 0x5AB500), and
+            // Adjust Protection / Patrol / Ambush /
+            // Go To / Explore their 0x5AB500 page planes.
+            if (clip.order_pending == static_cast<int>(core::OrderKind::SetUpBusiness)) {
+                // U9.1: the staged type's sites (0x542540's size-class mask;
+                // pick_setup_site_ok). No type picked lights nothing.
+                ok.assign(static_cast<std::size_t>(fw) * fh, 0);
+                if (clip.setup.kind >= 0)
+                    for (int r = 0; r < fh; ++r)
+                        for (int c = 0; c < fw; ++c)
+                            ok[static_cast<std::size_t>(r) * fw + c] =
+                                setup_site_ok(world, clip.setup, c, r, human) ? 1 : 0;
+            } else {
+                ok = pick_mask(clip, world, *grid, human, clip.order_pending);
+            }
+        }
+        if (clip.order_pending >= 0)
+            grid_bits |= present::RooftopView::kLayerEligible |
+                         present::RooftopView::kLayerSelection;
+        // The Clipboard's highlight plane (+11644, map message
+        // {5, 2}) is the bit-2 grid, narrowed by the armed order's mask
+        // (0x50F050). HL1: drawn as retail's 0xB7, not the blue wash.
+        if (cb_lit && clip.cb.highlight.size() == static_cast<std::size_t>(fw) * fh) {
+            sites = clip.cb.highlight;
+            if (!ok.empty())
+                for (std::size_t i = 0; i < sites.size(); ++i) sites[i] &= ok[i];
+            grid_bits |= present::RooftopView::kLayerSites;
+        }
+        // The selection plane panel+0x2DF8: an area page's cells (0x755FF0),
+        // else the single pick 0x7564E0 (modes 1 / 5): the picked cell, and
+        // a building cell (type 1..10) paints its footprint (vt+0x70) - the
+        // cells sharing its master.
+        if (clip.order_pending >= 0 && clip.target_staged) {
+            const std::size_t n = static_cast<std::size_t>(fw) * fh;
+            if (!clip.area_sel.empty() && clip.area_sel.size() == n) {
+                sel = clip.area_sel;
+            } else if (clip.target_fc >= 0 && clip.target_fr >= 0 &&
+                       clip.target_fc < fw && clip.target_fr < fh) {
+                sel.assign(n, 0);
+                sel[static_cast<std::size_t>(clip.target_fr) * fw + clip.target_fc] = 1;
+                const core::Cell* pc = grid->at(static_cast<std::uint32_t>(clip.target_fc),
+                                                static_cast<std::uint32_t>(clip.target_fr));
+                if (pc && pc->type >= 1 && pc->type <= 10) {
+                    const auto master = [&](const core::Cell& c, int col, int row) {
+                        return c.master_col != 0xFFFF && c.master_row != 0xFFFF
+                                   ? std::pair<int, int>{c.master_col, c.master_row}
+                                   : std::pair<int, int>{col, row};
+                    };
+                    const auto pm = master(*pc, clip.target_fc, clip.target_fr);
+                    for (int r = 0; r < fh; ++r)
+                        for (int c = 0; c < fw; ++c) {
+                            const core::Cell* cc = grid->at(static_cast<std::uint32_t>(c),
+                                                            static_cast<std::uint32_t>(r));
+                            if (cc && cc->type >= 1 && cc->type <= 10 &&
+                                master(*cc, c, r) == pm)
+                                sel[static_cast<std::size_t>(r) * fw + c] = 1;
+                        }
+                    // (person click): a person's compound of type 6..10 is read as
+                    // 0x528C00 reads it - every cell of its type in the block.
+                    if (pc->type >= 6 &&
+                        game::stage_target_class(static_cast<core::OrderKind>(
+                            clip.order_pending)) == game::StageTargetClass::Person) {
+                        const int bx = clip.target_fc - clip.target_fc % 5;
+                        const int by = clip.target_fr - clip.target_fr % 5;
+                        for (int r = by; r < by + 5 && r < fh; ++r)
+                            for (int c = bx; c < bx + 5 && c < fw; ++c) {
+                                const core::Cell* cc = grid->at(static_cast<std::uint32_t>(c),
+                                                                static_cast<std::uint32_t>(r));
+                                if (cc && cc->type == pc->type)
+                                    sel[static_cast<std::size_t>(r) * fw + c] = 1;
+                            }
+                    }
+                }
+            }
+        }
+    }
+    const auto install = [&](auto& f) {
+        f.layers = clip.map_layers | grid_bits;
+        f.elig = ok.empty() ? nullptr : &ok;
+        f.sites = sites.empty() ? nullptr : &sites;
+        f.sel = sel.empty() ? nullptr : &sel;
+        // +528 / +472: the card's pick mode (7 = Adjust Protection).
+        f.pick_mode = clip.order_pending >= 0 ? ui::area_pick_mode(clip.order_pending) : 0;
+    };
     // The retail view at its own design pixels, nearest-upscaled by the page
     // scale (1:1 at 640x480 and 1024x768).
     if (grid) {
@@ -360,6 +482,7 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
             }
             f.flash_colour = clip.map_blink == 0 ? present::RooftopFrame::kMarkerColour0
                                                  : present::RooftopFrame::kMarkerColour1;
+            install(f);
             present::RooftopView(*grid, art).render(d, 0, 0, d.w, d.h, f,
                                                     &world.entities().all());
         } else {
@@ -383,6 +506,7 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
                         std::clamp(clip.roster_sel, 0,
                                    static_cast<int>(clip.roster.size()) - 1))]) +
                     1);
+            install(f);
             present::CityPlanView(*grid, art).render(d, 0, 0, d.w, d.h, f);
         }
         for (int y = 0; y < mh; ++y) {
@@ -394,154 +518,6 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
                 clip.map.px[static_cast<std::size_t>(y) * mw + x] =
                     d.px[static_cast<std::size_t>(sy) * d.w + sx];
             }
-        }
-    }
-    // ARMED-ORDER target overlay ("areas that are or possess
-    // valid targets for the order... are highlighted in blue"; the
-    // selected target turns RED). Baked into the cache — the
-    // arm/stage/zoom writers set map_dirty. Per-pixel inverse map to
-    // fine cells over precomputed eligibility grids.
-    const bool cb_lit = clip.cb.open && !clip.cb.highlight.empty();
-    if ((clip.order_pending >= 0 || cb_lit) && grid) {
-        const int fw = static_cast<int>(grid->fine_width());
-        const int fh = static_cast<int>(grid->fine_height());
-        const int human = human_gang_idx(world);
-        const auto tgc = clip.order_pending >= 0
-                             ? game::stage_target_class(static_cast<core::OrderKind>(clip.order_pending))
-                             : game::StageTargetClass::Ground;
-        std::vector<std::uint8_t> ok;
-        if (clip.order_pending >= 0 && tgc != game::StageTargetClass::Person) {
-            // Per-FINE-CELL eligibility, not block
-            // centres — retail's candidate machine paints each
-            // candidate's own footprint into the pick map (0x5AB150 ->
-            // 0x528C00), so off-centre eligible targets (the Scene1
-            // soup kitchens) tint too. Kind-aware: Buy Premises lights
-            // exactly the settlement contract. U8: the set is
-            // the click's own (pick_mask), so the Ground verbs light too -
-            // Recruit the card class's sites (U11.1 0x5AB500), and
-            // Adjust Protection / Patrol / Ambush /
-            // Go To / Explore their 0x5AB500 page planes.
-            if (clip.order_pending == static_cast<int>(core::OrderKind::SetUpBusiness)) {
-                // U9.1: the staged type's sites (0x542540's size-class mask;
-                // pick_setup_site_ok). No type picked lights nothing.
-                ok.assign(static_cast<std::size_t>(fw) * fh, 0);
-                if (clip.setup.kind >= 0)
-                    for (int r = 0; r < fh; ++r)
-                        for (int c = 0; c < fw; ++c)
-                            ok[static_cast<std::size_t>(r) * fw + c] =
-                                setup_site_ok(world, clip.setup, c, r, human) ? 1 : 0;
-            } else {
-                ok = pick_mask(clip, world, *grid, human, clip.order_pending);
-            }
-        } else if (tgc == game::StageTargetClass::Person) {
-            ok.assign(static_cast<std::size_t>(fw) * fh, 0);
-            const auto& all = world.entities().all();
-            for (const core::Entity& t : all) {
-                if (!game::stage_person_ok(t, human)) continue;
-                for (int dr = -6; dr <= 6; ++dr)
-                    for (int dc = -6 + std::abs(dr);
-                         dc <= 6 - std::abs(dr); ++dc) {
-                        const int c2 = t.fine_col + dc,
-                                  r2 = t.fine_row + dr;
-                        if (c2 < 0 || r2 < 0 || c2 >= fw || r2 >= fh)
-                            continue;
-                        ok[static_cast<std::size_t>(r2) * fw + c2] = 1;
-                    }
-            }
-        }
-        // The Clipboard's highlight plane (+11644, map message {5,2}),
-        // narrowed by the armed order's mask (0x50F050). Same wash: the
-        // retail plane's colour was not traced.
-        if (cb_lit && clip.cb.highlight.size() == static_cast<std::size_t>(fw) * fh) {
-            if (ok.empty()) {
-                ok = clip.cb.highlight;
-            } else {
-                for (std::size_t i = 0; i < ok.size(); ++i) ok[i] &= clip.cb.highlight[i];
-            }
-        }
-        if (!ok.empty()) {
-            // Reduction of record: a wash with a firmer rim, not retail's
-            // COLORFILL + EcoOverlay pass (0x4EE5B0). Interior
-            // pixels 4:4, BOUNDARY pixels (a 4-neighbour maps to an
-            // ineligible cell) 2:6. the "highlighted in blue".
-            const Rgba blue{70, 110, 220, 255};
-            const auto cell_ok_px = [&](int qx, int qy) -> bool {
-                const int fc3 = pj.cell_x(static_cast<float>(qx));
-                const int fr3 = pj.cell_y(static_cast<float>(qy));
-                if (fc3 < 0 || fr3 < 0 || fc3 >= fw || fr3 >= fh)
-                    return false;
-                return ok[static_cast<std::size_t>(fr3) * fw + fc3] !=
-                       0;
-            };
-            for (int py = 0; py < mh; ++py)
-                for (int px = 0; px < mw; ++px) {
-                    const int fc2 = pj.cell_x(static_cast<float>(px));
-                    const int fr2 = pj.cell_y(static_cast<float>(py));
-                    if (fc2 < 0 || fr2 < 0 || fc2 >= fw || fr2 >= fh)
-                        continue;
-                    if (ok[static_cast<std::size_t>(fr2) * fw + fc2] ==
-                        0)
-                        continue;
-                    Rgba& o = clip.map.px[
-                        static_cast<std::size_t>(py) * mw + px];
-                    if (o.a == 0) continue;
-                    const bool rim = !cell_ok_px(px - 1, py) ||
-                                     !cell_ok_px(px + 1, py) ||
-                                     !cell_ok_px(px, py - 1) ||
-                                     !cell_ok_px(px, py + 1);
-                    const int wb = rim ? 6 : 4;
-                    o.r = static_cast<std::uint8_t>(
-                        (o.r * (8 - wb) + blue.r * wb) / 8);
-                    o.g = static_cast<std::uint8_t>(
-                        (o.g * (8 - wb) + blue.g * wb) / 8);
-                    o.b = static_cast<std::uint8_t>(
-                        (o.b * (8 - wb) + blue.b * wb) / 8);
-                }
-        }
-        // The staged pick reads back RED (block tint at the target).
-        // readability: firmer 3:5 fill + a near-solid 1:7
-        // border ring (boundary pixels — any 4-neighbour PIXEL maps
-        // outside the staged block), so the red block reads at
-        // a glance instead of dissolving into the roof art.
-        if (clip.target_staged) {
-            const Rgba red{205, 60, 40, 255};
-            const int tb_c = clip.target_fc / 5,
-                      tb_r = clip.target_fr / 5;
-            // (8): the area pick reads back cell by cell.
-            const int sel_w = world.grid() ? static_cast<int>(world.grid()->fine_width()) : 0;
-            const auto picked = [&](int fc2, int fr2) {
-                if (clip.area_sel.empty())
-                    return fc2 / 5 == tb_c && fr2 / 5 == tb_r;
-                const std::size_t i = static_cast<std::size_t>(fr2) * sel_w +
-                                      static_cast<std::size_t>(fc2);
-                return fc2 < sel_w && i < clip.area_sel.size() && clip.area_sel[i] != 0;
-            };
-            const auto in_block_px = [&](int qx, int qy) -> bool {
-                const int fc3 = pj.cell_x(static_cast<float>(qx));
-                const int fr3 = pj.cell_y(static_cast<float>(qy));
-                return fc3 >= 0 && fr3 >= 0 && picked(fc3, fr3);
-            };
-            for (int py = 0; py < mh; ++py)
-                for (int px = 0; px < mw; ++px) {
-                    const int fc2 = pj.cell_x(static_cast<float>(px));
-                    const int fr2 = pj.cell_y(static_cast<float>(py));
-                    if (fc2 < 0 || fr2 < 0 || !picked(fc2, fr2))
-                        continue;
-                    Rgba& o = clip.map.px[
-                        static_cast<std::size_t>(py) * mw + px];
-                    if (o.a == 0) continue;
-                    const bool rim = !in_block_px(px - 1, py) ||
-                                     !in_block_px(px + 1, py) ||
-                                     !in_block_px(px, py - 1) ||
-                                     !in_block_px(px, py + 1);
-                    const int wred = rim ? 7 : 5;
-                    o.r = static_cast<std::uint8_t>(
-                        (o.r * (8 - wred) + red.r * wred) / 8);
-                    o.g = static_cast<std::uint8_t>(
-                        (o.g * (8 - wred) + red.g * wred) / 8);
-                    o.b = static_cast<std::uint8_t>(
-                        (o.b * (8 - wred) + red.b * wred) / 8);
-                }
         }
     }
     clip.map_w = mw;
@@ -713,26 +689,24 @@ bool MapPage::armed_live(const PageSpace& cps, float mx, float my) const {
                 intel = game::stage_deny_is_intel(
                     sg, hfc, hfr, human);
         } else if (tgc == game::StageTargetClass::Person) {
-            const auto& all = world.entities().all();
-            for (std::size_t i = 0;
-                 i < all.size() && !near_p; ++i) {
-                const core::Entity& t = all[i];
-                if (!game::stage_person_ok(t, human))
-                    continue;
-                const int d =
-                    std::abs(
-                        static_cast<int>(t.fine_col) -
-                        hfc) +
-                    std::abs(
-                        static_cast<int>(t.fine_row) -
-                        hfr);
-                near_p = d <= 6;
-            }
-            if (!near_p)
-                intel = game::stage_deny_is_intel(
-                    sg, hfc, hfr, human);
+            // (person click): live exactly where the click acts - a lit cell on
+            // the Rooftop (0x7564E0) and for Intimidate's cell mode, a block holding a lit
+            // cell on the City Plan (0x4ED9B0); elsewhere the click does nothing.
+            clip.strip_cover.refresh(world);
+            const game::SiteMask* plane = game::target_page_plane(
+                clip.strip_cover.sites, clip.order_pending);
+            if (plane == nullptr) return false;
+            if (clip.map_zoom >= ui::kBookMapRoofLevel ||
+                ui::area_pick_mode(clip.order_pending) != 0)
+                return plane->test(hfc, hfr);
+            // The City Plan's press (0x4ED9B0) acts on a block holding a lit cell.
+            for (int r = hfr - hfr % 5; r < hfr - hfr % 5 + 5; ++r)
+                for (int c = hfc - hfc % 5; c < hfc - hfc % 5 + 5; ++c)
+                    if (plane->test(c, r)) return true;
+            return false;
         }
     }
+    if (tgc == game::StageTargetClass::Person) return false;
     // U8: a Ground area page's press acts only where its release would
     // toggle a cell (0x755FF0): the cell itself (mode 3) or any cell of its
     // block (modes 4 / 7) in the pick set; elsewhere the pointer denies.
@@ -918,6 +892,200 @@ void MapPage::area_toggle(int c0, int r0, int c1, int r1) const {
     clip.target_staged = true;
     clamp_staged_crew(clip);     // 0x5B5340
     clip.order_status.clear();   // Retail prints no status here
+    // Intimidate's page offers "/ person" (+12648): 0x5B7AD0 decides person or
+    // territory from the selection.
+    if (kind == static_cast<int>(core::OrderKind::IntimidatePerson)) person_pick_refresh();
+}
+
+// (person click; HL1.4). The person pages (Bribe 13, Intimidate 14,
+// Kidnap 17, Assault 19, Kill 22) set +12648. A press on a cell lit in the page plane
+// (0x7564E0 on the Rooftop needs 0x401CC1 on the eligibility plane; modes 1 / 5) clears
+// the selection and sets the cell plus its footprint, or clears it when the cell was
+// already selected; message 12 then runs 0x5B7AD0, whose person branch (+12648 set,
+// fewer than two buildings selected per 0x5B0FE0, page != 11) reads the 0x5AB150 row
+// table (+0x33DC) at the first selected cell (0x411F90) and hands that entry to 0x5B85F0:
+// the selection is cleared, then a person re-selects his own cell and its footprint and
+// becomes the card's target (+12644); no person leaves no selection and "Select person"
+// (+12641, confirm off). An unlit cell: nothing.
+void MapPage::person_click(int fc, int fr, bool on_map) const {
+    BookState& clip = bx_.st;
+    const core::World& world = bx_.app.world;
+    if (!on_map || !world.grid()) return;
+    clip.strip_cover.refresh(world);
+    const game::SiteMask* plane =
+        game::target_page_plane(clip.strip_cover.sites, clip.order_pending);
+    if (plane == nullptr) return;
+    // Intimidate picks in cell mode 3 (0x409): the release toggles the cell (0x755FF0),
+    // and area_toggle runs the person / territory refresh.
+    if (ui::area_pick_mode(clip.order_pending) != 0) {
+        if (!plane->test(fc, fr)) return;   // nothing to toggle
+        clip.area_click_pending = true;
+        clip.band_c0 = fc;
+        clip.band_r0 = fr;
+        bx_.cues.play(UiCue::Click);
+        return;
+    }
+    const core::CityGrid& g = *world.grid();
+    const auto master_of_xy = [&](int x, int y) {
+        const core::Cell* c = g.at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+        if (c && c->master_col != 0xFFFF && c->master_row != 0xFFFF)
+            return std::pair<int, int>{c->master_col, c->master_row};
+        return std::pair<int, int>{x, y};
+    };
+    // One building, read as 0x528C00 reads it from (ax, ay): types 3 / 5 / 9 the cells
+    // sharing its master, 6 / 7 / 8 / 10 the cells of its type in its block, any other
+    // type the cell alone.
+    const auto same_building = [&](int ax, int ay, int x, int y) {
+        if (ax == x && ay == y) return true;
+        const core::Cell* a = g.at(static_cast<std::uint32_t>(ax), static_cast<std::uint32_t>(ay));
+        const core::Cell* b = g.at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+        if (!a || !b || ax / 5 != x / 5 || ay / 5 != y / 5) return false;
+        if (a->type == 3 || a->type == 5 || a->type == 9)
+            return (b->type == 3 || b->type == 5 || b->type == 9) &&
+                   master_of_xy(ax, ay) == master_of_xy(x, y);
+        if (a->type >= 6 && a->type <= 10) return b->type == a->type;
+        return false;
+    };
+    // The selection a staged person leaves (0x5B85F0): his cell and its building.
+    const auto selected = [&](int x, int y) {
+        if (!clip.target_staged || clip.target_fc < 0 || clip.target_fr < 0) return false;
+        return same_building(clip.target_fc, clip.target_fr, x, y);
+    };
+    int pick_c = -1, pick_r = -1;   // the selection's first cell after the press
+    if (clip.map_zoom >= ui::kBookMapRoofLevel) {
+        // 0x7564E0: the cell must be lit; a selected cell clears, else it is the selection.
+        if (!plane->test(fc, fr)) return;
+        if (!selected(fc, fr)) {
+            pick_c = fc;
+            pick_r = fr;
+        }
+    } else {
+        // The City Plan's press 0x4ED9B0 (modes 1 / 5) walks the block's 25 cells row by
+        // row: a lit selected cell clears; the lit unselected ones are counted (v32) and
+        // the first is noted with its building's size (0x401249 -> 0x528500, v28). None
+        // lit and unselected: the pick clears (message 12). A count that is not that one
+        // building's size (two buildings, or a part): message 22 centres the map on the
+        // block, here the Rooftop rung (the recode's City-Plan navigation). Otherwise the
+        // first cell and its footprint are the selection (message 12).
+        const int bx = fc - fc % 5, by = fr - fr % 5;
+        int lit = 0, count = 0;
+        for (int r = by; r < by + 5; ++r)
+            for (int c = bx; c < bx + 5; ++c) {
+                if (!plane->test(c, r)) continue;
+                ++lit;
+                if (selected(c, r)) continue;
+                if (pick_c < 0) {
+                    pick_c = c;
+                    pick_r = r;
+                }
+                ++count;
+            }
+        if (lit == 0) return;   // nothing lit in the block: nothing happens
+        if (count > 0) {
+            // The first building's size class (0x528500: the economics row's +64), read
+            // as its cell count in the block (REDUCTION: the recode's footprints).
+            int size = 0;
+            for (int r = by; r < by + 5; ++r)
+                for (int c = bx; c < bx + 5; ++c) size += same_building(pick_c, pick_r, c, r);
+            if (count != size) {
+                clip.map_zoom = ui::kBookMapRoofLevel;
+                clip.map_cx = ui::book_cell_world(bx + 2);
+                clip.map_cy = ui::book_cell_world(by + 2);
+                clip.map_dirty = true;
+                bx_.cues.play(UiCue::Click);
+                return;
+            }
+        }
+    }
+    clip.area_sel.clear();
+    clip.target_fc = pick_c;
+    clip.target_fr = pick_r;
+    person_pick_refresh();
+    bx_.cues.play(UiCue::Click);
+}
+
+void MapPage::person_pick_refresh() const {
+    BookState& clip = bx_.st;
+    const core::World& world = bx_.app.world;
+    clip.map_dirty = true;
+    clip.target_victim = SIZE_MAX;
+    const auto clear = [&] {
+        // 0x5B85F0(0): no selection, no target, "Select person".
+        clip.area_sel.clear();
+        clip.target_staged = false;
+        clip.order_status = "Select person";
+    };
+    if (!world.grid()) return clear();
+    const core::CityGrid& g = *world.grid();
+    const int fw = static_cast<int>(g.fine_width());
+    const int fh = static_cast<int>(g.fine_height());
+    int fc = -1, fr = -1;
+    if (!clip.area_sel.empty()) {
+        // 0x5B0FE0: the selected building masters; two or more is a territory.
+        std::vector<std::pair<int, int>> masters;
+        for (int r = 0; r < fh; ++r)
+            for (int c = 0; c < fw; ++c) {
+                const std::size_t i =
+                    static_cast<std::size_t>(r) * fw + static_cast<std::size_t>(c);
+                if (i >= clip.area_sel.size() || !clip.area_sel[i]) continue;
+                if (fc < 0) {   // 0x411F90: the first set bit, row-major
+                    fc = c;
+                    fr = r;
+                }
+                const core::Cell* cc =
+                    g.at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+                if (!cc || cc->type < 1 || cc->type > 10) continue;
+                const std::pair<int, int> m =
+                    cc->master_col != 0xFFFF && cc->master_row != 0xFFFF
+                        ? std::pair<int, int>{cc->master_col, cc->master_row}
+                        : std::pair<int, int>{c, r};
+                if (std::find(masters.begin(), masters.end(), m) == masters.end())
+                    masters.push_back(m);
+            }
+        if (masters.size() >= 2) {
+            // The territory branch ("Territory selected"): the person target is dropped.
+            clip.target_staged = true;
+            clip.order_status.clear();
+            return;
+        }
+    } else {
+        fc = clip.target_fc;
+        fr = clip.target_fr;
+    }
+    if (fc < 0 || fr < 0) return clear();
+    clip.strip_cover.refresh(world);
+    const std::size_t p = game::page_row_person(clip.strip_cover.sites, clip.order_pending, g,
+                                                world.entities().all(), fc, fr);
+    if (p == SIZE_MAX) return clear();
+    // 0x5B85F0(person): his own cell and its footprint (vt+0x70) are the selection.
+    const core::Entity& e = world.entities().all()[p];
+    clip.area_sel.clear();
+    if (ui::area_pick_mode(clip.order_pending) != 0) {
+        clip.area_sel.assign(static_cast<std::size_t>(fw) * fh, 0);
+        const core::Cell* ec = g.at(e.fine_col, e.fine_row);
+        clip.area_sel[static_cast<std::size_t>(e.fine_row) * fw + e.fine_col] = 1;
+        if (ec && ec->type >= 1 && ec->type <= 10) {
+            const int mc = ec->master_col != 0xFFFF ? ec->master_col : e.fine_col;
+            const int mr = ec->master_row != 0xFFFF ? ec->master_row : e.fine_row;
+            for (int r = 0; r < fh; ++r)
+                for (int c = 0; c < fw; ++c) {
+                    const core::Cell* cc =
+                        g.at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+                    if (!cc) continue;
+                    if ((c == mc && r == mr) || (cc->master_col == mc && cc->master_row == mr))
+                        clip.area_sel[static_cast<std::size_t>(r) * fw + c] = 1;
+                }
+        }
+        clip.area_sel_kind = clip.order_pending;
+    }
+    clip.target_fc = e.fine_col;
+    clip.target_fr = e.fine_row;
+    clip.target_victim = p;
+    clip.target_staged = true;
+    clamp_staged_crew(clip);   // 0x5B5340
+    clip.order_status.clear();
+    std::printf("[stage] kind 0x%02X person %zu at %d,%d (row table)\n", clip.order_pending, p,
+                static_cast<int>(e.fine_col), static_cast<int>(e.fine_row));
 }
 
 void MapPage::armed_click(const PageSpace& cps, float click_x,
@@ -970,27 +1138,14 @@ void MapPage::armed_click(const PageSpace& cps, float click_x,
     const int human = human_gang_idx(world);
     bool staged = false;
     std::size_t victim = SIZE_MAX;
+    // (person click): the person pages pick through their plane and the 0x5AB150
+    // row table (person_click). The recode's nearest-valid-person-within-6 staging is gone.
+    if (tgc == game::StageTargetClass::Person) {
+        person_click(fc, fr, on_map);
+        return;
+    }
     if (on_map) {
-        if (tgc == game::StageTargetClass::Person) {
-            // Nearest VALID person around the pick —
-            // civilians and identity-unknown rivals
-            // never enter the candidate set (obs-1).
-            const auto& all = world.entities().all();
-            int best = INT_MAX;
-            for (std::size_t i = 0; i < all.size(); ++i) {
-                const core::Entity& t = all[i];
-                if (!game::stage_person_ok(t, human))
-                    continue;
-                const int d =
-                    std::abs(static_cast<int>(t.fine_col) -
-                             fc) +
-                    std::abs(static_cast<int>(t.fine_row) -
-                             fr);
-                if (d < best) { best = d; victim = i; }
-            }
-            staged = victim != SIZE_MAX && best <= 6;
-            if (!staged) victim = SIZE_MAX;
-        } else if (tgc ==
+        if (tgc ==
                    game::StageTargetClass::KnownBuilding) {
             // Kind-aware — Buy Premises stages
             // only what its settlement can transfer

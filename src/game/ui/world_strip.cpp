@@ -470,6 +470,14 @@ int WorldStripWindow::hit(const FrameContext& fc, float x, float y) const {
 bool WorldStripWindow::click(FrameContext& fc, float x, float y) {
     if (!state.visible) return false;
     const int id = slot_at(fc.wnd_scale, fc.fb.w, x, y);
+    if (locked) {
+        // The client stays the city's (it is locked there too).
+        if (id == 0) {
+            const int code = hit_code(style_, fc.wnd_scale, fc.fb.w, fc.fb.h, x, y);
+            if (code == 9 || code == 0) return false;
+        }
+        return true;
+    }
     // An open topic window closes on the next press.
     if (!state.help_popup.empty()) {
         state.help_popup.clear();

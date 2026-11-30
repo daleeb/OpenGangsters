@@ -27,6 +27,9 @@
 //        / 7 BR (map+0x764) on the ring col -1 / W, row -1 / H (retail
 //        hard-codes the stock -1/40/-1/32), a black COLORFILL beyond;
 //      - the tint chain (first match wins) — see the .cpp notes;
+//        the job-card grids light whole blocks: 4 selection
+//        0xBC, 2 site mask 0xB7, 1 + mode 7 the protection ramp, 1
+//        eligible 0xE3;
 //      - the ground: z = block+0x64 (the block zone). Untinted,
 //        or EcoOverlay[z] empty -> maptiles[z] opaque (BltFast 16); tinted
 //        -> COLORFILL of the tint + EcoOverlay[z] keyed (BltFast 17);
@@ -94,6 +97,17 @@ struct CityPlanFrame {
     bool flash = false;
     int fl_x0 = 0, fl_y0 = 0, fl_x1 = 0, fl_y1 = 0;
     std::uint8_t flash_colour = 177;
+    // The job card's view-request grids, as RooftopFrame's (fine-
+    // cell masks; the plan's own slots +0x1C0 eligibility bit 1, +0x1BC site
+    // mask bit 2, +0x1B8 selection bit 4 - the message 0x4F03E0 clears
+    // this[112] / [111] / [110] with the bits; 0x4EE5B0 @004EECF6 /
+    // @004EED42 / @004EED6F). The draw tests a whole BLOCK: 0x411D80
+    // (T:0x408BFC) over (5bx, 5by, 5, 5) is true when any of its 25 cells
+    // is set. `pick_mode` = +472.
+    const std::vector<std::uint8_t>* elig = nullptr;
+    const std::vector<std::uint8_t>* sites = nullptr;
+    const std::vector<std::uint8_t>* sel = nullptr;
+    int pick_mode = 0;
 };
 
 class CityPlanView {
@@ -101,6 +115,10 @@ public:
     static constexpr int kBlock = 32;   // px per 5x5 block
     static constexpr std::uint32_t kLayerLandValue = 0x10;
     static constexpr std::uint32_t kLayerTerritory = 0x800;
+    // The job-card grid bits (the Rooftop's, RooftopView::kLayer*).
+    static constexpr std::uint32_t kLayerEligible = 0x1;
+    static constexpr std::uint32_t kLayerSites = 0x2;
+    static constexpr std::uint32_t kLayerSelection = 0x4;
     static constexpr std::uint8_t kFlashColour = 177;      // base ctor this[55]
     static constexpr std::uint8_t kFlashColour1 = 182;     // base ctor this[56]
     static constexpr std::uint8_t kFootprintColour = 188;  // 0x4EE5B0 tail

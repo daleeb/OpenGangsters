@@ -4412,11 +4412,17 @@ bool OrderSystem::run_throw_goal(Slot& s, const Entity& e, const Order& o,
 //     (0x5D7FA0 @0x4D2F40) -> ph2 push the Throw goal (@0x4D3086
 //     sub_405C5E(&site, 3, 1)): a FLYING bomb that detonates on impact.
 // The planted fuse lives on the projectile; the blast damage arrives via
-// FireSystem::cell_violence_event when it burns down / lands. Bomb stock: the gang's +0x340
-// word, kOrderBombSlot (S28: it read slot 4, which no retail word fills; 0x4D2950 @0x4D2CE1).
-// NOT PORTED: 0x4D2950 decrement the head's (+0xC0) +0x198 when
-// head+0x198 > 0 or gang+0x340 > 0, and never the gang word; the recode decrements the gang
-// word.
+// FireSystem::cell_violence_event when it burns down / lands.
+// The bomb stock is the TEAM's. 0x4D2950 never tests a stock (the
+// booking 0x4917D0 @0x491F8A is the only gate, against team +0x198); it spends one stick at
+// the plant (@0x4D2CC8-@0x4D2CEC, in the 0x408C1A success arm) and after the throw
+// (@0x4D31FE-@0x4D321F, hit or miss): v = [[this+0xC0]+0x198] (the crew head's
+// dynamite, Entity::lt_armory[5], the count cmd27 give moves into and the booking reads);
+// if (v > 0 || [[this+0x74]+0x340] > 0) [..+0x198] = v - 1. The gang's +0x340 word
+// (kOrderBombSlot) is only that fallback's test and is never decremented here, so a head
+// with none spends into -1 while the gang's pool holds any (retail's own arithmetic). The
+// recode used to refuse here (-6, "need dynamite") and spend the gang word: a team given
+// dynamite (pool -> head) walked out and refused (the 2026-11-30 playtest report).
 bool OrderSystem::execute_bomb(Slot& s, Entity& e, Order& o,
                                MovementSystem& movement, EntityStore& entities,
                                IRng& rng) {
@@ -4424,17 +4430,20 @@ bool OrderSystem::execute_bomb(Slot& s, Entity& e, Order& o,
     const auto my_index1 = static_cast<std::uint32_t>(s.entity_index) + 1;
     const bool plant_mode = (o.flags & kOrderAreaSmall) != 0;
 
-    const auto has_bomb = [&]() {
-        if (!world_.armories || e.gang < 0) return false;
-        const std::size_t slot =
-            static_cast<std::size_t>(e.gang) * kOrderArmorySlots + kOrderBombSlot;
-        return slot < world_.armories->size() && (*world_.armories)[slot] > 0;
-    };
     const auto consume_bomb = [&]() {
+        auto& all = entities.all_mutable();
+        // +0xC0, the person's crew head (crew_head_of, as Order_HandBackTarget reads it).
+        // Reduction: retail's +0xC0 is never null for a gang man; a recode man with no live
+        // head (crew_head_of 0) spends nothing.
+        const std::uint32_t h1 = crew_head_of(all, my_index1);
+        if (h1 == 0 || h1 > all.size()) return;
+        std::int32_t& team_bombs = all[h1 - 1].lt_armory[5];   // +0x198
+        std::int32_t pool = 0;                                  // gang +0x340
         const std::size_t slot =
             static_cast<std::size_t>(e.gang) * kOrderArmorySlots + kOrderBombSlot;
-        if (world_.armories && slot < world_.armories->size())
-            --(*world_.armories)[slot];
+        if (world_.armories && e.gang >= 0 && slot < world_.armories->size())
+            pool = (*world_.armories)[slot];
+        if (team_bombs > 0 || pool > 0) team_bombs = team_bombs - 1;
     };
     // The success arm as the bomb leaves the hand (0x4D2950 @0x4D2C62..
     // 0x4D2CF6 throw / @0x4D30FB..0x4D31F9 plant): the direct +100 on a
@@ -4465,11 +4474,8 @@ bool OrderSystem::execute_bomb(Slot& s, Entity& e, Order& o,
             // counted down first). Clearing it every update re-tested the watch each update.
             if (o.door_col == 0xFFFF && !s.leg_active) s.wait_ticks = 0;
             s.scan_count = 0;
-            // Resource refusal up front (PlayOrderRefusedSpeech -6).
-            if (!has_bomb()) {
-                push_feedback(s.entity_index, o.kind, kRefusalNotEnoughBombs);
-                return true;
-            }
+            // No stock test here (0x4D2950 plant / throw
+            // route out with none; the booking's -6 is the only refusal).
             if (!plant_mode) {
                 // The throw arm (flags bit2 clear, 0x4D2950)
                 // walks to 0x402333 = 0x60B5C0's street point across the building's edge

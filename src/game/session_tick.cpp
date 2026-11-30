@@ -31,7 +31,7 @@ using core::sanitize_save_stem;
 
 // (the bodies moved verbatim from the frame driver; the locals
 // alias the shell's objects under run()'s historical names.)
-std::uint32_t SessionTick::step(double dt, double& perf_sim) {
+std::uint32_t SessionTick::step(double dt, double& perf_sim, bool fast_path) {
     const core::World& world = app_.world;
     core::World& sim_world = app_.sim_world;
     const std::uint32_t week_before = world.week();
@@ -43,8 +43,23 @@ std::uint32_t SessionTick::step(double dt, double& perf_sim) {
     // the session at the outcome (0x72C570): no tick follows it.
     if (world.outcome() != core::Outcome::None) return week_before;
     const auto sim_t0 = std::chrono::steady_clock::now();
-    // Frame driver: the one owner-side sim step.
-    sim_world.advance(dt);
+    // Frame driver: the one owner-side sim step. At speed 10
+    // the World bursts ticks for Scheduler::kFastPathWindowSeconds of this
+    // frame (retail's 400 ms busy window of 0x729DD0, mapped onto the
+    // single-threaded frame: the sim takes the window, then the frame draws
+    // and presents); the clock is read only on that path.
+    if (fast_path) {
+        core::FastPathClock clock;
+        clock.now = [] {
+            return std::chrono::duration<double>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        };
+        clock.window_seconds = core::Scheduler::kFastPathWindowSeconds;
+        sim_world.advance(dt, &clock);
+    } else {
+        sim_world.advance(dt);
+    }
     perf_sim += std::chrono::duration<double>(
                     std::chrono::steady_clock::now() - sim_t0)
                     .count();

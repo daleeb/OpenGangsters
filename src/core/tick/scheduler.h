@@ -24,11 +24,36 @@
 //      the executed tick sequence stays gapless (…N, N+1, N+2…) and game time
 //      simply slews (runs slower than real time) on slow frames — a speed
 //      governor, not a tick skip.
+//
+// FAST PATH (AIThread_Tick 0x729DD0, thread body 0x729D90):
+// retail paces every speed at the 30 ms deadline EXCEPT the top one. When the
+// speed byte city+0x16D8 == 10, city+0x14E4 (pause) == 0 and city+0x16E8 (the
+// week-complete latch) == 0 at the window's entry, the sim thread runs tick
+// pairs (0x672EA0 + 0x663EF0) back to back under the CriticalSection until
+// GetTickCount() - start >= 400 ms (0x190; do-while, so at least one tick),
+// then Sleep(5). Top speed is CPU-bound, not 10x the 30 ms rate. The recode is
+// single-threaded, so the window maps onto the frame loop: a frame at the fast
+// path runs ticks back to back for kFastPathWindowSeconds of wall time (the
+// FastPathClock the frame driver hands World::advance), then presents. Same
+// rule: the clock decides only HOW MANY ticks run; each executed tick is
+// the same consume_tick + run_sim_tick, so the tick sequence (and so the sim)
+// is identical to the paced path's.
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 namespace goc::core {
+
+// The frame driver's wall clock for the speed-10 fast path (World::advance).
+// `now` returns monotonic seconds; the burst ends after the first tick at which
+// now() - start >= window_seconds (0x729DD0's do-while on GetTickCount).
+// No clock (nullptr / empty now) = the paced path at every speed: headless
+// runs, replays and --fixed-dt QA keep their tick counts.
+struct FastPathClock {
+    std::function<double()> now;
+    double window_seconds = 0.0;
+};
 
 class Scheduler {
 public:
@@ -79,6 +104,40 @@ public:
     // slow frame recovers instead of spiralling (the wall-clock remainder is
     // dropped; the sim tick sequence itself never gaps).
     static constexpr int kMaxCatchUp = 8;
+
+    // ---- speed-10 fast path (0x729DD0) ----------------------------------
+    // The speed level whose byte is 10 (the only level 0x729DD0 bursts at).
+    static constexpr int kFastPathLevel = 4;
+    // Retail's busy window: 0x190 ms of back-to-back ticks, then Sleep(5).
+    static constexpr double kRetailFastWindowSeconds = 0.400;
+    static constexpr double kRetailFastSleepSeconds = 0.005;
+    // The recode's window per frame (the single-threaded mapping of retail's
+    // 400 ms window + parallel UI thread): ticks run back to back for this
+    // long, then the frame draws and presents. 25 ms keeps a 60 Hz vsync'd
+    // frame at about 30 fps with the sim busy ~3/4 of the wall clock.
+    static constexpr double kFastPathWindowSeconds = 0.025;
+    // Safety cap on ticks per burst (a stuck clock must not hang the frame).
+    static constexpr int kFastPathMaxTicks = 4096;
+    // 0x729DD0's entry test, scheduler side: speed 10 and not paused. The
+    // week-complete latch (+0x16E8) is World's planning phase, which runs no
+    // tick at all (World::advance returns before the pump).
+    bool fast_path_ready() const {
+        return !paused_ && speed_level_ == kFastPathLevel;
+    }
+    // Start a fast-path burst: the paced accumulator's banked wall time is
+    // dropped (the burst is wall-clock bounded by its window, not by the
+    // backlog, and nothing may burst on the next paced frame either) and the
+    // burst's tick cap is returned. The caller consumes ticks one at a time
+    // with consume_tick() until fast_window_spent() says stop.
+    int begin_fast_burst() {
+        accumulator_ = 0.0;
+        return kFastPathMaxTicks;
+    }
+    // 0x729DD0 loop test: `while (GetTickCount() - start < 0x190)`, checked
+    // AFTER each tick (do-while: the first tick always runs).
+    static bool fast_window_spent(double start, double now, double window) {
+        return now - start >= window;
+    }
 
 private:
     double tick_dt_;        // seconds per tick (speed-independent)

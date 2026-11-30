@@ -49,7 +49,10 @@
 //   * 0x80 Security / 0x200 Hostility / 0x400 Crime Hot Spots and the 0x40
 //     event icons (Q7);
 //   * 8 Lieutenant's Area (0xFF), 0x20 Controlled Businesses and 0x100
-//     Business Types (8).
+//     Business Types (8);
+//   * the job-card grids 4 (selection 0xBC), 2 (site mask 0xB7), 1 + mode 7
+//     (the protection ramp) and 1 (eligible 0xE3), with the bit-1 co-gate
+//     on every layer tint (RooftopFrame::elig / sites / sel).
 #pragma once
 
 #include <cstdint>
@@ -119,6 +122,25 @@ struct RooftopFrame {
     bool borders = true;
     const goc::core::Entity* marker = nullptr;
     std::uint8_t marker_colour = kMarkerColour0;
+    // The view-request grids the job card installs (0x759DA0 ops
+    // 2 / 4 / 8), each a fine-cell mask of
+    // fine_width x fine_height (row-major, non-zero = bit set; null = not
+    // installed), armed by the layer bits 1 / 2 / 4 in `layers`:
+    //   * `elig`  +0x1F8, bit 1: the armed order's eligibility (the page
+    //     open 0x5B1D70 {3, 1, panel+0x2E08}) - tint 0xE3 when nothing
+    //     else tints the cell and the pick mode is not 7; while bit 1 is on
+    //     every layer tint after the bit-4 / 0x1000 arms shows only on
+    //     eligible cells;
+    //   * `sites` +0x1F4, bit 2: the book's site mask (0x50ED00 {5, 2,
+    //     book+11644}, the Clipboard's highlight) - tint 0xB7;
+    //   * `sel`   +0x1F0, bit 4: the job card's selection (panel+0x2DF8,
+    //     the senders 0x5B6DA0 family, flags 4) - tint 0xBC.
+    // `pick_mode` = +528 (the 0x759DA0 mode: 7 = Adjust Protection, whose
+    // eligible cells shade the block's protection level instead of 0xE3).
+    const std::vector<std::uint8_t>* elig = nullptr;
+    const std::vector<std::uint8_t>* sites = nullptr;
+    const std::vector<std::uint8_t>* sel = nullptr;
+    int pick_mode = 0;
 };
 
 class RooftopView {
@@ -134,6 +156,17 @@ public:
     static constexpr std::uint32_t kLayerSecurity = 0x80;    // 112
     static constexpr std::uint32_t kLayerHostility = 0x200;  // 113
     static constexpr std::uint32_t kLayerHotSpots = 0x400;   // 115
+    // The job-card grid bits (RooftopFrame::elig / sites / sel)
+    // and their palette tints (0x756FE0; game.pal 0xE3 =
+    // (107,156,211) the blue, 0xBC = (215,37,77) the red,
+    // 0xB7 = (255,120,0) orange).
+    static constexpr std::uint32_t kLayerEligible = 0x1;
+    static constexpr std::uint32_t kLayerSites = 0x2;
+    static constexpr std::uint32_t kLayerSelection = 0x4;
+    static constexpr std::uint8_t kTintEligible = 0xE3;
+    static constexpr std::uint8_t kTintSites = 0xB7;
+    static constexpr std::uint8_t kTintSelection = 0xBC;
+    static constexpr int kPickModeProtection = 7;
     // The 8-step tint ramp (0x756FF9-0x757041).
     static constexpr std::uint8_t kRamp[8] = {0x7C, 0x7C, 0x08, 0x04,
                                               0x07, 0xF7, 0x03, 0x03};

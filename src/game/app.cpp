@@ -110,7 +110,9 @@
 #include "game/ui/city_plan_window.h"
 #include "game/ui/rooftop_window.h"
 #include "game/ui/quit_dialog.h"
+#include "game/ui/update_notice.h"
 #include "game/ui/world_strip.h"
+#include "game/ui/fast_forward_lock.h"
 #include "platform/audio/audio.h"
 #include "platform/sdl/sdl_platform.h"
 #include "platform/stall_watchdog.h"
@@ -543,6 +545,10 @@ int run(const AppConfig& cfg) {
     ui::MenuScreen menu(app_ctx, catalog, transitions, display, audio, ui_cues,
                         hof, hof_highlight, session_live);
     auto& menu_state = menu.state;
+    // UC1 (OpenGangsters, user-requested): the opt-in update check - the
+    // first-launch question and the title page's new-version note
+    // (game/ui/update_notice.h). Off under every QA / dump switch.
+    ui::UpdateNotice update_notice(settings, app_assets, cfg);
 
     // ---- management clipboard (panel 13) -------------
     // The book's page state lives in game/ui/book/book_state.h (the
@@ -1158,6 +1164,49 @@ int run(const AppConfig& cfg) {
                 ui::book::clipboard_open_bribed(book_screen.context());
             }
         }
+        // Smoke token (not in the golden list): the Clipboard's Officials tab with
+        // Bribe Officials armed, on the D.A.s-on-case list (cat 0, sub 6 = list 6), after a
+        // case against the human gang is staged in court with its prosecuting attorney (the
+        // state the live pipeline reaches, tests/test_lane_jt1.cpp). "jt1_prosecutors0" shows
+        // the same list with no case in court.
+        if (cfg.menu_page.rfind("jt1_prosecutors", 0) == 0) {
+            const auto hj = static_cast<int>(human_gang_slot(world));
+            auto& ents = qa_world.entities_mutable().all_mutable();
+            if (cfg.menu_page == "jt1_prosecutors") {
+                std::size_t man = SIZE_MAX, da = SIZE_MAX, judge = SIZE_MAX;
+                for (std::size_t i = 0; i < ents.size(); ++i) {
+                    const auto& e = ents[i];
+                    if (e.kind != core::EntityKind::Person || !e.alive) continue;
+                    if (man == SIZE_MAX && e.gang == hj && e.raw_tag == 29) man = i;
+                    if (da == SIZE_MAX && e.raw_tag == 22) da = i;
+                    if (judge == SIZE_MAX && e.raw_tag == 21) judge = i;
+                }
+                if (man != SIZE_MAX && da != SIZE_MAX && judge != SIZE_MAX) {
+                    auto& js = qa_world.justice();
+                    core::CrimeEvent c;
+                    c.serial = js.next_serial();
+                    js.set_next_serial(c.serial + 1);
+                    c.order_type = 0x1A;
+                    c.state = core::CrimeState::InCourt;
+                    c.owner = 0;
+                    c.gang = hj;
+                    c.col = ents[man].fine_col;
+                    c.row = ents[man].fine_row;
+                    c.suspects.push_back(static_cast<std::uint32_t>(man) + 1);
+                    c.judge_index1 = static_cast<std::uint32_t>(judge) + 1;
+                    c.attorney_index1 = static_cast<std::uint32_t>(da) + 1;
+                    js.crimes_mutable().push_back(c);
+                }
+            }
+            clip.left_mode = BookLeft::Lawyer;
+            clip.law_orders = true;
+            clip.law_order = 0;
+            auto cctx = book_screen.context();
+            ui::book::clipboard_open(cctx);
+            clip.cb.cat = 0;
+            clip.cb.sub = 6;
+            ui::book::clipboard_refresh(cctx);
+        }
         if (cfg.menu_page == "jobcard") {
             // smoke: the orders book with a staged violent card —
             // the job-card option chips, MEN spinner and risk readout.
@@ -1516,6 +1565,7 @@ int run(const AppConfig& cfg) {
     stall_watchdog.start();            // no-op if the watch frames are absent
     window.set_heartbeat(&stall_watchdog);
     int cursor_slot = 8;
+    bool pointer_shown = true;   // The fast-forward pointer hide
     const bool cursor_debug = []() {
 #if defined(_MSC_VER)
         std::size_t len = 0;
@@ -2951,6 +3001,19 @@ int run(const AppConfig& cfg) {
                                  cursor_slot, want);
                 cursor_slot = want;
             }
+            // 0x62D850 @0x62E0F3 - at 8X / 10X unpaused the frame's
+            // cursor frame is -1 (no pointer drawn) unless the book is up
+            // (dword_80C9E0, 0x738AA0 / 0x738C50). Only in a session.
+            const bool pointer_on =
+                state != AppState::Playing ||
+                !ui::fast_forward_pointer_hidden(world.scheduler(), clip.open);
+            if (pointer_on != pointer_shown) {
+                window.set_cursor_visible(pointer_on);
+                if (cursor_debug)
+                    std::fprintf(stderr, "[cursor] pointer %s\n",
+                                 pointer_on ? "shown" : "hidden");
+                pointer_shown = pointer_on;
+            }
         }
 
         const auto now = std::chrono::steady_clock::now();
@@ -3095,6 +3158,8 @@ int run(const AppConfig& cfg) {
             menu.tick(dt);
             menu.layout(frame);
             pad_focus(menu.widgets(), in);
+            update_notice.update(frame, in, menu_state.page == MenuPage::Main &&
+                                                !transitions.active());   // UC1
             menu.update(frame, in);
             if (!running) break;
 
@@ -3103,6 +3168,7 @@ int run(const AppConfig& cfg) {
                 menu_state.lmb_down = in.lmb_down;
                 menu.hit(frame, in.mouse_x, in.mouse_y);
                 menu.draw(frame);
+                update_notice.draw(frame, menu_state.page == MenuPage::Main);   // UC1
                 ui::draw_focus_ring(fb, focus_ring, kAccent);
             }
         } else {
@@ -3335,6 +3401,16 @@ int run(const AppConfig& cfg) {
             // street_keys).
             if (!clip.open) msg_reader.street_keys(act, in, cam);
 
+            // Retail's fast-forward input lock (8X / 10X unpaused;
+            // game/ui/fast_forward_lock.h): the three views' mouse blocks are
+            // off (0x709380 L591, 0x4EC770 L151, 0x754E30 L406) - the strip's
+            // presses, the Order Box, the client presses, the drag box. The
+            // other windows, the keys and the LMB+RMB slam stay live.
+            {
+                const bool ff_lock = ui::fast_forward_input_lock(world.scheduler());
+                street.set_input_lock(ff_lock);
+                world_strip.locked = ff_lock;
+            }
             // Click routing, front-to-back (the window stack's
             // one z-order, game/ui/window_stack.h): the week-end interstitial
             // (OK 408 advances, the body swallows), the planning plaque's
@@ -3396,7 +3472,10 @@ int run(const AppConfig& cfg) {
             // Frame driver: the one owner-side sim step, the rollover
             // chain, the sound-event feed and the telegram feed
             // (game/session_tick — same order, same gates).
-            const std::uint32_t week_before = session_tick.step(dt, perf_sim);
+            // The speed-10 fast path (0x729DD0) reads the wall
+            // clock, so --fixed-dt QA keeps the paced step.
+            const std::uint32_t week_before =
+                session_tick.step(dt, perf_sim, cfg.fixed_dt <= 0.0);
             session_tick.rollover(week_before, cam, zoom);
             session_tick.sound_feed(cam, fb, dt);
             session_tick.telegram_feed(week_before);
@@ -3437,7 +3516,10 @@ int run(const AppConfig& cfg) {
             }
             // Popup hover-tooltip arm/decay: the reader and the book
             // take hover priority like their click priority.
-            world_strip.track(in.mouse_x, in.mouse_y, in.lmb_down, kWndScale,
+            // (SP1: no held-press face under the lock - the faces are set
+            // past 0x709380's L591 gate.)
+            world_strip.track(in.mouse_x, in.mouse_y,
+                              in.lmb_down && !world_strip.locked, kWndScale,
                               fb.w, dt);
             {
                 biz_popup.arm_hover((!clip.open && !inbox.open)

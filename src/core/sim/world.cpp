@@ -1786,6 +1786,9 @@ void World::run_sim_tick(int scale) {
     // The gang-member street look rides the same person-brain
     // cadence (core/sim/street_look.cpp).
     if (heavy) run_street_looks();
+    // The constables' and agents' sight memory and scan, on the
+    // same person-brain cadence, over the gang look's occupant index (police_look.cpp).
+    if (heavy) run_police_looks();
     run_telegram_builders();
     const auto t5 = clock::now();
     const auto secs = [](clock::time_point a, clock::time_point b) {
@@ -1813,7 +1816,7 @@ void World::debug_run_ticks(int n) {
     }
 }
 
-int World::advance(double real_dt_seconds) {
+int World::advance(double real_dt_seconds, const FastPathClock* fast) {
     // Pre-week planning halt (city+0x16E8 week-complete latch): while the
     // planning window is open the sim runs NOTHING — no scheduler pump, no
     // ticks, no backlog accrual. begin_working_week() releases the latch.
@@ -1858,7 +1861,19 @@ int World::advance(double real_dt_seconds) {
     // pre-rollover state, ahead of the rollover's RNG draws, and the
     // heavy-phase alternator reset — same seed, different frame pacing,
     // diverging sims.
-    const int budget = scheduler_.begin_pump(real_dt_seconds);
+    // The speed-10 fast path (AIThread_Tick 0x729DD0): at speed 10
+    // with no pause (city+0x14E4) and no week latch (city+0x16E8 = the planning
+    // phase, which returned above) retail runs ticks back to back for a 400 ms
+    // window instead of the 30 ms deadline. Here the frame driver's clock
+    // bounds the burst (fast->window_seconds, checked after each tick like the
+    // do-while); the tick budget is only the safety cap. Without a clock every
+    // speed stays paced, so headless runs and replays are untouched. Either
+    // way the ticks below are the same consume_tick + run_sim_tick sequence.
+    const bool fast_burst = fast != nullptr && fast->now &&
+                            scheduler_.fast_path_ready();
+    const int budget = fast_burst ? scheduler_.begin_fast_burst()
+                                  : scheduler_.begin_pump(real_dt_seconds);
+    const double burst_t0 = fast_burst ? fast->now() : 0.0;
     // Original speed model: fast-forward keeps the
     // tick RATE constant and passes tickScale (city+0x16D8) into the per-tick
     // movement/anim updates. tick_count() advances by the multiplier per tick
@@ -2388,6 +2403,7 @@ int World::advance(double real_dt_seconds) {
            scheduler_.tick_count() - week_tick_base_ >= ticks_per_week_)
         halted = roll_one_week();
     int executed = 0;
+    const std::uint32_t burst_week = week_;   // SP1: the burst's rollover stop
     for (int t = 0; t < budget && !halted; ++t) {
         // Credit game time for THIS tick only (accumulator -= one tick,
         // tick_count += live multiplier): the boundary check below compares
@@ -2426,6 +2442,19 @@ int World::advance(double real_dt_seconds) {
         while (!halted && ticks_per_week_ > 0 &&
                scheduler_.tick_count() - week_tick_base_ >= ticks_per_week_)
             halted = roll_one_week();
+        if (fast_burst) {
+            // The burst's other stops. A rollover ends it at the crossing
+            // tick even when no planning halt follows (autoplay / QA, or the
+            // game-ending rollover, whose outcome skips the halt): in retail
+            // the week's last tick sets the city+0x16E8 latch, after which
+            // 0x663EF0 does no work for the rest of the window (it only sets
+            // the +0x2F10 idle-ack) and the session ends at an outcome
+            // (0x72C570). Otherwise 0x729DD0's loop test, after the tick.
+            if (week_ != burst_week || outcome_ != Outcome::None) break;
+            if (Scheduler::fast_window_spent(burst_t0, fast->now(),
+                                             fast->window_seconds))
+                break;
+        }
     }
     // Planning halt mid-budget: the sim parks NOW. The unexecuted budget was
     // never credited to the game clock (no phantom time), and the banked
@@ -2541,7 +2570,10 @@ void World::run_weekly_justice() {
     run_fbi_payroll_crackdown();
     run_fbi_laundering_raids();
     run_police_raids();
-    dispatch_arrests();
+    // (JT1): the weekly pairing of constables with
+    // wanted / arrest-on-sight men (faa3675d) is gone. Retail has no such dispatcher: the
+    // wanted / arrest-on-sight bits reach the police only through the officer's own sight
+    // memory (0x519A30) and his scan (police_look.cpp).
     police_weekly_upkeep();
 }
 
@@ -7345,6 +7377,13 @@ bool raid_reclass_hood(World& w, std::vector<Entity>& all, std::size_t i) {
 
 }  // namespace
 
+// The police squad's challenge 0x7496F0 reaches the same 0x6F8F90
+// on a class-29 man with no +0xBC (police_look.cpp).
+void World::reclass_hood_for_submit(std::size_t i) {
+    auto& all = entities_.all_mutable();
+    if (i < all.size()) (void)raid_reclass_hood(*this, all, i);
+}
+
 // 0x4D9FB0 / 0x49A530 LABEL_102, the class 28 / 31
 // submit (score above 128, a2 = the detail; @0x4DA607 onward in 0x4D9FB0):
 //  - 0x40448F = 0x6F8F90 on him (@0x4DA617, ecx = him): its non-29 arm (@0x6F929F) sets +0x84
@@ -7383,15 +7422,21 @@ void World::raid_hold_crew(std::size_t captive, std::size_t officer) {
 }
 
 bool World::raid_surrenders(std::size_t who, const RaidSquad& sq, bool as_head) {
+    const auto& all = entities_.all();
+    int agents = 0;
+    for (const RaidSquadMember& sm : sq.members)
+        if (sm.index1 != 0 && sm.index1 <= all.size() && all[sm.index1 - 1].alive) ++agents;
+    const std::uint32_t engage1 = sq.members.empty() ? 0 : sq.members.front().index1;
+    return surrenders_to(who, agents, engage1, as_head);
+}
+
+bool World::surrenders_to(std::size_t who, int agents, std::uint32_t engage1, bool as_head) {
     auto& all = entities_.all_mutable();
     if (who >= all.size()) return false;
     Entity& m = all[who];
     if (!m.alive || m.arrested || m.custody) return false;
     if (m.raw_tag == 26 || m.raw_tag == 27) return true;
     if (!as_head && m.raw_tag != 28 && m.raw_tag != 31) return false;
-    int agents = 0;
-    for (const RaidSquadMember& sm : sq.members)
-        if (sm.index1 != 0 && sm.index1 <= all.size() && all[sm.index1 - 1].alive) ++agents;
     const int v4 = agents + 1;
     const int v5 = static_cast<int>(m.squad.size()) + 1;
     const int adj = v4 - 2 > v5 ? 64 : (v4 + 2 < v5 ? -64 : 0);
@@ -7422,8 +7467,7 @@ bool World::raid_surrenders(std::size_t who, const RaidSquad& sq, bool as_head) 
                        gangs_[static_cast<std::size_t>(m.gang)].human;
     if (score < 20) {
         // vt+0x14C(detail) = 0x4C8520: he and his crew take on the detail.
-        if (!sq.members.empty() && sq.members.front().index1 != 0)
-            look_engage(who, sq.members.front().index1);
+        if (engage1 != 0) look_engage(who, engage1);
     } else {
         // Goal 13 to the gang's HQ (the recode's GoTo).
         const GangDef* gd = m.gang >= 0 && static_cast<std::size_t>(m.gang) < gangs_.size()
@@ -7810,59 +7854,6 @@ void World::execute_police_raid(RaidSquad& sq) {
                 orders_.assign(lead1 - 1, home);
             }
         }
-    }
-}
-
-void World::dispatch_arrests() {
-    const auto& all = entities_.all();
-    // Collect idle constables/sergeants once.
-    std::vector<std::size_t> cops;
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        const Entity& e = all[i];
-        if (e.kind != EntityKind::Person || !e.on_map()) continue;
-        if (e.raw_tag != 17 && e.raw_tag != 18) continue;
-        const OrderQueue* q = orders_.queue(i);
-        if (q && q->has_current() &&
-            q->current()->kind == OrderKind::ArrestEscort)
-            continue;   // already working an arrest
-        // Raid-squad details are off the pool while mustered (retail
-        // detail membership +0x88 keeps them out of the dispatchers).
-        if (raid_squads_.is_member(i)) continue;
-        cops.push_back(i);
-    }
-    if (cops.empty()) return;
-    int dispatched = 0;
-    for (std::size_t t = 0; t < all.size() && dispatched < 8; ++t) {
-        const Entity& w = all[t];
-        if (w.kind != EntityKind::Person || !w.on_map()) continue;
-        // Arrest-on-sight (person flag 0x20, cop-killers) is arrested like
-        // wanted men; constables take whoever they can reach.
-        if ((!w.wanted && !w.arrest_on_sight) || w.arrested) continue;
-        // Nearest idle constable within a precinct's reach (40 cells).
-        std::size_t best = SIZE_MAX;
-        int best_d = 41;
-        for (std::size_t ci : cops) {
-            const Entity& c = all[ci];
-            // The 0x7496F0 gang-member gate — an officer on the
-            // suspect gang's payroll needs suspicion + h >= f + 64.
-            if (police_sighting_ignores(c, w)) continue;
-            const int d = std::max(
-                std::abs(static_cast<int>(c.fine_col) - w.fine_col),
-                std::abs(static_cast<int>(c.fine_row) - w.fine_row));
-            if (d < best_d) { best_d = d; best = ci; }
-        }
-        if (best == SIZE_MAX) continue;
-        Order o;
-        o.kind = OrderKind::ArrestEscort;
-        o.flags = kOrderAutoIssued;
-        o.target_id = w.id;
-        o.target_index1 = static_cast<std::uint32_t>(t) + 1;
-        orders_.clear(best);       // beat cop drops the patrol for the arrest
-        orders_.assign(best, o);
-        police_mark_pulled(best);  // shepherd them back on duty afterwards
-        cops.erase(std::remove(cops.begin(), cops.end(), best), cops.end());
-        ++dispatched;
-        if (cops.empty()) break;
     }
 }
 
@@ -15364,6 +15355,11 @@ void World::run_weekly_crew_morale() {
             const bool wage_earner = e.wage > 0 && e.raw_tag != 31;
             if (e.raw_tag == 31) continue;                // no person reset
             if (e.raw_tag == 28 && posted[i]) continue;   // 0x4C3AA0 L45
+            // 0x460300 L43 (+0x84 &= ~0x20, at the reset's head,
+            // ahead of every test): the arrest-on-sight bit lasts one week. The F.B.I. weekly's
+            // street flagging (justice.cpp, 0x4F5AE0 step 4) runs after these resets and sets it
+            // again while the cop-killer count is over 10.
+            e.arrest_on_sight = false;
             // +0x9D: 0x460300 adds a week of service, cap
             // 255, ahead of the employer test, so a man in custody ages too; a posted man and
             // the command person, whose weeklies never reach the reset, stand still (the
@@ -18638,6 +18634,10 @@ std::vector<World::AiTeamWeek> World::ai_bind_week(std::size_t g,
         team.cash = me.cash;
         team.others_money = others_money;
         team.people = static_cast<int>(grp.men.size()) - 1;
+        // 0x4917D0 reads +0x198 off the team record, the group's
+        // lieutenant (men[0], *v128); 0x6D6DA0's release ran first this turn, so it is 0
+        // unless the -6 arm below has handed him sticks.
+        team.bombs = entities_.all()[grp.men.front()].lt_armory[5];
         // S34 / C17.1: 0x4917D0 costs every order from team+0x250, which held the gang's
         // HQ cell at every call of C17's run (g1 (107,47), g2 (142,82), g3 (82,67)), not the
         // lead's cell; its writer was not traced. Sub bytes 48 / 48 (the Pos6 ctor's; the
@@ -18682,7 +18682,11 @@ std::vector<World::AiTeamWeek> World::ai_bind_week(std::size_t g,
                 }
                 me.need_vehicles = true;
             } else if (r == -6) {   // +0x198 + 1, re-offered
+                // L858 `++v40[102]`, v40 = *v128 = the group's
+                // lieutenant: the stick lands on his own +0x198, the count the bomb exec
+                // 0x4D2950 spends (@0x4D2CC8); the recode kept it on the local copy only.
                 ++team.bombs;
+                ++entities_.all_mutable()[grp.men.front()].lt_armory[5];
                 list.push_back(idx);
                 continue;
             } else if (k < 32) {

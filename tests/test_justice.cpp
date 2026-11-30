@@ -1418,6 +1418,40 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
     while (!ents.all()[crook].convicted && w->week() < wk0 + 24 &&
            ++guard < 400000) {
         const std::uint32_t wb = w->week();
+        // (JT1): released home and wanted, the idle human
+        // gang's man is taken only on the street (the constable's sight memory 0x519A30 keeps
+        // a wanted man, his walk's 64-tick pick forwards him to the squad, 0x7496F0 asks him
+        // to submit). The player walks him to the nearest beat constable's cell whenever his
+        // walk ends; the police side is all live.
+        {
+            const goc::core::Entity& cr = ents.all()[crook];
+            const auto* q = w->orders().queue(crook);
+            const bool busy = (q && q->has_current()) || mv.goto_active(crook);
+            if (cr.alive && cr.on_map() && cr.wanted && !cr.arrested && !cr.custody && !busy) {
+                std::size_t best = SIZE_MAX;
+                int bd = 1 << 30;
+                for (std::size_t i = 0; i < ents.all().size(); ++i) {
+                    const goc::core::Entity& c = ents.all()[i];
+                    if (c.kind != goc::core::EntityKind::Person || !c.alive || !c.on_map() ||
+                        c.raw_tag != 17)
+                        continue;
+                    const auto* cq = w->orders().queue(i);
+                    if (!cq || !cq->has_current() ||
+                        cq->current()->kind != goc::core::OrderKind::Patrol)
+                        continue;
+                    const int d = std::abs(c.fine_col - cr.fine_col) +
+                                  std::abs(c.fine_row - cr.fine_row);
+                    if (d < bd) { bd = d; best = i; }
+                }
+                if (best != SIZE_MAX) {
+                    goc::core::Order go;
+                    go.kind = goc::core::OrderKind::GoTo;
+                    go.dest_col = ents.all()[best].fine_col;
+                    go.dest_row = ents.all()[best].fine_row;
+                    w->orders().assign(crook, go);
+                }
+            }
+        }
         w->advance(0.002);
         if (w->week() != wb) {
             const goc::core::CrimeEvent* cc = nullptr;
@@ -1427,22 +1461,6 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
                 cc ? cc->investigator_skill : -9, cc ? cc->witnesses.size() : 0, cc ? cc->suspicion : -1,
                 ents.all()[crook].wanted ? 1 : 0, ents.all()[crook].custody ? 1 : 0,
                 ents.all()[crook].arrested ? 1 : 0);
-            // Stand-in: released home, the idle human
-            // gang's man stays in his HQ, where no retail officer sees him (nothing pursues the
-            // wanted bit 0x40; sight needs line of sight on street cells), and the recode's
-            // dispatch never cuffs him there. He is put back on the constable's street with an
-            // alert, for the retail channel that would take him: seen on the street re-offending
-            // (the codes 0 / 0xA broadcast to the constable).
-            if (ents.all()[crook].wanted && !ents.all()[crook].custody &&
-                !ents.all()[crook].arrested) {
-                all[crook].fine_col = all[cop].fine_col;
-                all[crook].fine_row = all[cop].fine_row;
-                goc::core::CrimeAlert al;
-                al.col = all[crook].fine_col;
-                al.row = all[crook].fine_row;
-                al.perp_index1 = static_cast<std::uint32_t>(crook) + 1;
-                w->justice().alerts().push_back(al);
-            }
         }
     }
     const goc::core::Entity& crook_e = ents.all()[crook];

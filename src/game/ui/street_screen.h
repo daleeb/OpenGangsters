@@ -242,7 +242,17 @@ public:
     void view_swap(const FrameContext& fc, const platform::InputFrame& in,
                    PickMode& pick);
 
+    // The fast-forward input lock (game/ui/fast_forward_lock.h), set
+    // by the frame driver before the street's input. While it is on, the three
+    // views skip their mouse block as 0x709380 L591 / 0x4EC770 L151 / 0x754E30
+    // L406 do: no Order Box press, no armed or plain client press, no drag box,
+    // no lit Order Box face, no City Plan / Rooftop client press. Keys, the
+    // label deadline, the views' drag pan and follow keep running.
+    void set_input_lock(bool on) { input_lock_ = on; }
+    bool input_lock() const { return input_lock_; }
+
 private:
+    bool input_lock_ = false;
     void draw_person_chips(FrameContext& fc);
     void draw_box(FrameContext& fc) const;
     // The person's map point (0x7380D0) in framebuffer px.

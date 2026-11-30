@@ -90,6 +90,7 @@ int SimCommands::route_order(std::size_t gang, std::size_t unit,
             return core::kRefusalNotEnoughPeople;
     }
     if (w_.planning()) return w_.plan_assign(gang, unit, o, trimmed);
+    w_.book_team_bomb(gang, unit, o);   // 0x5B9C00 @0x5BA03E
     core::Order probe = o;
     const int r = w_.booking_refusal(gang, unit, probe);
     if (r != core::kRefusalNone) {

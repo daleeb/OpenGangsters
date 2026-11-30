@@ -168,6 +168,7 @@ add_executable(goc_tests
     test_lane_j1.cpp
     test_lane_j2.cpp
     test_lane_pt2.cpp
+    test_lane_hl1.cpp
     test_lane_b13.cpp
     test_lane_b17.cpp
     test_lane_b10_route.cpp
@@ -278,6 +279,10 @@ add_executable(goc_tests
     test_lane_pt9.cpp
     test_lane_pt11.cpp
     test_lane_pt12.cpp
+    test_lane_jt1.cpp
+    test_lane_sp1.cpp
+    test_lane_uc1.cpp
+    test_lane_bm1.cpp
     sha256.cpp)
 target_include_directories(goc_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"

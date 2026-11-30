@@ -12,7 +12,9 @@ same police and F.B.I., now running natively on 64-bit Windows 10 and 11.
 
 ## Download
 
-Get `OpenGangsters-Setup-1.0.exe` from the [Releases](../../releases) page and run it.
+### Windows
+
+Get `OpenGangsters-Setup-1.2.exe` from the [Releases](../../releases) page and run it.
 
 The setup:
 
@@ -22,6 +24,18 @@ The setup:
 3. installs OpenGangsters to Program Files, with Start menu and optional desktop shortcuts.
 
 No Visual C++ redistributable or other runtime is needed.
+
+### Linux (64-bit)
+
+Get `OpenGangsters-1.2-linux-x86_64.tar.gz` from the same page, unpack it anywhere and run `./OpenGangsters`. SDL3 comes
+in the archive.
+
+The game folder comes from a Windows install, a Wine prefix, or the GOG.com installer unpacked with `innoextract`.
+OpenGangsters looks for it in this order: `$OPENGANGSTERS_GAME_ROOT`; a `Gangsters` folder beside the program or one
+level up; `~/.local/share/OpenGangsters/Gangsters`; `~/GOG Games/Gangsters`, `~/Games/Gangsters`,
+`~/Games/gog/gangsters-organized-crime` and `~/Gangsters`; then the GOG.com folders inside `$WINEPREFIX` or `~/.wine`.
+You can also start it with `--game-root <folder>`. Saves and settings go to `~/.local/share/OpenGangsters` (or
+`$XDG_DATA_HOME/OpenGangsters`).
 
 ## Features
 
@@ -33,7 +47,22 @@ No Visual C++ redistributable or other runtime is needed.
   reinstalls and upgrades; uninstalling asks before deleting them. The original game's folder is only read, never
   written to.
 - **Cutscenes and soundtrack.** The original Smacker videos and the GOG.com soundtrack play as they did.
-- **Tested.** Close to 2,000 automated tests check the rules of the game.
+- **Tested.** More than 2,000 automated tests check the rules of the game.
+
+## Update check
+
+The first time it starts, OpenGangsters asks whether it may check GitHub for new versions. Nothing is sent unless you
+say yes.
+
+If you say yes, the game sends one request to `api.github.com` at most once a day, asking for the latest OpenGangsters
+release. The request carries the game's version (`User-Agent: OpenGangsters/1.2`) and nothing else: no ID, no
+statistics, no cookies. Like any web request, it shows GitHub your IP address. If a newer version is out, a line on the
+main menu says so; click it to open the release page in your browser. The game never downloads or installs anything
+itself.
+
+To change your answer, click the version number at the top left of the main menu. You can also set `UpdateCheck=0`
+(off) or `UpdateCheck=1` (on) in `settings.ini` (in `%APPDATA%\OpenGangsters` on Windows, `~/.local/share/OpenGangsters`
+on Linux). On Linux the check uses the system's libcurl when it is installed; without it, nothing is sent.
 
 ## Not included
 

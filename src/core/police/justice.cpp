@@ -753,14 +753,12 @@ void JusticeSystem::prisoner_pass(EntityStore& entities,
             }
             continue;   // held
         }
-        // Wanted: hold while a live crime still names them.
-        bool named = false;
-        for (const CrimeEvent& c : crimes_) {
-            if (c.state == CrimeState::Deleting) continue;
-            for (std::uint32_t s1 : c.suspects)
-                if (s1 == idx1) { named = true; break; }
-            if (named) break;
-        }
+        // Wanted: hold while a crime still names them.
+        // the police walk asks the POLICE docket alone (0x40466A = 0x578A30 @0x56DE51, ecx =
+        // the force + 0xF8 list; any state, the lowest wins); a man named only on an F.B.I.
+        // crime is released and loses 0x40 (@0x56DE6E). The recode asked both dockets and
+        // skipped state 6.
+        const bool named = police_docket_crime(idx1) != 0;
         if (!named) {
             JUS_TRACE("jus: prisoner idx1=%u tag-%u released (no naming "
                       "crime)",

@@ -221,7 +221,10 @@ GOC_TEST(s28_bomb_exec_reads_the_bomb_word) {
     const bool bombs_only = refused_with(0, 1);
     std::printf("  slot 4 only: refused %d; +0x340 only: refused %d\n", slot4_only ? 1 : 0,
                 bombs_only ? 1 : 0);
-    EXPECT(slot4_only);
+    // 0x4D2950 tests no stock at all (the -6 is the booking's,
+    // 0x4917D0 @0x491F8A, against the crew head's +0x198); +0x340 is only its spend's fallback
+    // test (@0x4D2CE1). Neither rack refuses at the exec (test_lane_bm1.cpp pins the spend).
+    EXPECT(!slot4_only);
     EXPECT(!bombs_only);
 }
 

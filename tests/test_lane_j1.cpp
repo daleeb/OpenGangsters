@@ -203,9 +203,9 @@ GOC_TEST(j1_duplicate_delete_keeps_wanted) {
 // the live set-up (test_justice.cpp justice_live_arrest_convicts_end_to_end) without its
 // re-arrest stand-in. The human gang's hood is cuffed in the act, banked, released home at
 // wk+1 (not wanted), and made wanted by the squad's solve at wk+2. He then stands at his HQ
-// cell (a built cell) for good: the weekly dispatch pairs a constable with him, whose chase
-// ends at the HQ's door point and never comes within the cuff's one cell, so no arrest. That
-// is retail's outcome by retail's own path too (nobody pursues the wanted bit; a man inside a
+// cell (a built cell) for good: nobody is sent after him (removed the recode's weekly
+// dispatcher; user ruling 2026-11-30) and no constable sees him indoors, so no arrest. That
+// is retail's outcome by retail's own path (nobody pursues the wanted bit; a man inside a
 // building is out of every officer's sight): the solved crime waits out its window, drops at
 // wk+10 ("couldn't arrest anyone") and is deleted at wk+12, where 0x724DD0 clears his wanted
 // bit. Before the port he stayed wanted for good and a constable was sent after him every
@@ -348,8 +348,8 @@ GOC_TEST(j1_released_wanted_hood_at_his_hq_drops_and_clears) {
     EXPECT_EQ(deleted_wk, 12u);
     EXPECT(!cr.convicted);
     EXPECT(!cr.custody);
-    EXPECT(escorts > 0);             // the recode's weekly dispatch did pair him
-    EXPECT(min_reach > 1);           // ... and its chase never came within the cuff
+    EXPECT_EQ(escorts, 0);           // no dispatcher (retail has none; JT1, user ruling 2026-11-30)
+    EXPECT(min_reach > 1);           // ... and no officer came within the cuff
     EXPECT(!cr.wanted);              // 0x724DD0 at the delete
     EXPECT_EQ(unwanted_wk, 12u);
     EXPECT_EQ(escorts_after_delete, 0);

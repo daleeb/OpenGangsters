@@ -121,8 +121,9 @@ struct PoliticsState {
 // the flat armories vector; the World owns the authoritative constant —
 // kept in lockstep by a static_assert in world.cpp).
 inline constexpr std::size_t kOrderArmorySlots = 10;
-// S28: the gang's bomb stock, the +0x340 word (World::kArmoryBomb; the bomb
-// exec 0x4D2950 reads it @0x4D2CE1). Kept in lockstep by a static_assert in world.cpp.
+// S28: the gang's bomb stock, the +0x340 word (World::kArmoryBomb). The bomb
+// exec 0x4D2950 reads it @0x4D2CE1 only as the fallback test of its team spend (the stick spent
+// is the crew head's +0x198). Kept in lockstep by a static_assert in world.cpp.
 inline constexpr std::size_t kOrderBombSlot = 5;
 
 // The person +0xC4 carried-weapon codes that SHOOT in

@@ -213,8 +213,9 @@ GOC_TEST(violence_sabotage_damage_models) {
 // PLANT (bit2 SET) walks in, plants the resting 166-tick fuse projectile,
 // leaves and waits out the fuse; THROW (bit2 CLEAR) pushes the Throw goal
 // from the stand-off point - a FLYING kind-3 bomb (0x721AC0 targeted) - and
-// completes at the release. Stock is
-// consumed from the gang's +0x340 slot (kArmoryBomb, S28); an empty rack refuses with -6.
+// completes at the release. the exec tests no stock (the -6 is the
+// booking's); each bomb spends one of the crew head's +0x198 sticks, the gang's +0x340 slot
+// (kArmoryBomb) only read as the spend's fallback test (0x4D2950 @0x4D2CC8 / @0x4D31FE).
 GOC_TEST(violence_bomb_phase_machines) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto ctx = scene1();
@@ -272,13 +273,15 @@ GOC_TEST(violence_bomb_phase_machines) {
     w.orders().assign(thug, o);
     for (int t = 0; t < 100 && w.orders().queue(thug)->has_current(); ++t)
         w.debug_run_ticks(1);
-    EXPECT(!w.orders().queue(thug)->has_current());
     bool refused = false;
     for (const auto& fb : w.orders().feedback())
         if (fb.kind == goc::core::OrderKind::BombBusiness &&
             fb.reason == goc::core::kRefusalNotEnoughBombs)
             refused = true;
-    EXPECT(refused);
+    EXPECT(!refused);   // No exec refusal (0x4D2950 has no stock test)
+    // The spends below come off the thug's crew head (+0xC0); none when he has no live head.
+    const std::uint32_t h1 = goc::core::crew_head_of(all, static_cast<std::uint32_t>(thug) + 1);
+    if (h1 != 0) all[h1 - 1].lt_armory[5] = 2;
 
     // Stock a bomb and PLANT: the projectile appears with the 166-tick
     // fuse; the planter walks clear and waits it out; the blast leaves the
@@ -302,7 +305,9 @@ GOC_TEST(violence_bomb_phase_machines) {
     EXPECT(saw_fuse);
     // S28 (main's approval): the bomb stock is the +0x340 word, kArmoryBomb (0x4D2950 @0x4D2CE1;
     // the -6 bump 0x6D4690); slot 4 was the recode's, which no retail word fills.
-    EXPECT_EQ(w.armory(static_cast<std::size_t>(g))[goc::core::World::kArmoryBomb], 1);   // stock consumed
+    // The stick is the crew head's; the gang's word is only read.
+    EXPECT_EQ(w.armory(static_cast<std::size_t>(g))[goc::core::World::kArmoryBomb], 2);
+    if (h1 != 0) EXPECT_EQ(all[h1 - 1].lt_armory[5], 1);   // stock consumed
     for (int k = 0; k < 200 && target->works_state == 0; ++k)
         w.debug_run_ticks(1);
     EXPECT_EQ(static_cast<int>(target->works_state), 3);      // blazing
@@ -379,7 +384,9 @@ GOC_TEST(violence_bomb_phase_machines) {
     EXPECT(saw_flight);   // The Throw goal flies the bomb
     // S28 (main's approval): the bomb stock is the +0x340 word, kArmoryBomb (0x4D2950 @0x4D2CE1;
     // the -6 bump 0x6D4690); slot 4 was the recode's, which no retail word fills.
-    EXPECT_EQ(w.armory(static_cast<std::size_t>(g))[goc::core::World::kArmoryBomb], 0);
+    // The second stick off the head; the gang's word untouched.
+    EXPECT_EQ(w.armory(static_cast<std::size_t>(g))[goc::core::World::kArmoryBomb], 2);
+    if (h1 != 0) EXPECT_EQ(all[h1 - 1].lt_armory[5], 0);
     for (int k = 0; k < 250 && t2->works_state == 0; ++k) w.debug_run_ticks(1);
     EXPECT_EQ(static_cast<int>(t2->works_state), 3);
 }

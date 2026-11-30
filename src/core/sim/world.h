@@ -135,7 +135,11 @@ public:
 
     // Advance simulation by real elapsed time (scaled by the scheduler's speed).
     // Returns the number of ticks run. Weeks advance every ticks_per_week ticks.
-    int advance(double real_dt_seconds);
+    // `fast`: the frame driver's wall clock for the speed-10 fast
+    // path (0x729DD0) - at speed 10, unpaused, the call runs ticks back to back
+    // until fast->window_seconds have passed instead of the 30 ms pacing.
+    // nullptr (every headless caller) = the paced path at every speed.
+    int advance(double real_dt_seconds, const FastPathClock* fast = nullptr);
 
     const CityGrid* grid() const { return grid_ ? &*grid_ : nullptr; }
     const EntityStore& entities() const { return entities_; }
@@ -1305,6 +1309,12 @@ public:
     // (in planning against the team's booked list, live as the only order);
     // may trim `o`'s area on -10. kRefusalNone = accepted.
     int booking_refusal(std::size_t g, std::size_t unit_index, Order& o) const;
+    // The book's Bomb card, ahead of the 0x4917D0 gate (0x5B9C00
+    // mode 1, card 21, @0x5BA03E-@0x5BA083; 0x682450 kind 25, @0x6825F2-@0x682620): when
+    // the team has no spare stick (head +0x198 - the +0x19C its booked list used <= 0), the
+    // gang's +0x340 is not 0 and the head holds fewer than 200, one moves pool -> head. Kept
+    // on a refusal (retail does not move it back). No-op for any other order.
+    void book_team_bomb(std::size_t g, std::size_t unit_index, const Order& o);
     // The unit's crew-head team +0x174 over its booked plan -
     // 0x4917D0's return (0 = no team, nothing booked or refused), the book
     // card time dial's input (0x5FF5E0). Recomputed on demand with
@@ -1322,14 +1332,26 @@ private:
     bool group_time_team(std::size_t g, std::size_t unit_index, GroupTimeTeam& team,
                          std::vector<Order>& held) const;
     void group_time_env(OrderTimeEnv& env, bool draw) const;
+    // The unit's team head (entity index + 1; 0 = none), as
+    // group_time_team picks it, and the Bomb orders its team has booked in the week plan
+    // (the +0x19C 0x4917D0 last counted).
+    std::uint32_t booking_head1(std::size_t unit_index) const;
+    int team_bombs_booked(std::size_t g, std::uint32_t head1) const;
+    // 0x5BA630 mode 1, card 21 (@0x5BA6CF-@0x5BA709): after the cancel's 0x4917D0 re-run,
+    // a head with a spare stick (+0x198 - +0x19C > 0) hands one back to the gang's +0x340
+    // while that holds fewer than 200.
+    void unbook_team_bomb(std::size_t g, std::uint32_t unit_index1);
 
 public:
-    // Remove one plan entry by index (the plan-queue strip's X).
+    // Remove one plan entry by index (the plan-queue strip's X, the card's EDIT).
+    // A removed Bomb hands a spare stick back as 0x5BA630 does.
     bool plan_remove(std::size_t g, std::size_t entry_index) {
         if (g >= week_plans_.size()) return false;
         auto& es = week_plans_[g].entries;
         if (entry_index >= es.size()) return false;
+        const CapturedOrder gone = es[entry_index];
         es.erase(es.begin() + static_cast<std::ptrdiff_t>(entry_index));
+        if (gone.order.kind == OrderKind::BombBusiness) unbook_team_bomb(g, gone.unit_index1);
         return true;
     }
     // Clear every plan entry booked for one roster member (STOP).
@@ -1432,6 +1454,22 @@ public:
         std::uint64_t engages = 0, kill_orders = 0, tail_orders = 0, flees = 0;
     };
     const StreetLookStats& street_look_stats() const { return street_look_stats_; }
+    // (JT1): the constable's / F.B.I. agent's sight memory
+    // and its scan (police_look.cpp). Lifetime counters (observability + pins): memory adds
+    // by the sweeps, scan picks, forwards to the squad (vt+0x100 0x51AFF0), challenges past
+    // the 0x7496F0 gates, submits (an ArrestEscort given), refusals (the squad's goal 26)
+    // and kind-3 shoot goals (vt+0xFC 0x516770 / the agent's 0x425790).
+    struct PoliceLookStats {
+        std::uint64_t remembered = 0, picks = 0, forwards = 0, challenges = 0;
+        std::uint64_t submits = 0, refusals = 0, shoots = 0;
+    };
+    const PoliceLookStats& police_look_stats() const { return police_look_stats_; }
+    // Test hook: the 0x51A8E0(0) / 0x428E70(0) pick of officer `i` over a fresh occupant
+    // index (prune, the goal's sweep, the nearest remembered man), entity index + 1 or 0.
+    std::uint32_t debug_police_look_pick(std::size_t i);
+    // Test hook: the squad challenge 0x7496F0 by the squad of officer `i` on `man`
+    // (true when it acted: a captive taken or the squad's goal 26 set).
+    bool debug_police_challenge(std::size_t i, std::size_t man);
     // Test hook: one cell visit / one ring scan by `looker_index`.
     void debug_street_look_ring(std::size_t looker_index);
     // Test hook: deliver vt+0x5C(sender, event) to `receiver` over
@@ -1866,6 +1904,22 @@ private:
     std::vector<StreetLookBark> street_look_barks_;
     std::vector<StreetLookBark> raid_barks_;   // Sound 12 (transient)
     StreetLookStats street_look_stats_;
+    PoliceLookStats police_look_stats_;
+    // police_look.cpp. The memory is the officer's MOBILE slots,
+    // the same Entity::threat / threat_count / look_tick fields the gang look keeps (the
+    // retail +0x2C.. / +0x28 bits 5-6 / +0x44 of every MOBILE), so it saves with them.
+    void run_police_looks();
+    bool police_look_officer(const Entity& e) const;              // tags 17 / 19
+    bool police_look_valid(const Entity& officer, const Entity& x) const;   // 0x5199B0 / 0x427FE0
+    void police_look_prune(std::size_t officer);                  // vt+0x48 0x5A3F10
+    void police_look_sweep(std::size_t officer, bool ring, int dx, int dy);  // 0x519C30 / 0x519F20
+    void police_look_add(std::size_t officer, std::size_t man);   // 0x519A30 / 0x428060
+    std::uint32_t police_look_pick(std::size_t officer);          // 0x51A8E0(0) / 0x428E70(0)
+    void police_look_shoot(std::size_t officer, std::size_t man); // vt+0xFC 0x516770 / 0x425790
+    std::size_t police_look_squad(std::size_t officer) const;     // +0x88 (SIZE_MAX: none)
+    bool police_challenge(std::size_t head, std::size_t man);     // 0x7496F0
+    // Stage 2's re-make (world.cpp's raid_reclass_hood), for the challenge.
+    void reclass_hood_for_submit(std::size_t i);
     void run_street_looks();
     void street_look_index();
     void street_look_scan(std::size_t looker, bool ring, int dx, int dy);
@@ -2060,7 +2114,6 @@ private:
     // The gang hosting a cell for the Market Share factor: a living
     // stationed runner's gang, else runner_gang (-1 = civilian / none).
     int cell_host_gang(const Cell& c) const;
-    void dispatch_arrests();
     void drain_crime_alerts();
     // ---- knownness (Round-3 §5) -------------------------------
     // Load-time seeds (install replay + know-all ctors): civic classes
@@ -2127,6 +2180,9 @@ private:
     bool raid_book_site(Cell& c);
     // The occupant's vt+0x104 against the detail (0x4D9FB0 case 0x14).
     bool raid_surrenders(std::size_t who, const RaidSquad& sq, bool as_head = false);
+    // The same vt+0x104 decision with the detail's live agent count and the man it engages
+    // (0 = none) given directly (the police squad's challenge 0x7496F0).
+    bool surrenders_to(std::size_t who, int agents, std::uint32_t engage1, bool as_head);
     // A class 28 / 31 captive's submit (0x4D9FB0 / 0x49A530
     // LABEL_102): his gun and his +0x114 crew's go, the crew are held and walk to the detail.
     void raid_hold_crew(std::size_t captive, std::size_t officer);

@@ -26,6 +26,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -98,6 +99,14 @@ struct SetupSites {
     SiteMask assault;      // +0x1BC (page 19 Assault; 0x5AD059-0x5AD427)
     SiteMask intimidate;   // +0x1CC (page 14 Intimidate; 0x5AD4F2-0x5AD7DD)
     SiteMask kill;         // +0x31C (page 22 Kill; 0x5AED89-0x5AF177)
+    // +0x30C (page 17 Kidnap; 0x5AEA92-0x5AECBE): the known buildings holding a
+    // known rival gang man (tags 26..29 / 31) on their occupant chain.
+    SiteMask kidnap;
+    // (person click): the persons each person page hands 0x5AB150 with its plane
+    // (the arm's +0x564 list, copied per page: Bribe +13180, Intimidate +13164, Kidnap
+    // +13228, Assault +13156, Kill +13236), as entity indices in the arm's walk order.
+    // 0x5AB150 enters the ones standing on a lit cell into the row table the click reads.
+    std::vector<std::size_t> bribe_men, intimidate_men, kidnap_men, assault_men, kill_men;
 };
 
 // 0x5B05E0: (fc, fr)'s block, or a block up to two away in a row / column or
@@ -135,6 +144,21 @@ const SiteMask* ground_page_plane(const SetupSites& s, int kind);
 // the +0x40 nibbles: Smash Up 0x1B / Torch 0x1C / Bomb 0x19 -> +0xEC, Assault 0x18 ->
 // +0x1BC, Intimidate 0x13 -> +0x1CC, Kill 0x1A -> +0x31C; nullptr for every other kind.
 const SiteMask* target_page_plane(const SetupSites& s, int kind);
+
+// (person click): the person list of a person page (Bribe 0x11, Intimidate
+// 0x13, Kidnap 0x14, Assault 0x18, Kill 0x1A); nullptr for every other kind.
+const std::vector<std::size_t>* target_page_list(const SetupSites& s, int kind);
+
+// (person click): the 0x5AB150 row table's entry at fine cell (fc, fr) for the
+// page of `kind` (entity index; SIZE_MAX = none). 0x5AB150 walks the page list in order:
+// an entry standing on a cell set in the page plane is stored at its own cell
+// (unconditionally, so the last one standing there wins), then 0x528C00 (T:0x407A18)
+// fills the EMPTY slots of its building: types 3 / 5 / 9 every type 3 / 5 / 9 cell of the
+// block sharing its master (vt+0x11C) and the master's slot; 6 / 8 / 10 every cell of
+// that type in the block; 7 the block's type-7 cells for a size-9 charity (0x528500);
+// any other type its own cell only.
+std::size_t page_row_person(const SetupSites& s, int kind, const core::CityGrid& grid,
+                            const std::vector<core::Entity>& ents, int fc, int fr);
 
 // 0x5AB220's outputs this rule owns.
 struct StripCover {

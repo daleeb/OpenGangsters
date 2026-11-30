@@ -8,10 +8,12 @@
 //    and 0x400 Crime Hot Spots. Bits 8 (the lieutenant legend's follow
 //    target v200), 0x20 / 0x100 (the Controlled / Business
 //    legend picks v198/v199 over the business-kind bases map[614..630],)
-//    and the view-request grids 1/2/4/0x1000 (job-card pickers,)
-//    have no recode source yet: their cells fall through the
-//    chain. The layer-1 known-block co-gate (`(layers & 1) == 0 ||
-//    0x411D30`) is never armed by the recode.
+//    are drawn. The view-request grids 4
+//    (selection 0xBC), 2 (site mask 0xB7), 1 + mode 7 (the protection
+//    ramp) and 1 (eligible 0xE3, the last arm), with the bit-1 co-gate
+//    `(layers & 1) == 0 || 0x411D30(+0x1F8)` on 2 and every layer arm; the
+//    book map installs them (game/ui/book/map_page.cpp). The 0x1000 plane
+//    (+0x1FC, Employ Police's crime-type pick) has no recode source.
 //  * Security: a type 1..10 cell known to the local gang shades
 //    ramp[vt+0xE4 >> 1]; vt+0xE4 = 0x524720 on the master (0x6FDB50
 //    forwards a part): owner = the racket gang (vt+0xB0, cell+0x30), else
@@ -339,6 +341,19 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             // The tint chain (implemented arms only; see the file notes).
             int tint = -1;
             const bool lot = c->type >= 1 && c->type <= 10;
+            // The job-card grids, tested on THIS fine cell by
+            // 0x411D30 (T:0x401CC1), ecx = view +0x1F0 / +0x1F4 / +0x1F8
+            // (@00757678 / @007576A0 / @007576BD).
+            const auto on = [&](const std::vector<std::uint8_t>* gm) {
+                const std::size_t ix =
+                    static_cast<std::size_t>(row) * static_cast<std::size_t>(fw) +
+                    static_cast<std::size_t>(col);
+                return gm != nullptr && ix < gm->size() && (*gm)[ix] != 0;
+            };
+            const bool bit1 = (f.layers & kLayerEligible) != 0;
+            // `(+512 & 1) == 0 || 0x411D30(+0x1F8)`: every layer arm below
+            // the grids shows only on eligible cells while bit 1 is on.
+            const bool gate = !bit1 || on(f.elig);
             //  (mask 8) ahead of (0x20, 0x100).
             bool picked = false;
             if ((f.layers & kLayerLieutenant) && c->type != 0 && f.lt_blocks) {
@@ -350,7 +365,33 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                     picked = true;
                 }
             }
-            if (!picked && lot && f.econ &&
+            // bit 4, the selection (+0x1F0) -> 0xBC. Not gated on
+            // the bit-8 pick: it overrides it.
+            if ((f.layers & kLayerSelection) && on(f.sel)) {
+                tint = kTintSelection;
+                picked = true;
+            }
+            // bit 2, the site mask (+0x1F4) -> 0xB7, bit-1 gated.
+            // (bit 0x1000 / +0x1FC -> 0xD6, the Employ-Police type
+            // plane: no recode source, not drawn.)
+            if (!picked && (f.layers & kLayerSites) && on(f.sites) && gate) {
+                tint = kTintSites;
+                picked = true;
+            }
+            // bit 1 + eligible + mode 7 (Adjust Protection) + bit 4
+            // -> ramp[block+0x79+localGang + 1] (v174[n + 1]).
+            if (!picked && bit1 && on(f.elig) && f.pick_mode == kPickModeProtection &&
+                (f.layers & kLayerSelection)) {
+                const auto* pl = grid_.block_prot_levels(c->fine_col / 5u, c->fine_row / 5u);
+                const int lv = (pl && lg >= 0 && lg < 4)
+                                   ? (*pl)[static_cast<std::size_t>(lg)]
+                                   : 0;
+                // Retail indexes unbounded (levels are 0..4); the
+                // clamp only keeps a corrupt byte inside the 8-entry ramp.
+                tint = kRamp[std::min(lv + 1, 7)];
+                picked = true;
+            }
+            if (!picked && gate && lot && f.econ &&
                 (f.layers & (kLayerControlled | kLayerTypes)) != 0) {
                 const int kind = biz_rows.row_of(grid_, *m);
                 if (f.layers & kLayerControlled) {
@@ -373,7 +414,7 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                     picked = true;
                 }
             }
-            if (picked) {
+            if (picked || !gate) {
             } else if ((f.layers & kLayerLandValue) && c->type != 0) {
                 tint = kRamp[c->land_value >> 5];
             } else if ((f.layers & kLayerSecurity) && lot && m->known_to(lg)) {
@@ -386,6 +427,10 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                                                    c->fine_row / 5u);
                 if (be.count != 0) tint = kRamp[be.heat >> 5];
             }
+            // nothing tinted, bit 1, eligible, mode != 7 -> 0xE3
+            // ("highlighted in blue").
+            if (tint < 0 && bit1 && on(f.elig) && f.pick_mode != kPickModeProtection)
+                tint = kTintEligible;
             // The base tile: the top level's template roof byte.
             const int tpl = c->levels.back();
             int roof = art_.templates->valid(tpl)

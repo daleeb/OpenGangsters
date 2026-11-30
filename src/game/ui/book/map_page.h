@@ -99,6 +99,10 @@ private:
     // (0x754420); nothing moves.
     void plain_press(const PageSpace& ps, float cx, float cy) const;
     void area_toggle(int c0, int r0, int c1, int r1) const;
+    // (person click): an armed person page's press at fine cell (fc, fr).
+    void person_click(int fc, int fr, bool on_map) const;
+    // 0x5B7AD0 + 0x5B85F0 after a selection change on a person page.
+    void person_pick_refresh() const;
     // The card's lieutenant while the Lieutenant's Area layer is on.
     std::size_t lt_area_lieutenant() const;
     // The armed card's own band is enabled (+432): an area

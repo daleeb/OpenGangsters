@@ -81,6 +81,7 @@ add_library(goc_core STATIC
     core/sim/news_digest.cpp
     core/sim/news_sections.cpp
     core/sim/street_look.cpp
+    core/sim/police_look.cpp
     core/sim/keeper_attitudes.cpp
     core/sim/top_six.cpp
     core/sim/sim_log.cpp
@@ -108,8 +109,16 @@ add_library(goc_platform STATIC
     platform/vfs/vfs.cpp
     platform/sdl/sdl_platform.cpp
     platform/stall_watchdog.cpp
-    platform/audio/audio.cpp)
+    platform/audio/audio.cpp
+    platform/update_check.cpp)
 target_include_directories(goc_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+# UC1 update check: WinHTTP ships with Windows; on Linux libcurl is dlopen'd at
+# run time (no link dependency; CMAKE_DL_LIBS is libdl on older glibc).
+if(WIN32)
+    target_link_libraries(goc_platform PRIVATE winhttp)
+else()
+    target_link_libraries(goc_platform PRIVATE ${CMAKE_DL_LIBS})
+endif()
 # dr_mp3 (vendored, single header): soundtrack decode in audio.cpp only.
 target_include_directories(goc_platform PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/dr_mp3")
@@ -139,6 +148,7 @@ endif()
 add_library(goc_game STATIC
     game/app_assets.cpp
     game/app_dumps.cpp
+    game/update_check.cpp
     game/cell_info.cpp
     game/display_modes.cpp
     game/menu_catalog.cpp
@@ -187,6 +197,7 @@ add_library(goc_game STATIC
     game/ui/clock_window.cpp
     game/ui/drag_payload.cpp
     game/ui/menu_screen.cpp
+    game/ui/update_notice.cpp
     game/ui/msg_reader.cpp
     game/ui/quit_dialog.cpp
     game/ui/newspaper.cpp

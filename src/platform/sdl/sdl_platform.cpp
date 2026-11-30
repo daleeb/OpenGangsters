@@ -664,6 +664,15 @@ void Window::select_cursor(int id) {
     // Unknown id: keep the current cursor (caller registered nothing for it).
 }
 
+void Window::set_cursor_visible(bool visible) {
+    if (visible == cursor_visible_) return;   // change-only
+    cursor_visible_ = visible;
+    if (visible)
+        SDL_ShowCursor();
+    else
+        SDL_HideCursor();
+}
+
 void Window::reassert_cursor() {
     if (cursor_slot_ < 0) {
         SDL_SetCursor(SDL_GetDefaultCursor());
@@ -704,6 +713,7 @@ void Window::set_cursor(int, int, const std::uint8_t*, int, int) {}
 void Window::register_cursor(int, int, int, const std::uint8_t*, int, int) {}
 void Window::select_cursor(int) {}
 void Window::reassert_cursor() {}
+void Window::set_cursor_visible(bool visible) { cursor_visible_ = visible; }
 void Window::set_minimum_size(int, int) {}
 void Window::set_vsync(bool) {}
 std::vector<DisplayMode> Window::display_modes() const { return {}; }

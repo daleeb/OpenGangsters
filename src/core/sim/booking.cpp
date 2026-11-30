@@ -127,9 +127,76 @@ int World::booking_refusal(std::size_t g, std::size_t unit_index, Order& o) cons
     return r >= 0 ? kRefusalNone : r;
 }
 
+// The team a booking prices, as group_time_team picks it.
+std::uint32_t World::booking_head1(std::size_t unit_index) const {
+    const auto& all = entities_.all();
+    if (unit_index >= all.size()) return 0;
+    const std::uint32_t u1 = static_cast<std::uint32_t>(unit_index) + 1;
+    return is_crew_head(all[unit_index]) ? u1 : top_crew_head(u1);
+}
+
+// The +0x19C the team's last 0x4917D0 left (@0x491F8A counts one per Bomb on the list): the
+// Bomb orders its booked week-plan entries hold. Reduction: retail's word is the LAST run's
+// count (a run that refused part-way counted less); the recode recounts the booked list,
+// which every accepted booking ran in full. Live (not planning) the list is empty, as
+// group_time_team holds it.
+int World::team_bombs_booked(std::size_t g, std::uint32_t head1) const {
+    if (!planning() || g >= week_plans_.size() || head1 == 0) return 0;
+    const auto& all = entities_.all();
+    int n = 0;
+    for (const CapturedOrder& c : week_plans_[g].entries) {
+        if (c.order.kind != OrderKind::BombBusiness) continue;
+        if (c.unit_index1 == 0 || c.unit_index1 > all.size()) continue;
+        if (booking_head1(c.unit_index1 - 1) == head1) ++n;
+    }
+    return n;
+}
+
+// 0x5B9C00 mode 1 (@0x5BA03E-@0x5BA083: card +0x2DD0 == 21, team = card +0x2E28, gang =
+// team +0x74): if (team+0x198 - team+0x19C <= 0 && gang+0x340 != 0 && team+0x198 < 200)
+// { gang+0x340 -= 1; team+0x198 += 1; } then 0x4917D0. 0x682450 (the network submit, kind
+// 25, @0x6825F2-@0x682620) runs the same move.
+void World::book_team_bomb(std::size_t g, std::size_t unit_index, const Order& o) {
+    if (o.kind != OrderKind::BombBusiness) return;
+    const std::uint32_t h1 = booking_head1(unit_index);
+    auto& all = entities_.all_mutable();
+    if (h1 == 0 || h1 > all.size()) return;
+    Entity& head = all[h1 - 1];
+    if (head.gang < 0) return;
+    const std::size_t hg = static_cast<std::size_t>(head.gang);
+    if (armories_.size() < (hg + 1) * kArmorySlots) return;
+    std::int32_t& pool = armories_[hg * kArmorySlots + kArmoryBomb];
+    std::int32_t& held = head.lt_armory[5];
+    if (held - team_bombs_booked(g, h1) <= 0 && pool != 0 && held < 200) {
+        --pool;
+        ++held;
+    }
+}
+
+// 0x5BA630 mode 1 (@0x5BA6CF-@0x5BA709), once 0x48FAE0 has removed the order and 0x4917D0
+// re-counted +0x19C: if (team+0x198 - team+0x19C > 0 && gang+0x340 < 200)
+// { team+0x198 -= 1; gang+0x340 += 1; }.
+void World::unbook_team_bomb(std::size_t g, std::uint32_t unit_index1) {
+    if (unit_index1 == 0) return;
+    const std::uint32_t h1 = booking_head1(unit_index1 - 1);
+    auto& all = entities_.all_mutable();
+    if (h1 == 0 || h1 > all.size()) return;
+    Entity& head = all[h1 - 1];
+    if (head.gang < 0) return;
+    const std::size_t hg = static_cast<std::size_t>(head.gang);
+    if (armories_.size() < (hg + 1) * kArmorySlots) return;
+    std::int32_t& pool = armories_[hg * kArmorySlots + kArmoryBomb];
+    std::int32_t& held = head.lt_armory[5];
+    if (held - team_bombs_booked(g, h1) > 0 && pool < 200) {
+        --held;
+        ++pool;
+    }
+}
+
 int World::plan_assign(std::size_t g, std::size_t unit_index, const Order& o,
                        Order* trimmed) {
     if (g >= week_plans_.size()) return kRefusalNone;
+    book_team_bomb(g, unit_index, o);   // 0x5B9C00 ahead of 0x4917D0
     Order probe = o;
     const int r = booking_refusal(g, unit_index, probe);
     if (r != kRefusalNone) {

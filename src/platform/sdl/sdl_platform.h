@@ -236,6 +236,9 @@ public:
     // the OS cursor behind the slot machine's back (busy watch);
     // the app calls this once on resume so the change-only select repaints.
     void reassert_cursor();
+    // Show / hide the pointer (change-only). Retail's window manager
+    // draws no pointer at 8X / 10X unpaused (0x62D850 @0x62E0F3).
+    void set_cursor_visible(bool visible);
 
     // Optional frame heartbeat: every pump() stamps the watchdog, covering
     // each interactive loop that presents frames (main loop, video playback)
@@ -298,6 +301,7 @@ private:
     void* cursor_ = nullptr;     // active custom SDL_Cursor (set_cursor path)
     std::vector<std::pair<int, void*>> cursor_slots_;  // registered SDL_Cursors
     int cursor_slot_ = -1;       // selected slot id (-1 = system arrow)
+    bool cursor_visible_ = true;  // SP1: set_cursor_visible's last state
     StallWatchdog* heartbeat_ = nullptr;   // stamped once per pump()
     // The open SDL_Gamepads (opened on GAMEPAD_ADDED, closed on
     // REMOVED; empty = no pad, every pad path inert).
