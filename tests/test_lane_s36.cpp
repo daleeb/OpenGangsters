@@ -368,7 +368,7 @@ GOC_TEST(s36_savestate_v76_priest_anchor_ladder) {
     p->anchor_row = 20;
     const std::string tmp = goctest::temp_fixture("goc_s36_v76_anchor");
     EXPECT(goc::core::save_world_state(w, "Scene1", tmp));
-    EXPECT_EQ(s36_stamp(tmp), 108u);   // the current stamp (v76 S36; chained to v108 at merge 48)
+    EXPECT_EQ(s36_stamp(tmp), 161u);   // the current stamp (v76 S36; chained to v108 at merge 48; KIT1 v109; PAY1 v110; WK1 v114; FU1 v115; ACB1 v116) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161
     {
         World w2;
         EXPECT(w2.load(*secs));
@@ -440,7 +440,7 @@ GOC_TEST(s36_savestate_v76_generated_city_anchor_round_trip) {
     p->anchor_row = 44;
     const std::string tmp = goctest::temp_fixture("goc_s36_v76_gen_anchor");
     EXPECT(goc::core::save_world_state(w, "New City #76", tmp));
-    EXPECT_EQ(s36_stamp(tmp), 108u);   // the current stamp (v76 S36; chained to v108 at merge 48)
+    EXPECT_EQ(s36_stamp(tmp), 161u);   // the current stamp (v76 S36; chained to v108 at merge 48; KIT1 v109; PAY1 v110; WK1 v114; FU1 v115; ACB1 v116) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161
     auto r2 = s36_gen(76);
     EXPECT(r2.has_value());
     if (!r2) return;

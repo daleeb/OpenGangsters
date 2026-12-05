@@ -2,12 +2,11 @@
 
 #include <array>
 #include <cctype>
-#include <fstream>
-#include <iterator>
+#include <filesystem>
 #include <map>
 #include <sstream>
 
-#include "data/xtx/xtx.h"
+#include "data/xtx/data_file.h"
 
 namespace goc::data {
 namespace {
@@ -178,10 +177,9 @@ std::optional<EconomicsTable> EconomicsTable::parse(const std::string& text) {
 }
 
 std::optional<EconomicsTable> EconomicsTable::load(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    return parse(text);
+    const DataFile f = read_data_file(std::filesystem::path(path));   // 0x701470's rule
+    if (!f.ok()) return std::nullopt;
+    return parse(f.text);
 }
 
 std::optional<IntTable> IntTable::parse(const std::string& text, int expected_cols) {
@@ -209,10 +207,9 @@ std::optional<IntTable> IntTable::parse(const std::string& text, int expected_co
 }
 
 std::optional<IntTable> IntTable::load(const std::string& path, int expected_cols) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    return parse(text, expected_cols);
+    const DataFile f = read_data_file(std::filesystem::path(path));   // 0x701470's rule
+    if (!f.ok()) return std::nullopt;
+    return parse(f.text, expected_cols);
 }
 
 std::optional<MarketShareTable> MarketShareTable::parse(const std::string& text) {
@@ -230,10 +227,9 @@ std::optional<MarketShareTable> MarketShareTable::parse(const std::string& text)
 }
 
 std::optional<MarketShareTable> MarketShareTable::load(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    return parse(text);
+    const DataFile f = read_data_file(std::filesystem::path(path));   // 0x701470's rule
+    if (!f.ok()) return std::nullopt;
+    return parse(f.text);
 }
 
 int MarketShareTable::factor(int owned) const {
@@ -288,23 +284,13 @@ std::optional<IllegalEconomicsTable> IllegalEconomicsTable::parse(const std::str
 }
 
 std::optional<IllegalEconomicsTable> IllegalEconomicsTable::load(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    return parse(text);
+    const DataFile f = read_data_file(std::filesystem::path(path));   // 0x701470's rule
+    if (!f.ok()) return std::nullopt;
+    return parse(f.text);
 }
 
 namespace {
-std::optional<std::string> read_xtx_text(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::vector<std::uint8_t> raw((std::istreambuf_iterator<char>(f)),
-                                  std::istreambuf_iterator<char>());
-    std::vector<std::uint8_t> dec = xtx_decode(raw);
-    return std::string(dec.begin(), dec.end());
-}
-
-// Land Value Reductions.xtx: one data line of 5 u8 tokens
+// Land Value Reductions.txt: one data line of 5 u8 tokens
 // {Fires, Bombs, Kills, Kidnaps, Robberies} (loader 0x46EDF0).
 std::optional<std::array<std::uint8_t, 5>> parse_lvr(const std::string& text) {
     std::istringstream in(text);
@@ -321,29 +307,142 @@ std::optional<std::array<std::uint8_t, 5>> parse_lvr(const std::string& text) {
     }
     return std::nullopt;
 }
+
+// ---- why a table did not parse (run only after a parse failed; the
+// parsers above skip lines they cannot use, so a table fails only when no row
+// of the wanted shape is left - these name the first line that missed it) ----
+std::vector<std::string> lines_of(const std::string& text) {
+    std::vector<std::string> v;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) v.push_back(std::move(line));
+    return v;
+}
+
+std::string diag_economics(const std::string& text) {
+    const auto lines = lines_of(text);
+    for (std::size_t i = 0; i < lines.size(); ++i)
+        if (lines[i].find("bref") != std::string::npos &&
+            lines[i].find("Gp") != std::string::npos)
+            return "no business rows (a business name then tab-separated columns) after the "
+                   "column header on line " + std::to_string(i + 1);
+    return "no column header line (a line holding \"bref\" and \"Gp\") in " +
+           std::to_string(lines.size()) + " lines";
+}
+
+std::string diag_int_table(const std::string& text, int cols) {
+    const auto lines = lines_of(text);
+    bool skipped_count = false;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (!is_num_row(lines[i])) continue;
+        const std::vector<int> row = parse_ints(lines[i]);
+        if (row.empty()) continue;
+        if (!skipped_count && row.size() == 1) {
+            skipped_count = true;
+            continue;
+        }
+        if (cols > 0 && static_cast<int>(row.size()) != cols)
+            return "line " + std::to_string(i + 1) + " has " + std::to_string(row.size()) +
+                   " numbers, expected " + std::to_string(cols);
+    }
+    return "no rows of " + std::to_string(cols) + " numbers (after the count line)";
+}
+
+std::string diag_market_share(const std::string&) {
+    return "no {owned, factor} rows (lines of two or more numbers)";
+}
+
+std::string diag_lvr(const std::string&) {
+    return "no line of 5 numbers {Fires, Bombs, Kills, Kidnaps, Robberies}";
+}
+
+std::string diag_illegal(const std::string& text) {
+    const auto lines = lines_of(text);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (is_comment_or_blank(lines[i])) continue;
+        const auto f = split_tabs(lines[i]);
+        const std::string name = f.empty() ? std::string() : trim(f[0]);
+        bool has_alpha = false;
+        for (char ch : name)
+            if (std::isalpha(static_cast<unsigned char>(ch))) { has_alpha = true; break; }
+        if (!has_alpha) continue;
+        std::size_t n = 0;
+        for (std::size_t k = 1; k < f.size(); ++k) {
+            const std::string t = trim(f[k]);
+            if (t.empty()) continue;
+            if (!is_int_token(t)) break;
+            ++n;
+        }
+        if (n < 21)
+            return "line " + std::to_string(i + 1) + " (\"" + name + "\") has " +
+                   std::to_string(n) + " numbers before the names, expected 21";
+    }
+    return "no rows (a name then 21 numbers)";
+}
+
+// One table: open through 0x701470's rule, then parse; on a failure say why.
+template <class Parse, class Diag>
+auto load_one(const std::string& data_dir, std::uint32_t addr, const char* retail_name,
+              DataLoadError* err, Parse parse, Diag diag) -> decltype(parse(std::string())) {
+    // The literal at `addr` keeps the spelling 0x701470 left in it.
+    RetailName& literal =
+        data::retail_name(addr, (std::string("Data\\") + retail_name).c_str());
+    const DataFile f = read_data_file_in_dir(data_dir, literal);
+    const std::string shown_name = std::string("Data\\") + retail_name;
+    if (!f.ok()) {
+        if (err) err->add(shown_name, f.why());
+        return std::nullopt;
+    }
+    auto t = parse(f.text);
+    if (!t && err)
+        err->add(shown_name, f.opened + " (" + (f.decoded ? "decoded" : "plain") +
+                                 ") did not parse: " + diag(f.text));
+    return t;
+}
 }  // namespace
 
-std::optional<EconomyTables> EconomyTables::load_from_dir(const std::string& data_dir) {
-    auto etxt = read_xtx_text(data_dir + "/Economics.xtx");
-    auto igtxt = read_xtx_text(data_dir + "/Income Groups.xtx");
-    auto rctxt = read_xtx_text(data_dir + "/RunningCosts.xtx");
-    auto eltxt = read_xtx_text(data_dir + "/Empty Land Cost.xtx");
-    auto mstxt = read_xtx_text(data_dir + "/Market Share.xtx");
-    auto ietxt = read_xtx_text(data_dir + "/Illegal Economics.xtx");
-    auto iptxt = read_xtx_text(data_dir + "/Illegal Profit.xtx");
-    auto lvtxt = read_xtx_text(data_dir + "/Land Value Reductions.xtx");
-    if (!etxt || !igtxt || !rctxt || !eltxt || !mstxt || !ietxt || !iptxt || !lvtxt)
+std::optional<EconomyTables> EconomyTables::load_from_dir(const std::string& data_dir,
+                                                          DataLoadError* err) {
+    // 0x5330C0 (New City) / 0x450F80 (scenario): retail calls every legal loader
+    // even after one fails (`v &= loader(..)`, @0x533122-0x53317B), then the two
+    // illegal ones (@0x5331D9 / 0x5331EE). Names exactly as retail passes them.
+    auto econ = load_one(data_dir, 0x7C0698, "economics.txt", err,
+                         [](const std::string& t) { return EconomicsTable::parse(t); },
+                         diag_economics);
+    auto rc = load_one(data_dir, 0x79D064, "RunningCosts.txt", err,
+                       [](const std::string& t) { return IntTable::parse(t, 8); },
+                       [](const std::string& t) { return diag_int_table(t, 8); });
+    auto ig = load_one(data_dir, 0x79D07C, "Income Groups.txt", err,
+                       [](const std::string& t) { return IntTable::parse(t, 41); },
+                       [](const std::string& t) { return diag_int_table(t, 41); });
+    auto el = load_one(data_dir, 0x79D094, "Empty Land Cost.txt", err,
+                       [](const std::string& t) { return IntTable::parse(t, 1); },
+                       [](const std::string& t) { return diag_int_table(t, 1); });
+    auto ms = load_one(data_dir, 0x79D0B0, "Market Share.txt", err,
+                       [](const std::string& t) { return MarketShareTable::parse(t); },
+                       diag_market_share);
+    auto lv = load_one(data_dir, 0x79D0C8, "Land Value Reductions.txt", err,
+                       [](const std::string& t) { return parse_lvr(t); }, diag_lvr);
+    if (!econ || !rc || !ig || !el || !ms || !lv) {
+        // 0x5330C0 @0x5331AC (MessageBoxA, caption "Error...").
+        if (err && err->retail_text.empty())
+            err->retail_text =
+                "Sorry..\n\nUnable to start game as I can't access the economic model";
         return std::nullopt;
-
-    auto econ = EconomicsTable::parse(*etxt);
-    auto ig = IntTable::parse(*igtxt, 41);
-    auto rc = IntTable::parse(*rctxt, 8);
-    auto el = IntTable::parse(*eltxt, 1);
-    auto ms = MarketShareTable::parse(*mstxt);
-    auto ie = IllegalEconomicsTable::parse(*ietxt);
-    auto ip = IntTable::parse(*iptxt, 5);
-    auto lv = parse_lvr(*lvtxt);
-    if (!econ || !ig || !rc || !el || !ms || !ie || !ip || !lv) return std::nullopt;
+    }
+    auto ie = load_one(data_dir, 0x79D15C, "illegal economics.txt", err,
+                       [](const std::string& t) { return IllegalEconomicsTable::parse(t); },
+                       diag_illegal);
+    auto ip = load_one(data_dir, 0x79D178, "illegal profit.txt", err,
+                       [](const std::string& t) { return IntTable::parse(t, 5); },
+                       [](const std::string& t) { return diag_int_table(t, 5); });
+    if (!ie || !ip) {
+        // 0x5330C0 @0x53321F.
+        if (err && err->retail_text.empty())
+            err->retail_text =
+                "Sorry..\n\nUnable to start game as I can't access the illegal economics";
+        return std::nullopt;
+    }
 
     EconomyTables t;
     t.economics = std::move(*econ);

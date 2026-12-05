@@ -3,8 +3,9 @@
 // Pool (+15071), the Black Market (+15072), the Vehicle Pool (+15121) and
 // the Vehicle Purchase screen (+15122) — over the left page's target block
 // (0x4766B0: the lieutenant's own weapon / vehicle rows). Purchases go into
-// the PERSON's counts (Entity::lt_armory / lt_vehicles), the pool rows move
-// stock between the gang armory and the person; the eight commands 27-34
+// the PERSON's stock (Entity::lt_armory; KIT1: a bought car is a car entity on
+// his list), the pool rows move stock between the gang armory and the person (the
+// vehicle rows: the car entities between the garage and his list); the eight commands 27-34
 // ride SimCommands. The ± pair 263/264 is inert (0x5EA8C0 lights them, no
 // release arm); a sale quotes half the buy word (0x530EC0).
 #pragma once

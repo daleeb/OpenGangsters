@@ -39,20 +39,35 @@ void Soundtrack::start(const platform::Vfs& vfs, bool enabled) {
     }
 }
 
-void Soundtrack::seed(const Settings& settings) {
-    jukebox_.random = settings.get_int("RandomPlay", 0) != 0;
-    jukebox_.cont_play = settings.get_int("ContPlay", 1) != 0;
-    jukebox_.repeat_one = settings.get_int("RepeatPlay", 0) != 0;
-    // RepeatTrack (+0xC) is its own key (0x514D40); a store
-    // without one keeps the older CurrentTrack seed (recorded reduction).
-    const int rt = settings.get_int("RepeatTrack", 0);
-    jukebox_.fixed_track =
-        rt >= 2 && rt <= 8
-            ? rt
-            : std::clamp(settings.get_int("CurrentTrack", 2), 2, 8);
-    // Jukebox +3 / +4 (ctor 0x514D40).
-    jukebox_.game_ambient = settings.get_int("GameAmbient", 0) != 0;
-    jukebox_.interface_ambient = settings.get_int("InterfaceAmbient", 0) != 0;
+// (CD object ctor 0x514D40). First run (no RandomPlay): the seven defaults in
+// retail order. Then the seven reads run through ONE buffer that is never reset and whose read
+// results are ignored: an absent (or non-integer) key keeps the previous read's dword,
+// so a missing RepeatTrack takes CurrentTrack's value and a missing CurrentTrack takes
+// InterfaceAmbient's. The five flags are the low byte; CurrentTrack (+8) and
+// RepeatTrack (+0xC) are stored raw: no clamp, no fallback beyond that chain (a stock
+// store's RepeatTrack 0 is kept: with Repeat Play on, retail picks track 0, off the disc).
+void Soundtrack::seed(Settings& settings) {
+    if (!settings.has("RandomPlay")) {
+        settings.set_int("RandomPlay", 0);
+        settings.set_int("ContPlay", 1);
+        settings.set_int("RepeatPlay", 0);
+        settings.set_int("GameAmbient", 0);
+        settings.set_int("InterfaceAmbient", 0);
+        settings.set_int("CurrentTrack", 2);
+        settings.set_int("RepeatTrack", 0);
+    }
+    int last = 0;
+    const auto rd = [&](const char* key) {
+        last = settings.get_int(key, last);
+        return last;
+    };
+    jukebox_.random = (rd("RandomPlay") & 0xFF) != 0;
+    jukebox_.cont_play = (rd("ContPlay") & 0xFF) != 0;
+    jukebox_.repeat_one = (rd("RepeatPlay") & 0xFF) != 0;
+    jukebox_.game_ambient = (rd("GameAmbient") & 0xFF) != 0;   // Jukebox +3 / +4
+    jukebox_.interface_ambient = (rd("InterfaceAmbient") & 0xFF) != 0;
+    jukebox_.set_current(rd("CurrentTrack"));    // +8, raw
+    jukebox_.fixed_track = rd("RepeatTrack");    // +0xC, raw
 }
 
 void Soundtrack::apply_panel(CdPanel& ui, Settings& settings) {
@@ -67,8 +82,8 @@ void Soundtrack::apply_panel(CdPanel& ui, Settings& settings) {
     settings.set_int("RepeatTrack", k.repeat_track);
 }
 
-void Soundtrack::tick(platform::AudioSystem& audio, Settings& settings,
-                      double dt, bool toggle, bool interface_view) {
+void Soundtrack::tick(platform::AudioSystem& audio, double dt, bool toggle,
+                      bool interface_view) {
     (void)dt;
     // M toggles pause -- ignored while a menu edit field is capturing text
     // so typing a name can't mute the music (the caller folds that gate
@@ -97,11 +112,10 @@ void Soundtrack::tick(platform::AudioSystem& audio, Settings& settings,
             const platform::SoundBuffer& tr =
                 slot >= 0 ? bank_->tracks[static_cast<std::size_t>(slot)] : kNoTrack;
             if (tr.valid()) {
-                // Plays at MIXER_CD_VOLUME; the original persisted
-                // the advancing track number.
+                // Plays at MIXER_CD_VOLUME. A track start writes no key (0x515B40
+                // and 0x5155D0 touch no registry value; only the CD panel's 0x704BA0 does).
                 audio.play_music(tr);
                 started_ = true;
-                settings.set_int("CurrentTrack", id);
                 std::printf("[music] CD track %d (%d.mp3)\n", id, id - 1);
             }
         }

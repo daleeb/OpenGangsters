@@ -135,6 +135,12 @@ GOC_TEST(m1_a_riding_person_keeps_his_boarding_cell) {
     }
     EXPECT(person != SIZE_MAX);
     if (person == SIZE_MAX) return;
+    // KIT1 (GOCS v109): a crew drives only the cars on its lieutenant's list (0x4C5810 boards
+    // the man's own +0x154, which 0x49C530 deals from the team's +0x220; the garage +0x19C
+    // is nobody's). The set-up gives the chosen man his gang's cars, the old garage pick.
+    for (Entity& v : w->entities_mutable().all_mutable())
+        if (v.kind == EntityKind::Vehicle && v.gang == gang)
+            v.car_holder1 = static_cast<std::uint32_t>(person) + 1;
     int dest_c = -1, dest_r = -1;
     for (std::size_t g = 0; g < w->gangs().size(); ++g) {
         const auto& gd = w->gangs()[g];
@@ -228,6 +234,7 @@ GOC_TEST(m1_watch_scatter_bit_gates) {
     EXPECT(w->set_watch_scatter(lt, false));
     EXPECT(!all[lt].watch_scatter);
     EXPECT(w->set_watch_scatter(lt, true));
+    w->debug_set_reset_reach(lt, 1);   // The gang weekly's walk reached him
     w->debug_run_weekly_person_upkeep();
     EXPECT(!all[lt].watch_scatter);               // 0x460300 step 1
 }
@@ -348,6 +355,12 @@ GOC_TEST(m1_goto_walks_and_drives_to_its_0x607530_door_point) {
     }
     EXPECT(person != SIZE_MAX);
     if (person == SIZE_MAX) return;
+    // KIT1 (GOCS v109): a crew drives only the cars on its lieutenant's list (0x4C5810 boards
+    // the man's own +0x154, which 0x49C530 deals from the team's +0x220; the garage +0x19C
+    // is nobody's). The set-up gives the chosen man his gang's cars, the old garage pick.
+    for (Entity& v : w->entities_mutable().all_mutable())
+        if (v.kind == EntityKind::Vehicle && v.gang == gang)
+            v.car_holder1 = static_cast<std::uint32_t>(person) + 1;
     int dest_c = -1, dest_r = -1;
     for (std::size_t g = 0; g < w->gangs().size(); ++g) {
         const auto& gd = w->gangs()[g];

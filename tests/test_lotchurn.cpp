@@ -482,7 +482,10 @@ GOC_TEST(lotchurn_rnd2_churned_lot_keeps_stack_under_mask) {
         EXPECT_EQ(c.word_0c, w0c);
         EXPECT_EQ(c.def_tile_lo, lo);
         EXPECT_EQ(c.def_tile_hi, hi);
-        const unsigned all_bits = (1u << levels.size()) - 1u;
-        EXPECT_EQ(static_cast<unsigned>(c.tile_skip_mask), state == 3 ? all_bits : 1u);
+        // The churn demolition's new Lot is a fresh 0x523FD0 object (works state
+        // 0), and 0x7265D0 reads THAT Lot's vt+0xC8 (@0x550C02): the mask is always bit 0.
+        // (Only the Shut Down raze 0x557AF0, which copies with 0x527A40, keeps the old state.)
+        EXPECT_EQ(static_cast<unsigned>(c.tile_skip_mask), 1u);
+        EXPECT_EQ(static_cast<int>(c.works_state), 0);
     }
 }

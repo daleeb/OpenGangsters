@@ -162,6 +162,10 @@ GOC_TEST(pt5_hood_draws_aims_fires_and_puts_away) {
     EXPECT(ow.has_value());
     if (!ow) return;
     World& w = *ow;
+    // WK1: the opening window's week planners run first (0x7669D0: the human turn
+    // 0x6D6860 arms every crew through 0x48FF60 -> 0x494410 @0x491581, the AI think
+    // books its orders), then the shooter is staged.
+    w.advance(0.0);
     // Every shot lands and none kills (damage 0): the roll is retail's, so on some RNG
     // streams a weak hand still kills at the first shot and the goal ends before the
     // second (the merged lanes moved the stream). This pin measures the phases and

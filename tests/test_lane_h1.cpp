@@ -104,13 +104,21 @@ const CrimeEvent* h1_find(const JusticeSystem& js, std::uint32_t serial) {
     return nullptr;
 }
 
+// LAW2 re-stage (triage 50): the city's juror pool. 0x723FC0 case 4 seats 12 jurors from the
+// pool list city+0x27C (LABEL_31-LABEL_51) and, short of 12, drops the crime "couldn't arrest
+// anoyone" with the refund (LABEL_54); the recode no longer pads the bench with default
+// jurors. A live city always holds the pool; these set-ups get twelve civilians.
+void h1_jury_pool(EntityStore& ents) {
+    for (int i = 0; i < 12; ++i) h1_person(ents, 16, -1);
+}
+
 }  // namespace
 
 // 0x7425E0 goal 33: two neutral witnesses (hostility 128 = fear 128, squad +0x70 255): slot 0
 // goes (255 >> 2 + 0 > 0; value 1000 -> 800 -> 160), the shift brings slot 1 to 0 and the walk
 // ends; one is left, so the roll 160 + 0 + 255 > 300 solves it. +0x28 := the kill row's 8, and
-// 0x723FC0 case 4 then seats the default jury, marks the free suspect wanted, waits (nobody
-// held) and steps +0x28 to 7.
+// 0x723FC0 case 4 then seats twelve jurors from the pool, marks the free suspect wanted, waits
+// (nobody held) and steps +0x28 to 7.
 GOC_TEST(h1_squad_roll_solves_with_a_witness_left) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto ct = h1_crime_table();
@@ -120,6 +128,7 @@ GOC_TEST(h1_squad_roll_solves_with_a_witness_left) {
     const std::size_t crook = h1_person(ents, 29, 0);
     const std::size_t w0 = h1_person(ents, 16, -1);
     const std::size_t w1 = h1_person(ents, 16, -1);
+    h1_jury_pool(ents);
     JusticeSystem js;
     js.set_crime_table(&*ct);
     CrimeEvent c = h1_crime(js, 26, CrimeState::Pending, crook);
@@ -249,6 +258,7 @@ GOC_TEST(h1_solved_waits_for_an_arrest_inside_its_window) {
     const std::size_t lone = h1_person(ents, 29, 1);
     h1_person(ents, 21, -1);   // a judge
     h1_person(ents, 22, -1);   // an attorney
+    h1_jury_pool(ents);
     JusticeSystem js;
     js.set_crime_table(&*ct);
     CrimeEvent c = h1_crime(js, 26, CrimeState::Solved, crook);
@@ -299,6 +309,7 @@ GOC_TEST(h1_squad_solve_of_a_cop_murder_adds_four) {
     ents.all_mutable()[w0].attitude_fear[0] = 255;
     ents.all_mutable()[crook].cop_kills = 0x20 | 3;
     ents.all_mutable()[mate].cop_kills = 30;
+    h1_jury_pool(ents);
     JusticeSystem js;
     js.set_crime_table(&*ct);
     CrimeEvent c = h1_crime(js, 26, CrimeState::Pending, crook);
@@ -354,6 +365,9 @@ GOC_TEST(h1_street_cuff_solves_nothing_and_banks_the_police_press) {
     hood.source_section = 0xFF;
     hood.gang = human_g;
     hood.loyalty = 250;
+    // (lane PAY1): no employer (+0x74), as the wage-0 stand-in gave before: the
+    // weekly reset's HQ setPos (0x460300) leaves him where he is placed.
+    hood.no_employer = true;
     ents.add(hood);
     const std::size_t crook = ents.size() - 1;
     auto& all2 = ents.all_mutable();

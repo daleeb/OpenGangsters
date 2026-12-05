@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <functional>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "game/spr_font.h"
 #include "game/ui/book/objectives_page.h"
 #include "game/ui/hud_style.h"
+#include "platform/short_date.h"
 
 namespace goc::game::ui::book {
 
@@ -49,6 +51,26 @@ WidgetRect art_rect(const PageSpace& ps, const AppAssets& a, const B& b,
     const int sw = ps.hi ? static_cast<int>(w * ps.s) : ps.W(w);
     const int sh = ps.hi ? static_cast<int>(h * ps.s) : ps.W(h);
     return {ps.BX(b) + hx, ps.BY(b) + hy, sw, sh};
+}
+
+// 0x6A1420 (the Volume panel's knob test 0x592450 via 0x62A670): the press
+// is a hit only on an opaque pixel of the frame (retail: the frame's 1-bit mask at
+// bit (1 << (7 - (dx & 7))) of mask[(dx >> 3) + dy * ceil(w / 8)]; the recode's sprite alpha
+// stands for it). `r` = art_rect's window box of the frame, so a window point maps back to
+// the frame pixel through the rung's scale.
+std::function<bool(int, int)> frame_mask(const PageSpace& ps, const AppAssets& a, std::size_t fr,
+                                         const WidgetRect& r) {
+    const auto& bank = book_bank(a, ps.hi, a.sav_bank);
+    if (!bank || fr >= bank->size() || (*bank)[fr].w <= 0 || r.w <= 0 || r.h <= 0)
+        return {};
+    const assets::Sprite* sp = &(*bank)[fr];
+    return [sp, r](int x, int y) {
+        const int gx = (x - r.x) * sp->w / r.w;
+        const int gy = (y - r.y) * sp->h / r.h;
+        if (gx < 0 || gy < 0 || gx >= sp->w || gy >= sp->h) return false;
+        return sp->pixels[static_cast<std::size_t>(gy) * static_cast<std::size_t>(sp->w) +
+                          static_cast<std::size_t>(gx)].a != 0;
+    };
 }
 
 // A widget record (x, y, w, h — native per rung) on the active rung.
@@ -238,10 +260,10 @@ void save_name_type(BookState& st, const std::string& text) {
         // 0x5FAAF0's default arm takes > 0x1F only; 0x5FB7A0 zeroes a character
         // outside the charset - no insert and no message.
         if (cp > 0xFFu || cp <= 0x1Fu || !edit_char_ok(cp)) return;
-        // CHOICE: the charset characters no Windows file name holds.
-        if (std::string_view("?\"*<>/").find(static_cast<char>(cp)) == std::string_view::npos)
-            (void)edit_insert(st.save_name, st.save_caret, kSaveNameMax,
-                              static_cast<char>(static_cast<unsigned char>(cp)));
+        // Every charset byte is inserted (0x5FB110), `? " * < > /` included;
+        // the Windows file-name rule fails the SAVE instead (do_save below).
+        (void)edit_insert(st.save_name, st.save_caret, kSaveNameMax,
+                          static_cast<char>(static_cast<unsigned char>(cp)));
         save_name_message9(st);   // posted whether the insert went in or not
     });
 }
@@ -312,20 +334,10 @@ std::string SaveLoadPage::slot_date(int i) const {
     const std::filesystem::path p = f;
     const auto ft = std::filesystem::last_write_time(p, ec);
     if (ec) return std::string();
-    // 0x703730: localtime(st_mtime) -> GetDateFormatA(LOCALE_USER_DEFAULT,
-    // DATE_SHORTDATE). Recorded reduction: the C-library short date
-    // (strftime "%x") stands in for the user-locale format.
+    // 0x703730: localtime(st_mtime) -> GetDateFormatA(0, 0x80000001 =
+    // LOCALE_NOUSEROVERRIDE | DATE_SHORTDATE): the platform layer owns the call (b).
     const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(ft);
-    const std::time_t t = std::chrono::system_clock::to_time_t(sys);
-    std::tm tmv{};
-#if defined(_WIN32)
-    if (localtime_s(&tmv, &t) != 0) return std::string();
-#else
-    if (localtime_r(&t, &tmv) == nullptr) return std::string();
-#endif
-    char buf[32];
-    if (std::strftime(buf, sizeof(buf), "%x", &tmv) == 0) return std::string();
-    return buf;
+    return platform::short_date(std::chrono::system_clock::to_time_t(sys));
 }
 
 // 0x402270 -> 0x703A20 then the panel latch: a panel button closes its own
@@ -370,6 +382,16 @@ void SaveLoadPage::cd_click(void (*edit)(CdPanel&)) const {
     bx_.cues.play(UiCue::Click);
     edit(bx_.st.opt.cd);
     if (hooks_.cd_apply) hooks_.cd_apply(bx_.st.opt.cd);
+}
+
+// 0x5EBCF0: ids 100, 101, 103, 104, 105, 124, 127, 140 only latch on the press
+// (click-ack, +16932 = &lit, lit = 1); their action is the widget's on_release (0x5EC440
+// the release with the latch still set, over the same id).
+void SaveLoadPage::latch_press(Widget& w, int id) const {
+    w.on_click = [this, id] {
+        bx_.cues.play(UiCue::Click);
+        bx_.st.opt.latch = id;
+    };
 }
 
 void SaveLoadPage::layout_slots(const PageSpace& ps, WidgetList& wl) const {
@@ -422,8 +444,8 @@ void SaveLoadPage::layout_slots(const PageSpace& ps, WidgetList& wl) const {
     // 103 Accept: load -> "Are you sure? ..." then the load; save -> the
     // overwrite question for a used slot, else the save at once. U13: dead
     // (state 2, 0x592450's hit test skips it) without a save name.
-    Widget& accept = wl.add(kVaultAcceptId, art_rect(ps, a, kBOptAccept, 28), [this] {
-        bx_.cues.play(UiCue::Click);
+    Widget& accept = wl.add(kVaultAcceptId, art_rect(ps, a, kBOptAccept, 28));
+    accept.on_release = [this] {
         BookState& s = bx_.st;
         const int slot = s.slot_sel;
         if (slot < 0) return;
@@ -468,7 +490,13 @@ void SaveLoadPage::layout_slots(const PageSpace& ps, WidgetList& wl) const {
                 std::error_code ec;
                 std::filesystem::remove(old, ec);
             }
-            const bool ok = hooks_.save && hooks_.save(named_slot_path(name, slot));
+            // 0x7017F0 CreateFileA(CREATE_ALWAYS) refuses `? " * < >` in a
+            // file name and `/` is a path separator into a folder that does not exist, so a
+            // stem holding any of the six FAILS the save AFTER the old file was unlinked
+            // (0x703F80 then: the code-9000 box). Made explicit so the
+            // Linux build and ensure_slot_dir's create_directories cannot diverge.
+            const bool illegal = name.find_first_of("?\"*<>/") != std::string::npos;
+            const bool ok = !illegal && hooks_.save && hooks_.save(named_slot_path(name, slot));
             bx_.st.slot_sel = -1;
             bx_.st.save_name_focus = false;
             if (!ok) {
@@ -496,17 +524,20 @@ void SaveLoadPage::layout_slots(const PageSpace& ps, WidgetList& wl) const {
         } else {
             do_save();
         }
-    });
+    };
+    latch_press(accept, kVaultAcceptId);
     if (o.slot_mode == 4 && !save_name_ok()) {
         accept.live = false;
         accept.on_click = nullptr;
+        accept.on_release = nullptr;
     }
     // 104 Reject: the pick dropped (0x5EC440 case 0x68), the edit destroyed.
-    wl.add(kVaultRejectId, art_rect(ps, a, kBOptReject, 29), [this] {
-        bx_.cues.play(UiCue::Click);
+    Widget& reject = wl.add(kVaultRejectId, art_rect(ps, a, kBOptReject, 29));
+    reject.on_release = [this] {
         bx_.st.slot_sel = -1;
         bx_.st.save_name_focus = false;
-    });
+    };
+    latch_press(reject, kVaultRejectId);
 }
 
 void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
@@ -561,20 +592,22 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
         case OptPanel::Volume: {
             sync_offsets(o, ps.hi);
             // 133 / 134 (on press): the drag latch +16996; the per-frame
-            // track moves the knob while LMB is held. Recorded reduction:
-            // the frame rect stands in for the sprite-shaped hit 0x62A670.
-            wl.add(kOptSfxKnobId,
-                   art_rect(ps, a, knob_berth(kBOptSfxKnob, o.sfx_off), 44),
-                   [this] {
-                       bx_.cues.play(UiCue::Click);
-                       bx_.st.opt.drag = kOptSfxKnobId;
-                   });
-            wl.add(kOptCdKnobId,
-                   art_rect(ps, a, knob_berth(kBOptCdKnob, o.cd_off), 45),
-                   [this] {
-                       bx_.cues.play(UiCue::Click);
-                       bx_.st.opt.drag = kOptCdKnobId;
-                   });
+            // track moves the knob while LMB is held. The hit is the
+            // frame's mask (0x6A1420), not the whole frame box.
+            {
+                const WidgetRect sr = art_rect(ps, a, knob_berth(kBOptSfxKnob, o.sfx_off), 44);
+                Widget& kw = wl.add(kOptSfxKnobId, sr, [this] {
+                    bx_.cues.play(UiCue::Click);
+                    bx_.st.opt.drag = kOptSfxKnobId;
+                });
+                kw.mask = frame_mask(ps, a, 44, sr);
+                const WidgetRect cr = art_rect(ps, a, knob_berth(kBOptCdKnob, o.cd_off), 45);
+                Widget& cw = wl.add(kOptCdKnobId, cr, [this] {
+                    bx_.cues.play(UiCue::Click);
+                    bx_.st.opt.drag = kOptCdKnobId;
+                });
+                cw.mask = frame_mask(ps, a, 45, cr);
+            }
             // 125 / 126: the mute toggles, applied live (0x4022F2 ->
             // 0x4BB310 WaveOut + Synth / 0x407676 -> 0x4BB190 the CD line).
             wl.add(kOptMuteSfxId, art_rect(ps, a, kBOptMuteSfx, 60), [this] {
@@ -673,24 +706,26 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
     // ---- the always-visible button row ----
     // 100 Save: the save list (mode 4) — opened from closed or from the
     // load list, else closed (0x5EC440 case 0x64).
-    wl.add(kVaultSaveId, art_rect(ps, a, kBSaveTag, 16), [this] {
-        bx_.cues.play(UiCue::Click);
-        OptionsState& s = bx_.st.opt;
-        if (s.panel != OptPanel::SlotList || s.slot_mode == 1) {
-            options_reset(bx_.st);
-            s.panel = OptPanel::SlotList;
-        } else {
-            s.panel = OptPanel::None;
-            bx_.st.slot_sel = -1;
-        }
-        s.slot_mode = 4;
-    });
+    {
+        Widget& w = wl.add(kVaultSaveId, art_rect(ps, a, kBSaveTag, 16));
+        w.on_release = [this] {
+            OptionsState& s = bx_.st.opt;
+            if (s.panel != OptPanel::SlotList || s.slot_mode == 1) {
+                options_reset(bx_.st);
+                s.panel = OptPanel::SlotList;
+            } else {
+                s.panel = OptPanel::None;
+                bx_.st.slot_sel = -1;
+            }
+            s.slot_mode = 4;
+        };
+        latch_press(w, kVaultSaveId);
+    }
     // 101 Load: the load list (mode 1); greyed while no slot holds a file.
     {
         Widget& w = wl.add(kVaultLoadId, art_rect(ps, a, kBLoadTag, 19));
         if (any_slot()) {
-            w.on_click = [this] {
-                bx_.cues.play(UiCue::Click);
+            w.on_release = [this] {
                 OptionsState& s = bx_.st.opt;
                 if (s.panel != OptPanel::SlotList || s.slot_mode == 4) {
                     options_reset(bx_.st);
@@ -701,22 +736,26 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
                 }
                 s.slot_mode = 1;
             };
+            latch_press(w, kVaultLoadId);
         } else {
             w.live = false;
         }
     }
-    wl.add(kOptQuitId, art_rect(ps, a, kBOptQuitBtn, 42), [this] {
-        bx_.cues.play(UiCue::Click);
-        open_panel(OptPanel::Quit);
-    });
-    wl.add(kOptVolumeId, art_rect(ps, a, kBOptVolBtn, 40), [this] {
-        bx_.cues.play(UiCue::Click);
-        open_panel(OptPanel::Volume);
-    });
-    wl.add(kOptCdId, art_rect(ps, a, kBOptCdBtn, 57), [this] {
-        bx_.cues.play(UiCue::Click);
-        open_panel(OptPanel::Cd);
-    });
+    {
+        Widget& w = wl.add(kOptQuitId, art_rect(ps, a, kBOptQuitBtn, 42));
+        w.on_release = [this] { open_panel(OptPanel::Quit); };
+        latch_press(w, kOptQuitId);
+    }
+    {
+        Widget& w = wl.add(kOptVolumeId, art_rect(ps, a, kBOptVolBtn, 40));
+        w.on_release = [this] { open_panel(OptPanel::Volume); };
+        latch_press(w, kOptVolumeId);
+    }
+    {
+        Widget& w = wl.add(kOptCdId, art_rect(ps, a, kBOptCdBtn, 57));
+        w.on_release = [this] { open_panel(OptPanel::Cd); };
+        latch_press(w, kOptCdId);
+    }
     // 140 Objectives: not hit while the Volume panel is up; greyed in a
     // tutorial session (0x703A20: city+11970 ? 2 : 0).
     if (o.panel != OptPanel::Volume) {
@@ -725,8 +764,7 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
         if (tutorial()) {
             w.live = false;
         } else {
-            w.on_click = [this] {
-                bx_.cues.play(UiCue::Click);
+            w.on_release = [this] {
                 OptionsState& s = bx_.st.opt;
                 if (s.objectives) {
                     s.objectives = false;
@@ -735,6 +773,7 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
                     s.objectives = true;
                 }
             };
+            latch_press(w, kOptObjectivesId);
         }
     }
     // Curl: back to the book page.
@@ -756,10 +795,28 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
 }
 
 void SaveLoadPage::track(const PageSpace& ps, float mx, float my, bool lmb) {
-    (void)mx;
     BookState& st = bx_.st;
     OptionsState& o = st.opt;
     const bool up = st.open && st.saveload;
+    // 0x5EC440: a latched panel button. The id under the pointer
+    // differing from the press's drops the latch (lit back to 0, no action); the release
+    // with the latch still set runs the action of the id under the pointer.
+    if (o.latch != 0) {
+        const int latched = o.latch;
+        if (!up) {
+            o.latch = 0;
+        } else {
+            WidgetList hit;
+            layout(ps, hit);
+            const Widget* h = hit.at(mx, my);
+            if (!h || h->id != latched) {
+                o.latch = 0;
+            } else if (!lmb) {
+                o.latch = 0;
+                if (h->on_release) h->on_release();
+            }
+        }
+    }
     if (!up) {
         o.test = false;
         o.drag = 0;
@@ -839,20 +896,20 @@ void SaveLoadPage::draw(const BookPaint& p, float mx, float my) const {
     // fr17, 20, 30, 31 (-2,-2), fr35-43 and 48-58 lit (-1,-1), the knobs.
     p.put_hotB(a.sav1_bank, 0, kBSavePlate);
     const bool list = o.panel == OptPanel::SlotList;
-    p.put_hotB(a.sav_bank, face(16, 17, 18, list && o.slot_mode == 4 ? 1 : 0),
+    p.put_hotB(a.sav_bank, face(16, 17, 18, (list && o.slot_mode == 4) || o.latch == kVaultSaveId ? 1 : 0),
                kBSaveTag);
     p.put_hotB(a.sav_bank,
                face(19, 20, 21,
-                    !any_slot() ? 2 : list && o.slot_mode == 1 ? 1 : 0),
+                    !any_slot() ? 2 : (list && o.slot_mode == 1) || o.latch == kVaultLoadId ? 1 : 0),
                kBLoadTag);
-    p.put_hotB(a.sav_bank, face(42, 43, 42, o.panel == OptPanel::Quit ? 1 : 0),
+    p.put_hotB(a.sav_bank, face(42, 43, 42, o.panel == OptPanel::Quit || o.latch == kOptQuitId ? 1 : 0),
                kBOptQuitBtn);
-    p.put_hotB(a.sav_bank, face(40, 41, 40, o.panel == OptPanel::Volume ? 1 : 0),
+    p.put_hotB(a.sav_bank, face(40, 41, 40, o.panel == OptPanel::Volume || o.latch == kOptVolumeId ? 1 : 0),
                kBOptVolBtn);
-    p.put_hotB(a.sav_bank, face(57, 58, 59, o.panel == OptPanel::Cd ? 1 : 0),
+    p.put_hotB(a.sav_bank, face(57, 58, 59, o.panel == OptPanel::Cd || o.latch == kOptCdId ? 1 : 0),
                kBOptCdBtn);
     p.put_hotB(a.sav_bank,
-               face(64, 65, 66, tutorial() ? 2 : o.objectives ? 1 : 0),
+               face(64, 65, 66, tutorial() ? 2 : o.objectives || o.latch == kOptObjectivesId ? 1 : 0),
                kBOptObjBtn);
     if (o.panel == OptPanel::Cd) {
         p.put_hotB(a.sav_bank, 46, kBOptCdBg);

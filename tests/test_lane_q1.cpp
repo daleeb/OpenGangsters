@@ -338,6 +338,11 @@ WarRead q1_war(int burn) {
 // running at week 45 counts as ending late. Rules that hold on every stream: nobody
 // campaigns under 100 blocks (test_politics.cpp:564) and the idle human's boss is never
 // shot (outcome 8; test_lane_b20.cpp:905, retail's three idle runs). GOC_SOAK class.
+// 2026-12-02, merge 50 (user ruling): best rival weeks 10 / 14 re-centred 149..179 -> 176..206 at the
+// same width. WK1 runs the week planners at Begin in 0x7669D0's order (the human turn 0x6D6860, then the
+// AI think 0x6D6070), no longer inside the rollover: medians of 27 streams on the 13-lane tree w10 191 / w14
+// 190 (27 streams each: WK1's tree alone 183 / 181, DSP1's alone 163 / 169; LW1 165, ACB1 170). Retail's four runs read week 10 164 /
+// 172 / 197 / 227 (mean 190) and week 14 157 / 195 (s5).
 GOC_TEST(q1_idle_scene1_pacing_median_of_streams) {
     if (!q1_install_present() || !q1_soak()) {
         std::printf("  (skipped: GOC_SOAK=1 runs this)\n");
@@ -375,9 +380,9 @@ GOC_TEST(q1_idle_scene1_pacing_median_of_streams) {
     EXPECT_EQ(killed, 0);
     EXPECT_EQ(premature, 0);
     EXPECT(q1_in(q1_median(crossed), 2, 4));
-    EXPECT(q1_in(q1_median(w10), 149, 179));
+    EXPECT(q1_in(q1_median(w10), 176, 206));
     EXPECT(static_cast<std::size_t>(p14) * 2 > n);   // most streams reach week 14
-    EXPECT(q1_in(m14, 149, 179));
+    EXPECT(q1_in(m14, 176, 206));
     EXPECT(q1_in(q1_median(c5), 17500, 19000));
     EXPECT(q1_in(q1_median(c10), 5500, 8500));
     EXPECT(q1_in(q1_median(bankrupt_end), 13, 19));
@@ -412,7 +417,7 @@ GOC_TEST(q1_s2_paid_share_median_of_streams) {
 }
 
 // The active player over N streams (default 5): the median stream is solvent at week 20
-// with more than $30,000 and more than 6 blocks (test_lane_b20.cpp:652-655; a recode
+// with more than $25,000 (was $30,000 to merge 51) and more than 6 blocks (test_lane_b20.cpp:652-655; a recode
 // regression guard, no retail capture). A read: GOC_SOAK=1 GOC_Q1_READS=1 runs it.
 GOC_TEST(q1_active_player_median_of_streams) {
     if (!q1_install_present() || !q1_soak() || !q1_reads()) {
@@ -434,7 +439,11 @@ GOC_TEST(q1_active_player_median_of_streams) {
     q1_summary("blocks w20", blocks);
     q1_summary("ended (week)", end);
     EXPECT(static_cast<std::size_t>(alive) * 2 > end.size());
-    EXPECT(q1_median(cash) > 30000);
+    // 2026-12-02, merge 51 (user ruling "29k is fine"): floor 30,000 -> 25,000. The pilot's
+    // retail-exact ports each cost the scripted player a little (medians of 5 streams: W51L04 alone
+    // 37,886 = merge 50, W51L58 36,512, W51L09 34,724, W51L61 34,265; merged 29,685); no lane bug.
+    // Same relative margin below the reading as 30,000 had under merge 50's 37,886.
+    EXPECT(q1_median(cash) > 25000);
     EXPECT(q1_median(blocks) > 6);
 }
 

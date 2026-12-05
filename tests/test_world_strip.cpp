@@ -12,6 +12,7 @@
 #include "game/ui/world_strip.h"
 #include "present/camera/camera.h"
 #include "present/views/iso_view.h"
+#include "present/views/rooftop_view.h"
 #include "test_framework.h"
 
 #include <vector>
@@ -256,12 +257,12 @@ GOC_TEST(world_strip_overlay_layers_0x754960) {
     // Clear = {0x800000, 4088}: bits 8..0x800 go, the low view bits stay.
     EXPECT_EQ(WorldStripWindow::toggle_layers(0xFFFu, 0u), 7u);
     // The draw's 8-step tint table (0x756FF9-0x757041), index LV >> 5.
-    using goc::present::IsoView;
-    EXPECT_EQ(IsoView::kLandValueTint[0], 0x7C);
-    EXPECT_EQ(IsoView::kLandValueTint[2], 0x08);
-    EXPECT_EQ(IsoView::kLandValueTint[5], 0xF7);
-    EXPECT_EQ(IsoView::kLandValueTint[7], 0x03);
-    EXPECT_EQ(IsoView::kLayerLandValue, 0x10u);
+    using goc::present::RooftopView;
+    EXPECT_EQ(RooftopView::kRamp[0], 0x7C);
+    EXPECT_EQ(RooftopView::kRamp[2], 0x08);
+    EXPECT_EQ(RooftopView::kRamp[5], 0xF7);
+    EXPECT_EQ(RooftopView::kRamp[7], 0x03);
+    EXPECT_EQ(RooftopView::kLayerLandValue, 0x10u);
     // The press routes the mask through Actions::layer (style 2).
     goc::game::AppAssets assets;
     std::vector<unsigned> got;

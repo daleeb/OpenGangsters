@@ -61,8 +61,8 @@ bool save_name_has_keyboard(const BookState& st);
 // +16815 := 2 when the buffer equals asc_7BD9D4 (14 spaces), else 0 with the
 // buffer copied to +16960. The buffer is the capacity's 12 characters, padded
 // with spaces, so it never equals the 14 and every such key leaves Accept live.
-// CHOICE: of the charset, ? " * < > / (no Windows file name holds them)
-// are not inserted; they still post message 9 as retail's do.
+// Every charset byte is inserted, `? " * < > /` too (0x5FB110); the save then
+// fails on the Windows file-name rule (do_save, 0x7017F0), as retail's does.
 void save_name_type(BookState& st, const std::string& text);
 void save_name_backspace(BookState& st);
 void save_name_key(BookState& st, EditKey k);
@@ -199,10 +199,9 @@ public:
     // the button row (Save / Load / Quit / Volume / CD / Objectives — 140
     // not while Volume is open), the two curls (while planning the
     // bottom curl requests the week). Every click on the vault is the
-    // book's (the frame driver consumes misses too). Reduction:
-    // the recode's clicks fire on the PRESS edge, so the press-latched
-    // retail panel buttons (fired on release over the same id) act on the
-    // press.
+    // book's (the frame driver consumes misses too). The
+    // press-latched retail panel buttons (100, 101, 103, 104, 105, 124, 127,
+    // 140) latch on the press and act at the release over the same id (track).
     void layout(const PageSpace& ps, WidgetList& wl) const;
     // U17: the click chain's layout with the press point (the name edit puts its
     // caret at the pressed column).
@@ -232,6 +231,7 @@ private:
                     const std::function<void()>* verb) const;
     void cd_click(void (*edit)(CdPanel&)) const;
     void layout_slots(const PageSpace& ps, WidgetList& wl) const;
+    void latch_press(Widget& w, int id) const;
     void draw_objectives(const BookPaint& p) const;
 
     const BookContext& bx_;

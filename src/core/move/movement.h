@@ -64,6 +64,11 @@ public:
     bool door_start(int fc, int fr) const;
     void set_actions(const data::ActionsTable* actions) { actions_ = actions; }
     const data::ActionsTable* actions() const { return actions_; }
+    // Retail never stores action 2 without the remap (+0x59 = 0x48A750(+0x58, 2), R3):
+    // action Stand + the set's stand row; the weekly resets (0x460300, 0x5D1EC0,
+    // 0x702E70) also zero the facing (+0x0E, and +0x10) and, 0x5D1EC0 / 0x702E70 only,
+    // the frame (0x460300 stores no +0x0F).
+    void stand_block(Entity& e, bool zero_facing, bool zero_frame) const;
     // The current anim row's frame count at the entity's facing (8 with no shapes loaded).
     int anim_frames(const Entity& e) const {
         const AnimFacingShape* sh = shape(e);
@@ -77,6 +82,9 @@ public:
     void set_seed_store(const EntityStore* store) { seed_store_ = store; }
     const EntityStore* seed_store() const { return seed_store_; }   // test read
     void set_anim_shapes(AnimBankShape shapes) { shapes_ = std::move(shapes); }
+    // The entity's current anim row at its facing (the PeopleSprites.dat bank's frame count and
+    // per-frame stride bytes); null when no bank is loaded.
+    const AnimFacingShape* anim_shape(const Entity& e) const { return shape(e); }
     // Road-crossing interaction: pedestrians hold at the kerb
     // while a vehicle occupies/approaches the lane cells they would cross —
     // the retail model (0x5D2740 goal-2 quadrant-boundary checks calling the
@@ -175,6 +183,14 @@ public:
     void set_pinned(std::size_t entity_index, bool pinned);
     bool pinned(std::size_t entity_index) const;
     const AnimBankShape& anim_shapes() const { return shapes_; }
+    // The current anim row's facing count (anim table +4), the test 0x5D7FA0 /
+    // 0x5D7BE0 / 0x5D7E30 make at @0x5D7FE2 to pick the 8 or the 16 arm; 8 when the bank does
+    // not hold the row (the shoot_row_shape fallback).
+    int row_facings(const Entity& e) const {
+        return (e.anim_id < shapes_.size() && !shapes_[e.anim_id].empty())
+                   ? static_cast<int>(shapes_[e.anim_id].size())
+                   : 8;
+    }
     // (I7): the order's run bit (order+12 bit 4 → the Walk goals'
     // speed byte +0x10 = 1 Run, 0x568870) for the CURRENT directed
     // walk; order_goto clears it. The civilian errand roll sets it for the
@@ -279,7 +295,14 @@ public:
     // 0x565120 inside one cell (start and end on the same cell, not in a building): the
     // goals in run order. |dy| <= |dx| walks y then x, else x then y; an axis with no
     // distance gets no goal.
+    // The DEFAULT axis rule only (0x565120, a plain street cell); the production
+    // callers use lane_route_cell, which adds the building / quadrant / block-kind arms.
     static std::vector<LaneGoal> lane_route(int ax, int ay, int bx, int by);
+    // 0x565120 inside the cell (col, row) with its full axis rule (@0x565182-@0x52523C:
+    // `to` in a building -> |dy| > |dx|; one end off its walkable quadrant -> the start block's
+    // kind '"' ')' / '#' '%'), via PedRouter::leg (PedPos in one cell, flag 0). Without a grid
+    // it is the default rule.
+    std::vector<LaneGoal> lane_route_cell(int col, int row, int ax, int ay, int bx, int by) const;
     // A post man's copy of the squad's goals, re-rooted at his sub position (mx, my): the
     // 0x565E40 prefix (0x564060 = 0x565120 to the first goal's end), then per goal 0x562990
     // (the end byte along its axis rolled +/- 8 * (rand % 4), sign draw first, until
@@ -288,6 +311,11 @@ public:
     template <class Quad>
     static std::vector<LaneGoal> lane_copy(int mx, int my, const std::vector<LaneGoal>& squad,
                                            IRng& rng, Quad&& quad);
+    // The same with the prefix route supplied (route(ax, ay, bx, by) in walk order,
+    // e.g. lane_route_cell on the post cell).
+    template <class Quad, class Route>
+    static std::vector<LaneGoal> lane_copy(int mx, int my, const std::vector<LaneGoal>& squad,
+                                           IRng& rng, Quad&& quad, Route&& route);
     // 0x565F00's 0x562990 loop and 0x563670 over the goals `l` copied for a man at (mx, my), in
     // one frame; quad(x, y) is 0x609AC0 at that point of the frame. M4: leg(px, py, x, y) is
     // 0x565120(that point, that end, flag 1) in the frame, its goals in walk order (flagged),
@@ -567,11 +595,17 @@ private:
 template <class Quad>
 std::vector<MovementSystem::LaneGoal> MovementSystem::lane_copy(
     int mx, int my, const std::vector<LaneGoal>& squad, IRng& rng, Quad&& quad) {
+    return lane_copy(mx, my, squad, rng, quad, &MovementSystem::lane_route);
+}
+
+template <class Quad, class Route>
+std::vector<MovementSystem::LaneGoal> MovementSystem::lane_copy(
+    int mx, int my, const std::vector<LaneGoal>& squad, IRng& rng, Quad&& quad, Route&& route) {
     std::vector<LaneGoal> out;
     if (squad.empty()) return out;
     // 0x565E40: the route from the man to the first Walk goal's Pos, pushed at the head.
     std::vector<WorldGoal> l;
-    for (const LaneGoal& g : lane_route(mx, my, squad.front().sx, squad.front().sy))
+    for (const LaneGoal& g : route(mx, my, squad.front().sx, squad.front().sy))
         l.push_back({g.sx, g.sy, g.gx, g.gy, g.cut});
     for (const LaneGoal& g : squad) l.push_back({g.sx, g.sy, g.gx, g.gy, g.cut});
     for (const WorldGoal& g : lane_chain(mx, my, std::move(l), rng, quad)) {

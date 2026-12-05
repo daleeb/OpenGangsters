@@ -155,6 +155,9 @@ void BookScreen::draw(FrameContext& fc) {
     // The lawyer's crime-type strip 743-753 rides the right pass
     // (0x471280 psL75-81) over whatever right page is up.
     lawyer.draw_type_strip(paint);
+    // FU1: the specialists' money clip rides the same right pass (0x471280), over
+    // whatever right page is up.
+    spec_clip_draw(bx_, paint, mx, my);
     diplomacy.draw_cards(paint, mx, my);
     diplomacy.draw_right(paint);
     // Hover hint on the curls (game/ui/book/spread_chrome).

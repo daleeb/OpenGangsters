@@ -74,9 +74,11 @@ int pick_business_kind(const CityGrid& grid, const data::EconState& st,
 // Demolish the master business at grid cell index `ci` (§7): every linked
 // cell in its block plus the master become Lots carrying the master's
 // remaining timer; NumberPresent -= 64 (floor guard). Returns false if the
-// cell is not a master business, or carries an illegal premises (the churn
-// never razes a premises host).
-bool demolish_master(CityGrid& grid, data::EconState& st, std::size_t ci);
+// cell is not a master business, or carries an illegal premises (the churn never razes a
+// premises host).
+// `churn` true is the churn demolition 0x550A70 (the occupier teardown, then fresh
+// Lots: known bits / nibbles / works 0); false is the size-8/9 builder's destructor-only clear.
+bool demolish_master(CityGrid& grid, data::EconState& st, std::size_t ci, bool churn = true);
 
 // Shut Down settlement — the retail destroyed-cell weekly pass arm
 // (Block_WeeklyCellPass 0x557A40 catches flag-window bit7 on any type-1..10

@@ -133,7 +133,7 @@ struct Cell {
     std::uint16_t biz_stock_liquor = 0;   // +0x64 liquor stock units
     std::uint16_t biz_stock_stolen = 0;   // +0x66 stolen goods (fenced $2/u)
     std::uint16_t biz_stock_cfeit = 0;    // +0x68 counterfeit (laundered $10/u)
-    // Racket demand $ (max-updated). NOTE the original keeps TWO money words
+    // Racket demand $ (a plain SET: no weekly re-accrual). NOTE the original keeps TWO money words
     // the recode used to conflate: the weekly racket demand (+0x4E, stamped
     // Protection x level / 2 by 0x4C9820) and the WORKS COST POOL (+0x60,
     // drained by the weekly works tick — see works_pool below). This field is
@@ -145,6 +145,14 @@ struct Cell {
     // civilian-run. runner_entity = entity index+1 of a tag-28 runner (0 none).
     std::int8_t runner_gang = -1;
     std::uint32_t runner_entity = 0;
+    // (D): the command lists +0x1DC / +0x1FC / +0x23C / +0x25C the wealth rating 0x6DD2A0
+    // walks, as the weekly rebuild 0x6E0890 (rollover step 20) left them. list_host = the gang
+    // that hosted the cell then (-1 none); list_pass = that gang when the cell passed the arms'
+    // gates (works state != 3, no booked shutdown, no closure timer), else -1. Between
+    // rebuilds only the occupier writers move a cell on or off a list, so a host change since
+    // the rebuild counts the cell with no gate (World::gang_wealth_rating). GOCS v123.
+    std::int8_t list_host = -1;
+    std::int8_t list_pass = -1;
     // ---- construction-works machine --
     // The cluster previously mis-read as "protection demand": +0x35 works
     // weeks remaining, +0x38 bits0-2 works state (1 light / 2 medium repair,
@@ -154,6 +162,12 @@ struct Cell {
     // setup (state 4) or protection/repair (else) ledger. Legal businesses
     // TRADE while scaffolded (+0x34 closed_weeks stays 0 — divergence #2 fix).
     std::uint8_t works_weeks = 0;    // +0x35
+    // +0x38 bit 14 (0x529110 read / 0x529120 write): the "interior / burnt grids" bit. Its
+    // only setter is 0x528170 (a state 1 / 2 cell the fire block notify 0x5560B0 reaches); it clears
+    // at a works count 1 -> 0 on the cell itself (0x527640 L81, 0x6272B0 L138, 0x52D330 L131,
+    // 0x55F270 L89, 0x6ED000 L119) and a new cell object starts clear (0x523FD0 L39). Per cell, a
+    // footprint part has its own. GOCS v160.
+    bool works_bit14 = false;
     std::uint8_t works_state = 0;    // +0x38 & 7
     bool works_funded = false;       // +0x40 bit 1
     bool works_marked = false;       // +0x40 bit 0 (worksShown latch)
@@ -173,8 +187,8 @@ struct Cell {
     // 0x516A70 L1636/L1781; 0x5A3A70 the die-in-place home business);
     // 0x40 has no setter in the image. Every set bumps the block's event
     // counter (+0x76; CityGrid::set_event_flags), and the whole byte clears
-    // at the management-screen entry after every rollover (0x602E80 <-
-    // 0x5FDDB0,  lifecycle). Read only by the Rooftop's 0x40
+    // at the management screen's Begin teardown after the planning screen
+    // (0x602E80 <- 0x5FDDB0,  lifecycle). Read only by the Rooftop's 0x40
     // event icons. fire_flags above stays the recode's burning-decal state
     // (its own clears follow the burn, not this byte's weekly clear).
     // GOCS v53 tail, sparse.
@@ -203,6 +217,10 @@ struct Cell {
     // Read by the setup cover's Smash / Torch / Bomb, Assault, Intimidate and Kill page planes
     // (0x5AB500). GOCS v92.
     std::uint16_t gang_nibbles = 0;
+    // (L24): retail cell +0x3C, two bits per gang slot (0x528FB0 getter /
+    // 0x529000 stepper): the gang's attack tier on this cell. Pack byte 10 of the cell record
+    // (0x5243B0 L41 @0x5244B7, 0x5241B0 @0x524335); cleared by a new occupier (0x525710 L132).
+    std::uint8_t gang_tiers = 0;
     // The booked Shut Down / Sell Business state. the
     // bookings write the real flag bits (Cell::order_flags): the Shut Down 0x686610
     // `flags & ~0x100 | 0xC0` (the raid 0x584940 `| 0x80`), the Sell 0x686740
@@ -228,10 +246,12 @@ struct Cell {
     // Cell_IsKnownToGang 0x5256A0 (vt+0x90). Written by the
     // writer set (arrival, watch/scout order interrogation,
     // newspaper, occupier install, know-all civic seeds the
-    // rebuild copy 0x527CE0 — churn does NOT reset this field). The ONLY
-    // clear is the occupier-removal teardown arm (0x525710/0x526570). NO
+    // rebuild copy 0x527CE0 — churn does NOT reset this field). The clears
+    // are listed below. NO
     // decay. Serialized sparsely in the GOCS v18 tail; retail packs the
-    // nibble into the business-cell state byte (0x5243B0).
+    // nibble into the business-cell state byte (0x5243B0). -032: the clears are
+    // vt+0x98 (0x5256C0, one bit) and vt+0x9C (0x527910, all four) in 0x525710 (L575, every
+    // occupier change) and 0x526570 (@0x5267A5, every racket change), and the 0x6E01B0 loop.
     std::uint8_t known_mask = 0;
     // The order flag word (cell vt+0x88 get / vt+0x8C
     // set) the area execs and the 0x4D8EA0 candidate test share — bit 2
@@ -252,6 +272,13 @@ struct Cell {
     // inputs — resistance(g) = (hostility[g] - fear[g] + 256) >> 1.
     std::uint8_t occ_hostility[4] = {128, 128, 128, 128};
     std::uint8_t occ_fear[4] = {128, 128, 128, 128};
+    // The keeper's +0x20 per-gang channel (0x5A4380 / thunk 0x407BBC), the byte the
+    // tip-off gates read (> 200: Collect 0x4CD730 L202, Extort 0x4DD9C0 L86 / L194, Intimidate
+    // 0x4DE030 L64, Bomb / Torch 0x4C64C0 L18). The M ctor 0x5A1580 zeroes it, the
+    // init 0x5A2CD0 seeds it with the baseline (0x5A4520), the weekly 0x5A40E0 drifts
+    // it a quarter of the way toward that baseline. Stream bytes +22..+25 of the 48-byte M
+    // record. Kept on the master cell with the other keeper bytes. GOCS v130.
+    std::uint8_t occ_crime[4] = {0, 0, 0, 0};
     // S40: the tag-15 occupier's +0x24 bits 20..23 (0x5A4720 /
     // 0x5A4780; its ctor 0x5A1580 clears them): bit g = the keeper tipped the police
     // off about gang g - the Collect (0x4CD730) and Extort (0x4DD9C0) refusals and
@@ -379,6 +406,10 @@ public:
         const int v = static_cast<int>(b) + delta;
         b = static_cast<std::uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
     }
+    // Constants[63] (byte_90277C, OWNER_SQUEAL_BASE, 125), the term of a keeper's +0x20
+    // baseline (0x5A4520 L11); the World refreshes it from its constants, the grid-level
+    // keeper mints (lot_churn develop, works end) read it.
+    std::uint8_t keeper_crime_base = 125;
     // Runtime claims mutate (the extort spiral-claim plants turf; gang
     // elimination clears it) — the GOCS v13 loader restores the plane.
     std::array<std::uint8_t, 4>* block_claims_mutable(std::uint32_t bcol,
@@ -466,7 +497,7 @@ public:
         for (BlockEvents& b : block_events_)
             b.heat = static_cast<std::uint8_t>(255 * b.count / mx);
     }
-    // 0x602E80 (the 0x5FDDB0 management-screen entry): vt+0x2C(0) on every
+    // 0x602E80 (the 0x5FDDB0 Begin teardown): vt+0x2C(0) on every
     // cell of the 5W x 5H grid, rows outer — every event byte and so every
     // block +0x76 back to 0 (+0x74 keeps the normalised value).
     void clear_event_flags() {
@@ -552,12 +583,49 @@ public:
         river_band_bottom_ = bottom;
     }
 
+    // ---- block+0x73 (security, 0xFF = none) / block+0x72 (hostility) ----
+    // The block ctor 0x545890 zeroes both; the serializer 0x54F460 never
+    // writes them. They are refreshed at City Plan create (0x4EB070), by
+    // the draw's rotating row and by the keeper attitude setters, so a plain
+    // read can be stale on purpose. Display caches: mutable, not part of the
+    // state (no save, no digest).
+    std::uint8_t block_security(std::size_t blk) const {
+        return blk < block_security_.size() ? block_security_[blk] : std::uint8_t{0};
+    }
+    std::uint8_t block_hostility(std::size_t blk) const {
+        return blk < block_hostility_.size() ? block_hostility_[blk] : std::uint8_t{0};
+    }
+    void set_block_security(std::size_t blk, std::uint8_t v) const {
+        size_block_overlays();
+        if (blk < block_security_.size()) block_security_[blk] = v;
+    }
+    void set_block_hostility(std::size_t blk, std::uint8_t v) const {
+        size_block_overlays();
+        if (blk < block_hostility_.size()) block_hostility_[blk] = v;
+    }
+
     // ---- section-3 zone/overlay planes (additive; set by World::load) -----
     // 4 x W*H bytes, block-index bx + by*W (city[610..613]; zone-class /
     // overlay semantics per 02_city_weekly). Empty until a scenario with a
     // parsed section 3 loads.
     void set_zone_planes(const std::array<std::vector<std::uint8_t>, 4>& p) {
         zone_planes_ = p;
+    }
+    // city[610..613], the territory planes 0x5C3C80 rebuilds (never
+    // per frame; core/map/territory_planes.h). Not saved: every retail load
+    // path rebuilds them after loading.
+    std::array<std::vector<std::uint8_t>, 4>& territory_planes_mutable() const {
+        return zone_planes_;
+    }
+    // The stored byte of gang g's plane at block (bc, br); 0 off the map or
+    // before a plane exists.
+    std::uint8_t zone_plane_at(int g, int bc, int br) const {
+        if (g < 0 || g > 3 || bc < 0 || br < 0 || bc >= static_cast<int>(width_) ||
+            br >= static_cast<int>(height_))
+            return 0;
+        const auto& pl = zone_planes_[static_cast<std::size_t>(g)];
+        const std::size_t i = static_cast<std::size_t>(br) * width_ + static_cast<std::size_t>(bc);
+        return i < pl.size() ? pl[i] : std::uint8_t{0};
     }
     const std::vector<std::uint8_t>& zone_plane(int p) const {
         static const std::vector<std::uint8_t> kEmpty;
@@ -584,6 +652,11 @@ public:
     const std::vector<std::string>& street_names_horizontal() const { return street_h_; }
 
 private:
+    void size_block_overlays() const {
+        const std::size_t n = static_cast<std::size_t>(width_) * height_;
+        if (block_security_.size() != n) block_security_.assign(n, 0);
+        if (block_hostility_.size() != n) block_hostility_.assign(n, 0);
+    }
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
     std::vector<Cell> cells_;                 // dense, indexed by fine_row*fine_width + fine_col
@@ -603,7 +676,12 @@ private:
     std::array<std::int32_t, 4> avenue_rows_{{-1, -1, -1, -1}};   // city+1072+68i
     std::uint8_t river_band_top_ = 0;             // city+5336
     std::uint8_t river_band_bottom_ = 0;          // city+5337
-    std::array<std::vector<std::uint8_t>, 4> zone_planes_;   // section 3
+    // Display caches (the retail planes are rebuilt only at fixed points and
+    // drawn stale in between): mutable, never saved or digested.
+    mutable std::array<std::vector<std::uint8_t>, 4> zone_planes_;   // section 3
+    // block+0x73 / +0x72, runtime-only display bytes (never saved).
+    mutable std::vector<std::uint8_t> block_security_;
+    mutable std::vector<std::uint8_t> block_hostility_;
     std::vector<std::string> street_v_;           // section 13 (W+1 names)
     std::vector<std::string> street_h_;           // section 13 (H+1 names)
 };
@@ -636,9 +714,42 @@ enum class BuyTarget : std::uint8_t {
     Kitchen,      // type-7 charity sub-kind 0 (soup kitchen)
     ClosedShell,  // A vacant cell (vt+0xDC): razed, the gang takes the Lot
     Lot,          // An unowned type-1 lot (0x6937D0's centre lots)
+    Inert,        // 0x4CC8F0's default arm: success, nothing stored or charged
 };
 
+// The Buy settle 0x4CC8F0's own dispatch, in its order. (1) no cell or vt+0x20 outside
+// 1..11: return 1; (2) vt+0x68 != 15 (a gang holds it): return 0 (the exec's
+// rival arm fails it); (3) vt+0xDC (vacant, L76): the vacant arm (a Lot too: the
+// generated Lots carry the flag, 0x524660 @0x52467F `or eax,10h`, vt+4 after every citygen
+// 0x523FD0); (4) the type switch: 3 / 9 the business arm, 6 the warehouse arm, 7 the kitchen
+// arm when 0x55EBD0 == 0, everything else (default) returns 1 with no store, no
+// charge and no news: Inert. A non-vacant Lot is a default-arm site too.
 inline BuyTarget buy_target_class(const CityGrid& grid, int fc, int fr) {
+    const Cell* c = grid.at(static_cast<std::uint32_t>(fc),
+                            static_cast<std::uint32_t>(fr));
+    if (!c) return BuyTarget::Inert;
+    if (c->master_col != 0xFFFF || c->master_row != 0xFFFF) {
+        const Cell* m = grid.at(c->master_col, c->master_row);
+        if (m) c = m;
+    }
+    if (c->type < 1 || c->type > 11) return BuyTarget::Inert;
+    if (c->runner_gang >= 0) return BuyTarget::No;   // vt+0x68 != 15
+    if (c->vacant) return c->type == 1 ? BuyTarget::Lot : BuyTarget::ClosedShell;
+    switch (c->type) {
+        case 3:
+        case 9: return BuyTarget::Business;
+        case 6: return BuyTarget::Warehouse;
+        case 7:
+            return grid.charity_subkind(c->fine_col, c->fine_row) == 0 ? BuyTarget::Kitchen
+                                                                       : BuyTarget::Inert;
+        default: return BuyTarget::Inert;
+    }
+}
+
+// The STAGE side of a Buy (the candidate lists, the quote on the card) keeps the earlier
+// classification: which sites the page offers is the strip cover's +0xFC set, not 0x4CC8F0's
+// settle. CHOICE (kept old behaviour, named): No = never stages.
+inline BuyTarget buy_stage_class(const CityGrid& grid, int fc, int fr) {
     const Cell* c = grid.at(static_cast<std::uint32_t>(fc),
                             static_cast<std::uint32_t>(fr));
     if (!c) return BuyTarget::No;
@@ -647,11 +758,7 @@ inline BuyTarget buy_target_class(const CityGrid& grid, int fc, int fr) {
         if (m) c = m;
     }
     if (c->type < 1 || c->type > 11) return BuyTarget::No;
-    if (c->runner_gang >= 0) return BuyTarget::No;   // vt+0x68 != 15
-    // A Lot first (0x557AF0 has no type-1 arm: the vacant arm only installs the
-    // command, the recode's Lot buy). Reduction: every Lot is taken as vacant (the flag is
-    // forced on a Lot by any vt+0xD8 write; a Lot that never took one - a generated city's -
-    // would fall to 0x4CC8F0's default arm and settle nothing).
+    if (c->runner_gang >= 0) return BuyTarget::No;
     if (c->type == 1) return BuyTarget::Lot;
     if (c->vacant) return BuyTarget::ClosedShell;
     if (c->is_business()) return BuyTarget::Business;
@@ -661,7 +768,6 @@ inline BuyTarget buy_target_class(const CityGrid& grid, int fc, int fr) {
         return BuyTarget::Kitchen;
     return BuyTarget::No;
 }
-
 // The vacant-flag setter vt+0xD8 = 0x5274F0 (one slot in every cell class's
 // vtable): `bit4 := (vt+0x20 == 1) ? 1 : v`, so a type-1 Lot stays vacant whatever an
 // install passes.
@@ -683,6 +789,30 @@ inline void set_gang_nibble(Cell& c, int g, int v) {
 // 0x525710: a change of occupier (vt+0xAC with a new object, the null one
 // included) writes vt+0xA4(g, 0) for g = 0..3.
 inline void clear_gang_nibbles(Cell& c) { c.gang_nibbles = 0; }
+
+// 0x528FB0 returns the gang's bits UNshifted ({0,1,3} / {0,4,12} / {0,16,48} /
+// {0,64,192}); any other slot reads 0.
+inline std::uint8_t gang_tier(const Cell& c, int g) {
+    return (g < 0 || g > 3) ? std::uint8_t{0}
+                            : static_cast<std::uint8_t>(c.gang_tiers & (3u << (2 * g)));
+}
+// 0x529000: x = (b & mask_g) + 1 on the unshifted masked value, clamped to 3, then OR-ed in
+// shifted by 2g (an OR, never a replace). Other slots do nothing.
+inline void step_gang_tier(Cell& c, int g) {
+    if (g < 0 || g > 3) return;
+    unsigned x = static_cast<std::uint8_t>((c.gang_tiers & (3u << (2 * g))) + 1);
+    if (x > 3) x = 3;
+    c.gang_tiers = static_cast<std::uint8_t>(c.gang_tiers | (x << (2 * g)));
+}
+// 0x61FC30 (vt+0x68 of every cell class): the occupying gang of a building master (type
+// 1..10: the gang that runs it, or a live premises' owner), else 15 (none, no step).
+inline int cell_occupier_gang(const Cell& m) {
+    if (m.type < 1 || m.type > 10) return 15;
+    if (m.runner_gang >= 0) return m.runner_gang;
+    if (m.premises && m.premises->ill_type <= 14 && m.premises->owner_gang >= 0)
+        return m.premises->owner_gang;
+    return 15;
+}
 
 // ---- knownness writer/clear primitives (Round-3 §5) ----------
 // The recode analogue of the cell vtable trio: resolve (fc,fr) to its MASTER

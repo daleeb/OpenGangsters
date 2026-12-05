@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/economy/gang_finance.h"   // bank_posted_till
 #include "core/entity/person_class.h"
 
 namespace goc::core {
@@ -236,6 +237,7 @@ void MeetingSystem::check_in(Meeting& m, std::uint32_t idx1,
         }
         host.raw_tag = 29;
         host.type_index = 29;   // A hood's class byte
+        host.team_box = 0;      // The old 0x284 is freed with its +0x180
         host.head_index1 = idx1;
         ++demotions;
         m.host_index1 = idx1;
@@ -265,74 +267,13 @@ void MeetingSystem::check_in(Meeting& m, std::uint32_t idx1,
     m.arrived.push_back(idx1);
 }
 
-// Person_WeekOrderComplete 0x4C3AA0 banking (@0x4C3C4A..0x4C3D29; review
-//  had dropped both gates and read the cell's
-// attitudes). ecx is the PERSON throughout:
-//   d = (u8)hostility(g) - (u8)fear(g)   // his own bytes: 0x5A2AB0
-//                                        // this[24+g], 0x5A42B0 this[28+g]
-//   if (d <= 64)                     +0x13C = 0;              // content
-//   else if (wage +0x7E < demand +0x9A)  // signed words, @0x4C3C95
-//       { cut = (u8)0x5A4400(g) * till >> 8; +0x13C = max(cut, 0); }
-//   // else — disgruntled but PAID: the jge @0x4C3C99 skips the store and
-//   // +0x13C keeps whatever the box holds (the week's 0x48E140 skim).
-//   home-type lane (2 -> +0x4F4, 3/9 -> +0x4F0) += till - +0x13C;
-//   treasury +0x514 += till - +0x13C;  till(+0x134) = 0.
-// The person keeps +0x13C (the pocketed skim — Entity::skim_kept, the
-// same week-scoped box the remit zeroes and writes).
-// Remainder (04C/004C3AA0.txt):
-//   c = cell(home +0x3E/+0x3F); t = c.GetType()
-//   if t in {2,3,9} and c.runner (vt+0xA8) != this: no banking, till kept
-//   d = h - f (the person's own +0x18[g] / +0x1C[g] pair) ...
-//   type 2 -> the illegal lane +0x4F4, 3/9 -> the legal lane +0x4F0, other
-//   types bank the cash with no lane.
-// Recode reductions (documented): the home re-anchor (pos := home, the
-// off-map hop) is left to the movement system (positions are its state);
-// the runner test reads the master cell's runner_entity binding (the
-// census equates vt+0xA8 with the s12 OptId #1 occupier
-// medium); a person with no home set banks with no gate and no lane, as
-// retail's home (0, 0) would. Hires are not such people: 0x6D8D10 gives them
-// the gang's HQ office, a type-2 home they don't run, so they keep the till.
+// Person_WeekOrderComplete 0x4C3AA0 banking: the rule is gang_finance.cpp's bank_posted_till
+// (the weekly remit runs it at the rollover; this wrapper is the test hook's).
 void MeetingSystem::bank_till(Entity& e, std::uint32_t index1,
                               std::vector<GangDef>& gangs) {
-    // No empty-till early-out: retail runs the gate (and its +0x13C store)
-    // on every completion, whatever the till holds.
+    // The rule lives in gang_finance.cpp (bank_posted_till), run by the weekly remit.
     if (e.gang < 0 || static_cast<std::size_t>(e.gang) >= gangs.size()) return;
-    GangDef& gd = gangs[static_cast<std::size_t>(e.gang)];
-    int home_type = -1;
-    if (grid_scratch_ && e.has_home) {
-        const Cell* c = grid_scratch_->at(e.home_col, e.home_row);
-        if (c) {
-            home_type = c->type;
-            if (home_type == 2 || home_type == 3 || home_type == 9) {
-                const Cell* m = c;
-                if (c->master_col != 0xFFFF || c->master_row != 0xFFFF)
-                    m = grid_scratch_->at(c->master_col, c->master_row);
-                if (!m || m->runner_entity != index1)
-                    return;   // a premises he does not run: till kept
-            }
-        }
-    }
-    const int g = e.gang;
-    const int disgruntle =
-        g < 4 ? static_cast<int>(e.attitude_hostility[static_cast<std::size_t>(g)]) -
-                    static_cast<int>(e.attitude_fear[static_cast<std::size_t>(g)])
-              : 0;
-    if (disgruntle <= 64) {
-        e.skim_kept = 0;
-    } else if (e.underpaid()) {   // +0x7E < +0x9A
-        const auto resistance =   // 0x5A4400 (h - f + 256) >> 1, as u8
-            static_cast<std::uint8_t>((disgruntle + 256) >> 1);
-        const std::int64_t cut =
-            (static_cast<std::int64_t>(e.till) * resistance) >> 8;
-        e.skim_kept = cut < 0 ? 0 : static_cast<std::int32_t>(cut);
-    }
-    const std::int64_t take =
-        static_cast<std::int64_t>(e.till) - e.skim_kept;
-    if (home_type == 2) gd.ledger.illegal_income += take;          // +0x4F4
-    else if (home_type == 3 || home_type == 9) gd.ledger.legal_income += take;
-    gd.cash += take;                                               // +0x514
-    banked += take;
-    e.till = 0;
+    banked += bank_posted_till(e, index1, gangs[static_cast<std::size_t>(e.gang)], grid_scratch_);
 }
 
 void MeetingSystem::finish(Meeting& m, EntityStore& entities,
@@ -371,7 +312,13 @@ void MeetingSystem::finish(Meeting& m, EntityStore& entities,
     };
     std::vector<CapturedOrder> kept;
     kept.reserve(m.captured.size());
+    bool pruned_seats = true;   // a seat with no order ahead of it is dropped
     for (CapturedOrder& c : m.captured) {
+        // (lane DSP1): a squad seat rides with its order (kept or dropped).
+        if (is_squad_seat(c)) {
+            if (!pruned_seats) kept.push_back(std::move(c));
+            continue;
+        }
         if (authored(c) > capacity) {
             if (gangs_scratch_ && m.gang >= 0 &&
                 static_cast<std::size_t>(m.gang) < gangs_scratch_->size() &&
@@ -382,8 +329,10 @@ void MeetingSystem::finish(Meeting& m, EntityStore& entities,
             sim_log("muster prune: gang %d '%s' manpower %d > capacity %d "
                     "(order cancelled, failure mask set)",
                     m.gang, order_name(c.order.kind), authored(c), capacity);
+            pruned_seats = true;   // its seats go with it
             continue;
         }
+        pruned_seats = false;
         if (static_cast<int>(c.order.crew) > capacity)   // 0x494D50 L444
             c.order.crew = static_cast<std::uint8_t>(capacity);
         kept.push_back(std::move(c));
@@ -400,7 +349,28 @@ void MeetingSystem::finish(Meeting& m, EntityStore& entities,
     const bool ai_meeting = gangs_scratch_ && m.gang >= 0 &&
                             static_cast<std::size_t>(m.gang) < gangs_scratch_->size() &&
                             !(*gangs_scratch_)[static_cast<std::size_t>(m.gang)].human;
+    // (lane DSP1): each seat's man goes to the squad of the unit its order
+    // was handed to (0x495C00: the row group's men, +0xBC = the head).
+    std::vector<std::pair<std::uint32_t, std::vector<std::uint32_t>>> seated;
+    std::vector<std::uint32_t> seat_men;
+    std::uint32_t last_unit1 = 0;
     for (CapturedOrder& c : kept) {
+        if (is_squad_seat(c)) {
+            if (last_unit1 == 0 || c.unit_index1 == 0 || c.unit_index1 == last_unit1) continue;
+            auto it = std::find_if(seated.begin(), seated.end(),
+                                   [&](const auto& p) { return p.first == last_unit1; });
+            if (it == seated.end()) {
+                seated.push_back({last_unit1, {}});
+                it = seated.end() - 1;
+            }
+            if (std::find(it->second.begin(), it->second.end(), c.unit_index1) ==
+                it->second.end())
+                it->second.push_back(c.unit_index1);
+            if (std::find(seat_men.begin(), seat_men.end(), c.unit_index1) == seat_men.end())
+                seat_men.push_back(c.unit_index1);
+            continue;
+        }
+        last_unit1 = 0;
         std::uint32_t unit1 = c.unit_index1;
         const bool attended =
             std::find(m.arrived.begin(), m.arrived.end(), unit1) !=
@@ -408,8 +378,9 @@ void MeetingSystem::finish(Meeting& m, EntityStore& entities,
         if (!attended && m.host_index1 != 0) unit1 = m.host_index1;
         if (unit1 == 0 || unit1 > all.size()) continue;
         if (!all[unit1 - 1].on_map()) continue;
-        orders.assign(unit1 - 1, c.order);
+        orders.assign(unit1 - 1, booked_order(c.order));
         ++releases;
+        last_unit1 = unit1;
         // S34b / C17.2 (step 3): an AI week's schedule commit 0x48FF60 -> 0x496310 ->
         // 0x495C00 picks each row's head (class 31 over 28 over 29); a class-29 hood is copied
         // into a new 0x160 class-28 record (0x4D9C20 @0x495D47, wage and demand copied, no
@@ -449,7 +420,31 @@ void MeetingSystem::finish(Meeting& m, EntityStore& entities,
     for (const auto& [unit1, crew] : crews) {
         if (crew <= 1) continue;
         std::vector<std::uint32_t> picks;
+        // (lane DSP1): a dispatched team's crew order takes its own rows' men
+        // (the seats), those that came; a seat short leaves the squad short, as a failed
+        // 0x49B540 pick does (@0x4909F7).
+        const auto st = std::find_if(seated.begin(), seated.end(),
+                                     [&](const auto& p) { return p.first == unit1; });
+        if (st != seated.end()) {
+            for (const std::uint32_t a1 : st->second) {
+                if (static_cast<int>(picks.size()) >= crew - 1) break;
+                if (a1 == 0 || a1 > all.size() || a1 == unit1) continue;
+                if (std::find(m.arrived.begin(), m.arrived.end(), a1) == m.arrived.end())
+                    continue;
+                const Entity& p = all[a1 - 1];
+                // A seat man's own row orders were released above; the squad copy goes
+                // over them (clone_to_squad) and they resume when the squad lets him go.
+                if (!p.on_map() || p.raw_tag == 31 || p.squad_leader1 != 0 ||
+                    !p.squad.empty())
+                    continue;
+                picks.push_back(a1);
+            }
+            if (!picks.empty()) orders.form_squad(unit1 - 1, picks, entities);
+            continue;
+        }
         for (std::uint32_t a1 : m.arrived) {
+            if (std::find(seat_men.begin(), seat_men.end(), a1) != seat_men.end())
+                continue;   // Another order's seat
             if (static_cast<int>(picks.size()) >= crew - 1) break;
             if (a1 == 0 || a1 > all.size() || a1 == unit1) continue;
             if (std::find_if(crews.begin(), crews.end(), [&](const auto& p) {
@@ -483,8 +478,8 @@ void MeetingSystem::tick(EntityStore& entities, OrderSystem& orders,
     grid_scratch_ = grid;
     auto& all = entities.all_mutable();
 
-    // Week-order completion sweep (0x4C3AA0): a unit in mode 1 whose queue
-    // emptied banks the carried take and returns to Normal.
+    // Week-order completion sweep: a unit in mode 1 whose queue emptied returns to Normal
+    // (the take stays carried until the rollover banks it).
     for (Entity& e : all) {
         if (e.kind != EntityKind::Person) continue;
         if (e.week_order_mode != kModeInWeekOrder) continue;
@@ -496,8 +491,10 @@ void MeetingSystem::tick(EntityStore& entities, OrderSystem& orders,
             static_cast<std::uint32_t>(&e - all.data());
         const OrderQueue* q = orders.queue(idx);
         if (q && q->has_current()) continue;   // still working the week
+        // No bank here. 0x4C3AA0's only callers are the class-28 vt+0x50 slot and
+        // 0x48E140 (0x4049B2 @0x48F42A / @0x48F597 / @0x48F624), the rollover's weeklies; no
+        // meeting function and no Person_Tick (0x4C3DD0) calls it or writes +0x514 / +0x4F0.
         e.week_order_mode = kModeNormal;
-        bank_till(e, idx + 1, gangs);
     }
 
     // Watchdog budget: a quarter week, clamped for tiny test weeks. Both

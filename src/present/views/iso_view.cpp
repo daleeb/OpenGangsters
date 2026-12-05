@@ -208,17 +208,6 @@ void Framebuffer::clear(Rgba c) {
 }
 
 void Framebuffer::blit(const Tile& t, int dx, int dy) {
-    if (wash) {   // The tinted-cell path (see Framebuffer::wash)
-        const int wy0 = std::max(0, -dy), wy1 = std::min(t.h, h - dy);
-        const int wx0 = std::max(0, -dx), wx1 = std::min(t.w, w - dx);
-        for (int y = wy0; y < wy1; ++y) {
-            const Rgba* srow = t.pixels.data() + static_cast<std::size_t>(y) * t.w;
-            Rgba* drow = px.data() + static_cast<std::size_t>(dy + y) * w;
-            for (int x = wx0; x < wx1; ++x)
-                if (srow[x].a != 0) drow[dx + x] = washed(srow[x]);
-        }
-        return;
-    }
     // Clip once per tile instead of per pixel: the war-peak draw
     // profile is dominated by these inner loops, and the +672px bottom cull
     // margin legitimately feeds many tiles that are partly/fully off-screen.
@@ -322,7 +311,7 @@ void Framebuffer::blit_scaled(const Tile& t, float sx, float sy, float z) {
             sxi = std::clamp(sxi, 0, t.w - 1);
             const Rgba& s = srow[sxi];
             if (s.a == 0) continue;
-            drow[tx] = wash ? washed(s) : s;
+            drow[tx] = s;
         }
     }
 }
@@ -564,7 +553,12 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
                 e.kind != goc::core::EntityKind::Vehicle &&
                 e.kind != goc::core::EntityKind::Prop)
                 continue;
-            if (!e.on_map()) continue;   // corpses fade; custody is off-map
+            // GH-BATCH3 #2: a dead man's body (the fall, then the death row's last frame) stays on
+            // his cell until the weekly sweep 0x660B70 (Entity::corpse_swept); custody and riders
+            // stay off the street.
+            const bool body = e.kind == goc::core::EntityKind::Person && !e.alive &&
+                              !e.corpse_swept && !e.custody && !e.aboard;
+            if (!e.on_map() && !body) continue;
             if (!cell_in_window(e.fine_col, e.fine_row)) continue;
             const std::uint32_t key =
                 (static_cast<std::uint32_t>(e.fine_row) << 16) | e.fine_col;
@@ -988,16 +982,6 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
             return;
         }
         const Cell& c = *e.cell;
-        // A Land Value layer cell draws its art through the wash.
-        goc::assets::Rgba wash_c{};
-        struct WashGuard {
-            Framebuffer& f;
-            ~WashGuard() { f.wash = nullptr; }
-        } wash_guard{fb};
-        if (const int ti = layer_tint(c); ti >= 0) {
-            wash_c = (*pal_)[static_cast<std::uint8_t>(ti)];
-            fb.wash = &wash_c;
-        }
         const std::size_t draw_count =
             (e.cut < 0) ? c.levels.size()
                         : std::min(c.levels.size(), static_cast<std::size_t>(e.cut));
@@ -1015,15 +999,37 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
         // calls on the PERSON. The recode keyed views[2] / views[3], the
         // floor and the ground-cut room (views[2] of the cell's own
         // template, where retail draws the stub) on who stood on the cell,
-        // so a man indoors changed his building. REDUCTION: bit 14 has no
-        // recode field (Cell::works_state alone is also a repair in hand),
-        // so no cell takes the extra grids; a burnt cell keeps its normal
-        // ground floor.
+        // so a man indoors changed his building. (The old REDUCTION,
+        // "bit 14 has no recode field", is retired below.)
+        // The bit is Cell::works_bit14 now (set by the fire block notify 0x528170, cleared at
+        // a works count 1 -> 0). Retail 0x5C7430: layer 0 of a type 1..10 cell (a part takes
+        // its master's type and works state, 0x6B79A0 / 0x6B7940) with the bit and state 1 / 2 draws
+        // the record's extra grid [6..8] (state 1) or [9..11] (state 2, plus the interior decals)
+        // instead of the normal / flipped one, flipped or not. The post-pass then draws the
+        // floor special (map+0x812, locations.dat +0x5A = 540 in stock) at lift 0, unflipped, behind the
+        // cell's own layers; none of it inside the cut with a single kept level (L743, L448:
+        // cut_single_keep). The state-2 flame decals (0x51D1A0 subtype-4 particles) have no recode
+        // object yet (draw_fire_decal is the stand-in; review4), so that step draws nothing.
+        int st14 = 0;
+        {
+            const Cell* bm = &c;
+            if (c.master_col != 0xFFFF || c.master_row != 0xFFFF)
+                if (const Cell* mm = grid_.at(c.master_col, c.master_row)) bm = mm;
+            const int bt = static_cast<std::int8_t>(bm->type);
+            if (c.works_bit14 && bt > 0 && bt < 11 &&
+                (bm->works_state == 1 || bm->works_state == 2))
+                st14 = bm->works_state;
+        }
+        if (st14 != 0 && !cut_single_keep(e.cut)) {
+            const std::size_t floor_t = templates_.specials()[3];
+            if (templates_.valid(static_cast<int>(floor_t)))
+                draw_template(fb, rcam, floor_t, e.a3, e.a4, 0, 0);
+        }
         for (std::size_t level = 0; level < draw_count; ++level) {
             int tidx = c.levels[level];
             // The pre-baked mirrored grid (52-byte record dwords [3..5])
             // when flipped — 0x5C7430's variant pick.
-            const int view = flip ? 1 : 0;
+            const int view = (level == 0 && st14 != 0) ? (st14 == 1 ? 2 : 3) : (flip ? 1 : 0);
             if (e.cut >= 0 && level + 1 == draw_count) {
                 // Top visible level: swap in the interior cap (def_tile_lo
                 // for upper floors, def_tile_hi when cut to the ground).
@@ -1055,7 +1061,7 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
             // record), so the cap occludes its own record. This loop paints
             // alpha-over BOTTOM-UP, so the same priority (cap_L > rec_L >
             // cap_L-1 ...) is record first, THEN the cap.
-            if ((c.tile_skip_mask & (1u << level)) && e.cut != 1) {
+            if ((c.tile_skip_mask & (1u << level)) && !cut_single_keep(e.cut)) {   // L448: v114 != 1 || !v155
                 int cap = -1;
                 if (level == 0) cap = 537;
                 else if (level + 2 < c.levels.size()) cap = 538;
@@ -1121,11 +1127,6 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
         }
     }
 
-    // Territory overlay: block-border tints over the composed frame.
-    // (the Land Value layer tints in draw_content, under this pass
-    // — retail's cell tints belong to 0x756FE0's base roof pass, the
-    // 0x800 pass comes later.)
-    if (territory_) draw_territory(fb, cam);
     // No building icons and no vehicle blips on the street render (user
     // reports 2026-11-12): retail draws Headquarters.spr and MEDMAP_VEHICLES
     // only in its Rooftop view (0x756FE0) and the squad-watch window
@@ -1277,195 +1278,6 @@ void IsoView::draw_fire_decal(Framebuffer& fb, const Camera& cam,
     fb.blit_scaled(f.tile, fx, fy, cam.zoom());
 }
 
-namespace {
-// Alpha-blend a small square into the framebuffer (territory tint pass).
-void blend_dot(Framebuffer& fb, int cx, int cy, int r, goc::assets::Rgba c,
-               unsigned alpha) {
-    for (int y = -r; y <= r; ++y) {
-        const int py = cy + y;
-        if (py < 0 || py >= fb.h) continue;
-        for (int x = -r; x <= r; ++x) {
-            const int px = cx + x;
-            if (px < 0 || px >= fb.w) continue;
-            goc::assets::Rgba& d = fb.px[static_cast<std::size_t>(py) * fb.w + px];
-            d.r = static_cast<std::uint8_t>((d.r * (255 - alpha) + c.r * alpha) / 255);
-            d.g = static_cast<std::uint8_t>((d.g * (255 - alpha) + c.g * alpha) / 255);
-            d.b = static_cast<std::uint8_t>((d.b * (255 - alpha) + c.b * alpha) / 255);
-        }
-    }
-}
-}  // namespace
-
-// Territory overlay (T23), two zoom tiers on the one T toggle:
-//
-// STREET tier (zoom > kTerritoryTintZoom): the per-gang block claim planes
-// (block+0x6A..+0x6D) tint each claimed block's border
-// wherever the neighbour's dominant gang differs — a block-outline diamond
-// in world space (block corners via the same u/v -> iso transform the
-// cut-away wedge uses). Recode stand-in for the missing medium view
-// (retail's zoomed street view has no territory layer at all).
-//
-// MEDIUM/ROOFTOP tier (zoom <= kTerritoryTintZoom): the retail tint-layer
-// model of RooftopView_Render 0x756FE0, IDA-adjudicated 2026-07-15:
-//   * per-cell BitGrid test (0x411D30) selects covered cells; the territory
-//     layer is view+512 bit 2, grid at view+0x1F4, tint palette index 0xB7
-//     (@0x7576CC `v147[1] = -73`);
-//   * a covered cell draws as Blt(DDBLT_COLORFILL, dwFillColor=tint) — a
-//     SOLID colour fill of the 20x20 cell — then the mediumroofs.tyl "tint
-//     variant" page over it with SRCCOLORKEY (@0x757BF0/0x757C2C: FX block
-//     v211[0]=100=sizeof(DDBLTFX), v211[20]=dwFillColor; flags 0x1000400 =
-//     COLORFILL|WAIT, then BltFast mode 17 from bank map[501] vs the
-//     untinted path's mode 16 from map[500]);
-//   * the variant bank is authored with punched key-holes + muted repaint
-//     (asset probe: 10,170/35,600 px
-//     punched to the key + 4,376 recoloured across the 89 pairs) — the
-//     fill shows through as the classic stippled territory wash.
-// Truecolor equivalent: wash = mix(composed art, tint, 90/255) with the art
-// additionally dimmed 218/255 (the measured ~29% punch duty + the muted
-// variant art). Retail shows ONE gang's mask at a time in the single 0xB7
-// orange; the recode keeps its committed all-gangs extension — each block
-// washes in its dominant claimant's gang colour (deviation documented in
-// iso_view.h; per-block granularity = the claim planes' resolution).
-void IsoView::draw_territory(Framebuffer& fb, const Camera& cam) const {
-    const int bw = static_cast<int>(grid_.width());
-    const int bh = static_cast<int>(grid_.height());
-    const auto dominant = [&](int bc, int br) -> int {
-        if (bc < 0 || br < 0 || bc >= bw || br >= bh) return -1;
-        const auto* cl = grid_.block_claims(static_cast<std::uint32_t>(bc),
-                                            static_cast<std::uint32_t>(br));
-        if (!cl) return -1;
-        int best = -1, best_v = 0;
-        // The claim plane's own width, not a fixed four.
-        for (int g = 0; g < static_cast<int>(cl->size()); ++g)
-            if ((*cl)[static_cast<std::size_t>(g)] > best_v) {
-                best_v = (*cl)[static_cast<std::size_t>(g)];
-                best = g;
-            }
-        return best;
-    };
-    // Colours follow the marker/minimap gang palette (present-layer consts),
-    // by colour ROW (red / green / blue / orange, map+0x214).
-    static const goc::assets::Rgba kRow[4] = {{230, 60, 60, 255},
-                                              {70, 200, 90, 255},
-                                              {60, 120, 230, 255},
-                                              {230, 200, 60, 255}};
-    const auto gang_tone = [&](int g) { return kRow[poi::row_of(gang_rows_, g)]; };
-    const float z = cam.zoom() == 0.0f ? 1.0f : cam.zoom();
-
-    if (z <= kTerritoryTintZoom) {
-        // Medium-tier AREA TINT: one screen pass; every pixel unprojects to
-        // a normal-frame world point (flip-aware inverse — the mirrored
-        // render and this pass agree through Camera::world_to_screen), then
-        // u/v -> block -> claimant. fill+punched-art => constant-ratio wash.
-        constexpr unsigned kTintNum = 90;    // tint share (punch duty ~29%
-        constexpr unsigned kArtDim = 218;    // + muted variant art ~ x0.85)
-        const bool flip = cam.flipped();
-        for (int py = 0; py < fb.h; ++py) {
-            const float dys = (static_cast<float>(py) + 0.5f - fb.h * 0.5f -
-                               cam.centre_dy()) /
-                              z;
-            const float iy = flip ? cam.y() - dys : cam.y() + dys;
-            goc::assets::Rgba* row =
-                fb.px.data() + static_cast<std::size_t>(py) * fb.w;
-            int last_bc = std::numeric_limits<int>::min(), last_br = 0;
-            int last_g = -1;
-            for (int px = 0; px < fb.w; ++px) {
-                const float dxs =
-                    (static_cast<float>(px) + 0.5f - fb.w * 0.5f) / z;
-                const float ix = flip ? cam.x() - dxs : cam.x() + dxs;
-                // The map point under the pixel (through the one
-                // helper, 0x7381B0 - the old u = ix / 2 - iy left out the
-                // drawn frame's 49 px, washing 49 px below the blocks).
-                float u = 0.0f, v = 0.0f;
-                view_to_map(ix, iy, u, v);
-                if (u < 0.0f || v < 0.0f) continue;
-                const int bc = static_cast<int>(u) / 480;
-                const int br = static_cast<int>(v) / 480;
-                if (bc != last_bc || br != last_br) {
-                    last_bc = bc;
-                    last_br = br;
-                    last_g = dominant(bc, br);
-                }
-                if (last_g < 0) continue;
-                const goc::assets::Rgba t = gang_tone(last_g);
-                goc::assets::Rgba& d = row[px];
-                d.r = static_cast<std::uint8_t>(
-                    (d.r * kArtDim * (255 - kTintNum) / 255 + t.r * kTintNum) /
-                    255);
-                d.g = static_cast<std::uint8_t>(
-                    (d.g * kArtDim * (255 - kTintNum) / 255 + t.g * kTintNum) /
-                    255);
-                d.b = static_cast<std::uint8_t>(
-                    (d.b * kArtDim * (255 - kTintNum) / 255 + t.b * kTintNum) /
-                    255);
-            }
-        }
-        return;
-    }
-
-    const auto edge = [&](float u0, float v0, float u1, float v1,
-                          goc::assets::Rgba c) {
-        // Map px -> the view (map_to_view, 0x7380D0 - the old
-        // (u + v, (v - u) / 2) left out the 49 px and drew every border 49 px
-        // below the block's diamond), then the screen. The corners are
-        // multiples of 480, so the integer helper is exact.
-        float vx0, vy0, vx1, vy1, sx0, sy0, sx1, sy1;
-        map_to_view(static_cast<int>(u0), static_cast<int>(v0), vx0, vy0);
-        map_to_view(static_cast<int>(u1), static_cast<int>(v1), vx1, vy1);
-        cam.world_to_screen(vx0, vy0, static_cast<float>(fb.w),
-                            static_cast<float>(fb.h), sx0, sy0);
-        cam.world_to_screen(vx1, vy1, static_cast<float>(fb.w),
-                            static_cast<float>(fb.h), sx1, sy1);
-        if ((sx0 < 0 && sx1 < 0) || (sx0 >= fb.w && sx1 >= fb.w) ||
-            (sy0 < 0 && sy1 < 0) || (sy0 >= fb.h && sy1 >= fb.h))
-            return;
-        const float dx = sx1 - sx0, dy = sy1 - sy0;
-        const float len = std::sqrt(dx * dx + dy * dy);
-        const int steps = std::max(1, static_cast<int>(len));
-        const int rad = std::max(1, static_cast<int>(2.0f * z));
-        for (int i = 0; i <= steps; ++i) {
-            const float t = static_cast<float>(i) / steps;
-            blend_dot(fb, static_cast<int>(sx0 + dx * t),
-                      static_cast<int>(sy0 + dy * t), rad, c, 110);
-        }
-    };
-    for (int br = 0; br < bh; ++br) {
-        for (int bc = 0; bc < bw; ++bc) {
-            const int g = dominant(bc, br);
-            if (g < 0) continue;
-            const goc::assets::Rgba c = gang_tone(g);
-            const float u0 = 480.0f * bc, u1 = u0 + 480.0f;
-            const float v0 = 480.0f * br, v1 = v0 + 480.0f;
-            if (dominant(bc, br - 1) != g) edge(u0, v0, u1, v0, c);   // N side
-            if (dominant(bc + 1, br) != g) edge(u1, v0, u1, v1, c);   // E side
-            if (dominant(bc, br + 1) != g) edge(u0, v1, u1, v1, c);   // S side
-            if (dominant(bc - 1, br) != g) edge(u0, v0, u0, v1, c);   // W side
-        }
-    }
-}
-
-// The Land Value layer (retail view+0x200 bit 0x10, strip 111).
-// 0x756FE0: a content cell (type vt+0x20 != 0) draws its roof
-// through the tinted path with fill = kLandValueTint[LV >> 5] (its block's
-// +0x68); road / empty cells (type 0) keep the plain art. The tinted path
-// is the territory wash's fill + punched-variant blit (Framebuffer::wash).
-// Recode reductions: retail has only the 20 px rooftop view, the recode
-// washes each content cell's whole iso art stack (multi-tile secondaries
-// read their master's type). The `(v171 & 1) == 0 ||` BitGrid test is not a
-// fog gate: view+0x200 bit 0 comes with the job-card order map's {3, 1,
-// eligibility bitmap} message (0x5B1D70 -> 0x759DA0, +0x1F8), which the
-// Rooftop's filter buttons do not send, so it stays open
-// here. -1 = draw plain.
-int IsoView::layer_tint(const goc::core::Cell& cell) const {
-    if (!(layers_ & kLayerLandValue) || !pal_) return -1;
-    const goc::core::Cell* c = &cell;
-    if (c->master_col != 0xFFFF)
-        if (const goc::core::Cell* m = grid_.at(c->master_col, c->master_row))
-            c = m;
-    if (c->type == 0) return -1;
-    return kLandValueTint[cell.land_value >> 5];
-}
-
 // --- §5.5 selection rings / status markers -------------------------------
 // The marker bank is furniture TYPE RECORD 33 (mk = map+0x940ptr + 532 =
 // &typeRecords[33].details; the "8-byte player stride" of is
@@ -1561,19 +1373,22 @@ void IsoView::draw_prop_sprite(Framebuffer& fb, const Camera& cam, std::size_t s
 // X = wx + wy = cam.x, Y = (wy - wx) / 2 = cam.y + 49;
 // unflipped scrollX = X - cw / 2, scrollY = Y - ch / 2 - 48; flipped
 // scrollX = X + cw / 2, scrollY = ch / 2 + Y + 144 (cw, ch = vt+0x6C, the
-// client less the strip). Recorded reductions: the recode's focus is a
-// float, taken at its floor; the band does not scale with the recode's zoom
-// (review4: a fixed map-space chevron at every zoom) and an unset
-// window keeps the 600 px floor of the smallest 45 / 10 mode (CHOICE).
+// client less the strip). The percents are map+0x2538 / +0x253C,
+// written once per session build by 0x72BA90 (@0x72BD54-@0x72BD84):
+// `word_7C0028 == 640` (the screen width) -> 35 / 35, else 45 / 10. The recode's
+// window resizes live (a kept exception), so the live street width is the
+// analogue of the latched one. No 600 px floor: an unset window is the frame
+// itself. Recorded reduction left: the recode's focus is a float, taken at its
+// floor (it is integral wherever the zoom is absent); the band does not
+// scale with the recode's zoom (review4: a fixed map-space chevron).
 IsoView::CutWedge IsoView::cut_wedge(const Camera& cam, int fb_w, int fb_h) {
-    constexpr int kNearPct = 45, kFarPct = 10;   // map+0x2538 / +0x253C, >= 800 px
     Camera::ComposeWindow win = cam.compose_window();
     if (win.view_w <= 0 || win.view_h <= 0) {
         // Unset: this frame as the full-screen street window at chrome scale
         // 1 (outer = the frame, client = 8 x 49 less: the 4 + 4 px side
         // frame, the 21 px title + 24 px strip + 4 px foot).
         win.view_w = fb_w;
-        win.view_h = std::max(600, fb_h);
+        win.view_h = fb_h;
         win.client_w = win.view_w - 8;
         win.client_h = win.view_h - 49;
         win.band = true;
@@ -1581,6 +1396,8 @@ IsoView::CutWedge IsoView::cut_wedge(const Camera& cam, int fb_w, int fb_h) {
     CutWedge w;
     w.flip = cam.flipped();
     w.band = win.band;
+    const bool w640 = win.view_w == 640;          // 0x72BA90
+    const int kNearPct = w640 ? 35 : 45, kFarPct = w640 ? 35 : 10;
     const int X = static_cast<int>(std::floor(cam.x()));
     const int Y = static_cast<int>(std::floor(cam.y())) + kMapViewDrop;
     const int half_w = win.view_w / 2;
@@ -1588,14 +1405,14 @@ IsoView::CutWedge IsoView::cut_wedge(const Camera& cam, int fb_w, int fb_h) {
     const int f_far = win.view_h * kFarPct / 100 + win.view_h;
     int c = 0, ny = 0, fy = 0;
     if (!w.flip) {
-        const int scroll_x = X - win.client_w / 2;
-        const int scroll_y = Y - win.client_h / 2 - 48;
+        const int scroll_x = cam.has_scroll() ? cam.scroll_x() : X - win.client_w / 2;
+        const int scroll_y = cam.has_scroll() ? cam.scroll_y() : Y - win.client_h / 2 - 48;
         ny = scroll_y + f_near + 48;
         fy = scroll_y + f_far + 48;
         c = (scroll_x + half_w) / 2;
     } else {
-        const int scroll_x = X + win.client_w / 2;
-        const int scroll_y = win.client_h / 2 + Y + 144;
+        const int scroll_x = cam.has_scroll() ? cam.scroll_x() : X + win.client_w / 2;
+        const int scroll_y = cam.has_scroll() ? cam.scroll_y() : win.client_h / 2 + Y + 144;
         ny = scroll_y - f_near - 144;
         fy = scroll_y - f_far - 144;
         c = (scroll_x - half_w) / 2;
@@ -1655,14 +1472,7 @@ int IsoView::cut_levels(const goc::core::Cell& c, const CutWedge& wedge) const {
     // non-zero keep) and the Railroad Terminal (type 8, sub-kind 10) keep
     // their own level 0.
     const auto single = [&](int ring, bool removed) {
-        bool core = false;
-        const int keep = cut_feather(c.fine_col % 5, c.fine_row % 5, flip,
-                                     ring, core);
-        const int k = (removed && core) ? 0 : keep;
-        if (((c.type == 12 || c.ground_overlay != 0xFF) && k != 0) ||
-            (c.type == 8 && c.civic_kind == 10))
-            return -1;                              // drawn unchanged
-        return core ? 1 : -1;                       // 1 = level 0 swapped
+        return cut_single(c, ring, removed, flip);
     };
     // Remove Buildings (map+0x984 == 0) skips the band test - the
     // cell is inside at ring 0 (0x5C7430 L189 / the else arm).
@@ -1677,6 +1487,20 @@ int IsoView::cut_levels(const goc::core::Cell& c, const CutWedge& wedge) const {
     if (c.levels.size() == 1) return single(ring, false);
     return cut_keep(c.fine_col % 5, c.fine_row % 5, flip, ring, false,
                     c.levels.size());
+}
+
+int IsoView::cut_single(const goc::core::Cell& c, int ring, bool removed, bool flip) {
+    // 0x5C7430: a type-12 cell or a byte +6 >= 0 (signed: 0x5C7913-0x5C7918
+    // `test cl,cl / jl`, so 0x80..0xFE are NOT special) with a non-zero keep, or the type-8
+    // sub-kind-10 terminal (0x6FD860 = this[68]) keeps its own level 0; every other core cell
+    // swaps level 0 to the stub. Either way v114 == 1 with v155 set (inside): no caps (L448).
+    bool core = false;
+    const int keep = cut_feather(c.fine_col % 5, c.fine_row % 5, flip, ring, core);
+    const int k = (removed && core) ? 0 : keep;
+    if (((c.type == 12 || static_cast<std::int8_t>(c.ground_overlay) >= 0) && k != 0) ||
+        (c.type == 8 && c.civic_kind == 10))
+        return kCutKeepOwn;
+    return core ? 1 : kCutKeepOwn;
 }
 
 int IsoView::cut_keep(int sx, int sy, bool flip, int ring,
@@ -1769,27 +1593,6 @@ void IsoView::draw_template(Framebuffer& fb, const Camera& cam, std::size_t tidx
         }
     }
 }
-
-namespace {
-// Distinct per-gang marker colours by colour ROW (red / green /
-// blue / orange, map+0x214; -1 = neutral grey).
-Rgba gang_row_colour(int row) {
-    static const Rgba kC[4] = {
-        {230, 60, 60, 255}, {70, 200, 90, 255}, {60, 120, 230, 255},
-        {230, 200, 60, 255}};
-    if (row < 0) return Rgba{200, 200, 200, 255};
-    return kC[static_cast<std::size_t>(row & 3)];
-}
-
-void fill_marker(Framebuffer& fb, int cx, int cy, int r, Rgba c) {
-    for (int y = -r; y <= r; ++y)
-        for (int x = -r; x <= r; ++x) {
-            const int px = cx + x, py = cy + y;
-            if (px < 0 || px >= fb.w || py < 0 || py >= fb.h) continue;
-            fb.px[static_cast<std::size_t>(py) * fb.w + px] = c;
-        }
-}
-}  // namespace
 
 // The retail standing-anchor kerb drop. Actor
 // kinds 0x10..0x24 draw 3 px LOWER unless the position passes
@@ -1901,7 +1704,9 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
     // 19/20) carry the unconditional D[4] marker.
     if (furniture_) {
         const bool law = e.raw_tag >= 17 && e.raw_tag <= 20;
-        if (!law && e.gang >= 0 && e.gang <= 3) {
+        // 0x5C8F80: kinds 0x1A..0x1F return when the life state is not 0, so a
+        // dead (or burning) gang man draws no ring, guard hand or incident marker.
+        if (!law && e.gang >= 0 && e.gang <= 3 && e.alive) {
             // D[map+0x214[gang]] (0x5C8F80 @L1427).
             const std::size_t p = static_cast<std::size_t>(poi::row_of(gang_rows_, e.gang));
             if (e.gang == local_gang_) {
@@ -1929,7 +1734,6 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
     }
 
     bool drew = false;
-    int top_y = ay;   // highest drawn pixel (for the gang-id diamond)
     for (std::size_t i = 0; i < part.words.size(); ++i) {   // 0..m-1: last on top
         const std::uint8_t layer = part.layers[i];
         if (layer >= goc::assets::PeopleBank::kLayers) continue;
@@ -1947,35 +1751,11 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
                             static_cast<float>(ay + s.yoff - s.ybase),
                             static_cast<float>(fb.w), static_cast<float>(fb.h), fx, fy);
         fb.blit_scaled(s.tile, fx, fy, cam.zoom());
-        top_y = std::min(top_y, ay + s.yoff - s.ybase);
         drew = true;
     }
-    // Gang-id diamond (6id.spr, person overlay drawer); hovers just over the
-    // head, centred on the anchor column. the bank is
-    // fr 0-5 single diamonds (red, green, blue, yellow, navy, black) and then
-    // four 6-frame runs fr 6-29 in the colour-row order red / green / blue /
-    // yellow (pixel-probed), so the gang's run is 6 + 6 * its colour row
-    // (map+0x214). The old `gang * 6` gave slots 0 and 1 the same red. No
-    // retail draw site for this bank is anchored (the recode's extension).
-    if (drew && gang_flags_ && e.gang >= 0 && e.gang < 5) {
-        const std::size_t fl =
-            6 + 6 * static_cast<std::size_t>(poi::row_of(gang_rows_, e.gang));
-        if (fl < gang_flags_->size()) {
-            const goc::assets::Sprite& d = (*gang_flags_)[fl];
-            if (d.w > 0 && d.h > 0) {
-                goc::assets::Tile t;
-                t.w = d.w;
-                t.h = d.h;
-                t.pixels = d.pixels;
-                float fx, fy;
-                cam.world_to_screen(static_cast<float>(ax - d.w / 2),
-                                    static_cast<float>(top_y - d.h - 2),
-                                    static_cast<float>(fb.w),
-                                    static_cast<float>(fb.h), fx, fy);
-                fb.blit_scaled(t, fx, fy, cam.zoom());
-            }
-        }
-    }
+    // No gang-id diamond: retail never draws 6id.spr (read once for
+    // the first-run checksum, 0x5946E0); gang men carry only the marker-bank
+    // rings (0x5C8F80).
     return drew;
 }
 
@@ -1983,10 +1763,19 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
 // a furniture type-record index; part selection matches the prop standing-part
 // path. Anchor biases from sub_5C8F80 §5.1: kind 8 -> +0x34, 9 -> +0x32,
 // 10 -> +0x38, 12/13 -> +0x2F; el-train cars (9/10) then get the -0x7B DECK
-// LIFT that raises them onto the viaduct. The head (kind 9) adds
-// its +0x54 bit 0 bob (Entity::bob, 0x52B8C0); the cars (0xA) take their own
-// vt+0x38 from 0x52B940 while the train moves - that body is unread, so the
-// cars carry no bob.
+// LIFT that raises them onto the viaduct. The head
+// (kind 9, 0x52B8C0) and each carriage (kind 0xA, vt+0x38 = 0x725DB0) carry
+// their +0x54 bit 0 bob (Entity::bob); the bit-7 latch is the flicker body's
+// own, nothing in the draw reads it.
+int IsoView::vehicle_y_bias(std::uint8_t raw_tag, bool flip, int bob) {
+    // 0x5C8F80 @0x5C91A1-@0x5C922A: unflipped adds the bob, flipped subtracts.
+    const int b = bob & 1;
+    return (raw_tag == 8)    ? (flip ? 54 : 0x34)
+           : (raw_tag == 9)  ? (flip ? 53 - b : 0x32 + b) - 0x7B
+           : (raw_tag == 10) ? (flip ? 56 - b : 0x38 + b) - 0x7B
+                             : (flip ? 49 : 0x2F);
+}
+
 bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
                            const goc::core::Entity& e, bool flip) const {
     if (!furniture_ || !furniture_->valid_type(e.sprite_row)) return false;
@@ -2015,10 +1804,7 @@ bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
     // Flip biases = retail's negative variants + the (e6+2)-(e6-2) re-seat
     // (0x5C8F80 cases 8/9/0xA/0xC/0xD: -74 / -75 / -72 / -79 vs
     // +52 / +50 / +56 / +47; the el-train -123 deck lift is mode-shared).
-    const int bias = (e.raw_tag == 8)    ? (flip ? 54 : 0x34)
-                     : (e.raw_tag == 9)  ? (flip ? 53 : 0x32) - 0x7B + (e.bob & 1)
-                     : (e.raw_tag == 10) ? (flip ? 56 : 0x38) - 0x7B
-                                         : (flip ? 49 : 0x2F);
+    const int bias = vehicle_y_bias(e.raw_tag, flip, e.bob & 1);
     const int ax = 32 * a3 + esx + esy;
     const int ay = 32 * (a4 - 2) + ((esy - esx) >> 1) + bias - 16 * (a3 & 1);
 
@@ -2047,7 +1833,38 @@ bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
         }
     }
 
+    // A VAN (kind 0xC) splits its door parts around the body by facing (0x5C8F80
+    // pre-pass = in front, filter: part 0 only when the facing is outside
+    // 2..9, part 1 only inside, parts >= 2 always; post-pass = behind, the inverted
+    // filter). Parts draw only at a phase > 0 (0x6153F0, signed `jle`); first-wins puts
+    // the pre set over the body and the body over the post set, so alpha-over (back to front)
+    // is post, body, pre. Parts >= 2 draw once (the post-pass copy is hidden under the pre one).
+    // Pass 1 (0x5C8F80: the 0x618D60 class 34 / 35 / 36 seat-slot overlays at the
+    // slot frame e+1) draws nothing: no function sets a slot active (0x611300 L318 skips an
+    // inactive slot, every initialiser zeroes e+0 / e+1) and part 0 of records 34-36 is empty in
+    // both banks, so the omission is exact.
+    const bool van = e.raw_tag == 12;
+    std::vector<const std::vector<std::uint16_t>*> van_pre, van_post;
+    if (van) {
+        const bool inside = facing >= 2 && facing <= 9;
+        for (std::size_t ai = 0; ai < rec.aux.size(); ++ai) {
+            if (facing >= rec.aux[ai].subs.size()) continue;
+            const goc::assets::FurnitureAuxSub& sub = rec.aux[ai].subs[facing];
+            const int ph = goc::core::aux_phase(e, ai);
+            if (ph <= 0 || static_cast<std::size_t>(ph) >= sub.parts.size()) continue;
+            const std::vector<std::uint16_t>* pl = &sub.parts[static_cast<std::size_t>(ph)];
+            const bool behind = (ai == 0) ? inside : (ai == 1) ? !inside : false;
+            (behind ? van_post : van_pre).push_back(pl);
+        }
+        for (const auto* pl : van_post)
+            for (std::uint16_t idx : *pl) draw_prop_sprite(fb, cam, idx, ax, ay);
+    }
     for (std::uint16_t idx : part) draw_prop_sprite(fb, cam, idx, ax, ay);
+    if (van) {
+        for (const auto* pl : van_pre)
+            for (std::uint16_t idx : *pl) draw_prop_sprite(fb, cam, idx, ax, ay);
+        return true;
+    }
     // Aux overlays (spec §4: sub_5C8F80 vehicle kinds 8/9/10/13/14 draw
     // rec.aux[i].subs[facing].parts[phase] on top). 9d: a road
     // vehicle's phase is its part state (0x6153F0; drawn only while > 0,
@@ -2069,45 +1886,6 @@ bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
             draw_prop_sprite(fb, cam, idx, ax, ay);
     }
     return true;
-}
-
-void IsoView::render_entities(Framebuffer& fb, const Camera& cam,
-                              const goc::core::EntityStore& entities) const {
-    for (const goc::core::Entity& e : entities.all()) {
-        // Site/marker objects (site posts, jail slots, depots): drawn by the
-        // static-marker pass inside render() when the banks are wired
-        // (flat cells only — branch B pair-emit); this fallback
-        // overlay never marks them.
-        if (e.kind == goc::core::EntityKind::Prop) continue;
-        // Persons/vehicles are drawn depth-interleaved inside render() when the
-        // sprite banks and the entity store are wired up; skip them here.
-        if (e.kind == goc::core::EntityKind::Person && people_ && entities_)
-            continue;
-        if (e.kind == goc::core::EntityKind::Vehicle && furniture_ && entities_)
-            continue;
-        // Centre of the cell's ground diamond (map_to_view; the old
-        // anchor + (48, 16) sat off the diamond's SW edge).
-        float vx, vy;
-        IsoView::cell_centre_view(e.fine_col, e.fine_row, vx, vy);
-        float fx, fy;
-        cam.world_to_screen(vx, vy, static_cast<float>(fb.w),
-                            static_cast<float>(fb.h), fx, fy);
-        // Marker styling for kinds without sprites yet: buildings = big
-        // gang-coloured square; vehicles/trains = white; police = blue.
-        int r = 2;
-        Rgba c = gang_row_colour(e.gang < 0 ? -1 : poi::row_of(gang_rows_, e.gang));
-        if (e.kind == goc::core::EntityKind::Building) {
-            r = 4;
-        } else if (e.kind == goc::core::EntityKind::Vehicle) {
-            r = 3;
-            c = Rgba{240, 240, 240, 255};
-        } else if (e.raw_tag >= 17 && e.raw_tag <= 20) {
-            c = Rgba{40, 70, 200, 255};   // law enforcement
-        } else if (e.gang < 0) {
-            c = Rgba{150, 150, 150, 255}; // ambient civilian
-        }
-        fill_marker(fb, static_cast<int>(fx), static_cast<int>(fy), r, c);
-    }
 }
 
 // Facade-aware click pick (moved from app.cpp so the refinement runs in the

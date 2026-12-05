@@ -95,6 +95,10 @@ struct Place13 {
     // -> flags96 bit 7 (suppressed), +84 bit 5 -> flags84 bit 2 (mounted).
     bool suppressed = false;
     bool mounted = false;
+    // The +84 packed byte (0x610060 L66 / loader 0x610430) holds the
+    // object's +0x54 flicker bits: packed b0 -> +0x54 bit 7, packed b7 -> bit 0.
+    std::uint8_t flags54 = 0;     // +0x54 bits 0 and 7 only
+    std::uint8_t heading = 0;     // A: +0x4A, the 3rd of the 9 movement bytes (0x610060)
 };
 
 Place13 rd_place13(Cur& r) {
@@ -118,8 +122,15 @@ void rd_pos6(Cur& r) { r.skip(6); }
 // the high byte of the first +88 word (inputs).
 Place13 rd_pcore(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr) {
     Place13 p = rd_place13(r);
-    r.skip(9);                    // +72..80
-    p.mounted = ((r.u8() >> 5) & 1) != 0;      // +84 pack: bit 5 -> bit 2
+    r.skip(2);                    // +72, +73
+    p.heading = r.u8();           // +74 (A: the tram's heading byte)
+    r.skip(6);                    // +75..80
+    {
+        const std::uint8_t pk = r.u8();        // the +84 packed +0x54 byte
+        p.mounted = ((pk >> 5) & 1) != 0;      // +84 pack: bit 5 -> bit 2
+        // 0x610060 L66 packs +0x54 bit 7 -> b0 and bit 0 -> b7.
+        p.flags54 = static_cast<std::uint8_t>(((pk & 1u) << 7) | ((pk >> 7) & 1u));
+    }
     const std::uint16_t w88 = r.u16();
     if (anim_id) *anim_id = static_cast<std::uint8_t>(w88 >> 8);
     r.skip(4);                    // +90, +92
@@ -618,7 +629,9 @@ void rd_spec26(Cur& r, std::size_t& embedded,
         out->kind = 26;
         out->anim_id = anim;
     }
-    r.skip(64 + 1 + 4 + 1);
+    r.skip(64 + 1 + 4);   // the ring, its slot, +0x10C
+    const std::uint8_t evade = r.u8();   // +0xF8, the Evade Tax toggle
+    if (out) out->evade_tax = evade;
     rd_orderlist(r);
     if (r.u32()) rd_tagged_vehicle(r, embedded);
 }
@@ -1214,7 +1227,8 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                 p = rd_actor(r, e.id); rd_pos6(r); rd_blob12(r); r.skip(4); break;
             case 26: {
                 p = rd_ao2(r, e.id, f84, &e.anim_id); e.gang = static_cast<int>(f84 & 0x1F);
-                r.skip(64 + 1 + 4 + 1);
+                r.skip(64 + 1 + 4);
+                e.evade_tax = r.u8();   // +0xF8
                 rd_orderlist(r);
                 if (r.u32()) rd_tagged_vehicle(r, out.embedded);
                 break;
@@ -1546,6 +1560,7 @@ Section5 parse_section5(const Bytes& payload, bool save_dialect) {
         e.tag = 15;
         e.kind = 15;
         const Place13 p = rd_m48(r, e.id, e.hostility, e.fear, &e.racket_owner);
+        for (int g = 0; g < 4; ++g) e.crime[g] = p.crime[g];   // Stream +22..25 (+0x20)
         e.fine_col = p.col;
         e.fine_row = p.row;
         e.sub_x = p.sub_x;
@@ -1594,6 +1609,7 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
         e.sub_x = p.sub_x; e.sub_y = p.sub_y;
         e.sprite_row = p.w0; e.facing = p.facing;
         e.frame = p.frame; e.detail = p.detail;
+        e.flags54 = p.flags54;
         r.skip(12 + 4 + 3 + 8 + 1);
         for (int k = 0; k < 4 && r.ok; ++k) {      // the 4 PCORE carriages
             MobileRecord c;
@@ -1604,6 +1620,7 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
             c.sub_x = cp.sub_x; c.sub_y = cp.sub_y;
             c.sprite_row = cp.w0; c.facing = cp.facing;
             c.frame = cp.frame; c.detail = cp.detail;
+            c.flags54 = cp.flags54;
             out.carriages.push_back(std::move(c));
         }
         out.street_train = std::move(e);
@@ -1622,6 +1639,7 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
             e.sub_x = p.sub_x; e.sub_y = p.sub_y;
             e.sprite_row = p.w0; e.facing = p.facing;
             e.frame = p.frame; e.detail = p.detail;
+            e.heading = p.heading;
             e.line = r.u8();
             out.el_trains.push_back(std::move(e));
         }

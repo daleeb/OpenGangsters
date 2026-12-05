@@ -49,7 +49,6 @@ enum class WindowId : std::uint8_t {
     Watch,         // the person watch windows (their own inner z-order)
     Reader,        // telegram reader (type 21)
     Toast,         // telegram arrival toast
-    RevealToast,   // Scout-reveal toast
     BizPopup,      // business info popup (case 10)
     BizTooltip,    // the popup's hover captions
     Chip,          // plan-view tooltip chip
@@ -57,13 +56,13 @@ enum class WindowId : std::uint8_t {
     Strip,         // The street view's icon strip (world_strip.h)
     Quit,          // The quit dialog (type 17, quit_dialog.h)
 };
-inline constexpr std::size_t kWindowCount = 12;
+inline constexpr std::size_t kWindowCount = 11;
 
 // The initial z-order, FRONT-to-back (the old paint order reversed).
 inline constexpr std::array<WindowId, kWindowCount> kInitialZ = {
     WindowId::BizTooltip,  WindowId::Chip,     WindowId::Quit,
     WindowId::WeekEnd,
-    WindowId::Reader,      WindowId::Plaque,   WindowId::RevealToast,
+    WindowId::Reader,      WindowId::Plaque,
     WindowId::Toast,       WindowId::Watch,    WindowId::BizPopup,
     WindowId::Clock,       WindowId::Strip};
 // The pinned bands (everything else floats and raises on a press).

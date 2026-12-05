@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "core/sim/save_state.h"
+#include "data/xtx/data_file.h"
 #include "game/menu_flow.h"
 #include "game/spr_font.h"
 #include "game/ui/book/saveload_page.h"
@@ -143,15 +144,19 @@ MenuCatalog::MenuCatalog(const platform::Vfs& vfs,
     std::vector<std::string> scenarios = list_scenarios(vfs);
     if (scenarios.empty()) scenarios.push_back(fallback_scene);
     for (const std::string& s : list_original_saves(vfs)) scenarios.push_back(s);
-    if (auto mPath = vfs.resolve("Data/Scenario.xtx"))
-        manifest = data::ScenarioManifest::load(mPath->string());
+    // 0x647C20 @0x647C6B "Data\\Scenario.txt" and 0x648500 @0x64854B
+    // "Data\\Tutorial.txt", both through 0x701470's rule (read_data_file).
+    if (const data::DataFile f = data::read_data_file(vfs.root(), data::retail_name(0x7B83F4, "Data\\Scenario.txt"));
+        f.ok() && !f.text.empty())
+        manifest = data::ScenarioManifest::parse(f.text);
     // Tutorials page (11) rows: Data/Tutorial.xtx manifest order (loader
     // 0x648500 — same grammar as Scenario.xtx; 4 stock entries with titles
     // + bracketed descriptions), each verified on disk; unmanifested
     // Tutorials/*.dat stems appended after (mod tolerance). Entries are
     // "tutorial:<stem>" like the loader expects.
-    if (auto tPath = vfs.resolve("Data/Tutorial.xtx"))
-        tut_manifest = data::ScenarioManifest::load(tPath->string());
+    if (const data::DataFile f = data::read_data_file(vfs.root(), data::retail_name(0x7B8430, "Data\\Tutorial.txt"));
+        f.ok() && !f.text.empty())
+        tut_manifest = data::ScenarioManifest::parse(f.text);
     {
         std::vector<std::string> scanned = list_tutorials(vfs);
         if (tut_manifest) {

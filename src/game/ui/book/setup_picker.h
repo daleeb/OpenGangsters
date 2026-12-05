@@ -118,9 +118,8 @@ bool setup_restore(SetupPicker& p, int mode, int kind);
 bool setup_site_ok(const core::World& w, const SetupPicker& p, int fc, int fr, int human);
 // The card's cost for the staged type at a site (0x5B82F0: the cell's
 // vt+212(mode, kind) = Property_QuoteOrderPrice 0x5271C0 -> +12612). The
-// mode-2 quote reads its front's land value. Reduction: the types 2 / 3 / 9
-// floor at the cell's live value (vt+0xE0(15)) is not applied (no cell value
-// getter for a lot). 0 = no quote.
+// mode-2 quote reads its front's land value. The types 2 / 3 / 9
+// floor at the Lot's value (vt+0xE0(15) = 0x527530) is applied. 0 = no quote.
 std::int32_t setup_quote(const core::World& w, const SetupPicker& p, int fc, int fr);
 
 // ((3)): the book map's Rooftop hover

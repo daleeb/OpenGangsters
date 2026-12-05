@@ -925,11 +925,11 @@ GOC_TEST(gangai_recruit_cap_holds_across_custody_cycles) {
     EXPECT(members + captives <= 80);
 }
 
-// (QA round 4) — the AI purchase lanes leave the $500 survival
-// cushion in the treasury: no weapons/vehicle/bribe buy may spend the gang
-// into the broke-elimination band (round-3 starved runs: $500 buys at $52
-// cash -> negative -> broke elimination by week 5-7).
-GOC_TEST(gangai_purchases_respect_treasury_floor) {
+// (QA round 4) put a $500 survival cushion under the AI purchase lanes. Removed
+// it: 0x4B76B0 and 0x4B79B0 (L225) read only the +0x518 budget, and +0x514
+// is only ever debited (@0x4B775A, @0x4B7778, @0x4B78C6, @0x4B7917, @0x4B7980). Re-pinned to
+// retail: the budget alone decides and the treasury may go under $500 .
+GOC_TEST(gangai_purchases_follow_the_budget_not_a_cash_floor) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = load_world("Scene1");
     EXPECT(w.has_value());
@@ -945,31 +945,32 @@ GOC_TEST(gangai_purchases_respect_treasury_floor) {
 
     auto* arm = const_cast<std::int32_t*>(w->armory(tg));
 
-    // Case 1: $552 with a fat budget and an unarmed roster — the old lane
-    // bought 5 pistols down to $52; the floor forbids ANY buy (spendable
-    // $52 < one pistol).
+    // Case 1: $552 with a fat budget and an unarmed roster: retail buys on the budget
+    // (0x4B76B0) and the cash follows it down past the old cushion.
     for (int s = 0; s < goc::core::World::kArmorySlots; ++s) arm[s] = 0;
     w->debug_set_gang_cash(tg, 552);
     w->debug_set_gang_budget(tg, 5000);
     w->debug_run_ai_purchases(tg);
     std::printf("  $552 start: cash after purchases $%lld\n",
                 static_cast<long long>(w->gangs()[tg].cash));
-    EXPECT_EQ(static_cast<long long>(w->gangs()[tg].cash), 552ll);
+    EXPECT(w->gangs()[tg].cash < 552);
+    EXPECT_EQ(5000 - static_cast<long long>(w->gangs()[tg].ledger.ai_budget),
+              552 - static_cast<long long>(w->gangs()[tg].cash));
 
-    // Case 2: $1,100 buys down to EXACTLY the floor, never through it
-    // (spendable $600 = 6 pistols).
+    // Case 2: $1,100 spends on the budget, through the old cushion.
     for (int s = 0; s < goc::core::World::kArmorySlots; ++s) arm[s] = 0;
     w->debug_set_gang_cash(tg, 1100);
     w->debug_set_gang_budget(tg, 5000);
     w->debug_run_ai_purchases(tg);
     std::printf("  $1,100 start: cash after purchases $%lld\n",
                 static_cast<long long>(w->gangs()[tg].cash));
-    EXPECT(w->gangs()[tg].cash >= 500);
+    EXPECT(w->gangs()[tg].cash < 1100);
+    EXPECT_EQ(5000 - static_cast<long long>(w->gangs()[tg].ledger.ai_budget),
+              1100 - static_cast<long long>(w->gangs()[tg].cash));
 
-    // Case 3: the vehicle lane at $3,400 used to buy a $3,000 sedan down
-    // to $400 — under the floor it waits for cash. Saturate the pistol
-    // slot so the weapons lane stands down (rebalance denom 0) and the
-    // vehicle decision is isolated.
+    // Case 3: the vehicle lane at $3,400 buys (0x4B79B0 read the budget only).
+    // Saturate the pistol slot so the weapons lane stands down and the vehicle decision is
+    // isolated.
     arm[0] = 200;
     w->debug_set_gang_cash(tg, 3400);
     w->debug_set_gang_budget(tg, 10000);
@@ -979,15 +980,17 @@ GOC_TEST(gangai_purchases_respect_treasury_floor) {
     std::printf("  $3,400 + need-vehicles: cash $%lld garage %d->%d\n",
                 static_cast<long long>(w->gangs()[tg].cash), garage0,
                 w->gangs()[tg].garage_vehicles);
-    EXPECT_EQ(w->gangs()[tg].garage_vehicles, garage0);
-    EXPECT(w->gangs()[tg].cash >= 500);
-    // And with real headroom the lane still buys (a floor, not a freeze).
+    EXPECT_EQ(w->gangs()[tg].garage_vehicles, garage0 + 1);
+    EXPECT_EQ(10000 - static_cast<long long>(w->gangs()[tg].ledger.ai_budget),
+              3400 - static_cast<long long>(w->gangs()[tg].cash));
+    // And with real headroom the lane still buys (restored from the earlier pin; the $500
+    // floor half is gone with the cushion).
+    const int garage1 = w->gangs()[tg].garage_vehicles;
     w->debug_set_gang_cash(tg, 8000);
     w->debug_set_gang_budget(tg, 10000);
     w->debug_set_gang_need_vehicles(tg, true);
     w->debug_run_ai_purchases(tg);
-    EXPECT(w->gangs()[tg].garage_vehicles > garage0);
-    EXPECT(w->gangs()[tg].cash >= 500);
+    EXPECT(w->gangs()[tg].garage_vehicles > garage1);
 }
 
 // The weekly plan gathers each crew at a rendezvous and releases the booked

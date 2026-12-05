@@ -18,6 +18,7 @@ target_include_directories(goc_util PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 add_library(goc_data STATIC
     data/codec/dat_codec.cpp
     data/xtx/xtx.cpp
+    data/xtx/data_file.cpp
     data/xtx/xtx_tables.cpp
     data/xtx/constants.cpp
     data/xtx/combat_tables.cpp
@@ -51,6 +52,8 @@ add_library(goc_core STATIC
     core/rng/rng.cpp
     core/map/city_grid.cpp
     core/map/city_gen.cpp
+    core/map/territory_planes.cpp
+    core/sim/block_overlays.cpp
     core/tick/scheduler.cpp
     core/economy/economy.cpp
     core/economy/gang_finance.cpp
@@ -109,8 +112,12 @@ add_library(goc_platform STATIC
     platform/vfs/vfs.cpp
     platform/sdl/sdl_platform.cpp
     platform/stall_watchdog.cpp
+    platform/double_click.cpp
     platform/audio/audio.cpp
-    platform/update_check.cpp)
+    platform/update_check.cpp
+    platform/shell_open.cpp
+    platform/short_date.cpp
+    platform/host_language.cpp)
 target_include_directories(goc_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # UC1 update check: WinHTTP ships with Windows; on Linux libcurl is dlopen'd at
 # run time (no link dependency; CMAKE_DL_LIBS is libdl on older glibc).
@@ -149,6 +156,8 @@ add_library(goc_game STATIC
     game/app_assets.cpp
     game/app_dumps.cpp
     game/update_check.cpp
+    game/run_log.cpp
+    game/manual.cpp
     game/cell_info.cpp
     game/display_modes.cpp
     game/menu_catalog.cpp
@@ -166,6 +175,7 @@ add_library(goc_game STATIC
     game/input_router.cpp
     game/sound_events.cpp
     game/soundtrack.cpp
+    game/mixer_keys.cpp
     game/world_queries.cpp
     game/setup_cover.cpp
     game/sim_commands.cpp
@@ -188,6 +198,7 @@ add_library(goc_game STATIC
     game/ui/book/lawyer_page.cpp
     game/ui/book/ledger_page.cpp
     game/ui/book/map_page.cpp
+    game/ui/press_label.cpp
     game/ui/book/news_page.cpp
     game/ui/book/objectives_page.cpp
     game/ui/book/resources_page.cpp
@@ -198,6 +209,7 @@ add_library(goc_game STATIC
     game/ui/drag_payload.cpp
     game/ui/menu_screen.cpp
     game/ui/update_notice.cpp
+    game/ui/status_plate.cpp
     game/ui/msg_reader.cpp
     game/ui/quit_dialog.cpp
     game/ui/newspaper.cpp

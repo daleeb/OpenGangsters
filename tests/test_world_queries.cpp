@@ -188,11 +188,14 @@ GOC_TEST(world_queries_person_identity) {
         const std::string bn = q.designated_boss_name(idx);
         const std::string ns = q.person_nick_sur(idx);
         if (!bn.empty()) {
-            // The designated boss shows his authored display name.
+            // The designated boss: re-pin. His slot is no longer the gang's display
+            // name ("V. Fresco", split at a space): the command's own strings are on his
+            // entity (0x4474A0 f.218-221 -> 0x6DE960 / 0x6DE970), so the identity slot reads
+            // `"Vincente" Fresco` like every person; without name pools it is empty.
             ++bosses;
             EXPECT_EQ(e.raw_tag, 31);
-            EXPECT(ns == bn);
-            EXPECT(bare.person_nick_sur(idx) == bn);
+            EXPECT(ns == "\"" + e.name_first + "\" " + e.name_last);
+            EXPECT(bare.person_nick_sur(idx).empty());
         } else {
             ++plain;
             std::string n2, s2;
@@ -252,7 +255,7 @@ GOC_TEST(world_queries_orders_and_members) {
         if (e.kind == goc::core::EntityKind::Person && e.alive &&
             e.gang == h &&
             (e.raw_tag == 28 || e.raw_tag == 29 || e.raw_tag == 31) &&
-            !e.arrested && !e.custody && e.jail_weeks == 0)
+            !e.arrested && !e.custody)
             first_free = i;
     }
     EXPECT(q.popup_unit({}, 0) == first_free);

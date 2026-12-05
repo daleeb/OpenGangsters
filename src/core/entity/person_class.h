@@ -31,6 +31,16 @@ inline bool is_gang_command(const Entity& e, std::uint32_t index1, const GangCom
     return (*cmd)[static_cast<std::size_t>(e.gang)] == index1;
 }
 
+// Retail person +0x74 != 0, an employer. The command (class 30) has none: his
+// +0x74 has no writer (the ctors 0x6CAB20 / 0x6CBE10 leave it). A mobile-list unit has none
+// (Entity::no_employer, lane PAY1). A released man has none: 0x6F9300 sets +0x74 := 0, and the
+// recode releases with gang = -1. The court's guilty arm (0x485030 @0x485284-@0x48528B) and
+// the refund gate (0x723FC0 @0x724343-@0x72434E) test exactly this word.
+inline bool has_employer(const Entity& e, std::uint32_t index1, const GangCommands* cmd) {
+    return e.kind == EntityKind::Person && e.gang >= 0 && e.gang <= 3 && !e.no_employer &&
+           !is_gang_command(e, index1, cmd);
+}
+
 // Retail's class byte: 30 for the command; 31 for a lieutenant record the recode
 // ranks raw_tag 28 (the sections 6-9 lieutenant lists and the section-15 tag-31
 // teams, whose class byte stays on type_index: the convention, as in

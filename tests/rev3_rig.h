@@ -54,6 +54,7 @@ struct BookRig {
     book::BookState st;
     book::BookConfirm confirm;
     std::vector<int> refusals;
+    std::vector<std::pair<int, bool>> refusals_g;   // (reason, female) of the gendered hook
     std::optional<goc::data::ScenarioManifest> manifest;
     std::string scene_name = "Scene1";
     std::unique_ptr<goc::game::Session> session;
@@ -82,7 +83,8 @@ struct BookRig {
             screen = std::make_unique<book::BookScreen>(
                 book::BookContext{
                     *ctx, *wq, cues, st, confirm, book::book_inks(assets),
-                    [this](int reason) { refusals.push_back(reason); }},
+                    [this](int reason) { refusals.push_back(reason); },
+                    [this](int reason, bool female) { refusals_g.emplace_back(reason, female); }},
                 book::BookShell{manifest, scene_name, *session},
                 book::ChromeShell{help_mode, help_popup, spine_hover, drag},
                 book::GangShell{drag});
@@ -125,6 +127,11 @@ bool press(const Page& page, const PageSpace& ps, int id) {
     const Widget* w = find_widget(wl, id);
     if (!w) return false;
     if (w->on_click) w->on_click();
+    // A press-latched vault button acts at the release over the same id.
+    if constexpr (requires { const_cast<Page&>(page).track(ps, 0.0f, 0.0f, false); })
+        if (w->on_release)
+            const_cast<Page&>(page).track(ps, static_cast<float>(w->rect.x + w->rect.w / 2),
+                                          static_cast<float>(w->rect.y + w->rect.h / 2), false);
     return true;
 }
 

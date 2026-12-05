@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "assets/locations_dat.h"
+#include "core/combat/choreo.h"
 #include "core/map/city_gen.h"
 #include "core/sim/save_state.h"
 #include "core/sim/command_tabs.h"
@@ -811,7 +812,7 @@ GOC_TEST(r4_b8_prisoner_of_a_captor_who_left_goes_free) {
     EXPECT_EQ(w.entities().all()[captive].escort_officer, 0u);
     EXPECT(w.orders().abductions().empty() ||
            w.orders().abductions()[0].status == 1);
-    w.debug_run_weekly_knowledge();   // and the closed record is dropped
+    w.debug_run_week_planners();   // WK1 the planners drop the closed record (0x6D6860 @0x6D68CC)
     EXPECT(w.orders().abductions().empty());
 }
 
@@ -882,7 +883,7 @@ GOC_TEST(r4_b2_a_sacked_runner_leaves_his_business_crew_and_stock) {
     if (hood == SIZE_MAX) return;
     ent(w, hood).crew_leader_index1 = static_cast<std::uint32_t>(runner) + 1;
     ent(w, runner).lt_armory[0] = 2;
-    ent(w, runner).lt_vehicles[0] = 1;
+    w.mint_gang_car(0, 0, static_cast<std::uint32_t>(runner) + 1);   // KIT1: a held sedan
     const auto guns_of = [&] {
         int n = 0;
         for (int k = 0; k < World::kResKinds; ++k) n += w.res_weapon_pool(0, k);
@@ -902,7 +903,7 @@ GOC_TEST(r4_b2_a_sacked_runner_leaves_his_business_crew_and_stock) {
     EXPECT_EQ(w.entities().all()[hood].crew_leader_index1, 0u);
     EXPECT(!has_order(w, runner));
     EXPECT_EQ(w.entities().all()[runner].lt_armory[0], 0);
-    EXPECT_EQ(w.entities().all()[runner].lt_vehicles[0], 0);
+    EXPECT_EQ(w.res_person_vehicles(static_cast<std::uint32_t>(runner) + 1, 0), 0);
     EXPECT_EQ(guns_of(), guns + 2);
     EXPECT_EQ(w.res_vehicle_pool(0, 0), cars + 1);
 
@@ -1018,10 +1019,9 @@ GOC_TEST(r4_b11_a_specialist_slot_names_a_live_man_of_the_gang_or_nobody) {
 
     // 0x6DEB20's accountant term: 2 * skill / 3 of a live accountant of the gang, else 1.
     w.justice().fbi().pressure[0] = 10;
-    auto& report = const_cast<goc::core::WeeklyReport&>(w.last_week());
-    report.gang_ledgers.assign(4, goc::core::GangLedger{});
-    report.gang_ledgers[0].legal_income = 1000;
-    report.gang_ledgers[0].illegal_income = 100000;
+    // WK1: 0x6DEB20 reads the live block (+1264 / +1268).
+    gang_of(w, 0).ledger.legal_income = 1000;
+    gang_of(w, 0).ledger.illegal_income = 100000;
     gang_of(w, 0).accountant_index1 = 0;
     const std::int64_t none = w.gang_risky_money(0);
     EXPECT(none > 0);
@@ -1071,8 +1071,9 @@ GOC_TEST(r4_b4_the_accountant_and_the_lawyer_are_not_mustered) {
 // B9: the muster bound every idle hood whose leader was not among the IDLE leaders to
 // the smallest idle crew: a hood whose lieutenant was out on a job changed crews. For
 // the human gang that undoes the player's own arrangement (retail's human weekly
-// 0x6D6860 moves nobody). A hood with no leader, or one whose leader is dead or out
-// of the gang, is still placed.
+// 0x6D6860 moves nobody). (lane DSP1): nor is a hood with no leader, or one whose
+// leader is dead or out of the gang, placed: the muster binds no human hood at all
+// (0x48FF60 reads only each team's own +0x1A0 list).
 GOC_TEST(r4_b9_the_humans_hood_stays_in_his_lieutenants_crew) {
     if (!r4_test::install_present()) { std::printf("  (skipped: no install)\n"); return; }
     using namespace r4_test;
@@ -1093,6 +1094,7 @@ GOC_TEST(r4_b9_the_humans_hood_stays_in_his_lieutenants_crew) {
     job.kind = OrderKind::Stand;
     w.orders().assign(lts[0], job);
     w.debug_kill_person(i1(lts[2]), 2);
+    const std::uint32_t h2_link = w.entities().all()[hoods[2]].crew_leader_index1;
     CapturedOrder c;
     c.unit_index1 = i1(lts[1]);
     c.order.kind = OrderKind::GoTo;
@@ -1100,9 +1102,8 @@ GOC_TEST(r4_b9_the_humans_hood_stays_in_his_lieutenants_crew) {
     c.order.dest_row = static_cast<std::uint16_t>(w.gangs()[0].hq_row);
     w.muster_gang_orders(0, {c});
     EXPECT_EQ(w.entities().all()[hoods[0]].crew_leader_index1, i1(lts[0]));
-    EXPECT(w.entities().all()[hoods[1]].crew_leader_index1 != 0u);
-    EXPECT(w.entities().all()[hoods[2]].crew_leader_index1 != i1(lts[2]));
-    EXPECT(w.entities().all()[hoods[2]].crew_leader_index1 != 0u);
+    EXPECT_EQ(w.entities().all()[hoods[1]].crew_leader_index1, 0u);
+    EXPECT_EQ(w.entities().all()[hoods[2]].crew_leader_index1, h2_link);
 }
 
 // B9, the rivals' half: REJECTED as retail's own behaviour. The AI weekly 0x6D6070 runs
@@ -1283,7 +1284,41 @@ GOC_TEST(r4_a7_a_backup_squad_keeps_every_man_whatever_his_index) {
                 heads, men, below_head, w.debug_backup_squads(), w.debug_backup_squad_men());
     EXPECT_EQ(heads, 16);        // 0x576F50: Block = 16
     EXPECT_EQ(men, 48);
-    EXPECT(below_head > 0);      // the case is in the draw
+    // restage: retail's draw unlinks the pick and keeps the pool's order (0x576B30),
+    // and the recode's pool is built in store order, so the former hands out heads
+    // and then their men in ascending index and never makes a man below his head. The A7 case
+    // is therefore placed explicitly: a man of one squad is re-pointed at the highest-index
+    // head, and the pump rebuilds its squads from the orders.
+    std::size_t move_man = SIZE_MAX;
+    std::uint32_t top_head = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (w.police_duty_view(i).role != 5) continue;
+        const goc::core::OrderQueue* q = w.orders().queue(i);
+        if (!q || !q->has_current() || q->current()->kind != OrderKind::Patrol) continue;
+        if (q->current()->target_index1 == 0) top_head = static_cast<std::uint32_t>(i) + 1;
+    }
+    for (std::size_t i = 0; i < all.size() && move_man == SIZE_MAX; ++i) {
+        if (w.police_duty_view(i).role != 5) continue;
+        const goc::core::OrderQueue* q = w.orders().queue(i);
+        if (q && q->has_current() && q->current()->kind == OrderKind::Patrol &&
+            q->current()->target_index1 != 0 && i + 1 < top_head)
+            move_man = i;
+    }
+    EXPECT(move_man != SIZE_MAX);
+    if (move_man == SIZE_MAX) return;
+    const_cast<goc::core::OrderQueue*>(w.orders().queue(move_man))->current_mutable()->target_index1 =
+        top_head;
+    w.debug_mark_backup_dirty();
+    w.advance(ts);
+    below_head = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (w.police_duty_view(i).role != 5) continue;
+        const goc::core::OrderQueue* q = w.orders().queue(i);
+        if (!q || !q->has_current() || q->current()->kind != OrderKind::Patrol) continue;
+        const std::uint32_t head1 = q->current()->target_index1;
+        if (head1 != 0 && i + 1 < head1) ++below_head;
+    }
+    EXPECT(below_head > 0);      // the A7 case: a man whose index is below his head's
     EXPECT_EQ(w.debug_backup_squads(), static_cast<std::size_t>(heads));
     EXPECT_EQ(w.debug_backup_squad_men(), static_cast<std::size_t>(men));
 }
@@ -1331,10 +1366,18 @@ GOC_TEST(r4_b12_task_6_takes_its_price_only_with_an_order) {
                 continue;
             w.orders().assign(i, job);
         }
+        // Re-stage (0x4B76B0, 0x4B79B0 L225): the purchase tasks 45 / 46
+        // read the budget +0x518 alone (the $500 treasury cushion is gone) and debit BOTH the
+        // budget and the cash +0x514, so a budget of 30000 let them spend the 400 cash into the
+        // negative and 0x4917D0's -7 (cash < the money orders' sum) then refused every order of
+        // the team, task 6's included. The budget is sized so task 6's quote (2462) takes it
+        // below the cheapest purchase lane (500): task 6 is the only spender again, as the case's
+        // premise (cash 400 < the quote, its order carries no money) needs.
+        constexpr std::int64_t kBudget = 2900;
         w.debug_set_gang_cash(g, cash);
-        w.debug_set_gang_budget(g, 30000);
+        w.debug_set_gang_budget(g, kBudget);
         w.debug_run_gang_ai();
-        out.spent = 30000 - w.gangs()[g].ledger.ai_budget;
+        out.spent = kBudget - w.gangs()[g].ledger.ai_budget;
         const auto site_order = [](const Order& o) {
             return o.kind == OrderKind::BuyPremises || o.kind == OrderKind::SetUpBusiness;
         };
@@ -1493,8 +1536,26 @@ GOC_TEST(r4_a10_debug_run_ticks_runs_the_ticks_advance_runs) {
     const Entity& dead = w.entities().all()[man];
     const Cell* at = w.grid()->at(dead.fine_col, dead.fine_row);
     EXPECT(at && (at->event_flags & 2) != 0);
-    EXPECT_EQ(static_cast<int>(dead.weapon), 0);
-
+    // (0x6F84B0): the gun is destroyed INSIDE the Die, no longer swept off
+    // `!alive` every tick. debug_kill_person is a bookkeeping hook, not a Die, so its man keeps the
+    // byte; a man whose Die runs inside the tick body (his burning run's end, 0x5D2740 case 9 ->
+    // vt+0x30) loses it, which is what proves debug_run_ticks runs the same body as advance().
+    EXPECT_EQ(static_cast<int>(dead.weapon), 1);
+    const std::size_t burner = first_person(w, 29, 3);
+    EXPECT(burner != SIZE_MAX);
+    if (burner == SIZE_MAX) return;
+    ent(w, burner).weapon = 1;
+    ent(w, burner).squad.clear();
+    goc::core::BurnEnv be;   // no grid: the street branch of 0x5DC080
+    goc::core::DefaultRng burn_rng(0x470u);
+    EXPECT(goc::core::set_on_fire(ent(w, burner), be, burn_rng));
+    ent(w, burner).burn_timer = 100;   // the run ends at the next person update: the Die
+    ent(w, burner).burn_dx = 0;
+    ent(w, burner).burn_dy = 0;
+    EXPECT_EQ(static_cast<int>(w.entities().all()[burner].weapon), 1);   // a burning man keeps it
+    w.debug_run_ticks(4);
+    EXPECT(w.entities().all()[burner].falling || !w.entities().all()[burner].burning);
+    EXPECT_EQ(static_cast<int>(w.entities().all()[burner].weapon), 0);
     // The crime-alert drain: the nearest constable goes for the perpetrator.
     std::size_t officer = SIZE_MAX;
     for (std::size_t i = 0; i < w.entities().size() && officer == SIZE_MAX; ++i) {

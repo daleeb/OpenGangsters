@@ -10,6 +10,7 @@
 #include "game/sim_commands.h"
 #include "game/ui/book/book_faces.h"
 #include "game/ui/book/gang_page.h"
+#include "game/ui/book/strip_hit.h"
 #include "game/ui/drag_payload.h"
 #include "game/ui/scaled_blit.h"
 #include "game/world_queries.h"
@@ -22,7 +23,11 @@ using assets::Rgba;
 // (LieutLeft fr28 over the portrait), bit 0x80000 kidnapped (fr29 instead
 // of it) — the recode's captivity pair, as the accountant page reads it.
 bool hp_jailed(const core::Entity& e) {
-    return e.arrested || e.custody || e.jail_weeks > 0;
+    return e.arrested || e.custody;
+}
+bool hp_slot_draggable(const core::World& w, std::size_t ei) {
+    const auto& all = w.entities().all();
+    return ei < all.size() && !hp_jailed(all[ei]) && !hp_kidnapped(w, ei);
 }
 bool hp_kidnapped(const core::World& w, std::size_t ei) {
     for (const auto& ab : w.orders().abductions())
@@ -31,37 +36,20 @@ bool hp_kidnapped(const core::World& w, std::size_t ei) {
     return false;
 }
 
+// (0x601390): the HOODS nick widget is "%c`%s'" with glyph 0x8D
+// when person +0x84 has bit 0x40 (wanted) and not bit 0x80 (held), else "`%s'". The
+// PERSONNEL fill 0x601760 never carries it.
+std::string hp_nick_text(const core::Entity& e, bool personnel, const std::string& nick) {
+    const bool badge = !personnel && e.wanted && !hp_jailed(e);
+    return std::string(badge ? "\x8D" : "") + "`" + nick + "'";
+}
+
 namespace {
 
-// The card's name triple (first / `nick' / surname) from the recode's
-// name strings: `First "Nick" Last`, `"Nick" Last` or the two-part roll
-// `Nick Last`.
+// The card's name triple (first / `nick' / surname).
 struct NameTriple {
     std::string first, nick, last;
 };
-NameTriple split_name(const std::string& full) {
-    NameTriple t;
-    const std::size_t q0 = full.find('"');
-    const std::size_t q1 =
-        q0 == std::string::npos ? std::string::npos : full.find('"', q0 + 1);
-    if (q1 != std::string::npos) {
-        t.first = full.substr(0, q0);
-        while (!t.first.empty() && t.first.back() == ' ') t.first.pop_back();
-        t.nick = full.substr(q0 + 1, q1 - q0 - 1);
-        t.last = full.substr(q1 + 1);
-        while (!t.last.empty() && t.last.front() == ' ') t.last.erase(0, 1);
-        return t;
-    }
-    const std::size_t sp = full.find(' ');
-    if (sp == std::string::npos) {
-        t.last = full;
-    } else {
-        t.nick = full.substr(0, sp);
-        t.last = full.substr(sp + 1);
-    }
-    return t;
-}
-
 }  // namespace
 
 // The PERSONNEL card's value 0x4607B0(person):
@@ -87,8 +75,16 @@ int human_lieutenants(const core::World& w) {
 std::vector<std::size_t> pool_hoods(const core::World& w) {
     std::vector<std::size_t> out;
     const auto& all = w.entities().all();
+    // GH#2 (player report, 2026-12-03; 1a / 1c, the list part): a man running a business is a
+    // posted class-28 head on the command's +0x1BC (0x48E140 @0x48F0DB-@0x48F0FF; a posted lieutenant
+    // too), never on the pool +0x13C the HOODS page walks. The recode's posted manager is the
+    // runner a cell names (+0x150 bit 0 travels with the occupier pointer, 0x525710).
+    std::vector<char> posted(all.size(), 0);
+    if (const core::CityGrid* g = w.grid())
+        for (const auto& c : g->cells())
+            if (c.runner_entity > 0 && c.runner_entity <= all.size()) posted[c.runner_entity - 1] = 1;
     for (std::size_t i = 0; i < all.size(); ++i)
-        if (all[i].raw_tag == 29 && all[i].crew_leader_index1 == 0 &&
+        if (all[i].raw_tag == 29 && all[i].crew_leader_index1 == 0 && !posted[i] &&
             w.human_member_live(i))
             out.push_back(i);
     return out;
@@ -116,10 +112,27 @@ std::vector<std::size_t> personnel_rows(const core::World& w, int tab) {
     return out;
 }
 
+int personnel_sort_key(int tab, int key) {
+    if (key < 0 || key > 10) return -1;
+    if (tab == 2) return key;
+    return key == 0 ? 0 : -1;   // a specialist's card shows Intelligence only
+}
+
+std::vector<std::size_t> personnel_sorted(const core::World& w, int tab, int key) {
+    std::vector<std::size_t> out = personnel_rows(w, tab);
+    const int k = personnel_sort_key(tab, key);
+    if (k < 0) return out;
+    const auto& all = w.entities().all();
+    std::stable_sort(out.begin(), out.end(), [&](std::size_t a, std::size_t b) {
+        return hp_skill(all[a], k) > hp_skill(all[b], k);
+    });
+    return out;
+}
+
 std::vector<std::size_t> hire_page_rows(const BookState& st,
                                         const core::World& w) {
     return st.right_mode == BookRight::Personnel
-               ? personnel_rows(w, st.pers_tab)
+               ? personnel_sorted(w, st.pers_tab, st.pers_sort_key)
                : hoods_sorted(w, st.hood_key);
 }
 
@@ -211,6 +224,24 @@ std::vector<HpButton> hp_buttons(const BookState& st, const core::World& w,
 void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
     BookState& st = bx_.st;
     const core::World& world = bx_.app.world;
+    // GU27 (OpenGOC lead, verified 2026-12-03): the PERSONNEL list rebuild 0x602230 re-syncs the
+    // type tab whenever the selected one is empty: 0x406E1F = 0x418230 takes the first non-empty tab in the
+    // order accountant / lawyer / hood and re-enters the page (setMode(0, 6)); with none, setMode(0, 1)
+    // closes the page as 165 does. The recode's rows are rebuilt every frame, so the check runs here.
+    if (st.right_mode == BookRight::Personnel && personnel_rows(world, st.pers_tab).empty()) {
+        int tab = -1;
+        for (int t = 0; t < 3 && tab < 0; ++t)
+            if (!personnel_rows(world, t).empty()) tab = t;
+        deselect();
+        st.hire_scroll = 0;
+        if (tab >= 0) {
+            st.pers_tab = tab;
+        } else {
+            st.pers_sort_key = -1;
+            set_pages(st, bx_.confirm, st.left_mode, BookRight::Restore);
+            return;
+        }
+    }
     const bool pers = st.right_mode == BookRight::Personnel;
     const std::vector<std::size_t> rows = hire_page_rows(st, world);
     const int total = static_cast<int>(rows.size());
@@ -225,6 +256,20 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
             ? rows[static_cast<std::size_t>(scroll + sel)]
             : SIZE_MAX;
     const auto& a = bx_.app.assets;
+    // B (0x5E7530 / 0x5E7E50 latch sites, 0x5E7990 0x5E8140 fire
+    // sites): HOODS 157 / 159 / 231 / 232 and PERSONNEL 155 / 157 / 159 / 231 / 232 / 233 act
+    // on the RELEASE over the same id. The press is the click-ack and the latch (+15216);
+    // the widget's action moves to on_release, run by HirePage::track.
+    const auto add_l = [this, &wl](bool latched, int id, WidgetRect r,
+                                   std::function<void()> act) -> Widget& {
+        if (!latched) return wl.add(id, r, std::move(act));
+        Widget& w = wl.add(id, r, [this, id] {
+            bx_.cues.play(UiCue::Click);
+            bx_.st.hp_latch = id;
+        });
+        w.on_release = std::move(act);
+        return w;
+    };
     // 0x58F810 (right 5 only): the clip spinners 162 / 163 first, then any
     // other point inside the clip piece is swallowed.
     if (!pers && st.hp_clip && sel_row != SIZE_MAX) {
@@ -233,14 +278,14 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
                 ps.W(24)},
                [this] {
                    bx_.st.hp_clip_val = std::min(999, bx_.st.hp_clip_val + 1);
-                   bx_.cues.play(UiCue::Click);
+                   spin_press(bx_, kHpPayUpId, true);   // Silent, repeats
                });
         wl.add(kHpPayDownId,
                {ps.BX(ui::kBMoneyBtnR), ps.BY(ui::kBMoneyBtnR), ps.W(24),
                 ps.W(24)},
                [this] {
                    bx_.st.hp_clip_val = std::max(0, bx_.st.hp_clip_val - 1);
-                   bx_.cues.play(UiCue::Click);
+                   spin_press(bx_, kHpPayDownId, true);
                });
         wl.add(kHpClipId,
                {ps.BX(ui::kBMoneyPlate), ps.BY(ui::kBMoneyPlate), ps.W(130),
@@ -248,20 +293,22 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
     }
     // The strip: HOODS sort keys 743-753 (none disabled), PERSONNEL type
     // tabs 743-745 (2 = no candidates of that type).
+    // GL1: retail's strip hit (book/strip_hit.h; 0x5901A0 / 0x592EE0 -> 0x62A940):
+    // the fr66 / fr107 plate, the fr67 / fr108 lit face's size.
     const int strip_n = pers ? 3 : 11;
+    const StripHit strip_hit{ps, book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_lr),
+                             kBHpStrip, pers ? 107u : 66u, pers ? 108u : 67u};
     for (int i = 0; i < strip_n; ++i) {
         if (pers && personnel_rows(world, i).empty()) continue;
-        wl.add(kHpStripId0 + i,
-               page_widget(ps, kBHpStrip.x6 + ui::kVerbSlotX,
-                           kBHpStrip.y6 + ui::verb_slot_y(i), 34, 34),
+        wl.add(kHpStripId0 + i, strip_hit.item(ui::verb_slot_b(kBHpStrip, i)),
                [this, pers, i] {
                    BookState& s = bx_.st;
                    int& cur = pers ? s.pers_tab : s.hood_key;
+                   bx_.cues.play(UiCue::Click);   // f: the ack precedes the unchanged test
                    if (cur == i) return;
                    deselect();
                    (pers ? s.hire_scroll : s.pers_scroll) = 0;
                    cur = i;
-                   bx_.cues.play(UiCue::Click);
                });
     }
     // 165 "Close Page": setMode(0, 1) — the right page restores.
@@ -269,10 +316,39 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
            {ps.BX(kBHpCorner), ps.BY(kBHpCorner), ps.W(22), ps.W(21)},
            [this] {
                deselect();
+               bx_.st.pers_sort_key = -1;   // RECRUIT-SORT: leaving the page clears it
                set_pages(bx_.st, bx_.confirm, bx_.st.left_mode,
                          BookRight::Restore);
                bx_.cues.play(UiCue::Click);
            });
+    // RECRUIT-SORT (recode extra): on PERSONNEL each skill row of the selected man's card (label and stars,
+    // left of the button column) picks the list's sort key; the active row again clears it. The same man
+    // stays selected on his new row (the list pages by kHireScrollStep).
+    if (pers && sel_row != SIZE_MAX) {
+        const bool specialist = world.entities().all()[sel_row].raw_tag != 29;
+        const int nrows = specialist ? 1 : 11;
+        for (int j = 0; j < nrows; ++j) {
+            const int row = specialist ? 10 : j;
+            const int key = specialist ? 0 : j;
+            const B tl{kHpLabelX6, kHpStarY6[row], kHpLabelX8, kHpStarY8[row]};
+            const int x0 = ps.BX(tl), y0 = ps.BY(tl);
+            const int x1 = ps.ox + static_cast<int>(
+                (ps.hi ? kHpStarX8 + 5 * 19 : kHpStarX6 + 5 * 14) * ps.s);
+            const int h = static_cast<int>((ps.hi ? 16 : 13) * ps.s);
+            wl.add(kHpSortId0 + key, {x0, y0, x1 - x0, h}, [this, key, sel_row] {
+                BookState& s = bx_.st;
+                s.pers_sort_key = s.pers_sort_key == key ? -1 : key;
+                const std::vector<std::size_t> now = hire_page_rows(s, bx_.app.world);
+                const auto it = std::find(now.begin(), now.end(), sel_row);
+                if (it != now.end()) {
+                    const int idx = static_cast<int>(it - now.begin());
+                    s.hire_scroll = idx / kHireScrollStep * kHireScrollStep;
+                    s.pers_sel = idx - s.hire_scroll;
+                }
+                bx_.cues.play(UiCue::Click);
+            });
+        }
+    }
     // The selected slot's buttons (hit-tested for the selected slot only;
     // a state-2 button is dead to 0x62A6C0).
     if (sel_row != SIZE_MAX) {
@@ -281,17 +357,18 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
             const B bb = hp_button(b.row);
             const WidgetRect r{ps.BX(bb), ps.BY(bb), ps.W(24), ps.W(24)};
             const int id = b.id;
-            wl.add(id, r, [this, id, sel_row, pers] {
+            add_l(id == kHpPromoteId || id == kHpTeamId || (pers && id == kHpSackId), id, r,
+                  [this, id, sel_row, pers] {
                 BookState& s = bx_.st;
                 const core::World& w = bx_.app.world;
                 if (id == kHpPayId) {   // 158: the money clip toggle
                     if (s.hp_clip) {
                         close_clip();
                     } else {
-                        // U13: HOODS 0x5E7E50 case 0x9E closes the gang page's
-                        // clips first (0x416A70(1), 0x416B20(1): each commits).
-                        // PERSONNEL's handler 0x5E8140 was not read for it.
-                        if (!pers) pay_clip_close(bx_);
+                        // U13 / 0x5E7530 (HOODS) and 0x5E7E50
+                        // (PERSONNEL) close the gang page's clips first (0x416A70(1),
+                        // 0x416B20(1): each commits).
+                        pay_clip_close(bx_);
                         s.hp_clip = true;
                         s.hp_clip_val =
                             pers ? hp_hire_cost(w, w.entities().all()[sel_row])
@@ -342,11 +419,17 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
                     return;
                 }
                 const int row = static_cast<int>(sel_row);
-                deselect();
+                // 0x5E8140 flush both gang clips before the
+                // 157 / 155 verbs (159's drag-verb twin flushes too: CHOICE, 0x5E8140
+                // does not).
+                pay_clip_close(bx_);
                 if (id == kHpPromoteId) {
+                    // c: 0x5E8140 run 0x5EDC40 first, then the deselect 0x4171A0.
                     if (hooks_.hire_as_lieutenant) hooks_.hire_as_lieutenant(row);
+                    deselect();
                     return;
                 }
+                deselect();
                 if (id == kHpTeamId) {
                     if (hooks_.hire_as_member) hooks_.hire_as_member(row);
                     return;
@@ -392,10 +475,11 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
     // 233 (the hood tab only): "Move all hoods to pool", net cmd 47.
     if (pers && st.pers_tab == 2 && a.mg_lr && a.mg_lr->size() > 125) {
         const assets::Sprite& f = (*a.mg_lr)[125];
-        wl.add(kHpAllPoolId,
+        add_l(true, kHpAllPoolId,
                {ps.BX(kBHpAllPool), ps.BY(kBHpAllPool), ps.W(f.w),
                 ps.W(f.h)},
                [this] {
+                   pay_clip_close(bx_);   // 0x5E8140
                    deselect();
                    const CmdResult r = bx_.app.cmd.hire_all_to_pool();
                    if (r.ok) {
@@ -409,7 +493,7 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
     // The 231 / 232 arrows, present only while enabled
     // (a state-2 arrow is dead to 0x62A6C0); one click = four cards.
     if (hire_up_enabled(scroll))
-        wl.add(kHireUpId,
+        add_l(true, kHireUpId,
                {ps.BX(kBHireUp), ps.BY(kBHireUp), ps.W(kHireArrowW),
                 ps.W(kHireArrowH)},
                [this, scroll_ref] {
@@ -419,7 +503,7 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
                    bx_.cues.play(UiCue::Click);
                });
     if (hire_down_enabled(scroll, total))
-        wl.add(kHireDownId,
+        add_l(true, kHireDownId,
                {ps.BX(kBHireDown), ps.BY(kBHireDown), ps.W(kHireArrowW),
                 ps.W(kHireArrowH)},
                [this, scroll_ref, total, pers] {
@@ -439,6 +523,31 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
         });
     }
     (void)sel_ref;
+}
+
+// (0x5E7990 0x5E8140): the latched id fires only when the id
+// under the pointer at the release is still the pressed one (+9572 == +148); a release
+// anywhere else drops the latch silently. The pressed face stays lit wherever the pointer
+// goes (+148 is frozen while LMB is down).
+void HirePage::track(const PageSpace& ps, float mx, float my, bool lmb) {
+    BookState& st = bx_.st;
+    if (st.hp_latch == 0) return;
+    const int latched = st.hp_latch;
+    const bool up = st.open && (st.right_mode == BookRight::Hoods ||
+                                st.right_mode == BookRight::Personnel);
+    if (!up) {
+        st.hp_latch = 0;
+        return;
+    }
+    WidgetList hit;
+    layout(ps, hit);
+    const Widget* h = hit.at(mx, my);
+    if (!h || h->id != latched) {
+        st.hp_latch = 0;
+    } else if (!lmb) {
+        st.hp_latch = 0;
+        if (h->on_release) h->on_release();
+    }
 }
 
 void HirePage::draw(const BookPaint& p, float mx, float my) const {
@@ -468,17 +577,17 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
     {
         const std::size_t base = pers ? 107 : 66, lit = pers ? 108 : 67,
                           dis = pers ? 111 : 78;
-        p.put_hot(a.mg_lr, base, kBHpStrip.x6, kBHpStrip.y6);
+        // GL1: the rung's own record + offsTab-3 table (ui::verb_slot_b).
+        p.put_hotB(a.mg_lr, base, kBHpStrip);
         const int n = pers ? 3 : 11;
         const int cur = pers ? st.pers_tab : st.hood_key;
         for (int i = 0; i < n; ++i) {
-            const int sx = kBHpStrip.x6 + ui::kVerbSlotX;
-            const int sy = kBHpStrip.y6 + ui::verb_slot_y(i);
+            const ui::B sb = ui::verb_slot_b(kBHpStrip, i);
             const auto ui_ = static_cast<std::size_t>(i);
             if (pers && personnel_rows(world, i).empty())
-                p.put_hot(a.mg_lr, dis + ui_, sx, sy);
+                p.put_hotB(a.mg_lr, dis + ui_, sb);
             else if (i == cur)
-                p.put_hot(a.mg_lr, lit + ui_, sx, sy);
+                p.put_hotB(a.mg_lr, lit + ui_, sb);
         }
     }
     const auto stars = [&](int hs, B b0, int step6, int step8) {
@@ -489,6 +598,7 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
         }
     };
     const auto money = [](int v) { return "$" + std::to_string(v); };
+    const int pers_key = pers ? personnel_sort_key(st.pers_tab, st.pers_sort_key) : -1;
     for (int k = 0; k < 4; ++k) {
         if (scroll + k >= total) break;
         const std::size_t r = rows[static_cast<std::size_t>(scroll + k)];
@@ -503,9 +613,7 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
                 nm.first = first;
                 nm.nick = nick;
                 nm.last = sur;
-            } else if (pers) {
-                nm = split_name(wq.person_name(e));
-            } else {
+            } else {   // No joined-name split; the non-personnel arm's label
                 nm.last = wq.member_label(r, st.roster);
             }
         }
@@ -515,6 +623,9 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
             kidnapped = hp_kidnapped(world, r);
             red = e.paid_wage() + 20 < e.wage_demand;
             key_byte_hs = hp_half_stars(st.hood_key, hp_skill(e, st.hood_key));
+        } else if (pers_key >= 0) {   // RECRUIT-SORT: the active key's stars (retail draws none here)
+            const core::Entity& e = world.entities().all()[r];
+            key_byte_hs = hp_half_stars(pers_key, hp_skill(e, pers_key));
         }
         const B pb = hp_slot(kBHpPortrait, k);
         if (kidnapped) {
@@ -537,11 +648,11 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
         if (sel == k) p.putB(a.mg_ll1, 55, hp_slot(kBHpSelect, k));
         const Rgba ink = red ? kInkRed : kInk;
         if (!nm.first.empty()) p.textB(hp_slot(kBHpName, k), nm.first, ink);
-        if (!nm.nick.empty())
-            p.textB(hp_slot(kBHpNick, k), "`" + nm.nick + "'", ink);
+        // g: the nick line is drawn whatever the nick (an empty one prints `').
+        p.textB(hp_slot(kBHpNick, k), hp_nick_text(world.entities().all()[r], pers, nm.nick), ink);
         p.textB(hp_slot(kBHpSurname, k), nm.last, ink);
         // The sort-key stars on the card top. B23: Hoods only: 0x473B40 draws none.
-        if (!pers) stars(key_byte_hs, hp_slot(kBHpStar0, k), 16, 19);
+        if (!pers || pers_key >= 0) stars(key_byte_hs, hp_slot(kBHpStar0, k), 16, 19);
         p.putB(a.mg_ll1, 63, hp_slot(kBHpPayBox, k));
         if (pers) {
             p.textB(hp_slot(kBHpPay, k),
@@ -555,10 +666,8 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
     p.putB(a.mg_ll, 62, kBHpCorner);
     // 233 on the hood tab (LieutRight fr125, pressed 126).
     if (pers && st.pers_tab == 2 && a.mg_lr && a.mg_lr->size() > 126) {
-        const assets::Sprite& f = (*a.mg_lr)[125];
         p.putB(a.mg_lr,
-               held(ps.BX(kBHpAllPool), ps.BY(kBHpAllPool), ps.W(f.w),
-                    ps.W(f.h))
+               st.hp_latch == kHpAllPoolId   // The latched id's face
                    ? 126u
                    : 125u,
                kBHpAllPool);
@@ -566,8 +675,7 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
     // The SP_Res arrows (fr7 / fr10, pressed fr8 / fr11 while
     // LMB is held over them); a disabled arrow is not drawn.
     const auto arrow = [&](const B& b, std::size_t fr) {
-        const bool h = held(ps.BX(b), ps.BY(b), ps.W(kHireArrowW),
-                            ps.W(kHireArrowH));
+        const bool h = st.hp_latch == (fr == kHireUpFr ? kHireUpId : kHireDownId);
         p.put_hotB(a.mg_spres, h ? fr + 1 : fr, b);   // B23: retail adds the hot spot
     };
     if (hire_up_enabled(scroll)) arrow(kBHireUp, kHireUpFr);
@@ -581,7 +689,7 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
     const bool specialist = pers && world.entities().all()[r].raw_tag != 29;
     const auto skill_row = [&](int row, int i, std::uint8_t b) {
         const B lb{kHpLabelX6, kHpLabelY6[row], kHpLabelX8, kHpLabelY8[row]};
-        p.textB(lb, kHpSkillNames[i], kInk);
+        p.textB(lb, kHpSkillNames[i], i == pers_key ? kInkRed : kInk);   // RECRUIT-SORT
         stars(hp_half_stars(i, b),
               B{kHpStarX6, kHpStarY6[row], kHpStarX8, kHpStarY8[row]}, 14,
               19);
@@ -598,7 +706,9 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
         std::size_t fr = b.fr;
         if (button_state(b.id) == 2)
             fr = ps.hi ? kHpDisabled8 : b.fr + 2;
-        else if (held(ps.BX(bb), ps.BY(bb), ps.W(24), ps.W(24)) ||
+        else if (st.hp_latch == b.id ||
+                 (!(b.id == kHpPromoteId || b.id == kHpTeamId || (pers && b.id == kHpSackId)) &&
+                  held(ps.BX(bb), ps.BY(bb), ps.W(24), ps.W(24))) ||
                  (b.id == kHpPayId && st.hp_clip))
             fr = b.fr + 1;
         p.putB(a.mg_ll, fr, bb);
@@ -609,8 +719,11 @@ void HirePage::draw(const BookPaint& p, float mx, float my) const {
     if (!st.hp_clip) return;
     // B23: the order is plate, L, R, tally, bills, cash (0x471AD0).
     p.putB(a.mg_ll, 97, ui::kBMoneyPlate);
-    p.putB(a.mg_ll, 31, ui::kBMoneyBtnL);
-    p.putB(a.mg_ll, 33, ui::kBMoneyBtnR);
+    // The pressed face is the latched id's (0x471AD0: 32 / 34).
+    p.putB(a.mg_ll, st.lmb && st.spin_hp && st.spin_id == kHpPayUpId ? 32 : 31,
+           ui::kBMoneyBtnL);
+    p.putB(a.mg_ll, st.lmb && st.spin_hp && st.spin_id == kHpPayDownId ? 34 : 33,
+           ui::kBMoneyBtnR);
     if (a.mg_ll1)
         draw_digits(out, *p.bk(a.mg_ll1), 5, ps.BX(ui::kBMoneyTally),
                     ps.BY(ui::kBMoneyTally), ps.W(84), ps.W(19),

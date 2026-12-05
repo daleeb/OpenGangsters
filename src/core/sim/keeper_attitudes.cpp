@@ -26,6 +26,18 @@ bool keeper_is_class15(const Cell& m) {
     return g < 0 && m.occupied != 0;
 }
 
+std::uint8_t keeper_crime_baseline(const CityGrid& grid, const Cell& c, int g, std::uint32_t bx,
+                                   std::uint32_t by, bool gang_exists) {
+    if (g < 0 || g > 3) return 0;
+    const auto G = static_cast<std::size_t>(g);
+    bool turf = false;
+    if (gang_exists)
+        if (const auto* cl = grid.block_claims(bx, by)) turf = (*cl)[G] > 0;
+    return static_cast<std::uint8_t>(static_cast<int>(c.occ_hostility[G]) +
+                                     static_cast<int>(grid.keeper_crime_base) +
+                                     (turf ? 0 : 0x14) - static_cast<int>(c.occ_fear[G]));
+}
+
 void priest_opinion_spread(const Entity& priest, CityGrid& grid) {
     const int ax = priest.anchor_col;   // movsx word [esi+70h]
     const int ay = priest.anchor_row;   // movsx word [esi+72h]
@@ -63,8 +75,12 @@ void keeper_racket_tier_drift(CityGrid& grid) {
     for (Cell& c : grid.cells_mutable()) {
         if (!is_own_master(c) || !keeper_is_class15(c)) continue;
         if (c.racket_gang < 0 || c.racket_gang > 3) continue;   // vt+0xB0: no owner
+        // 0x6272B0 reads the block byte LIVE (the cell's block
+        // [x/5 + W*(y/5)] +0x79 + the racket owner's gang), not a per-cell copy.
+        const auto* tiers = grid.block_prot_levels(c.fine_col / 5u, c.fine_row / 5u);
+        if (!tiers) continue;
         int d = 0;
-        switch (c.racket_level) {   // the 0x6272B0 switch on block +0x79 + owner
+        switch ((*tiers)[static_cast<std::size_t>(c.racket_gang)]) {
             case 0: d = -16; break;
             case 1: d = -8; break;
             case 3: d = 2; break;

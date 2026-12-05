@@ -25,7 +25,7 @@
 namespace goc::platform {
 
 namespace {
-// Live AudioSystems, for the window-focus broadcast (notify_window_focus).
+// Live AudioSystems (the minimize / restore broadcast).
 std::vector<AudioSystem*>& live_systems() {
     static std::vector<AudioSystem*> systems;
     return systems;
@@ -150,6 +150,7 @@ AudioSystem::~AudioSystem() {
     if (music_) SDL_DestroyAudioStream(static_cast<SDL_AudioStream*>(music_));
     if (narration_)
         SDL_DestroyAudioStream(static_cast<SDL_AudioStream*>(narration_));
+    if (bark_) SDL_DestroyAudioStream(static_cast<SDL_AudioStream*>(bark_));
     if (device_) SDL_CloseAudioDevice(device_);
     // Balance the ctor's SDL_InitSubSystem (guarded: init may have failed).
     if (SDL_WasInit(SDL_INIT_AUDIO)) SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -173,8 +174,12 @@ void AudioSystem::set_music_muted(bool m) {
                                music_gain());
 }
 
-void AudioSystem::play(const SoundBuffer& s, float gain) {
-    if (!valid_ || !s.valid() || !sfx_enabled_) return;
+void AudioSystem::play(const SoundBuffer& s, float gain, VoiceGroup group) {
+    (void)play_impl(s, gain, group);
+}
+
+int AudioSystem::play_impl(const SoundBuffer& s, float gain, VoiceGroup group) {
+    if (!valid_ || !s.valid() || !sfx_enabled_) return -1;
     // Pick a free (drained) voice; steal voice 0 if all busy.
     int slot = -1;
     for (int i = 0; i < kVoices; ++i) {
@@ -192,29 +197,47 @@ void AudioSystem::play(const SoundBuffer& s, float gain) {
     spec.channels = s.channels;
     spec.freq = s.freq;
     SDL_AudioStream* st = SDL_CreateAudioStream(&spec, nullptr);
-    if (!st) return;
+    if (!st) return -1;
     if (!SDL_BindAudioStream(device_, st)) {
         SDL_DestroyAudioStream(st);
-        return;
+        return -1;
     }
     SDL_SetAudioStreamGain(st, gain * sfx_gain());
     SDL_PutAudioStreamData(st, s.pcm.data(), static_cast<int>(s.pcm.size()));
     SDL_FlushAudioStream(st);
     voices_[slot] = st;
+    voice_group_[slot] = group;
+    voice_gen_[slot] = (voice_gen_[slot] + 1) & 0xFFFFFFu;
+    if (voice_gen_[slot] == 0) voice_gen_[slot] = 1;
+    return voice_handle(slot, voice_gen_[slot]);
 }
 
 // SoundMgr stop-all 0x6ABA70 stops every playing one-shot
 // event (bit 0 -> 0x4017AD); the device keeps running.
-void AudioSystem::stop_oneshots() {
-    for (void*& v : voices_)
-        if (v) SDL_ClearAudioStream(static_cast<SDL_AudioStream*>(v));
+void AudioSystem::stop_oneshots(VoiceGroup group) {
+    for (int i = 0; i < kVoices; ++i)
+        if (voices_[i] && voice_group_[i] == group)
+            SDL_ClearAudioStream(static_cast<SDL_AudioStream*>(voices_[i]));
+}
+
+// 0x4017AD -> 0x6AAA50 stops that one DirectSound instance. The handle's generation
+// must still match (a slot stolen or reused since is not this voice any more).
+void AudioSystem::stop_voice(int handle) {
+    if (handle < 0) return;
+    const int slot = voice_handle_slot(handle);
+    if (slot >= kVoices || !voices_[slot] || voice_gen_[slot] != voice_handle_gen(handle)) return;
+    SDL_ClearAudioStream(static_cast<SDL_AudioStream*>(voices_[slot]));
 }
 
 void AudioSystem::play_panned(const SoundBuffer& s, float lgain, float rgain) {
-    if (!valid_ || !s.valid() || s.channels < 1) return;
+    (void)play_panned_voice(s, lgain, rgain);
+}
+
+int AudioSystem::play_panned_voice(const SoundBuffer& s, float lgain, float rgain) {
+    if (!valid_ || !s.valid() || s.channels < 1) return -1;
     lgain = std::min(std::max(lgain, 0.0f), 1.0f);
     rgain = std::min(std::max(rgain, 0.0f), 1.0f);
-    if (lgain <= 0.0f && rgain <= 0.0f) return;
+    if (lgain <= 0.0f && rgain <= 0.0f) return -1;
     // Pre-mix the pan into a stereo copy (SDL streams carry one gain only).
     SoundBuffer mix;
     mix.freq = s.freq;
@@ -232,7 +255,7 @@ void AudioSystem::play_panned(const SoundBuffer& s, float lgain, float rgain) {
         out[f * 2 + 0] = static_cast<std::int16_t>(l * lgain);
         out[f * 2 + 1] = static_cast<std::int16_t>(r * rgain);
     }
-    play(mix, 1.0f);
+    return play_impl(mix, 1.0f, VoiceGroup::Event);
 }
 
 int AudioSystem::loop_start(const SoundBuffer& s, float left, float right) {
@@ -373,12 +396,58 @@ void AudioSystem::set_music_paused(bool paused) {
 }
 
 void AudioSystem::set_suspended(bool on) {
+    // 0x732F50 / 0x733100 over the game's own buffers only (see the
+    // header). The device itself is never paused (that froze the reel's
+    // soundtrack and the music with everything else).
+    if (on == suspended_) return;
     suspended_ = on;
     if (!valid_) return;
-    if (on)
-        SDL_PauseAudioDevice(device_);
-    else
-        SDL_ResumeAudioDevice(device_);
+    const auto toggle = [&](void* p) {
+        if (!p) return;
+        auto* st = static_cast<SDL_AudioStream*>(p);
+        if (on) SDL_UnbindAudioStream(st);
+        else SDL_BindAudioStream(device_, st);
+    };
+    for (void* v : voices_) toggle(v);
+    toggle(narration_);
+    toggle(bark_);
+    for (LoopVoice& l : loops_) {
+        if (!l.active || !l.stream) continue;
+        auto* st = static_cast<SDL_AudioStream*>(l.stream);
+        if (on) {
+            SDL_UnbindAudioStream(st);
+        } else {
+            // Stop + SetCurrentPosition(0): a loop resumes from its start.
+            SDL_ClearAudioStream(st);
+            l.pos = 0;
+            SDL_BindAudioStream(device_, st);
+        }
+    }
+}
+
+void AudioSystem::bark_start(const SoundBuffer& s) {
+    bark_stop();
+    if (!valid_ || !s.valid() || !sfx_enabled_) return;
+    SDL_AudioSpec spec{};
+    spec.format = SDL_AUDIO_S16LE;
+    spec.channels = s.channels;
+    spec.freq = s.freq;
+    SDL_AudioStream* st = SDL_CreateAudioStream(&spec, nullptr);
+    if (!st) return;
+    if (!SDL_BindAudioStream(device_, st)) {
+        SDL_DestroyAudioStream(st);
+        return;
+    }
+    SDL_SetAudioStreamGain(st, sfx_gain());
+    SDL_PutAudioStreamData(st, s.pcm.data(), static_cast<int>(s.pcm.size()));
+    SDL_FlushAudioStream(st);
+    bark_ = st;
+}
+
+void AudioSystem::bark_stop() {
+    if (!bark_) return;
+    SDL_DestroyAudioStream(static_cast<SDL_AudioStream*>(bark_));
+    bark_ = nullptr;
 }
 
 void AudioSystem::voice_start(const SoundBuffer& s) {
@@ -413,6 +482,37 @@ void AudioSystem::voice_stop() {
     narration_ = nullptr;
 }
 
+void AudioSystem::reel_start(const SoundBuffer& s) {
+    reel_stop();
+    if (!valid_ || !s.valid() || !sfx_enabled_) return;
+    SDL_AudioSpec spec{};
+    spec.format = SDL_AUDIO_S16LE;
+    spec.channels = s.channels;
+    spec.freq = s.freq;
+    SDL_AudioStream* st = SDL_CreateAudioStream(&spec, nullptr);
+    if (!st) return;
+    if (!SDL_BindAudioStream(device_, st)) {
+        SDL_DestroyAudioStream(st);
+        return;
+    }
+    SDL_SetAudioStreamGain(st, sfx_gain());
+    SDL_PutAudioStreamData(st, s.pcm.data(), static_cast<int>(s.pcm.size()));
+    SDL_FlushAudioStream(st);
+    reel_ = st;
+}
+
+bool AudioSystem::reel_playing() const {
+    if (!reel_) return false;
+    auto* st = static_cast<SDL_AudioStream*>(reel_);
+    return SDL_GetAudioStreamQueued(st) > 0 || SDL_GetAudioStreamAvailable(st) > 0;
+}
+
+void AudioSystem::reel_stop() {
+    if (!reel_) return;
+    SDL_DestroyAudioStream(static_cast<SDL_AudioStream*>(reel_));
+    reel_ = nullptr;
+}
+
 #else  // headless stub
 
 AudioSystem::AudioSystem() { live_systems().push_back(this); }
@@ -427,9 +527,11 @@ void AudioSystem::set_music_volume(float g) {
     music_volume_ = std::clamp(g, 0.0f, 1.0f);
 }
 void AudioSystem::set_music_muted(bool m) { music_muted_ = m; }
-void AudioSystem::play(const SoundBuffer&, float) {}
+void AudioSystem::play(const SoundBuffer&, float, VoiceGroup) {}
 void AudioSystem::play_panned(const SoundBuffer&, float, float) {}
-void AudioSystem::stop_oneshots() {}
+int AudioSystem::play_panned_voice(const SoundBuffer&, float, float) { return -1; }
+void AudioSystem::stop_voice(int) {}
+void AudioSystem::stop_oneshots(VoiceGroup) {}
 int AudioSystem::loop_start(const SoundBuffer&, float, float) { return -1; }
 void AudioSystem::loop_set(int, float, float, float) {}
 void AudioSystem::loop_stop(int) {}
@@ -440,14 +542,17 @@ bool AudioSystem::music_playing() const { return false; }
 void AudioSystem::stop_music() {}
 void AudioSystem::set_music_paused(bool paused) { music_paused_ = paused; }
 void AudioSystem::set_suspended(bool on) { suspended_ = on; }
+// The stub mirrors the reel stream's state (no device, no drain): started ->
+// playing until stopped; set_suspended never changes it.
+void AudioSystem::reel_start(const SoundBuffer& s) { reel_mirror_ = s.valid() && sfx_enabled_; }
+bool AudioSystem::reel_playing() const { return reel_mirror_; }
+void AudioSystem::reel_stop() { reel_mirror_ = false; }
 void AudioSystem::voice_start(const SoundBuffer&) {}
+void AudioSystem::bark_start(const SoundBuffer&) {}
+void AudioSystem::bark_stop() {}
 bool AudioSystem::voice_playing() const { return false; }
 void AudioSystem::voice_stop() {}
 
 #endif
-
-void notify_window_focus(bool focused) {
-    for (AudioSystem* a : live_systems()) a->set_suspended(!focused);
-}
 
 }  // namespace goc::platform

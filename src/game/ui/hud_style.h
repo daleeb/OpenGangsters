@@ -25,15 +25,6 @@ inline constexpr assets::Rgba kBtnBorder{120, 128, 150, 255};
 inline constexpr assets::Rgba kPanel{14, 16, 24, 255};
 inline constexpr assets::Rgba kAccent{212, 175, 55, 255};
 
-// Per-gang HUD colours (same palette as the entity markers/washes; the
-// ring/dot ART tones — NOT the retail text LUT, present/views/gang_text.h).
-inline assets::Rgba hud_gang_colour(std::size_t i) {
-    static const assets::Rgba kC[] = {
-        {230, 60, 60, 255}, {60, 120, 230, 255}, {70, 200, 90, 255},
-        {230, 200, 60, 255}};
-    return kC[i % 4];
-}
-
 // Text helpers: the original TextFont.spr when present, the pixel font as
 // the fallback (`scale` applies to the fallback only).
 inline int hud_text_width(const SprFont* font, const std::string& s,

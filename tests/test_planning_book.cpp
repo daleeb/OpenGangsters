@@ -21,6 +21,7 @@
 #include "game/ui/book_layout.h"
 #include "game/ui/book_map.h"
 #include "game/ui/person_chip.h"
+#include "game/ui/chrome.h"
 #include "game/ui/watch_window.h"
 #include "test_framework.h"
 
@@ -472,77 +473,80 @@ GOC_TEST(book_reports_column_layout) {
     }
 }
 
-// Person watch windows: the [WSS] §5.1 window hit model — 4S edge
-// bands (codes 1-8 with the corner splits), the 25S close box + title
-// drag band, client 9, outside 0 — and the §6.2 resize clamps (min client
-// 96x96, max = the window).
+// Person watch windows: the window hit model. Re-pin: the watch's hit is retail's
+// 0x4A90F0 on 0x735820 (wnd_hit; L57 L when mx < x + 4, R when mx > x + w, L66 T when
+// my < y + 4, B when my > y + h + 17; the window spans x .. x + w + 8 and y .. y + h + 25
+// INCLUSIVE; the title arm 400 / 402 at (mx - x - 4) < 25; the strip 100 + (mx - x - 4) / 24
+// from y + 22 to y + 45, 11 past its art, 9 below), not the recode's old 4S-band model.
 GOC_TEST(watch_window_hit_model) {
     using namespace goc::game::ui;
-    const float wx = 100, wy = 50;
-    const int cw = 220, ch = 170, S = 1;
+    const int x = 100, y = 50;
+    const int cw = 220, ch = 170, S = 1, sh = 24, sw = 128;
     const int ow = watch_outer_w(cw, S), oh = watch_outer_h(ch, S);
     EXPECT_EQ(ow, 228);   // cw + 8
     EXPECT_EQ(oh, 195);   // ch + 25
     const auto hit = [&](int dx, int dy) {
-        return watch_hit_code(wx + static_cast<float>(dx),
-                              wy + static_cast<float>(dy), wx, wy, cw, ch,
-                              S);
+        return wnd_hit(S, x, y, cw, ch, sh, sw, static_cast<float>(x + dx),
+                       static_cast<float>(y + dy));
     };
-    // Outside.
+    // Outside: the outer edge x + cw + 8 / y + ch + 25 is INSIDE (L47 inclusive).
     EXPECT_EQ(hit(-1, 10), 0);
-    EXPECT_EQ(hit(ow, 10), 0);
+    EXPECT_EQ(hit(ow + 1, 10), 0);
     EXPECT_EQ(hit(10, -1), 0);
-    EXPECT_EQ(hit(10, oh), 0);
+    EXPECT_EQ(hit(10, oh + 1), 0);
+    EXPECT(hit(ow, 100) != 0);
+    EXPECT(hit(100, oh) != 0);
     // Corner bands.
     EXPECT_EQ(hit(1, 1), 1);            // TL
     EXPECT_EQ(hit(1, oh - 1), 2);       // BL
     EXPECT_EQ(hit(ow - 1, 1), 3);       // TR
     EXPECT_EQ(hit(ow - 1, oh - 1), 4);  // BR
-    // Edge bands.
+    // Edge bands: the right and bottom ones are 8 px (x + cw + 1 .. + 8, y + ch + 18 .. + 25).
     EXPECT_EQ(hit(1, 100), 5);          // L
-    EXPECT_EQ(hit(ow - 1, 100), 6);     // R
+    EXPECT_EQ(hit(cw + 1, 100), 6);
+    EXPECT_EQ(hit(cw + 8, 100), 6);     // R
     EXPECT_EQ(hit(100, 1), 7);          // T
-    EXPECT_EQ(hit(100, oh - 1), 8);     // B
-    // Title bar: close box spans the first 25S past the left border.
+    EXPECT_EQ(hit(100, ch + 17), 9);
+    EXPECT_EQ(hit(100, ch + 18), 8);
+    EXPECT_EQ(hit(100, ch + 25), 8);    // B
+    // Title bar: close box spans the first 25 past the left border; y + 21 is still the title.
     EXPECT_EQ(hit(4 + 10, 12), 400);
     EXPECT_EQ(hit(4 + 24, 12), 400);
     EXPECT_EQ(hit(4 + 25, 12), 402);
     EXPECT_EQ(hit(150, 12), 402);
-    // Client.
+    EXPECT_EQ(hit(150, 21), 402);
+    // The strip: y + 22 .. y + 45 is slot 100 + (mx - x - 4) / 24; past its art (128) 11.
+    EXPECT_EQ(hit(4 + 3, 22), 100);
+    EXPECT_EQ(hit(4 + 24, 30), 101);
+    EXPECT_EQ(hit(4 + 129, 30), 11);
+    EXPECT_EQ(hit(100, 45), 100 + (100 - 4) / 24);
+    // Client below the strip.
+    EXPECT_EQ(hit(100, 46), 9);
     EXPECT_EQ(hit(100, 100), 9);
-    // Chrome-tier scale: the bands scale with S.
-    EXPECT_EQ(watch_hit_code(wx + 7, wy + 100, wx, wy, cw, ch, 2), 5);
-    EXPECT_EQ(watch_hit_code(wx + 9, wy + 100, wx, wy, cw, ch, 2), 9);
-    // Resize clamps.
-    EXPECT_EQ(watch_clamp_client(10, 1024, 8, 1), kWatchMinClient);
-    EXPECT_EQ(watch_clamp_client(2000, 1024, 8, 1), 1016);
-    EXPECT_EQ(watch_clamp_client(200, 1024, 8, 1), 200);
+    // Chrome-tier scale: the bands scale with S (L: mx < x + 4S).
+    EXPECT_EQ(wnd_hit(2, x, y, cw, ch, sh, sw, static_cast<float>(x + 7), static_cast<float>(y + 100)), 5);
+    EXPECT_EQ(wnd_hit(2, x, y, cw, ch, sh, sw, static_cast<float>(x + 8), static_cast<float>(y + 100)), 9);
 }
 
-// Person chips: the 0x68EA80 activity-glyph table (RESOLVED — goal kind
-// -> TextFont icon glyph), the recode's observable
-// projection, and the 0x70E340 chip metrics.
+// Person chips: the 0x68EA80 glyph table (it switches on the carried-weapon
+// byte +0xC4) and the 0x70E340 chip metrics.
 GOC_TEST(person_chip_glyph_model) {
     using namespace goc::game::ui;
-    // The retail goal switch, byte-exact (U1 table).
-    EXPECT_EQ(activity_glyph_for_goal(1), kGlyphStop);
-    EXPECT_EQ(activity_glyph_for_goal(2), kGlyphWalk);
-    EXPECT_EQ(activity_glyph_for_goal(3), kGlyphShoot);
-    EXPECT_EQ(activity_glyph_for_goal(4), kGlyphDie);
-    EXPECT_EQ(activity_glyph_for_goal(9), kGlyphFire);
-    EXPECT_EQ(activity_glyph_for_goal(10), kGlyphVehicle);
-    EXPECT_EQ(activity_glyph_for_goal(11), kGlyphCloseCombat);
-    EXPECT_EQ(activity_glyph_for_goal(5), kGlyphNone);   // Flee -> default
-    EXPECT_EQ(activity_glyph_for_goal(0), kGlyphNone);
+    // The retail weapon switch, byte-exact: 1 rifle 25, 2 shotgun 26, 3 tommy 24, 4 -> 28,
+    // 9 pistol 27, 10 twin pistols 23, 11 -> 29, default 32.
+    EXPECT_EQ(weapon_glyph(1), kGlyphRifle);
+    EXPECT_EQ(weapon_glyph(2), kGlyphShotgun);
+    EXPECT_EQ(weapon_glyph(3), kGlyphTommy);
+    EXPECT_EQ(weapon_glyph(4), kGlyphWeapon4);
+    EXPECT_EQ(weapon_glyph(9), kGlyphPistol);
+    EXPECT_EQ(weapon_glyph(10), kGlyphTwinPistols);
+    EXPECT_EQ(weapon_glyph(11), kGlyphWeapon11);
+    EXPECT_EQ(weapon_glyph(5), kGlyphNone);
+    EXPECT_EQ(weapon_glyph(0), kGlyphNone);
     // Glyph codes are the authored TextFont icon frames 23..29 / space 32.
-    EXPECT_EQ(kGlyphVehicle, 23);
-    EXPECT_EQ(kGlyphCloseCombat, 29);
+    EXPECT_EQ(kGlyphTwinPistols, 23);
+    EXPECT_EQ(kGlyphWeapon11, 29);
     EXPECT_EQ(kGlyphNone, 32);
-    // The observable projection: vehicle > order > stop; dead = Die.
-    EXPECT_EQ(activity_glyph(true, true, true), kGlyphVehicle);
-    EXPECT_EQ(activity_glyph(true, false, true), kGlyphWalk);
-    EXPECT_EQ(activity_glyph(true, false, false), kGlyphStop);
-    EXPECT_EQ(activity_glyph(false, false, false), kGlyphDie);
     // Chip metrics (0x70E340): w = max+6, h = 2*lineH+6.
     EXPECT_EQ(chip_w(40, 60), 66);
     EXPECT_EQ(chip_w(60, 40), 66);

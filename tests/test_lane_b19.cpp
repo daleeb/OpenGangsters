@@ -349,16 +349,16 @@ GOC_TEST(ui17b_lieutenant_area_toggle_rules_and_save) {
             lts.push_back(static_cast<std::uint32_t>(i) + 1);
     EXPECT(lts.size() >= 2);
     if (lts.size() < 2) return;
-    // Find a block the gang knows.
+    // Find a block the gang controls. Re-pin: the retail gate is the
+    // block's control byte block+0x6A+gang (0x4ED4F0 L101 @0x4ED6C4-0x4ED6D7,
+    // 0x755FF0 L112), no longer "any cell known" (old pin: known_to(0)).
     int kb = -1, kr = -1;
     for (int r = 0; r < static_cast<int>(w->grid()->height()) && kb < 0; ++r)
-        for (int c = 0; c < static_cast<int>(w->grid()->width()) && kb < 0; ++c)
-            for (int s = 0; s < 25 && kb < 0; ++s) {
-                const auto* cell = w->grid()->at(
-                    static_cast<std::uint32_t>(5 * c + s % 5),
-                    static_cast<std::uint32_t>(5 * r + s / 5));
-                if (cell && cell->known_to(0)) { kb = c; kr = r; }
-            }
+        for (int c = 0; c < static_cast<int>(w->grid()->width()) && kb < 0; ++c) {
+            const auto* cl = w->grid()->block_claims(static_cast<std::uint32_t>(c),
+                                                     static_cast<std::uint32_t>(r));
+            if (cl && (*cl)[0] != 0) { kb = c; kr = r; }
+        }
     EXPECT(kb >= 0);
     if (kb < 0) return;
     EXPECT_EQ(w->toggle_lieutenant_area(lts[0], kb, kr, kb, kr), 1);

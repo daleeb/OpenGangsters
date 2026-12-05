@@ -211,7 +211,7 @@ GOC_TEST(ord15_dispatch_arming_priority_and_death_decrement) {
     EXPECT_EQ(arm0[goc::core::gun_armory_slot(3)], 1);    // stocks unchanged
     EXPECT_EQ(arm0[goc::core::gun_armory_slot(2)], 1);
     w->debug_kill_person(static_cast<std::uint32_t>(men[0]) + 1, 2);
-    w->debug_reap_dead_weapons();
+    w->debug_die_weapon(static_cast<std::uint32_t>(men[0]) + 1);   // The gun goes inside the Die
     EXPECT_EQ(arm0[goc::core::gun_armory_slot(3)], 0);    // 0x6F84B0
     EXPECT_EQ(static_cast<int>(all[men[0]].weapon), 0);
 }
@@ -480,7 +480,9 @@ GOC_TEST(flow13b_lucky_in_town_lead) {
     all[a].ethnic = 14;
     all[a].first_name = 0;
     all[a].second_name = 0;
-    all[a].joined_week = w->week() + 1;   // joined this week
+    // Re-pin (0x59BAF0): the AI gang's lead comes from its +0x27C list, not a
+    // joined-this-week stamp; he is on gang 1's list as his Recruit order left him.
+    w->debug_list_recruit(1, static_cast<std::uint32_t>(a) + 1);
     w->debug_set_news_latch(0, 0xFFFFFFFFu);
     w->debug_set_news_latch(1, 0xFFFFFFFFu);
     w->debug_set_news_latch(2, 0xFFFFFFFFu);
@@ -490,7 +492,16 @@ GOC_TEST(flow13b_lucky_in_town_lead) {
     EXPECT(w->news_lead().subline.find(" ENTICES TOP HITMAN TO JOIN GANG") !=
            std::string::npos);
     EXPECT_EQ(w->news_lead().subject_index1, static_cast<std::uint32_t>(a) + 1);
-    // A week later he is no longer news (the reduction's join window).
-    w->debug_news_at_rollover();
-    EXPECT(w->news_lead().headline != "LUCKY'S IN TOWN!");
+    // The stand-in is gone: a man who joined this week but is on no list is not news.
+    auto w2 = world_of("Scene1");
+    EXPECT(w2.has_value());
+    if (!w2) return;
+    auto& all2 = const_cast<goc::core::EntityStore&>(w2->entities()).all_mutable();
+    all2[a].ethnic = 14;
+    all2[a].first_name = 0;
+    all2[a].second_name = 0;
+    all2[a].joined_week = w2->week() + 1;
+    for (std::size_t g = 0; g < 4; ++g) w2->debug_set_news_latch(g, 0xFFFFFFFFu);
+    w2->debug_news_at_rollover();
+    EXPECT(w2->news_lead().headline != "LUCKY'S IN TOWN!");
 }

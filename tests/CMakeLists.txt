@@ -48,6 +48,7 @@ add_executable(goc_tests
     test_lane_b19.cpp
     test_lane_b20.cpp
     test_lane_b24.cpp
+    test_lane_w51l21.cpp
     test_lane_b25.cpp
     test_lane_s2.cpp
     test_lane_s30.cpp
@@ -63,6 +64,14 @@ add_executable(goc_tests
     test_lane_s39.cpp
     test_lane_m1.cpp
     test_lane_w4.cpp
+    test_lane_w51l04.cpp
+    test_lane_w51l18.cpp
+    test_lane_w51l39.cpp
+    test_lane_w51l36.cpp
+    test_lane_w51l19.cpp
+    test_lane_w51l34.cpp
+    test_lane_w51l37.cpp
+    test_lane_w51l42.cpp
     test_lane_v2.cpp
     test_lane_s42.cpp
     test_lane_s45.cpp
@@ -94,13 +103,16 @@ add_executable(goc_tests
     test_lane_p6.cpp
     test_lane_r5.cpp
     test_lane_r5_session.cpp
+    test_lane_resave13.cpp
     test_lane_u3.cpp
     test_lane_u4.cpp
     test_lane_u5.cpp
+    test_lane_w51l33.cpp
     test_lane_u6.cpp
     test_lane_u7.cpp
     test_lane_u10.cpp
     test_lane_x1.cpp
+    test_lane_w51l23.cpp
     test_lane_x5.cpp
     test_lane_x6.cpp
     test_lane_w3.cpp
@@ -108,16 +120,24 @@ add_executable(goc_tests
     test_lane_u9.cpp
     test_lane_u11.cpp
     test_lane_t1.cpp
+    test_lane_w51l09.cpp
+    test_lane_w51l15.cpp
+    test_lane_w51l11.cpp
+    test_lane_w51l27.cpp
     test_lane_u12.cpp
     test_lane_u13.cpp
     test_lane_u14.cpp
     test_lane_u15.cpp
+    test_lane_w51l54.cpp
     test_lane_u16.cpp
+    test_lane_w51l53.cpp
     test_lane_s44.cpp
     test_lane_s37.cpp
     test_lane_s40.cpp
     test_lane_s43.cpp
     test_lane_w1.cpp
+    test_lane_w51l06.cpp
+    test_lane_w51l07.cpp
     test_lane_v3.cpp
     test_lane_y4.cpp
     test_lane_w2.cpp
@@ -169,6 +189,7 @@ add_executable(goc_tests
     test_lane_j2.cpp
     test_lane_pt2.cpp
     test_lane_hl1.cpp
+    test_lane_gl1.cpp
     test_lane_b13.cpp
     test_lane_b17.cpp
     test_lane_b10_route.cpp
@@ -277,12 +298,47 @@ add_executable(goc_tests
     test_lane_pt1.cpp
     test_lane_pt6.cpp
     test_lane_pt9.cpp
+    test_lane_w51l43.cpp
     test_lane_pt11.cpp
     test_lane_pt12.cpp
     test_lane_jt1.cpp
     test_lane_sp1.cpp
     test_lane_uc1.cpp
     test_lane_bm1.cpp
+    test_lane_kit1.cpp
+    test_lane_w51l58.cpp
+    test_lane_lw1.cpp
+    test_lane_dl1.cpp
+    test_lane_man1.cpp
+    test_lane_skl1.cpp
+    test_lane_ord7.cpp
+    test_lane_pay1.cpp
+    test_lane_w51l32.cpp
+    test_lane_w51l35.cpp
+    test_lane_law2.cpp
+    test_lane_w51l10.cpp
+    test_lane_wk1.cpp
+    test_lane_fu1.cpp
+    test_lane_dsp1.cpp
+    test_lane_acb1.cpp
+    test_lane_w51l45.cpp
+    test_lane_w51l44.cpp
+    test_lane_w51l44.cpp
+    test_lane_w51l61.cpp
+    test_lane_w51l22.cpp
+    test_lane_w51l24.cpp
+    test_lane_w51l25.cpp
+    test_lane_w51l05.cpp
+    test_lane_w51l02.cpp
+    test_lane_w51l01.cpp
+    test_lane_w51l16.cpp
+    test_lane_w51l40.cpp
+    test_lane_w51l12.cpp
+    test_lane_w51l08.cpp
+    test_lane_w51l03.cpp
+    test_lane_w51l17.cpp
+    test_lane_w51l20.cpp
+    test_lane_w51l26.cpp
     sha256.cpp)
 target_include_directories(goc_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"

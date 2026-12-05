@@ -174,19 +174,3 @@ GOC_TEST(newsseam_app1c_sim_lead_takes_the_front_page) {
     EXPECT(!goc::game::sim_lead_takes_front_page(w.news_lead(), 0));
 }
 
-// Finding (coordinator fix): "A new mayor" files once, on the
-// rollover frame - never on the frames after it while the week's digest
-// still says mayor_new (each re-file rang the cue, re-toasted and slammed
-// the clock to speed 1 for the whole week).
-GOC_TEST(newsseam_new_mayor_telegram_files_once_per_rollover) {
-    using goc::game::new_mayor_telegram_due;
-    EXPECT(new_mayor_telegram_due(true, true, 2));     // the rollover frame
-    EXPECT(!new_mayor_telegram_due(false, true, 2));   // later frames, same week
-    EXPECT(!new_mayor_telegram_due(true, false, 2));   // no change of mayor
-    EXPECT(!new_mayor_telegram_due(true, true, -1));   // an NPC mayor
-    // A week of frames after one change of mayor files exactly once.
-    int filed = 0;
-    for (int frame = 0; frame < 600; ++frame)
-        if (new_mayor_telegram_due(frame == 0, true, 1)) ++filed;
-    EXPECT_EQ(filed, 1);
-}

@@ -39,33 +39,54 @@ struct SoundDirector {
     // Observe the world and play everything the service emits this frame.
     // Returns true when a combat one-shot fired (jukebox combat request).
     bool update(core::World& world, const SoundListener& lis, double dt) {
-        refusal_hold_ = std::max(0.0, refusal_hold_ - dt);
+        book_voice_hold_ = std::max(0.0, book_voice_hold_ - dt);
         if (audio == nullptr) return false;
+        // s4C: a paused street frame calls the stop-all 0x6ABA70 every frame: the playing
+        // event voices (a bed's hum included) stop; streams (book voices, refusals, barks) and
+        // the UI buffers are not SoundMgr nodes and play on.
+        if (lis.paused) {
+            audio->stop_oneshots(platform::AudioSystem::VoiceGroup::Event);
+            keyed_.clear();
+        }
         bool combat = false;
         for (const AudioEvent& ev : service.update(world, lis, dt)) {
             combat = combat || ev.combat;
             switch (ev.type) {
                 case AudioEvent::Type::Clip: {
-                    if (const platform::SoundBuffer* b = clip_buffer(ev.sample))
-                        audio->play_panned(*b, ev.left, ev.right);
+                    if (const platform::SoundBuffer* b = clip_buffer(ev.sample)) {
+                        if (ev.voice_key != 0) {   // A stoppable slot-0 one-shot
+                            const int h = audio->play_panned_voice(*b, ev.left, ev.right);
+                            if (h >= 0) keyed_[ev.voice_key] = h;
+                        } else {
+                            audio->play_panned(*b, ev.left, ev.right);
+                        }
+                    }
+                    break;
+                }
+                case AudioEvent::Type::StopVoice: {
+                    auto it = keyed_.find(ev.voice_key);   // 0x4017AD -> 0x6AAA50
+                    if (it != keyed_.end()) {
+                        audio->stop_voice(it->second);
+                        keyed_.erase(it);
+                    }
                     break;
                 }
                 case AudioEvent::Type::Bark: {
                     const platform::SoundBuffer* b =
                         sample_buffer(bark_rel_path(ev.bark_id, ev.female));
                     if (b != nullptr) {
-                        audio->play_panned(*b, ev.left, ev.right);
-                        // Hold the single speech channel for the sample's
-                        // real length (SoundMgr +0x2804 handle equivalent).
-                        service.on_bark_started(duration(*b) + 0.1);
+                        // The speech stream is flat (0x403995 flags 0)
+                        // and its own voice, so stop-all leaves it playing; the
+                        // pump holds it for the sample's real length (no pad;
+                        // SoundMgr +0x2804 handle + 0x730F80 done).
+                        audio->bark_start(*b);
+                        service.on_bark_started(duration(*b));
                     }
                     break;
                 }
-                case AudioEvent::Type::Voice: {
-                    if (const platform::SoundBuffer* b = sample_buffer(ev.rel_path))
-                        audio->play_panned(*b, ev.left, ev.right);
+                case AudioEvent::Type::BookVoice:
+                    play_book_voice(ev.rel_path);
                     break;
-                }
                 case AudioEvent::Type::Refusal: {
                     // The sim-side reasoned refusals (bomb -6,
                     // bribe/setup -7, intimidate -2...) route through the
@@ -107,17 +128,20 @@ struct SoundDirector {
 
     // SoundMgr stop-all 0x6ABA70 (the weekly rollover's step 2).
     void stop_all() {
+        // The event group only: 0x6ABA70 touches neither the 0x7301E0 streams nor the UI buffers.
         service.stop_all();
         stop_loops();
-        if (audio != nullptr) audio->stop_oneshots();
+        keyed_.clear();
+        if (audio != nullptr) audio->stop_oneshots(platform::AudioSystem::VoiceGroup::Event);
     }
 
     // A session build - silence everything and restart the
     // observer on the new world (SoundEventService::reset).
     void reset_session() {
         stop_all();
+        if (audio != nullptr) audio->bark_stop();
         service.reset();
-        refusal_hold_ = 0.0;
+        book_voice_hold_ = 0.0;
     }
 
     // Drop every looping voice (scene change / return to menu).
@@ -128,20 +152,28 @@ struct SoundDirector {
         loop_handles_.clear();
     }
 
-    // Order-refused voice (0x5BBEE0): reason -12..-1 -> Samples wav. The
-    // original gated on the owner object's own voice handle (+0x33EC),
-    // separate from the bark queue - modelled as a local hold window.
-    // Defaults to the leader's DEFAULT_GENDER voice (the refusal answers
-    // the player's own order click).
-    void play_refusal(int reason) { play_refusal(reason, leader_female); }
-    void play_refusal(int reason, bool female) {
-        if (audio == nullptr || refusal_hold_ > 0.0) return;
-        const std::string rel = refusal_rel_path(reason, female);
-        if (rel.empty()) return;
+    // The management book's one voice handle (+0x33EC): the refusal 0x5BBEE0 and the death /
+    // assault voices (0x680810 / 0x67C7B0 / 0x67CED0 / 0x682290 / 0x682BB0 / 0x682980) all test it
+    // for -1 first, so a busy handle DROPS the new call (it is not queued). 0x7301E0 flags 0:
+    // flat, centred, full level; a file that does not open (the Women* names on the stock
+    // install) leaves the handle -1 and plays nothing. 0x5E4500 frees the handle at the first
+    // screen update after the stream ends, so the hold is the clip's length with no pad.
+    void play_book_voice(const std::string& rel) {
+        if (audio == nullptr || book_voice_hold_ > 0.0) return;
         const platform::SoundBuffer* b = sample_buffer(rel);
         if (b == nullptr) return;
-        audio->play(*b, 0.85f);
-        refusal_hold_ = duration(*b) + 0.1;
+        audio->play(*b, 1.0f, platform::AudioSystem::VoiceGroup::Stream);
+        book_voice_hold_ = duration(*b);
+    }
+
+    // Order-refused voice (0x5BBEE0): reason -12..-1 -> Samples wav, through the same handle.
+    // Defaults to the leader's DEFAULT_GENDER voice (the refusal answers the player's own
+    // order click).
+    void play_refusal(int reason) { play_refusal(reason, leader_female); }
+    void play_refusal(int reason, bool female) {
+        const std::string rel = refusal_rel_path(reason, female);
+        if (rel.empty()) return;
+        play_book_voice(rel);
     }
 
 private:
@@ -200,7 +232,8 @@ private:
         return it->second.valid() ? &it->second : nullptr;
     }
 
-    double refusal_hold_ = 0.0;
+    double book_voice_hold_ = 0.0;
+    std::map<std::uint32_t, int> keyed_;   // voice_key -> AudioSystem voice handle
     struct LoopHandle {
         int sample = -1;   // Sound.dat def the voice is playing
         int handle = -1;   // AudioSystem loop-voice handle

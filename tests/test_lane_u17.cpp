@@ -69,9 +69,9 @@ GOC_TEST(u17_savename_message9_sets_accept_live) {
     bk::save_name_key(st, bk::EditKey::Delete);   // case 0x89 posts it as well
     EXPECT_EQ(st.save_accept, 0);
     st.save_accept = 2;
-    bk::save_name_type(st, "?");   // in the charset: posted (CHOICE: not inserted)
+    bk::save_name_type(st, "?");   // in the charset: posted and (a) inserted
     EXPECT_EQ(st.save_accept, 0);
-    EXPECT(st.save_name.empty());
+    EXPECT_EQ(st.save_name, std::string("?"));
     // 0x703F80's stem: the padded buffer's trailing spaces, down to index 1.
     EXPECT(bk::SaveLoadPage::save_stem("") == " ");
     EXPECT(bk::SaveLoadPage::save_stem("Big Al") == "Big Al");
@@ -152,7 +152,7 @@ GOC_TEST(u17_savename_backspace_makes_accept_live_on_the_page) {
         goc::game::ui::WidgetList wl2;
         bk::BookScreen::page_layout(v, ps, wl2, -1.0f, -1.0f);
         for (const auto& w : wl2.widgets())
-            if (w.id == bk::kVaultAcceptId) return w.live && static_cast<bool>(w.on_click);
+            if (w.id == bk::kVaultAcceptId) return w.live && static_cast<bool>(w.on_release);
         return false;
     };
     EXPECT(!accept_live());
@@ -161,8 +161,8 @@ GOC_TEST(u17_savename_backspace_makes_accept_live_on_the_page) {
     goc::game::ui::WidgetList wl3;
     bk::BookScreen::page_layout(v, ps, wl3, -1.0f, -1.0f);
     for (const auto& w : wl3.widgets())
-        if (w.id == bk::kVaultAcceptId && w.on_click) {
-            w.on_click();
+        if (w.id == bk::kVaultAcceptId && w.on_release) {
+            w.on_release();   // Accept acts at the release
             break;
         }
     EXPECT(saved == bk::SaveLoadPage::named_slot_path(" ", slot));

@@ -76,16 +76,4 @@ inline bool sim_lead_takes_front_page(const core::World::NewsLead& lead,
     return !lead.empty() && election_result == 0;
 }
 
-// "A new mayor" (type 10, app-originated): files ONCE, on the rollover
-// frame whose digest saw the gang mayor change. digest().mayor_new holds
-// for the whole week after that rollover, and the reader no
-// longer drops a same-week same-title repeat (retail dedupes only inside
-// the 0x481C20 insert, types 0/2/7), so a per-frame test re-filed it every
-// frame - each with the telegram cue, the toast and the 0x74E470 speed-1
-// slam (finding).
-inline bool new_mayor_telegram_due(bool rolled_over, bool mayor_new,
-                                   int mayor_gang) {
-    return rolled_over && mayor_new && mayor_gang >= 0;
-}
-
 }  // namespace goc::game

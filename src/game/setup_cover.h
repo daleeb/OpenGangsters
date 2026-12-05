@@ -20,9 +20,9 @@
 //    the human's premises. A racket marker is a tag-15 occupier: not held.
 //  - knownness for a block-centre Lot (0x61F870 case 1, vt+0x90): retail's
 //    holder install on a Lot (vt+0xAC = 0x525710, case 0x1E -> vt+0x94 =
-//    0x5256E0) always reveals the Lot to its holder, so a held Lot counts as
-//    known. (The recode's shut-raze path does not set that bit: a core
-//    deviation filed as a note.)
+//    0x5256E0) always reveals the Lot to its holder, and so does every
+//    set_gang_host; the cover reads the Lot's known bit and vacant
+//    flag through cell_category (0x61F870) as retail does.
 #pragma once
 
 #include <array>
@@ -30,14 +30,21 @@
 #include <cstdint>
 #include <vector>
 
+namespace goc::data { struct EconState; }
 namespace goc::core {
 class CityGrid;
 class World;
 struct Entity;
 struct NewspaperOrg;
+struct Cell;
 }  // namespace goc::core
 
 namespace goc::game {
+
+// 0x61F870: the building class (vt+0x40) of a master cell for gang `human`: 0 shop, 1 big
+// shop / warehouse, 2 vacant (Empty Land), 3 outside limit, 5 charity, 6 municipal,
+// 7 type 9, 8 none, 9 known occupied premises.
+int cell_category(const core::Cell& master, int human);
 
 // One retail site mask (data +0, width +4, height +8): a bit per fine cell.
 // The recode keeps a byte per cell; 0x4125F0 (all zero) is empty().
@@ -157,8 +164,21 @@ const std::vector<std::size_t>* target_page_list(const SetupSites& s, int kind);
 // block sharing its master (vt+0x11C) and the master's slot; 6 / 8 / 10 every cell of
 // that type in the block; 7 the block's type-7 cells for a size-9 charity (0x528500);
 // any other type its own cell only.
+// The type-7 arm reads 0x528500 (size_class) == 9, so it needs the economics
+// state; with `econ == nullptr` a type-7 entry fills nothing.
 std::size_t page_row_person(const SetupSites& s, int kind, const core::CityGrid& grid,
-                            const std::vector<core::Entity>& ents, int fc, int fr);
+                            const std::vector<core::Entity>& ents, int fc, int fr,
+                            const data::EconState* econ = nullptr);
+
+// 0x528500 (052/00528500.txt), the building size class = the +0x40 byte
+// of the economics row of the cell at (x, y): types 1 / 2 / 4 -> 1; 3 / 5 -> the master's
+// kind row (vt+0x12C, a part forwards to its master); 6 -> grp4 start (city[626]); 7 ->
+// grp5 start + the charity sub-kind (0x55EBD0); 8 -> grp6 start + the civic kind
+// (0x6FD860); 9 -> grp7 start (city[630] + master+0x6C, stock grp7 holds one row);
+// 10 -> grp3 start (city[627] + cell+0x44, same); anything else, or an out-of-range
+// row, 0. The record's size is the Economics "Size" column (stock: 8 / 9 / 1 ...), NOT a
+// cell count.
+int size_class(const core::CityGrid& grid, const data::EconState& econ, int x, int y);
 
 // 0x5AB220's outputs this rule owns.
 struct StripCover {
@@ -252,6 +272,14 @@ struct StripCoverCache {
     // that centre's +0x10C bit. The cover is not re-run (0x5AB220 is not
     // called again).
     void note_setup_booked(int fc, int fr);
+    // (D5): 0x5B9C00 (@0x5BA1C8-@0x5BA32E): a booked card takes its
+    // selection out of its page plane (0x412480 `plane &= ~sel`: pages 1 Buy +0xFC, 4
+    // Collect +0xBC, 5 Adjust +0x34C, 6 Export +0x35C, 8 Guard +0x1AC, 10 Explore +0x9C,
+    // 14 Intimidate +0x1CC, 15 Extort +0xDC); 0x5BA630 0x5B5340 (Edit) put it
+    // back (0x412420 `plane |= sel`). Page 2 (Set Up): see the .cpp. `sel` is the card's
+    // selection (+0x2DF8) on a `fw`-wide fine grid; (fc, fr) the staged site.
+    void note_booked(int kind, const std::vector<std::uint8_t>& sel, int fw, int fc, int fr);
+    void note_unbooked(int kind, const std::vector<std::uint8_t>& sel, int fw, int fc, int fr);
 };
 
 }  // namespace goc::game

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "core/move/template_exits.h"
+
 namespace goc::core {
 namespace {
 
@@ -792,6 +794,57 @@ void spiral_first_step(std::uint8_t facing, const Cell* car_cell, IRng& rng, int
         dx = (rng.next_u32() & 1u) != 0 ? 1 : -1;         // rand(0x2F6)
     else
         dy = (rng.next_u32() & 1u) != 0 ? 1 : -1;         // rand(0x2F7)
+}
+
+bool door_point_60c0d0(const CityGrid& grid, CarPos& p, IRng& rng) {
+    const auto at = [&](int x, int y) -> const Cell* {
+        if (x < 0 || y < 0) return nullptr;
+        return grid.at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+    };
+    const Cell* v4 = at(p.x, p.y);
+    if (!v4) return false;
+    const int t = static_cast<std::int8_t>(v4->type);
+    if (t < 1 || t > 10) return false;
+    if (p.x % 5 == 2 && p.y % 5 == 2) {  // L43: a block-centre point moves first
+        if (t == 2 && v4->premises && v4->premises->tile_col != 0xFFFF) {
+            p.x = v4->premises->tile_col;   // the front link +0x56 / +0x58
+            p.y = v4->premises->tile_row;
+        } else {
+            p.x -= 1;
+        }
+        v4 = at(p.x, p.y);
+        if (!v4) return false;   // retail reads a null cell here; nothing to port
+    }
+    const TemplateExits doors = stock_template_exits(v4->word_0c);
+    int side = static_cast<int>(rng.next_u32() % 4u);   // L65: rand(0x13) % 4
+    int dx = 0, dy = 0, v19 = -1, v20 = -1;
+    bool found = false;
+    for (int k = 0; k < 4 && !found; ++k) {
+        const std::uint8_t door = doors[static_cast<std::size_t>(side)];
+        if (door != 0xFF) {
+            switch (side) {
+                case 0: dx = -1; dy = 0; v19 = -1; v20 = door; break;
+                case 1: dx = 0; dy = 1; v19 = door; v20 = -1; break;
+                case 2: dx = 0; dy = -1; v19 = door; v20 = -1; break;
+                default: dx = 1; dy = 0; v19 = -1; v20 = door; break;
+            }
+            const Cell* n = at(p.x + dx, p.y + dy);
+            if (n && n->type == 0 && (n->attr & 2u) != 0 &&
+                (n->shape <= 32 || n->shape == 41))   // the walk-quadrant plane
+                found = true;
+        }
+        if (!found) side = (side + 1) & 3;
+    }
+    if (!found) return false;
+    if (dx < 0) p.sub_x = static_cast<std::uint8_t>(92 - rng.next_u32() % 12u);   // L131
+    else if (dx > 0) p.sub_x = static_cast<std::uint8_t>(rng.next_u32() % 12u + 4u);   // L127
+    if (dy < 0) p.sub_y = static_cast<std::uint8_t>(92 - rng.next_u32() % 12u);   // L140
+    else if (dy > 0) p.sub_y = static_cast<std::uint8_t>(rng.next_u32() % 12u + 4u);   // L136
+    p.x += dx;
+    p.y += dy;
+    if (v19 != -1) p.sub_x = static_cast<std::uint8_t>(v19);
+    if (v20 != -1) p.sub_y = static_cast<std::uint8_t>(v20);
+    return true;
 }
 
 void lane_point_607b10(const CityGrid& grid, CarPos& p, IRng& rng) {

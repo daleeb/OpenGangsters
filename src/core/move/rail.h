@@ -96,8 +96,52 @@ public:
     //     and the 0x53A520 tram layout (per boulevard: 4 trams per rail at
     //     W/2 + kW / H/2 + kH, eastbound/southbound first).
     // Returns the number of entities appended.
+    // `car_seeds` (scenario path) = the s14 PCORE carriage records
+    // (0x610430 restores them): each carriage takes its record's art row
+    // (record 6 in every stock file), facing, frame, detail. Null / short ->
+    // the ctor constant 0x725C50 L25 (row 6).
+    struct CarriageSeed {
+        std::uint16_t sprite_row = 6;
+        std::uint8_t facing = 0;
+        std::uint8_t frame = 0;
+        std::uint8_t detail = 0;
+    };
     static std::size_t spawn_stock(EntityStore& entities, const CityGrid& grid,
-                                   bool synth_fleet);
+                                   bool synth_fleet,
+                                   const std::vector<CarriageSeed>* car_seeds = nullptr);
+
+    // The part-count byte 0x725DB0 / 0x52B940 read from the
+    // VehicleAndStreetFurnitureSprites record (rec.details[detail].facings[
+    // facing] part count). Rows 6 (carriage) = 1, 15 (locomotive) = 8, every
+    // facing; anything else 1 (no stock path reaches one).
+    static int frame_count(int sprite_row, int detail, int facing);
+    // 0x52B8C0 / 0x725DB0 flicker latch on a +0x54 byte: a set bit 7 clears
+    // with no draw; else bit 7 := draw1 & 1 and bit 0 := (draw2 & 7) == 0.
+    template <class Draw>
+    static void flicker_step(std::uint8_t& f, Draw&& d) {
+        if (f & 0x80u) {
+            f = static_cast<std::uint8_t>(f & 0x7Fu);
+            return;
+        }
+        f = static_cast<std::uint8_t>((f & 0x7Fu) | ((d() & 1u) << 7));
+        f = ((d() & 7u) == 0) ? static_cast<std::uint8_t>(f | 1u)
+                              : static_cast<std::uint8_t>(f & 0xFEu);
+    }
+    // The s14 +0x54 bits of the head and the 4 carriages (applied at the
+    // next fresh bind; a rebind carries the live bytes).
+    // A: the s14 trams' authored +0x4A bytes in fleet order (empty = all 0).
+    void seed_headings(const std::vector<std::uint8_t>& h) { seed_headings_ = h; }
+    // 0x621020: the heading a tram takes when it switches onto `rail` (N-S: 72 -> 0, 24 -> n >> 1;
+    // E-W: 24 -> 3n >> 2, 72 -> n >> 2, n = kTramHeadings).
+    static constexpr std::uint8_t kTramHeadings = 4;
+    static constexpr std::uint8_t tram_heading_for(bool vertical, int rail) {
+        if (vertical) return rail == 72 ? 0 : kTramHeadings >> 1;
+        return rail == 24 ? (3 * kTramHeadings) >> 2 : kTramHeadings >> 2;
+    }
+    void seed_flags54(std::uint8_t head, const std::array<std::uint8_t, 4>& cars) {
+        seed_head_flags54_ = head;
+        seed_car_flags54_ = cars;
+    }
 
     // Build the agent lists over the current store (raw tags 8/9/10).
     // `el_lines` = the authored +388 line bytes in s14 fleet order (empty on
@@ -120,6 +164,9 @@ public:
     int train_brake_v() const { return train_.brake_v; }
     int train_speed() const { return train_.speed; }
     int train_flags54() const { return train_.flags54; }
+    int train_car_flags54(std::size_t k) const {
+        return k < train_.car_flags54.size() ? train_.car_flags54[k] : 0;
+    }
     std::uint32_t train_runs() const { return train_runs_; }
 
 private:
@@ -136,6 +183,10 @@ private:
         std::uint32_t entity_index = 0;
         std::uint8_t line = 0;     // authored +388 byte (fidelity carry)
         std::int8_t dir = 0;       // +1/-1 along the run axis (serialized)
+        // A: the +0x4A heading byte (0 N, 1 E, 2 S, 3 W; kTramHeadings = 4, s14 type
+        // record idx 4 byte 0 = city+9490, 0x650EE0 L1289). Authored at the seed (0 in every
+        // stock scene), rewritten at each end-of-line switch (0x621020). Serialized (v156).
+        std::uint8_t heading = 0;
         // Queue entry order (0x621020 per-line/direction lists): appended at
         // each rail switch; the hold compares against the predecessor —
         // the same (axis, line, dir) agent with the largest smaller seq.
@@ -163,6 +214,10 @@ private:
         // draw bob (iso +1 px), bit 7 = set / cleared on
         // alternate ticks (its reader is unread). Cosmetic, not serialized.
         std::uint8_t flags54 = 0;
+        // The 4 carriages' own +0x54 bits 0 / 7 (0x725DB0: the same
+        // latch on their own draws; the street draw 0x5C8F80 adds bit 0 to the
+        // carriage's y). Serialized (GOCS v134).
+        std::array<std::uint8_t, 4> car_flags54{};
         // line geometry (re-derived at bind)
         bool valid = false;
         int col = -1;              // the rail fine column (5*city[183]+2)
@@ -180,6 +235,11 @@ private:
         rng_ = rng_ * 214013u + 2531011u;
         return (rng_ >> 16) & 0x7FFFu;
     }
+    // The flicker draw (a private LCG moves it to the world stream).
+    std::uint32_t flicker_draw() {
+        flicker_rng_ = flicker_rng_ * 214013u + 2531011u;
+        return (flicker_rng_ >> 16) & 0x7FFFu;
+    }
     const Tram* queue_pred(const Tram& t) const;
     void tick_tram(Tram& t, std::vector<Entity>& ents);
     void tick_train(EntityStore& entities);
@@ -196,6 +256,9 @@ private:
     // shared stream). Reduction: a third private LCG, so neither the sim
     // stream nor the run-start roll moves; not serialized (cosmetic).
     std::uint32_t flicker_rng_ = 1;
+    std::uint8_t seed_head_flags54_ = 0;
+    std::vector<std::uint8_t> seed_headings_;
+    std::array<std::uint8_t, 4> seed_car_flags54_{};
     bool rng_seeded_ = false;      // false until bind seeds / a save restores
     std::uint32_t train_runs_ = 0; // telemetry: run starts since bind
     int fine_h_ = 0;               // map fine height (5H) at bind

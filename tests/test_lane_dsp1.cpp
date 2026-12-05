@@ -1,0 +1,563 @@
+// Lane DSP1 (2026-12-01): a human team's booked orders are spread over its
+// men, as retail. Playtest reports (1.2): "extortion is nowhere near original on the amount
+// that could be done in a week"; "one team just stood outside one place Monday to Friday".
+// Cause: every order booked on a team tab went to the booked unit, the lieutenant
+// (gang_page unit = sel_ent); his men stood all week at the muster. Retail: the human weekly
+// 0x6D6860 runs 0x48FF60 per team (thunk 0x407ED7): the 0x4917D0 packer (0x493230 per bin
+// list) gives each order a person row and a start slot, each row takes a man off the pool
+// (0x49B540, the team record itself once the pool is spent), and 0x496310 -> 0x495C00 ->
+// 0x4C8BB0 @0x496A44 hands each row's orders to its man; a crew-n order's rows form the
+// head's squad. World::dispatch_team_orders (booking.cpp), MeetingSystem::finish's seats.
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <set>
+#include <utility>
+#include <vector>
+
+#include "core/sim/world.h"
+#include "data/codec/dat_codec.h"
+#include "game/setup_cover.h"
+#include "game/ui/book/hire_page.h"
+#include "game/world_queries.h"
+#include "test_framework.h"
+#include "world_tables.h"
+
+namespace fs = std::filesystem;
+using goc::core::CapturedOrder;
+using goc::core::Entity;
+using goc::core::EntityKind;
+using goc::core::Order;
+using goc::core::OrderKind;
+using goc::core::World;
+
+namespace {
+
+bool dsp1_install_present() {
+    std::error_code ec;
+    return fs::is_directory(fs::path(GOC_GAME_ROOT) / "Scenarios", ec);
+}
+
+std::optional<World> dsp1_scene1() {
+    std::ifstream f(fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene1.dat", std::ios::binary);
+    if (!f) return std::nullopt;
+    goc::data::Bytes raw{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+    goc::data::Bytes decomp = goc::data::decompress(raw);
+    std::vector<goc::data::Section> secs;
+    goc::data::parse_sections(decomp, secs);
+    World w;
+    if (!w.load(secs)) return std::nullopt;
+    return w;
+}
+
+// Scene1 in week 1's planning: two lieutenants (promoted from the pool when short) and
+// the pool shared between them, as the investigation harness set it.
+struct Dsp1Game {
+    std::optional<World> w;
+    std::vector<std::size_t> lts;
+};
+
+Dsp1Game dsp1_week1(int speed_level = 4) {
+    Dsp1Game g;
+    g.w = dsp1_scene1();
+    if (!g.w) return g;
+    World& w = *g.w;
+    wire_app_combat_tables(w);
+    wire_app_chargen_table(w);
+    wire_app_crime_table(w);
+    wire_app_economics_table(w);
+    wire_app_people_bank(w);
+    w.reanchor_systems();
+    w.set_planning_enabled(true);
+    w.enter_planning();
+    auto lts = goc::game::gang_roster(w);
+    while (lts.size() < 2) {
+        const auto pool = goc::game::ui::book::pool_hoods(w);
+        if (pool.empty()) break;
+        if (!w.promote_member(pool.front(), w.entities().all()[pool.front()].wage + 10)) break;
+        lts = goc::game::gang_roster(w);
+    }
+    if (lts.size() < 2) return g;
+    const auto pool = goc::game::ui::book::pool_hoods(w);
+    for (std::size_t k = 0; k < pool.size(); ++k) w.assign_to_team(pool[k], lts[k % lts.size()]);
+    w.begin_working_week();   // week 0: nothing booked
+    w.scheduler().set_speed_level(speed_level);
+    int guard = 0;
+    while (!w.planning() && ++guard < 2000000) w.advance(0.25);
+    g.lts = goc::game::gang_roster(w);
+    return g;
+}
+
+// The extort plane's cells of block (bx, by) as one Extort order of `crew`.
+Order dsp1_extort_block(const World& w, const goc::game::SetupSites& sites, int bx, int by,
+                        int crew) {
+    Order o;
+    o.kind = OrderKind::ExtortBusiness;
+    const int fw = static_cast<int>(w.grid()->fine_width());
+    const int fh = static_cast<int>(w.grid()->fine_height());
+    o.area.resize(static_cast<std::uint16_t>(fw), static_cast<std::uint16_t>(fh));
+    for (int y = by * 5; y < by * 5 + 5; ++y)
+        for (int x = bx * 5; x < bx * 5 + 5; ++x)
+            if (x >= 0 && y >= 0 && x < fw && y < fh && sites.extort.test(x, y)) {
+                o.area.set(x, y);
+                o.dest_col = static_cast<std::uint16_t>(x);
+                o.dest_row = static_cast<std::uint16_t>(y);
+            }
+    o.crew = static_cast<std::uint8_t>(crew);
+    return o;
+}
+
+// The blocks with extort cells around the HQ, nearest first.
+std::vector<std::pair<int, int>> dsp1_blocks(const World& w, const goc::game::SetupSites& sites) {
+    const int hq_c = w.gangs()[0].hq_col, hq_r = w.gangs()[0].hq_row;
+    std::vector<std::pair<int, int>> out;
+    for (int by = 0; by < static_cast<int>(w.grid()->height()); ++by)
+        for (int bx = 0; bx < static_cast<int>(w.grid()->width()); ++bx) {
+            bool any = false;
+            for (int y = by * 5; y < by * 5 + 5 && !any; ++y)
+                for (int x = bx * 5; x < bx * 5 + 5 && !any; ++x)
+                    any = sites.extort.test(x, y);
+            if (any) out.push_back({bx, by});
+        }
+    std::stable_sort(out.begin(), out.end(), [&](auto a, auto b) {
+        return std::abs(a.first * 5 + 2 - hq_c) + std::abs(a.second * 5 + 2 - hq_r) <
+               std::abs(b.first * 5 + 2 - hq_c) + std::abs(b.second * 5 + 2 - hq_r);
+    });
+    return out;
+}
+
+goc::game::SetupSites dsp1_sites(World& w) {
+    return goc::game::build_setup_sites(*w.grid(), w.entities().all(), 0,
+                                        &w.movement().walk_quad_rows());
+}
+
+bool dsp1_on_team(const World& w, std::uint32_t u1, std::size_t lt) {
+    if (u1 == 0 || u1 > w.entities().all().size()) return false;
+    return u1 == lt + 1 || w.entities().all()[u1 - 1].crew_leader_index1 == lt + 1;
+}
+
+// The gang-0 meetings' captured orders (seats apart) and seats.
+void dsp1_captured(const World& w, std::vector<CapturedOrder>& orders,
+                   std::vector<CapturedOrder>* seats = nullptr) {
+    for (const auto& m : w.meetings().meetings()) {
+        if (m.gang != 0 || m.done) continue;
+        for (const CapturedOrder& c : m.captured) {
+            if (goc::core::is_squad_seat(c)) {
+                if (seats) seats->push_back(c);
+            } else {
+                orders.push_back(c);
+            }
+        }
+    }
+}
+
+// Books `n` crew-`crew` Extorts (one block each) on the lieutenant's own tab; returns the
+// orders kept.
+int dsp1_book(World& w, std::size_t lt, const goc::game::SetupSites& sites,
+              const std::vector<std::pair<int, int>>& blocks, std::size_t& next_block, int n,
+              int crew, std::size_t unit = SIZE_MAX) {
+    int kept = 0;
+    for (int k = 0; k < n && next_block < blocks.size(); ++k) {
+        const auto [bx, by] = blocks[next_block++];
+        const Order o = dsp1_extort_block(w, sites, bx, by, crew);
+        if (w.plan_assign(0, unit == SIZE_MAX ? lt : unit, o) == goc::core::kRefusalNone) ++kept;
+    }
+    return kept;
+}
+
+// Runs until gang 0 holds no open meeting (the releases are done).
+void dsp1_run_to_release(World& w, int max_steps = 20000) {
+    for (int i = 0; i < max_steps; ++i) {
+        bool open = false;
+        for (const auto& m : w.meetings().meetings())
+            if (m.gang == 0 && !m.done) open = true;
+        if (!open) return;
+        w.advance(0.03);
+    }
+}
+
+int dsp1_rackets(const World& w, int g) {
+    int n = 0;
+    for (const auto& c : w.grid()->cells())
+        if (c.is_business() && c.master_col == 0xFFFF && c.master_row == 0xFFFF &&
+            c.racket_gang == g)
+            ++n;
+    return n;
+}
+
+}  // namespace
+
+// Six crew-1 Extorts on each lieutenant's tab: each order goes to a different man of his
+// team (the rows' men), not all to the lieutenant.
+GOC_TEST(dsp1_team_crew1_orders_each_go_to_a_different_man) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Dsp1Game game = dsp1_week1();
+    EXPECT(game.w.has_value() && game.lts.size() >= 2);
+    if (!game.w || game.lts.size() < 2) return;
+    World& w = *game.w;
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    int kept[2] = {};
+    for (int t = 0; t < 2; ++t) kept[t] = dsp1_book(w, game.lts[t], sites, blocks, nb, 6, 1);
+    w.begin_working_week();
+    std::vector<CapturedOrder> cap;
+    dsp1_captured(w, cap);
+    for (int t = 0; t < 2; ++t) {
+        std::set<std::uint32_t> men;
+        int on_team = 0, extorts = 0;
+        for (const CapturedOrder& c : cap) {
+            if (c.order.kind != OrderKind::ExtortBusiness || !dsp1_on_team(w, c.unit_index1, game.lts[t]))
+                continue;
+            ++extorts;
+            ++on_team;
+            men.insert(c.unit_index1);
+        }
+        std::printf("  team %d (lt #%zu, %d men): kept %d, captured %d on %zu men\n", t,
+                    game.lts[t], w.team_size(game.lts[t]), kept[t], extorts, men.size());
+        EXPECT(kept[t] >= 4);
+        EXPECT_EQ(extorts, kept[t]);
+        EXPECT_EQ(static_cast<int>(men.size()), kept[t]);
+        EXPECT(on_team == kept[t]);
+    }
+    // At the release each man holds his own Extort: no team man left idle beside them.
+    dsp1_run_to_release(w);
+    for (int t = 0; t < 2; ++t) {
+        int working = 0;
+        const auto& all = w.entities().all();
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            if (!dsp1_on_team(w, static_cast<std::uint32_t>(i) + 1, game.lts[t])) continue;
+            const auto* q = w.orders().queue(i);
+            if (q && q->has_current() && q->current()->kind == OrderKind::ExtortBusiness) ++working;
+        }
+        std::printf("  team %d: %d men working an Extort after the release\n", t, working);
+        EXPECT_EQ(working, kept[t]);
+    }
+}
+
+// A crew-3 order spans three rows: its head takes the other two rows' men as his squad.
+GOC_TEST(dsp1_crew3_order_takes_its_three_row_men) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Dsp1Game game = dsp1_week1();
+    EXPECT(game.w.has_value() && game.lts.size() >= 2);
+    if (!game.w || game.lts.size() < 2) return;
+    World& w = *game.w;
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    const std::size_t lt = game.lts[0];
+    EXPECT_EQ(dsp1_book(w, lt, sites, blocks, nb, 1, 3), 1);
+    EXPECT_EQ(dsp1_book(w, lt, sites, blocks, nb, 2, 1), 2);
+    w.begin_working_week();
+    std::vector<CapturedOrder> cap, seats;
+    dsp1_captured(w, cap, &seats);
+    std::uint32_t head1 = 0;
+    for (const CapturedOrder& c : cap)
+        if (c.order.crew == 3) head1 = c.unit_index1;
+    std::printf("  crew-3 head #%u, %zu seats\n", head1 - 1, seats.size());
+    EXPECT(dsp1_on_team(w, head1, lt));
+    EXPECT_EQ(seats.size(), static_cast<std::size_t>(2));
+    std::set<std::uint32_t> row_men{head1};
+    for (const CapturedOrder& s : seats) {
+        EXPECT(dsp1_on_team(w, s.unit_index1, lt));
+        row_men.insert(s.unit_index1);
+    }
+    EXPECT_EQ(row_men.size(), static_cast<std::size_t>(3));
+    // The crew-1 orders run on other men than the squad.
+    for (const CapturedOrder& c : cap)
+        if (c.order.crew == 1) EXPECT(row_men.count(c.unit_index1) == 0);
+    dsp1_run_to_release(w);
+    const Entity& h = w.entities().all()[head1 - 1];
+    std::printf("  after the release: head squad %zu\n", h.squad.size());
+    EXPECT_EQ(h.squad.size(), static_cast<std::size_t>(2));
+    for (const CapturedOrder& s : seats)
+        EXPECT(std::find(h.squad.begin(), h.squad.end(), s.unit_index1) != h.squad.end());
+}
+
+// A card with a preferred hood keeps its order on him (0x5B6900); the lieutenant's
+// own cards go to the other men.
+GOC_TEST(dsp1_preferred_hood_keeps_his_order) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Dsp1Game game = dsp1_week1();
+    EXPECT(game.w.has_value() && game.lts.size() >= 2);
+    if (!game.w || game.lts.size() < 2) return;
+    World& w = *game.w;
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    const std::size_t lt = game.lts[0];
+    std::size_t pref = SIZE_MAX;
+    const auto& all = w.entities().all();
+    for (std::size_t i = 0; i < all.size() && pref == SIZE_MAX; ++i)
+        if (all[i].kind == EntityKind::Person && all[i].alive && all[i].crew_leader_index1 == lt + 1)
+            pref = i;
+    EXPECT(pref != SIZE_MAX);
+    if (pref == SIZE_MAX) return;
+    EXPECT_EQ(dsp1_book(w, lt, sites, blocks, nb, 1, 1, pref), 1);
+    const int own = dsp1_book(w, lt, sites, blocks, nb, 3, 1);
+    EXPECT_EQ(own, 3);
+    const Order first_pref_area = dsp1_extort_block(w, sites, blocks[0].first, blocks[0].second, 1);
+    w.begin_working_week();
+    std::vector<CapturedOrder> cap;
+    dsp1_captured(w, cap);
+    int on_pref = 0, others = 0;
+    for (const CapturedOrder& c : cap) {
+        if (!dsp1_on_team(w, c.unit_index1, lt)) continue;
+        if (c.unit_index1 == pref + 1) {
+            ++on_pref;
+            EXPECT(c.order.dest_col == first_pref_area.dest_col &&
+                   c.order.dest_row == first_pref_area.dest_row);
+        } else {
+            ++others;
+        }
+    }
+    std::printf("  preferred #%zu holds %d, the rest %d\n", pref, on_pref, others);
+    EXPECT_EQ(on_pref, 1);
+    EXPECT_EQ(others, 3);
+}
+
+namespace {
+
+// The week tick at which the first man of team 0 steps off the HQ cell after the commit,
+// at speed level `level` (0 = 1X, 4 = 10X); the week runs paced (no fast-path clock).
+std::uint64_t dsp1_leave_tick(int level) {
+    Dsp1Game game = dsp1_week1();
+    if (!game.w || game.lts.size() < 2) return 0;
+    World& w = *game.w;
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    dsp1_book(w, game.lts[0], sites, blocks, nb, 1, 1);
+    const int hq_c = w.gangs()[0].hq_col, hq_r = w.gangs()[0].hq_row;
+    w.begin_working_week();
+    w.scheduler().set_speed_level(level);
+    for (int i = 0; i < 200000 && !w.planning(); ++i) {
+        w.advance(0.03);
+        const auto& all = w.entities().all();
+        for (std::size_t k = 0; k < all.size(); ++k) {
+            if (!dsp1_on_team(w, static_cast<std::uint32_t>(k) + 1, game.lts[0])) continue;
+            if (all[k].fine_col != hq_c || all[k].fine_row != hq_r) return w.week_progress_ticks();
+        }
+        if (w.week_progress_ticks() > 20000) break;
+    }
+    return 0;
+}
+
+}  // namespace
+
+// P2: the crews leave the HQ at the same game time at 10X as at 1X. A flat per-tick walk
+// plan budget held them ten times longer in game time at 10X (movement.cpp, the budget now
+// scales with the tick's game time).
+GOC_TEST(dsp1_crews_leave_the_hq_at_the_same_game_time_at_10x_and_1x) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    const std::uint64_t t1 = dsp1_leave_tick(0);
+    const std::uint64_t t10 = dsp1_leave_tick(4);
+    std::printf("  first step off the HQ: 1X t=%llu, 10X t=%llu (week ticks)\n",
+                static_cast<unsigned long long>(t1), static_cast<unsigned long long>(t10));
+    EXPECT(t1 > 0 && t10 > 0);
+    const long long d = static_cast<long long>(t10) - static_cast<long long>(t1);
+    EXPECT(d < 100 && d > -100);
+}
+
+// Six crew-1 Extorts per team for the week (the playtest's two teams): the week's rackets.
+// Before the fix the investigation harness read 26 in this set-up (all by the lieutenants).
+GOC_TEST(dsp1_week_of_team_extorts_takes_more_rackets) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Dsp1Game game = dsp1_week1();
+    EXPECT(game.w.has_value() && game.lts.size() >= 2);
+    if (!game.w || game.lts.size() < 2) return;
+    World& w = *game.w;
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    int kept = 0;
+    for (int t = 0; t < 2; ++t) kept += dsp1_book(w, game.lts[t], sites, blocks, nb, 6, 1);
+    const int r0 = dsp1_rackets(w, 0);
+    w.begin_working_week();
+    w.scheduler().set_speed_level(4);
+    for (int i = 0; i < 4000000 && !w.planning(); ++i) w.advance(0.03);
+    const int gained = dsp1_rackets(w, 0) - r0;
+    std::printf("  %d orders kept, %d men in the two teams: +%d rackets in the week\n", kept,
+                w.team_size(game.lts[0]) + w.team_size(game.lts[1]) + 2, gained);
+    EXPECT(gained > kept);
+}
+
+// Main's ruling (1): an order whose row has no man is dropped, as retail (the second failed
+// pick jumps to loc_4909F7 @0x49145C and 0x496310 is never reached). The recode's pick fails
+// only on an empty pool; a specialist counted on the team (group_time_team's +0x1AC count) but
+// never taken off the pool leaves the last row without a man.
+GOC_TEST(dsp1_order_on_a_row_without_a_man_is_dropped) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Dsp1Game game = dsp1_week1();
+    EXPECT(game.w.has_value() && game.lts.size() >= 2);
+    if (!game.w || game.lts.size() < 2) return;
+    World& w = *game.w;
+    const std::size_t lt = game.lts[0];
+    auto& all = const_cast<goc::core::EntityStore&>(w.entities()).all_mutable();
+    std::size_t spec = SIZE_MAX;
+    for (std::size_t i = 0; i < all.size() && spec == SIZE_MAX; ++i)
+        if (all[i].kind == EntityKind::Person && all[i].alive && all[i].crew_leader_index1 == lt + 1)
+            spec = i;
+    EXPECT(spec != SIZE_MAX);
+    if (spec == SIZE_MAX) return;
+    all[spec].raw_tag = 26;   // counted by the team, never a row man
+    const int rows = w.team_size(lt) + 1;
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    const int kept = dsp1_book(w, lt, sites, blocks, nb, rows, 1);
+    w.begin_working_week();
+    std::vector<CapturedOrder> cap;
+    dsp1_captured(w, cap);
+    int on_team = 0;
+    for (const CapturedOrder& c : cap)
+        if (dsp1_on_team(w, c.unit_index1, lt) && c.unit_index1 != spec + 1) ++on_team;
+    std::printf("  %d rows, %d kept at booking, %d handed (one row has no man)\n", rows, kept,
+                on_team);
+    EXPECT(kept >= rows - 1);
+    EXPECT(on_team < kept);
+}
+
+// Main's ruling (2): a squad member's own row orders are his own. The squad copy sits over
+// them; once the head's crew order ends they run (0x4C5D70 -> 0x495770 -> 0x496310).
+GOC_TEST(dsp1_squad_member_runs_his_own_orders_after_the_squad) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Dsp1Game game = dsp1_week1();
+    EXPECT(game.w.has_value() && game.lts.size() >= 2);
+    if (!game.w || game.lts.size() < 2) return;
+    World& w = *game.w;
+    const std::size_t lt = game.lts[0];
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    EXPECT_EQ(dsp1_book(w, lt, sites, blocks, nb, 1, 3), 1);
+    dsp1_book(w, lt, sites, blocks, nb, w.team_size(lt) + 3, 1);
+    w.begin_working_week();
+    std::vector<CapturedOrder> cap, seats;
+    dsp1_captured(w, cap, &seats);
+    std::uint32_t member = 0;
+    for (const CapturedOrder& s : seats)
+        for (const CapturedOrder& c : cap)
+            if (c.unit_index1 == s.unit_index1 && member == 0) member = s.unit_index1;
+    std::printf("  %zu seats; seat man with his own orders: #%d\n", seats.size(),
+                static_cast<int>(member) - 1);
+    EXPECT(member != 0);
+    if (member == 0) return;
+    dsp1_run_to_release(w);
+    const auto* q = w.orders().queue(member - 1);
+    EXPECT(q && q->pending_count() >= 1);
+    std::printf("  after the release: squad leader #%d, pending %zu\n",
+                static_cast<int>(w.entities().all()[member - 1].squad_leader1) - 1,
+                q ? q->pending_count() : 0);
+    bool own_ran = false;
+    w.scheduler().set_speed_level(4);
+    for (int i = 0; i < 200000 && !w.planning() && !own_ran; ++i) {
+        w.advance(0.03);
+        const auto* qq = w.orders().queue(member - 1);
+        own_ran = qq && qq->has_current() &&
+                  qq->current()->kind == OrderKind::ExtortBusiness &&
+                  (qq->current()->flags & goc::core::kOrderAutoIssued) == 0 &&
+                  w.entities().all()[member - 1].squad_leader1 == 0;
+    }
+    std::printf("  his own Extort ran as his own: %d (week tick %llu)\n", own_ran ? 1 : 0,
+                static_cast<unsigned long long>(w.week_progress_ticks()));
+    EXPECT(own_ran);
+}
+
+// (review r2): the human weekly 0x6D6860 moves nobody; a pool hood (no team) is not
+// bound into a team at Begin, and he attends no muster.
+GOC_TEST(dsp1_par4_pool_hood_stays_in_the_pool_at_begin) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Dsp1Game game = dsp1_week1();
+    EXPECT(game.w.has_value() && game.lts.size() >= 2);
+    if (!game.w || game.lts.size() < 2) return;
+    World& w = *game.w;
+    auto& all = const_cast<goc::core::EntityStore&>(w.entities()).all_mutable();
+    std::size_t hood = SIZE_MAX;
+    for (std::size_t i = 0; i < all.size() && hood == SIZE_MAX; ++i)
+        if (all[i].kind == EntityKind::Person && all[i].alive && all[i].raw_tag == 29 &&
+            all[i].crew_leader_index1 == game.lts[1] + 1)
+            hood = i;
+    EXPECT(hood != SIZE_MAX);
+    if (hood == SIZE_MAX) return;
+    all[hood].crew_leader_index1 = 0;   // demoted to the pool
+    all[hood].head_index1 = 0;
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    EXPECT_EQ(dsp1_book(w, game.lts[0], sites, blocks, nb, 2, 1), 2);
+    w.begin_working_week();
+    bool summoned = false;
+    for (const auto& m : w.meetings().meetings())
+        if (std::find(m.en_route.begin(), m.en_route.end(), hood + 1) != m.en_route.end() ||
+            std::find(m.arrived.begin(), m.arrived.end(), hood + 1) != m.arrived.end())
+            summoned = true;
+    std::printf("  pool hood #%zu: crew %u, summoned %d\n", hood,
+                w.entities().all()[hood].crew_leader_index1, summoned ? 1 : 0);
+    EXPECT_EQ(w.entities().all()[hood].crew_leader_index1, 0u);
+    EXPECT(!summoned);
+}
+
+// (review r2): a team hood who runs a shop is retail's posted class-28 head (0x495C00 at
+// the commit; +0x150 bit 0): no row of his team, no muster, the weekly reset leaves him at his
+// post (0x4C3AA0), and a sack keeps the shop hosted (0x4D93F0).
+GOC_TEST(dsp1_par2_posted_hood_stays_at_his_post) {
+    if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Dsp1Game game = dsp1_week1();
+    EXPECT(game.w.has_value() && game.lts.size() >= 2);
+    if (!game.w || game.lts.size() < 2) return;
+    World& w = *game.w;
+    const std::size_t lt = game.lts[0];
+    auto& all = const_cast<goc::core::EntityStore&>(w.entities()).all_mutable();
+    std::size_t hood = SIZE_MAX;
+    for (std::size_t i = 0; i < all.size() && hood == SIZE_MAX; ++i)
+        if (all[i].kind == EntityKind::Person && all[i].alive && all[i].raw_tag == 29 &&
+            all[i].crew_leader_index1 == lt + 1)
+            hood = i;
+    goc::core::Cell* shop = nullptr;
+    auto* grid = const_cast<goc::core::CityGrid*>(w.grid());
+    const int hq_c = w.gangs()[0].hq_col, hq_r = w.gangs()[0].hq_row;
+    for (auto& c : grid->cells_mutable())
+        if (c.is_business() && c.master_col == 0xFFFF && c.master_row == 0xFFFF &&
+            c.runner_gang == 0 &&
+            (c.fine_col != hq_c || c.fine_row != hq_r) && !shop)
+            shop = &c;
+    EXPECT(hood != SIZE_MAX && shop != nullptr);
+    if (hood == SIZE_MAX || !shop) return;
+    const int people_before = w.team_size(lt);
+    shop->runner_entity = static_cast<std::uint32_t>(hood) + 1;
+    all[hood].fine_col = shop->fine_col;
+    all[hood].fine_row = shop->fine_row;
+    const auto sites = dsp1_sites(w);
+    const auto blocks = dsp1_blocks(w, sites);
+    std::size_t nb = 0;
+    dsp1_book(w, lt, sites, blocks, nb, 3, 1);
+    w.begin_working_week();
+    std::vector<CapturedOrder> cap;
+    dsp1_captured(w, cap);
+    bool his = false, summoned = false;
+    for (const CapturedOrder& c : cap) his = his || c.unit_index1 == hood + 1;
+    for (const auto& m : w.meetings().meetings())
+        if (std::find(m.en_route.begin(), m.en_route.end(), hood + 1) != m.en_route.end())
+            summoned = true;
+    EXPECT(!his);
+    EXPECT(!summoned);
+    w.scheduler().set_speed_level(4);
+    for (int i = 0; i < 4000000 && !w.planning(); ++i) w.advance(0.03);
+    const Entity& h = w.entities().all()[hood];
+    std::printf("  posted hood #%zu (team %d men): after the rollover at (%u,%u), shop (%u,%u), "
+                "HQ (%d,%d)\n",
+                hood, people_before, h.fine_col, h.fine_row, shop->fine_col, shop->fine_row,
+                hq_c, hq_r);
+    EXPECT(h.fine_col != hq_c || h.fine_row != hq_r);
+    // The roster sack (0x6D87A0 -> 0x4D93F0): the gang keeps the shop, hosted.
+    w.dismiss(hood);
+    std::printf("  after the sack: runner %u, host gang %d\n", shop->runner_entity,
+                w.debug_cell_host_gang(*shop));
+    EXPECT_EQ(w.debug_cell_host_gang(*shop), 0);
+}

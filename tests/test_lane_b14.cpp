@@ -95,7 +95,14 @@ GOC_TEST(regrade17_top_six_rebuild_0x5C4C20) {
     p.push_back(suspect(-1, 90));   // 3: a civilian: never submitted
     p.push_back(suspect(2, 20));    // 4: gang 2
     p.push_back(suspect(1, 40));    // 5: gang 1, jailed
-    p[4].jail_weeks = 3;
+    p[4].convicted = true;   // On the jailed list
+    // (0x5C4C20 L38 / L56 / 0x5C5020): the walk is the lieutenants of +0xFC (the pool
+    // +0x13C is not walked), so the three men that were ranked as 'the rest of the gang' are
+    // lieutenants (class 31) here.
+    for (const std::size_t i : {0u, 3u, 4u}) {
+        p[i].raw_tag = 28;
+        p[i].type_index = 31;
+    }
     std::array<goc::core::GangSpecials, 4> sp{};
     for (auto& s : sp) s.present = true;
     sp[0].accountant1 = 2;
@@ -115,8 +122,10 @@ GOC_TEST(regrade17_top_six_rollover_and_v50_ladder) {
     std::size_t a = SIZE_MAX, b = SIZE_MAX;
     for (std::size_t i = 0; i < all.size(); ++i) {
         all[i].suspicion = 0;
+        // Only a lieutenant on +0xFC is walked by 0x5C4C20 (the pool is not).
         if (all[i].kind != EntityKind::Person || !all[i].alive || all[i].gang < 0 ||
-            all[i].jail_weeks > 0)
+            all[i].convicted || all[i].raw_tag != 28 || all[i].type_index != 31 ||
+            all[i].second_list || all[i].no_employer || all[i].source_section == 15)
             continue;
         if (a == SIZE_MAX) a = i;
         else if (b == SIZE_MAX && all[i].gang != all[a].gang) b = i;

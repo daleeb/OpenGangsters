@@ -56,6 +56,13 @@ public:
 
     int line_height(int scale = 1) const { return line_height_ * scale; }
     int text_width(const std::string& text, int scale = 1) const;
+    // 0x6A31E0, the CText measure the retail word-wrap (0x6A3910) uses: a space adds
+    // 4 (no spacing term), a tab runs to the next 16, 0x01 to a running 16-px stop, 0x02
+    // skips itself and the next byte, any other byte adds spacing + glyph width (an empty
+    // glyph included). text_width keeps its own rules (its callers rely on them).
+    int measure_6a31e0(const std::string& text) const;
+    // The hi-res twin bank (Interface\800\Font.spr) read-only, or null.
+    const SprFont* hires() const { return hires_.get(); }
 
     // Fractional-scale variants: area-coverage sampled (anti-aliased) —
     // the nearest-neighbour path made fractional menu scales look lumpy

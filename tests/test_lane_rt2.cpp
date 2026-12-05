@@ -406,7 +406,14 @@ GOC_TEST(rnd5_die_drift_0x5DB940_direction_and_row) {
     goc::core::tick_falling(all, 4);
     EXPECT(all[0].falling);
     EXPECT_EQ(static_cast<int>(all[0].frame), 4);
+    // (0x5D2740 case 4): at the fall row's last frame (9 of 10) the FIRST pass
+    // turns the fall into the death row (action 13, frame 0); the second pass ends it at that row's
+    // last frame (8 of 9).
     goc::core::tick_falling(all, 6);
+    EXPECT(all[0].falling);
+    EXPECT_EQ(static_cast<int>(all[0].action), 13);
+    EXPECT_EQ(static_cast<int>(all[0].frame), 0);
+    goc::core::tick_falling(all, 8);
     EXPECT(!all[0].falling);
     EXPECT_EQ(static_cast<int>(all[0].action), 13);
     // No goal: two base draws. animSet 12: row 23, no row draw.
@@ -579,15 +586,16 @@ GOC_TEST(sweep28_destination_0x606AF0) {
         EXPECT(t.pick_destination(&fc, &fr, rng, dc, dr));
         const Cell* c = w->grid()->at(static_cast<std::uint32_t>(dc),
                                       static_cast<std::uint32_t>(dr));
-        EXPECT(c && c->type == 0);
-        // A door cell has a building beside it.
-        bool beside = false;
-        for (const auto& d : {std::pair<int, int>{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
-            const Cell* b = w->grid()->at(static_cast<std::uint32_t>(dc + d.first),
-                                          static_cast<std::uint32_t>(dr + d.second));
-            if (b && b->type >= 1 && b->type <= 11) beside = true;
-        }
-        EXPECT(beside);
+        // (0x606AF0): the pick is the BUILDING cell (type 1..11, subs 48/48);
+        // the door cell is 0x6121F0's second 0x60C0D0 step. It has a door onto the road net.
+        EXPECT(c && c->type >= 1 && c->type <= 11);
+        goc::core::CarPos door;
+        EXPECT(t.door_step_60c0d0(dc, dr, nullptr, door));
+        const Cell* dcell = w->grid()->at(static_cast<std::uint32_t>(door.x),
+                                          static_cast<std::uint32_t>(door.y));
+        EXPECT(dcell && dcell->type == 0);
+        // (A block-centre building redirects to its link / x - 1 cell, so the door need not touch
+        // the sampled cell itself: 0x60C0D0.)
         if (c) {
             lv_sum += c->land_value;
             ++picks;

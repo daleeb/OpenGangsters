@@ -93,7 +93,8 @@ bool overlay_column(const CityGrid& grid, int& col, int& row_lo, int& row_hi) {
 
 // ---------------------------------------------------------------------------
 std::size_t RailSystem::spawn_stock(EntityStore& entities,
-                                    const CityGrid& grid, bool synth_fleet) {
+                                    const CityGrid& grid, bool synth_fleet,
+                                    const std::vector<CarriageSeed>* car_seeds) {
     std::size_t added = 0;
     // Census of what the store already carries (scenario path: s14 adoption
     // added the master + trams; generated path: nothing).
@@ -112,7 +113,8 @@ std::size_t RailSystem::spawn_stock(EntityStore& entities,
     const bool have_line = overlay_column(grid, rail_col, row_lo, row_hi);
 
     const auto add_unit = [&](std::uint8_t tag, int fc, int fr, int sx, int sy,
-                              std::uint16_t art, std::uint8_t facing) {
+                              std::uint16_t art, std::uint8_t facing,
+                              std::uint8_t frame = 0, std::uint8_t detail = 0) {
         Entity e;
         e.id = 0;
         e.kind = EntityKind::Vehicle;
@@ -125,6 +127,8 @@ std::size_t RailSystem::spawn_stock(EntityStore& entities,
         e.sub_y = static_cast<std::int8_t>(sy);
         e.sprite_row = art;
         e.facing = facing;
+        e.frame = frame;
+        e.detail = detail;
         entities.add(e);
         ++added;
     };
@@ -140,10 +144,18 @@ std::size_t RailSystem::spawn_stock(EntityStore& entities,
         const int hv = 96 * sgn16(m.fine_row) + m.sub_y;
         for (int k = 1; k < kUnits; ++k) {
             const int v = hv - k * kCarPitch;
+            // Each carriage keeps its own s14 record's art row
+            // (record 6 in every stock file; ctor 0x725C50 L25), not the
+            // head's row 15; a degraded scenario with no carriage records
+            // takes the ctor constant.
+            CarriageSeed cs;
+            if (car_seeds && static_cast<std::size_t>(k - 1) < car_seeds->size())
+                cs = (*car_seeds)[static_cast<std::size_t>(k - 1)];
             if (v < 0)
-                add_unit(10, col, -1, 48, 48, m.sprite_row, 0);
+                add_unit(10, col, -1, 48, 48, cs.sprite_row, 0, cs.frame, cs.detail);
             else
-                add_unit(10, col, v / 96, 48, v % 96, m.sprite_row, 0);
+                add_unit(10, col, v / 96, 48, v % 96, cs.sprite_row, 0, cs.frame,
+                         cs.detail);
         }
         return added;
     }
@@ -156,7 +168,8 @@ std::size_t RailSystem::spawn_stock(EntityStore& entities,
         // 0x52B680(1) (the generator's schedule finalize, B.8):
         // head at row 0 sub 0 of the rail column, the 4 carriage slots
         // behind it above the map (row -1, sub 48).
-        add_unit(9, rail_col, 0, 48, 0, 6, 0);
+        // Head row 15 (ctor 0x52B230 L28), carriages row 6 (0x725C50).
+        add_unit(9, rail_col, 0, 48, 0, 15, 0);
         for (int k = 1; k < kUnits; ++k)
             add_unit(10, rail_col, -1, 48, 48, 6, 0);
     }
@@ -268,6 +281,15 @@ void RailSystem::set_run_words(bool south) {
     }
 }
 
+// The part-count byte (0x725DB0 0x52B940):
+// VehicleAndStreetFurnitureSprites record 15 (the locomotive) has 8 parts per
+// facing (the wheels), record 6 (the carriage) 1 - census of both banks in
+// render_audio-11.
+int RailSystem::frame_count(int sprite_row, int detail, int facing) {
+    if (detail != 0 || facing < 0 || facing > 7) return 1;
+    return sprite_row == 15 ? 8 : 1;
+}
+
 // 0x52B680(a2): state 2 at speed 8, ramps 60, not arrived, rand(0x20)%3+2
 // carriages; a2=1 -> row 0 sub 0 southbound (facing 0), a2=0 -> row 5H-1
 // sub 94 northbound (facing 5); sub_x 48 on the rail column.
@@ -284,6 +306,14 @@ void RailSystem::start_run(EntityStore& entities, bool south) {
     ++train_runs_;
     if (train_.entity_index1 == 0 || train_.entity_index1 > ents.size()) return;
     Entity& head = ents[train_.entity_index1 - 1];
+    head.frame = 0;   // 0x52B680 L36
+    // 0x725D60 on every carriage: +0x0F = 0, +0x0E = 0. The +0x54
+    // flicker bits are not touched (they carry over between runs).
+    for (const std::uint32_t ci : train_.carriages)
+        if (ci < ents.size()) {
+            ents[ci].frame = 0;
+            ents[ci].facing = 0;
+        }
     head.fine_col = u16(train_.col);
     head.sub_x = 48;
     if (south) {
@@ -328,10 +358,13 @@ void RailSystem::bind(EntityStore& entities, const CityGrid& grid,
                     if (ls[r] == t.fixed) t.line = static_cast<std::uint8_t>(r);
             }
             t.dir = t.valid ? tram_dir_for(t.vertical, t.rail) : 0;
+            // A: the authored +0x4A byte (stock: 0; 0x60FCA0 L39 for a generated fleet).
+            if (fleet_k - 1 < seed_headings_.size()) t.heading = seed_headings_[fleet_k - 1];
             bool kept = false;
             for (const Tram& o : old_trams)
                 if (o.entity_index == t.entity_index && o.dir != 0) {
                     t.dir = o.dir;
+                    t.heading = o.heading;
                     t.seq = o.seq;
                     kept = true;
                     break;
@@ -358,7 +391,14 @@ void RailSystem::bind(EntityStore& entities, const CityGrid& grid,
             train_.n_carriages = old_train.n_carriages;
             train_.brake_v = old_train.brake_v;
             train_.stop_v = old_train.stop_v;
+            train_.flags54 = old_train.flags54;          // Live bytes
+            train_.car_flags54 = old_train.car_flags54;
         } else {
+            // The s14 records' +0x54 bits 0 / 7 (all 0 in stock).
+            train_.flags54 = static_cast<std::uint8_t>(seed_head_flags54_ & 0x81u);
+            for (std::size_t k = 0; k < train_.car_flags54.size(); ++k)
+                train_.car_flags54[k] =
+                    static_cast<std::uint8_t>(seed_car_flags54_[k] & 0x81u);
             // Fresh bind: the authored / generated head pose IS the
             // 0x52B680(1) run start (row 0 sub 0, southbound) — roll the
             // run's consist + brake jitter on the private LCG (seeded per
@@ -379,12 +419,32 @@ void RailSystem::bind(EntityStore& entities, const CityGrid& grid,
         rng_ = 0x52B680u ^ grid.rng_seed();
         rng_seeded_ = true;
     }
+    // A: mirror the +0x4A heading into the tram entities.
+    {
+        auto& em = entities.all_mutable();
+        for (const Tram& t : trams_)
+            if (t.entity_index < em.size()) em[t.entity_index].heading = t.heading;
+    }
+    // Mirror each unit's +0x54 bit 0 into Entity::bob.
+    if (train_.entity_index1 != 0) {
+        auto& em = entities.all_mutable();
+        if (train_.entity_index1 - 1 < em.size())
+            em[train_.entity_index1 - 1].bob =
+                static_cast<std::uint8_t>(train_.flags54 & 1u);
+        for (std::size_t k = 0; k < train_.carriages.size() && k < 4; ++k)
+            if (train_.carriages[k] < em.size())
+                em[train_.carriages[k]].bob =
+                    static_cast<std::uint8_t>(train_.car_flags54[k] & 1u);
+    }
 }
 
 void RailSystem::legacy_reset_trams() {
     tram_seq_ = 0;
     for (Tram& t : trams_) {
-        if (t.valid) t.dir = tram_dir_for(t.vertical, t.rail);
+        if (t.valid) {
+            t.dir = tram_dir_for(t.vertical, t.rail);
+            t.heading = tram_heading_for(t.vertical, t.rail);
+        }
         t.seq = ++tram_seq_;
     }
 }
@@ -443,6 +503,7 @@ void RailSystem::tick_tram(Tram& t, std::vector<Entity>& ents) {
         t.rail = (t.rail == 24) ? 72 : 24;
         t.dir = static_cast<std::int8_t>(-t.dir);
         t.seq = ++tram_seq_;
+        t.heading = tram_heading_for(t.vertical, t.rail);   // 0x621020 :888-:1065
     }
     int cell = 0, sub = 0;
     split_floor(w, cell, sub);
@@ -458,6 +519,7 @@ void RailSystem::tick_tram(Tram& t, std::vector<Entity>& ents) {
         e.sub_y = static_cast<std::int8_t>(t.rail);
     }
     e.facing = tram_facing(t.vertical);
+    e.heading = t.heading;
 }
 
 // The viaduct train, one tick — 0x52B940 in its own order.
@@ -561,6 +623,19 @@ void RailSystem::tick_train(EntityStore& entities) {
         c.fine_row = u16(crow);
         c.sub_y = static_cast<std::int8_t>(csub);
         if (crow >= 0 && crow < fine_h_) car_on_map = true;   // setPos ok
+        // The carriage step vt+0x38 = 0x725DB0 (0x52B940): while the train
+        // moves (+0x174 state && +0x172 speed),
+        // for every carriage in the consist (on the map or parked at row -1):
+        // frame = (frame + 1) % part-count, then the +0x54 flicker latch on
+        // its own draws (0x1E0 / 0x1E1).
+        if (train_.state != 0 && train_.speed != 0 && k < train_.car_flags54.size()) {
+            const int n = frame_count(c.sprite_row, c.detail, c.facing);
+            c.frame = static_cast<std::uint8_t>(
+                static_cast<std::uint8_t>(c.frame + 1) % n);
+            flicker_step(train_.car_flags54[k], [this]() { return flicker_draw(); });
+        }
+        if (k < train_.car_flags54.size())
+            c.bob = static_cast<std::uint8_t>(train_.car_flags54[k] & 1u);
     }
 
     // Dwell count-down.
@@ -583,6 +658,16 @@ void RailSystem::tick_train(EntityStore& entities) {
     const bool head_on_map = nrow >= 0 && nrow < fine_h_;
     if (row_changed && !head_on_map && train_.arrived && !car_on_map)
         start_run(entities, (draw() & 1u) != 0);
+    // The head's frame from its final pose (0x52B940,
+    // @0x52BD7E-@0x52BDDA): v = 96*row + sub, n = part count; southbound
+    // (v / 6) % n, northbound n - ((v / 6) % n) - 1, the byte stored raw (off
+    // the map it falls outside 0..n-1 and the draw refuses it).
+    {
+        const int hv = 96 * sgn16(head.fine_row) + head.sub_y;
+        const int n = frame_count(head.sprite_row, head.detail, head.facing);
+        const int r = (hv / 6) % n;
+        head.frame = static_cast<std::uint8_t>(train_.dir > 0 ? r : n - r - 1);
+    }
 }
 
 void RailSystem::tick(EntityStore& entities, const CityGrid& grid,
@@ -605,21 +690,8 @@ void RailSystem::tick(EntityStore& entities, const CityGrid& grid,
             // 0x52B8C0 after the 0x52B940 step - while the train
             // moves (+0x174 state && +0x172 speed): a set bit 7 clears; else
             // bit 7 := rand & 1 and bit 0 := (rand & 7) == 0 (the iso bob).
-            if (train_.state != 0 && train_.speed != 0) {
-                const auto lcg = [this]() {
-                    flicker_rng_ = flicker_rng_ * 214013u + 2531011u;
-                    return (flicker_rng_ >> 16) & 0x7FFFu;
-                };
-                std::uint8_t f = train_.flags54;
-                if (f & 0x80u) {
-                    f = static_cast<std::uint8_t>(f & 0x7Fu);
-                } else {
-                    f = static_cast<std::uint8_t>((f & 0x7Fu) | ((lcg() & 1u) << 7));
-                    if ((lcg() & 7u) != 0) f = static_cast<std::uint8_t>(f & 0xFEu);
-                    else f = static_cast<std::uint8_t>(f | 1u);
-                }
-                train_.flags54 = f;
-            }
+            if (train_.state != 0 && train_.speed != 0)
+                flicker_step(train_.flags54, [this]() { return flicker_draw(); });
             if (train_.entity_index1 - 1 < ents.size())
                 ents[train_.entity_index1 - 1].bob =
                     static_cast<std::uint8_t>(train_.flags54 & 1u);

@@ -7,6 +7,7 @@
 
 #include "core/sim/world.h"
 #include "game/sim_commands.h"
+#include "game/ui/book/gang_page.h"
 #include "game/ui/drag_payload.h"
 #include "game/world_queries.h"
 
@@ -16,6 +17,7 @@ namespace goc::game::ui::book {
 // book context under run()'s historical names, and the confirm closures
 // bind the referents (init-captures) since they outlive the call.
 void DragVerbs::drag_promote_member(std::size_t ent_idx) const {
+    pay_clip_close(bx_);   // 0x416A70(1) / 0x416B20(1) shut (commit) before the verb
     const WorldQueries& wq = bx_.wq;
     const core::World& world = bx_.app.world;
     const BookState& clip = bx_.st;
@@ -78,6 +80,7 @@ void DragVerbs::drag_promote_member(std::size_t ent_idx) const {
 // team band; GangPage_AssignHoodToTeam 0x67ED30): unlink from the pool,
 // attach to the selected leader — gate team members < 9.
 void DragVerbs::drag_assign_to_team(std::size_t ent_idx) const {
+    pay_clip_close(bx_);   // 0x416A70(1) / 0x416B20(1) shut (commit) before the verb
     const WorldQueries& wq = bx_.wq;
     const BookState& clip = bx_.st;
     SimCommands& cmd = bx_.app.cmd;
@@ -105,6 +108,7 @@ void DragVerbs::drag_assign_to_team(std::size_t ent_idx) const {
 // page; GangPage_DemoteLieutenant 0x67D340): SimCommands::
 // demote_lieutenant (the team disperses, the $50 premium is shed).
 void DragVerbs::drag_demote_lieutenant(std::size_t ent_idx) const {
+    pay_clip_close(bx_);   // 0x416A70(1) / 0x416B20(1) shut (commit) before the verb
     SimCommands& cmd = bx_.app.cmd;
     UiCues& ui_cues = bx_.cues;
     const CmdResult r =
@@ -117,6 +121,7 @@ void DragVerbs::drag_demote_lieutenant(std::size_t ent_idx) const {
 // Demote a team member to the pool (payload 3 -> spine 739 / hoods page;
 // GangPage_DemoteMemberToPool 0x67E330): SimCommands::demote_member.
 void DragVerbs::drag_demote_member(std::size_t ent_idx) const {
+    pay_clip_close(bx_);   // 0x416A70(1) / 0x416B20(1) shut (commit) before the verb
     SimCommands& cmd = bx_.app.cmd;
     UiCues& ui_cues = bx_.cues;
     if (!cmd.demote_member({static_cast<std::uint32_t>(ent_idx)}).ok)
@@ -160,6 +165,7 @@ static bool listed_specialist(const core::World& world, int row) {
     return tag == 26 || tag == 27;
 }
 void DragVerbs::drag_hire_as_lieutenant(int row) const {
+    pay_clip_close(bx_);   // 0x416A70(1) / 0x416B20(1) shut (commit) before the verb
     const core::World& world = bx_.app.world;
     BookConfirm& book_confirm = bx_.confirm;
     SimCommands& cmd = bx_.app.cmd;
@@ -200,6 +206,7 @@ void DragVerbs::drag_hire_as_lieutenant(int row) const {
 // Band drop: hire straight into the selected lieutenant's team (type-29
 // rows confirm-free per §1.4); gate team members < 9.
 void DragVerbs::drag_hire_as_member(int row) const {
+    pay_clip_close(bx_);   // 0x416A70(1) / 0x416B20(1) shut (commit) before the verb
     const BookState& clip = bx_.st;
     SimCommands& cmd = bx_.app.cmd;
     UiCues& ui_cues = bx_.cues;
@@ -234,6 +241,7 @@ void DragVerbs::drag_hire_as_member(int row) const {
 }
 // Spine drop: hire into the unassigned pool (type-29 confirm-free).
 void DragVerbs::drag_hire_to_pool(int row) const {
+    pay_clip_close(bx_);   // 0x416A70(1) / 0x416B20(1) shut (commit) before the verb
     SimCommands& cmd = bx_.app.cmd;
     UiCues& ui_cues = bx_.cues;
     if (!cmd.hire_row_open(row)) return;   // stale row: silent (the drag-verb convention)

@@ -6,46 +6,98 @@
 #include <cstdio>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "assets/tooltips_dat.h"
-#include "data/xtx/xtx.h"
+#include "data/xtx/data_file.h"
+#include "data/xtx/token_file.h"
 #include "platform/vfs/vfs.h"
 
 namespace goc::game {
 
+namespace {
+// One table's text through 0x701470's rule (data::read_data_file),
+// with retail's own requested name ("Data\\CART.txt" ...): a plain modded .txt
+// wins, the shipped .xtx (decoded) is the fallback. A miss says which names
+// were tried and why on stderr (and so in log.txt).
+// `addr` is the retail literal's address; its spelling persists (the
+// 0x701470 rewrite of the caller's buffer, kept for the whole process).
+std::optional<std::string> table_text(const platform::Vfs& vfs, std::uint32_t addr,
+                                      const char* retail_name) {
+    data::RetailName& name = data::retail_name(addr, retail_name);
+    data::DataFile f = data::read_data_file(vfs.root(), name);
+    if (!f.ok()) {
+        std::fprintf(stderr, "[app] %s\n", f.why().c_str());
+        return std::nullopt;
+    }
+    return std::move(f.text);
+}
+
+// A binary file opened through 0x403067 (never decoded; a miss re-spells
+// the name "...txt" and reads that plain). The bytes are the raw file.
+std::optional<std::vector<std::uint8_t>> binary_bytes(const platform::Vfs& vfs,
+                                                      std::uint32_t addr,
+                                                      const char* retail_name) {
+    data::RetailName& name = data::retail_name(addr, retail_name);
+    const data::DataFile f = data::read_data_bytes(vfs.root(), name);
+    if (!f.ok()) {
+        std::fprintf(stderr, "[app] %s\n", f.why().c_str());
+        return std::nullopt;
+    }
+    return std::vector<std::uint8_t>(f.text.begin(), f.text.end());
+}
+
+void print_errors(const data::DataLoadError& err) {
+    for (const std::string& d : err.details) std::fprintf(stderr, "[app] %s\n", d.c_str());
+}
+}  // namespace
+
 bool AppAssets::load(const platform::Vfs& vfs) {
-    auto palPath = vfs.resolve("Graphics/game.pal");
-    auto tylPath = vfs.resolve("Graphics/Map Graphics/locations.tyl");
-    auto datPath = vfs.resolve("Graphics/Map Graphics/locations.dat");
-    if (!palPath || !tylPath || !datPath) { std::fprintf(stderr, "[app] missing art\n"); return false; }
-    pal = assets::Palette::load_jasc(palPath->string());
-    tiles = pal ? assets::TileBank::load_locations(tylPath->string(), *pal) : std::nullopt;
-    templates = assets::LocationsDat::load(datPath->string());
-    if (!tiles || !templates) { std::fprintf(stderr, "[app] art decode failed\n"); return false; }
+    // The sprite / palette / tile / locations banks open through 0x403067
+    // under retail's own spellings (0x62CB30 @0x62CB55, 0x5C1E80 -> 0x728080,
+    // 0x727660 L112), so a missing file falls back to "...txt" read plain.
+    const auto palBytes = binary_bytes(vfs, 0x7B3C64, "graphics\\game.pal");
+    const auto tylBytes =
+        binary_bytes(vfs, 0x7A48C4, "graphics\\Map Graphics\\locations.tyl");
+    const auto datBytes =
+        binary_bytes(vfs, 0x7BFF94, "graphics\\Map Graphics\\locations.dat");
+    if (!palBytes || !tylBytes || !datBytes) {
+        std::fprintf(stderr, "[app] missing art\n");
+        return false;
+    }
+    pal = assets::Palette::parse_jasc(*palBytes);
+    tiles = pal ? std::optional<assets::TileBank>(assets::TileBank::decode_locations(*tylBytes, *pal))
+                : std::nullopt;
+    templates = assets::LocationsDat::parse(*datBytes);
+    // The exact registry (0x727660's leading bank, rec20 / rec24, LUTs) from
+    // the same bytes; the game runs on it, not on the grid-derived stand-in.
+    appearance_registry = core::AppearanceRegistry::parse_locations(*datBytes);
+    if (!tiles || !templates || !appearance_registry) {
+        std::fprintf(stderr, "[app] art decode failed\n");
+        return false;
+    }
 
     // Street furniture (optional; trees/lamps/hydrants over the ground pass).
-    if (auto fPath = vfs.resolve("Graphics/VehicleAndStreetFurnitureSprites.dat"))
-        furniture = assets::FurnitureBank::load(fPath->string(), *pal);
+    if (auto b = binary_bytes(vfs, 0x7A4AF4, "graphics\\VehicleAndStreetFurnitureSprites.dat"))
+        furniture = assets::FurnitureBank::parse(*b, *pal);
     if (!furniture)
         std::fprintf(stderr, "[app] furniture bank missing/unparsed - props skipped\n");
 
     // Person sprites (optional; police/civilians as paper-doll sprites).
-    if (auto pPath = vfs.resolve("Graphics/PeopleSprites.dat"))
-        people = assets::PeopleBank::load(pPath->string(), *pal);
+    if (auto b = binary_bytes(vfs, 0x7A4BC8, "graphics\\PeopleSprites.dat"))
+        people = assets::PeopleBank::parse(*b, *pal);
     if (!people)
         std::fprintf(stderr, "[app] people bank missing/unparsed - marker fallback\n");
 
-    // Gang-id diamonds over gang members (6id.spr; person overlay drawer) and
-    // the person shadow blob (shadow.spr).
-    if (auto p = vfs.resolve("Graphics/6id.spr"))
-        gang_flags = assets::SpriteBank::load(p->string(), *pal);
-    if (auto p = vfs.resolve("Graphics/shadow.spr"))
-        shadow = assets::SpriteBank::load(p->string(), *pal);
+    // The person shadow blob (shadow.spr), opened through the 0x701470 fallback.
+    // 6id.spr is not loaded (retail only checksums it, 0x5946E0).
+    if (auto b = binary_bytes(vfs, 0x7BFBA8, "graphics\\shadow.spr"))
+        shadow = assets::SpriteBank::decode(*b, *pal);
 
     // Fire/damage decal bank: burning cells draw the Damage.dat
     // flame/scorch overlay once the view is wired in rebuild_view.
-    if (auto p = vfs.resolve("Graphics/Damage.dat"))
-        damage = assets::DamageBank::load(p->string(), *pal);
+    if (auto b = binary_bytes(vfs, 0x7BFFB8, "graphics\\Damage.dat"))
+        damage = assets::DamageBank::parse(*b, *pal);
     if (!damage)
         std::fprintf(stderr,
                      "[app] Damage.dat missing/unparsed - fire decals off\n");
@@ -54,52 +106,48 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // for the justice pipeline + the Constants service (population targets,
     // election gates/costs, bribe quotes — loader 0x72AED0's 138 globals).
     if (auto dPath = vfs.resolve("Data")) {
-        combat = data::HitDamageTables::load_from_dir(dPath->string());
-        crime_table = data::CrimeTable::load_from_dir(dPath->string());
-        game_constants = data::GameConstants::load_from_dir(dPath->string());
+        data::DataLoadError err;
+        combat = data::HitDamageTables::load_from_dir(dPath->string(), &err);
+        crime_table = data::CrimeTable::load_from_dir(dPath->string(), &err);
+        game_constants = data::GameConstants::load_from_dir(dPath->string(), &err);
+        print_errors(err);
     }
     if (game_constants)
         std::printf("[app] Constants.txt: %zu values\n", game_constants->size());
     else
         std::fprintf(stderr, "[app] Constants.txt missing - stock values\n");
     // LastWeekReport.txt, 13 lines (0x437A50 reads 13 tokens
-    // with 0x406483 and strdups them into +0x3F4..; city setup 0x654C50).
-    if (auto raw = vfs.read("Data/LastWeekReport.xtx")) {
-        const data::Bytes dec = data::xtx_decode(*raw);
-        std::string line;
-        for (const std::uint8_t b : dec) {
-            if (b == '\n') {
-                last_week_report.push_back(line);
-                line.clear();
-            } else if (b != '\r') {
-                line.push_back(static_cast<char>(b));
-            }
+    // with 0x406483 and strdups them into +0x3F4..; city setup 0x654C50,
+    // "Data\\LastWeekReport.txt" @0x654DD1).
+    if (auto dec = table_text(vfs, 0x7B9D78, "Data\\LastWeekReport.txt")) {
+        // 0x437A50: 13 string tokens (0x701B70: whitespace and '#' comments
+        // between tokens, a TAB / CR / LF ends one, spaces kept); a failed read stores "".
+        data::TokenFile tf(*dec);
+        for (int k = 0; k < 13; ++k) {
+            std::string tok;
+            (void)tf.read_string(tok);
+            last_week_report.push_back(std::move(tok));
         }
-        if (!line.empty()) last_week_report.push_back(line);
-        if (last_week_report.size() > 13) last_week_report.resize(13);
     }
     // Business Suspicion.txt: 150 legal kinds x 15 illegal types cover matrix
     // (city ctor load @0x651936) — premises suspicion = cover x crime weight.
-    if (auto raw = vfs.read("Data/Business Suspicion.xtx")) {
-        data::Bytes dec = data::xtx_decode(*raw);
-        suspicion_table =
-            data::IntTable::parse(std::string(dec.begin(), dec.end()), 15);
-    }
+    if (auto dec = table_text(vfs, 0x7B9CBC, "Data\\Business Suspicion.txt"))
+        suspicion_table = data::IntTable::parse(*dec, 15);
     if (suspicion_table)
         std::printf("[app] Business Suspicion: %zux%zu\n",
                     suspicion_table->rows(), suspicion_table->cols());
     else
         std::fprintf(stderr,
-                     "[app] Business Suspicion.xtx missing - x4 default\n");
+                     "[app] Business Suspicion.txt missing - x4 default\n");
     // generation/combat tables (§9): Cart.xtx melee
     // reactions (loader 0x464A80), Character Generation.xtx archetype
     // rolls (0x4F27D0), Hoods.xtx predefined named hoods (0x650EE0).
-    if (auto p = vfs.resolve("Data/Cart.xtx"))
-        cart_table = data::CartTable::load(p->string());
-    if (auto p = vfs.resolve("Data/Character Generation.xtx"))
-        chargen_table = data::CharGenTable::load(p->string());
-    if (auto p = vfs.resolve("Data/Hoods.xtx"))
-        hoods_table = data::HoodsTable::load(p->string());
+    // Retail's names, 0x654C50 @0x654F54 "Data\\CART.txt", 0x650EE0
+    // @0x652AAB "data\\Character Generation.txt" / @0x652A0E "data\\Hoods.txt".
+    if (auto t = table_text(vfs, 0x7B9D90, "Data\\CART.txt")) cart_table = data::CartTable::parse(*t);
+    if (auto t = table_text(vfs, 0x7B9D58, "data\\Character Generation.txt"))
+        chargen_table = data::CharGenTable::parse(*t);
+    if (auto t = table_text(vfs, 0x7B9D48, "data\\Hoods.txt")) hoods_table = data::HoodsTable::parse(*t);
     if (cart_table && chargen_table && hoods_table)
         std::printf("[app] gen tables: Cart %zu types, CharGen %zu "
                     "archetypes (w=%d), Hoods %zu\n",
@@ -111,8 +159,8 @@ bool AppAssets::load(const platform::Vfs& vfs) {
                      "fallbacks active\n");
     // Names.dat pools (loader 0x58DB50; the one Huffman+RLE Data file):
     // civilian owner names for the ownership display.
-    if (auto p = vfs.resolve("Data/Names/Names.dat"))
-        names_dat = data::NamesDat::load(p->string());
+    if (auto b = binary_bytes(vfs, 0x79D8F0, "Data\\Names\\Names.dat"))
+        names_dat = data::NamesDat::from_file_bytes(*b);
     if (names_dat)
         std::printf("[app] Names.dat: %zu groups, %zu nicknames\n",
                     names_dat->groups().size(), names_dat->nicknames().size());
@@ -120,8 +168,9 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         std::fprintf(stderr, "[app] Names.dat missing - fallback name pool\n");
 
     // Actions.xtx: (animSet, action) -> animId remap driving the movement layer.
-    if (auto aPath = vfs.resolve("Graphics/Actions.xtx"))
-        actions = data::ActionsTable::load(aPath->string());
+    // 0x650EE0 @0x65261D hands 0x48A6B0 "graphics\\actions.txt".
+    if (auto t = table_text(vfs, 0x7B9D30, "graphics\\actions.txt"); t && !t->empty())
+        actions = data::ActionsTable::parse(*t);
     if (!actions)
         std::fprintf(stderr, "[app] Actions.xtx missing - anim transitions default\n");
 
@@ -305,8 +354,8 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // The Rooftop view's tile banks: mediumroofs.tyl
     // = 89 pairs x (A, B) 20x20, no header (map[500]/[501]); medborders.tyl
     // = a 4-byte count (13) + 13 x 20x20 (map+0x784, fr 0-7 read).
-    if (auto p = vfs.resolve("Graphics/Map Graphics/mediumroofs.tyl"))
-        roof_tiles = assets::TileBank::load_fixed(p->string(), 20, 20, *pal);
+    if (auto b = binary_bytes(vfs, 0x7BFFCC, "graphics\\Map Graphics\\mediumroofs.tyl"))
+        roof_tiles = assets::TileBank::decode_fixed(*b, 20, 20, *pal);
     if (auto raw = vfs.read("Graphics/Map Graphics/medborders.tyl"))
         if (raw->size() > 4) {
             raw->erase(raw->begin(), raw->begin() + 4);
@@ -507,10 +556,8 @@ bool AppAssets::load(const platform::Vfs& vfs) {
 
     // Business names for the info panel (the weekly economy itself runs on the
     // scenario's own section-1 state inside the World).
-    if (auto raw = vfs.read("Data/Economics.xtx")) {
-        data::Bytes dec = data::xtx_decode(*raw);
-        econ = data::EconomicsTable::parse(std::string(dec.begin(), dec.end()));
-    }
+    // "Data\\economics.txt" through 0x701470's rule (0x450F80 @0x45105F).
+    if (auto t = table_text(vfs, 0x7BE1DC, "Data\\economics.txt")) econ = data::EconomicsTable::parse(*t);
     return true;
 }
 

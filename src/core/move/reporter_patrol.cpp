@@ -227,7 +227,7 @@ bool ReporterPatrol::step_walker(Walker& w, EntityStore& entities, MovementSyste
         const int dx = (static_cast<int>(w.crime_col) - e.fine_col) * 96 + 48 - e.sub_x;
         const int dy = (static_cast<int>(w.crime_row) - e.fine_row) * 96 + 48 - e.sub_y;
         std::uint8_t flip = 0;
-        MovementSystem::face_toward(dx, dy, 8, e.facing, flip);
+        MovementSystem::face_toward(dx, dy, movement.row_facings(e), e.facing, flip);   // 0x5D7FA0 @0x5D7FE2
         set_action(e, movement, kActRaise);
         return false;
     }
@@ -249,18 +249,23 @@ bool ReporterPatrol::step_walker(Walker& w, EntityStore& entities, MovementSyste
     return false;
 }
 
+bool ReporterPatrol::org_survives(const Org& o, const CityGrid& grid) {
+    if (o.gone) return false;
+    const Cell* c = o.home_col >= 0 ? grid.at(static_cast<std::uint32_t>(o.home_col),
+                                              static_cast<std::uint32_t>(o.home_row))
+                                    : nullptr;
+    if (c && c->master_col != 0xFFFF && c->master_row != 0xFFFF)
+        c = grid.at(c->master_col, c->master_row);
+    return c && c->type == 3 && c->biz_kind == 139;
+}
+
 void ReporterPatrol::weekly(EntityStore& entities, MovementSystem& movement, const CityGrid& grid) {
     reindex(entities);
     auto& all = entities.all_mutable();
     for (std::size_t oi = 0; oi < orgs_.size(); ++oi) {
         Org& o = orgs_[oi];
         if (o.gone) continue;
-        const Cell* c = o.home_col >= 0 ? grid.at(static_cast<std::uint32_t>(o.home_col),
-                                                  static_cast<std::uint32_t>(o.home_row))
-                                        : nullptr;
-        if (c && c->master_col != 0xFFFF && c->master_row != 0xFFFF)
-            c = grid.at(c->master_col, c->master_row);
-        if (c && c->type == 3 && c->biz_kind == 139) continue;
+        if (org_survives(o, grid)) continue;
         o.gone = true;
         o.queue.clear();
         for (Walker& w : walkers_) {
@@ -288,6 +293,7 @@ void ReporterPatrol::weekly(EntityStore& entities, MovementSystem& movement, con
             e.sub_y = 48;
         }
         set_action(e, movement, kActStand);
+        e.facing = 0;   // D: 0x702E70 (+0x0E / +0x10 := 0)
     }
 }
 

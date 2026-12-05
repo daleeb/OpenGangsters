@@ -145,7 +145,7 @@ inline bool stage_cell_ok(const core::CityGrid& grid, int fc, int fr,
     if (!stage_cell_ok(grid, fc, fr, human_gang)) return false;
     if (kind != core::OrderKind::BuyPremises) return true;
     // Lot is the AI site path (0x6937D0). The player's card keeps its targets.
-    const core::BuyTarget bt = core::buy_target_class(grid, fc, fr);
+    const core::BuyTarget bt = core::buy_stage_class(grid, fc, fr);
     return bt != core::BuyTarget::No && bt != core::BuyTarget::Lot;
 }
 
@@ -316,15 +316,27 @@ inline bool stage_person_ok(const core::Entity& t, int human_gang) {
     return t.gang >= 0 && t.identity_known_to(human_gang);
 }
 
-// The F1-F3 armed-click variant (ArmedOrder_IssueOnTarget):
-// same identity model, but retail's works-for-issuer allowance keeps the
-// player's OWN staff targetable (the v0.13.59 port note) — the armed verbs
-// walk the live selection instead of excluding the own gang.
-inline bool armed_person_ok(const core::Entity& t, int human_gang) {
-    if (t.kind != core::EntityKind::Person || !t.on_map()) return false;
-    const bool law = t.raw_tag >= 17 && t.raw_tag <= 20;
-    if (law || t.gang == human_gang) return true;
-    return t.gang >= 0 && t.identity_known_to(human_gang);
+// The F1-F3 armed press's target gate, ArmedOrder_IssueOnTarget 0x70C6D0
+// (070/0070C6D0.txt; the sprite was already picked by 0x708470, which routes your own
+// live rank men to the select arm before they get here). It reads only the class byte (+0x0A):
+//   * class 16 (a civilian) needs one of the two marks for the local gang g: the D.A. bribe's
+//     witness mark (0x5DDC60 @L22: person +0x64 bits 13-15 == g + 1, cases 0-3 only) or the
+//     police-tip mark (0x5A4720 @L26: +0x24 & (0x100000 << g)); neither -> 0x6ABA30 (the deny
+//     sample, @L29) and the order stays armed (Deny);
+//   * 0x10..0x24 (civilian with a mark, officers, officials, walkers, spies, gang men) -> Issue;
+//   * any other class -> nothing: no beep, no disarm, no order (L54, Ignore).
+// No on-map / identity / knownness / gang / life test exists in it; what can be pressed is the
+// picker's business. `cls` = core::person_class(e, index1, &gang_commands) (the boss reads 30).
+enum class ArmedGate : std::uint8_t { Issue, Deny, Ignore };
+
+inline ArmedGate armed_target_gate(const core::Entity& t, int cls, int local_gang) {
+    if (cls == 16) {
+        const bool g_ok = local_gang >= 0 && local_gang <= 3;
+        const bool witness = g_ok && t.case_witness_mark == local_gang + 1;        // 0x5DDC60
+        const bool tip = g_ok && ((t.tip_marks >> local_gang) & 1u) != 0;         // 0x5A4720
+        return (witness || tip) ? ArmedGate::Issue : ArmedGate::Deny;             // 0x6ABA30
+    }
+    return (cls >= 0x10 && cls <= 0x24) ? ArmedGate::Issue : ArmedGate::Ignore;
 }
 
 }  // namespace goc::game

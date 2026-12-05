@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <string>
 
+#include "data/xtx/data_file.h"
 #include "game/app_assets.h"
 #include "platform/vfs/vfs.h"
 #include "test_framework.h"
@@ -11,6 +12,7 @@
 namespace fs = std::filesystem;
 
 GOC_TEST(app_assets_missing_root_refuses) {
+    goc::data::reset_retail_names();   // The rename of a missed name persists
     // No game.pal / locations.tyl / locations.dat: the fatal set refuses
     // (the app's `return 1`), nothing else is attempted.
     const fs::path empty =
@@ -27,6 +29,7 @@ GOC_TEST(app_assets_missing_root_refuses) {
 }
 
 GOC_TEST(app_assets_stock_install_loads_every_bank) {
+    goc::data::reset_retail_names();   // The rename of a missed name persists
     if (!fs::exists(fs::path(GOC_GAME_ROOT) / "Graphics" / "game.pal")) {
         std::printf("  (no install - skip)\n");
         return;

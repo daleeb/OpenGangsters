@@ -123,15 +123,16 @@ int count_raid_telegrams(goc::core::World& w) {
 // Retail's kind-0x1E executors (the gang man's 0x4CB0C0, the
 // police squad's 0x747290) never call 0x401F32, so a guard leaving his post is
 // silent. Sound 12 (Raid2) belongs to the raid ticks 0x7477D0 / 0x584940. The
-// issue ack (Uh-Huh / Ah-Ah) stays.
+// issue ack (Uh-Huh / Ah-Ah) is the street dispatch's.
 GOC_TEST(x5_guard_position_has_no_completion_bark) {
     const OrderBarks* ob = order_barks(0x1E);
     EXPECT(ob != nullptr);
     if (ob == nullptr) return;
     EXPECT(!ob->complete.valid());
     EXPECT(!ob->fail.valid());
-    EXPECT_EQ(static_cast<int>(ob->issue.base), 8);
-    EXPECT_EQ(static_cast<int>(ob->issue.count), 2);
+    // The Uh-Huh / Ah-Ah ack is the street dispatch's (0x6DA6D0), not
+    // a per-kind issue line: no 0x401F32 site sits in 0x4CB0C0, so the row has no issue bark.
+    EXPECT(!ob->issue.valid());
 }
 
 // The gathered squad starts the Raid order's phase 3 (0x7477D0): the

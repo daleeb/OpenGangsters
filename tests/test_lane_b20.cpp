@@ -478,11 +478,11 @@ GOC_TEST(sweep14_scouts_mark_unknown_blocks) {
             for (int bx = 0; bx < o.area.w; ++bx) {
                 if (!o.area.test(bx, by)) continue;
                 EXPECT(bx > 0);   // the callback skips column 0
-                // a marked block: an unknown footprint master of type 1..10 in
-                // rows 1-3, columns 0-3
+                // a marked block: an unknown footprint master of type 1..10 at
+                // x 1-3, y 0-3 (0x675D60's x-major window, 0x664D50 f.19)
                 bool hit = false;
-                for (int row = 1; row <= 3 && !hit; ++row)
-                    for (int col = 0; col <= 3 && !hit; ++col) {
+                for (int col = 1; col <= 3 && !hit; ++col)
+                    for (int row = 0; row <= 3 && !hit; ++row) {
                         const auto* c = w->grid()->at(static_cast<std::uint32_t>(bx * 5 + col),
                                                       static_cast<std::uint32_t>(by * 5 + row));
                         hit = c && c->type >= 1 && c->type <= 10 && c->master_col == 0xFFFF &&

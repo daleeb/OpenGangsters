@@ -108,6 +108,23 @@ void MsgReader::street_keys(const ActionFrame& act,
     }
 }
 
+bool MsgReader::strip_rmb_centre(int hit, bool rmb_held, bool glide,
+                                 present::Camera& cam) {
+    if (!rmb_held || glide) {   // dword_9008B8 = 0
+        rmb_latch_ = 0;
+        return false;
+    }
+    if (rmb_latch_ != 0) return false;   // hover forced to the latch
+    rmb_latch_ = hit;                    // L924: dword_9008B8 = this[37]
+    if (hit < 408 || hit > 411) return false;
+    int cc = -1, cr = -1;
+    if (!latest_anchor(hit - 408, cc, cr)) return false;
+    float vx = 0.0f, vy = 0.0f;
+    present::IsoView::cell_centre_view(cc, cr, vx, vy);
+    cam.set_focus(vx, vy);
+    return true;
+}
+
 void MsgReader::tick(double dt) {
     inbox.clock_ms += dt * 1000.0;
     if (inbox.clock_ms > inbox.blink_next_ms) {
@@ -225,6 +242,61 @@ void MsgReader::follow_drag(bool lmb_down, float mouse_x, float mouse_y) {
 
 // ---- the reader window ---------------------------------------------------------
 
+// The reader's tab codes, 0x6A31E0 0x6A29A0
+// (x = the pen relative to the run's start, one run per drawn line):
+//   0x09: advance (x & 15) == 15 ? 16 : 15 - (x & 15)  (next 16k + 15 stop)
+//   0x01: a per-run counter c += 16; advance x < c ? c - x : 0
+// Nothing is drawn for either. A glyph / space advances as SprFont does.
+int reader_tab_advance(int x) { return (x & 15) == 15 ? 16 : 15 - (x & 15); }
+
+static bool is_tab_code(unsigned char c) { return c == 0x01 || c == 0x09; }
+
+// The line's design-px width (scale 1).
+int reader_run_width1(const SprFont& f, const std::string& s) {
+    int x = 0, c = 0;
+    for (const unsigned char ch : s) {
+        if (ch == 0x09) {
+            x += reader_tab_advance(x);
+        } else if (ch == 0x01) {
+            c += 16;
+            if (x < c) x = c;
+        } else {
+            x += f.text_width(std::string(1, static_cast<char>(ch)), 1);
+        }
+    }
+    return x;
+}
+
+// Draw one run: text pieces between the codes at their pen positions.
+static void draw_run(present::Framebuffer& out, const SprFont& f, int x0, int y,
+              const std::string& s, assets::Rgba ink, float S) {
+    int x = 0, c = 0;
+    std::string piece;
+    int piece_x = 0;
+    const auto flush = [&]() {
+        if (!piece.empty())
+            f.draw(out, x0 + static_cast<int>(static_cast<float>(piece_x) * S + 0.5f), y,
+                   piece, ink, S);
+        piece.clear();
+    };
+    for (const unsigned char ch : s) {
+        if (is_tab_code(ch)) {
+            flush();
+            if (ch == 0x09) {
+                x += reader_tab_advance(x);
+            } else {
+                c += 16;
+                if (x < c) x = c;
+            }
+            continue;
+        }
+        if (piece.empty()) piece_x = x;
+        piece += static_cast<char>(ch);
+        x += f.text_width(std::string(1, static_cast<char>(ch)), 1);
+    }
+    flush();
+}
+
 // Word wrap for the reader body (client px at the chrome scale).
 // '\n' is a HARD break — the telegram body template is "From: %s\nLocation:
 // %s\nMessage: %s" and the old space-only walk fused the field seams
@@ -235,8 +307,9 @@ std::vector<std::string> MsgReader::wrap_to_width(const std::string& text_in,
     // ((b), word-wrap 0x6A3380 / glyph runs 0x6A29A0):
     // `0x02 c` sets the ink to pal c with zero advance; each emitted line
     // is drawn in ONE ink, the one current when the line is flushed (at a
-    // newline, a wrap or the end). 0x01 / 0x09 (the 16-px tab stops) are
-    // read as a space here (reduction: the reader bodies carry none).
+    // newline, a wrap or the end). 0x01 / 0x09 (the 16-px tab stops)
+    // are break characters like ' ' (0x6A3380 L54): the one at a wrap point is
+    // dropped, an inner one stays in the line and advances it (run_width1).
     std::string text;
     std::vector<std::pair<std::size_t, int>> changes;   // plain pos -> ink
     for (std::size_t p = 0; p < text_in.size(); ++p) {
@@ -247,7 +320,7 @@ std::vector<std::string> MsgReader::wrap_to_width(const std::string& text_in,
             ++p;
             continue;
         }
-        text += (ch == 0x01 || ch == 0x09) ? ' ' : text_in[p];
+        text += text_in[p];
     }
     const auto ink_at = [&](std::size_t pos) {
         int ink = -1;
@@ -265,22 +338,32 @@ std::vector<std::string> MsgReader::wrap_to_width(const std::string& text_in,
     if (!ui_font) { flush(text, text.size()); return lines; }
     std::string cur;
     std::size_t i = 0;
+    std::string seps;   // the tab codes between the last word and this one
+    const auto fits = [&](const std::string& s) {
+        return static_cast<int>(static_cast<float>(reader_run_width1(*ui_font, s)) * ts + 0.5f) <= wpx;
+    };
     while (i < text.size()) {
-        const std::size_t j = text.find_first_of(" \n", i);
+        const std::size_t j = text.find_first_of(std::string(" \n\x01\x09", 4), i);
         const std::size_t k = j == std::string::npos ? text.size() : j;
         const std::string word = text.substr(i, k - i);
         if (!word.empty()) {
-            if (!cur.empty() &&
-                ui_font->text_width(cur + " " + word, ts) > wpx) {
-                flush(cur, i);
+            // Inner separators: a run carrying a tab code stays verbatim, plain
+            // spaces stay the single joining space (owns that change).
+            const std::string join = seps.empty() ? std::string(" ") : seps;
+            if (!cur.empty() && !fits(cur + join + word)) {
+                flush(cur, i);   // the break character at the wrap is dropped
                 cur = word;
             } else {
-                cur = cur.empty() ? word : cur + " " + word;
+                cur = cur.empty() ? word : cur + join + word;
             }
+            seps.clear();
         }
+        if (k < text.size() && is_tab_code(static_cast<unsigned char>(text[k])))
+            seps += text[k];
         if (k < text.size() && text[k] == '\n') {
             flush(cur, k);   // hard break (keep blank lines)
             cur.clear();
+            seps.clear();
         }
         i = k + 1;
     }
@@ -454,8 +537,8 @@ void MsgReader::draw(FrameContext& fc) {
             const int pi = li < inks.size() ? inks[li] : -1;
             const assets::Rgba lnk =
                 pi >= 0 && pal ? (*pal)[static_cast<std::uint8_t>(pi)] : ink0;
-            ui_font->draw(out, cx0, ty, body_lines[li], lnk,
-                          static_cast<float>(S));
+            draw_run(out, *ui_font, cx0, ty, body_lines[li], lnk,
+                     static_cast<float>(S));
             ty += lh;
         }
     }
@@ -542,30 +625,6 @@ bool MsgReader::click(FrameContext& fc, float x, float y) {
         }
     }
     return true;   // the window body swallows the press
-}
-
-// ---- the scout-reveal toast ----------------------------------------------------
-
-// The reveal toast plaque (chrome-tier scale, the top-right
-// berth; the telegram toast it once stacked under is gone). Muted olive accent — subtler than the telegram gold —
-// and no click action.
-void RevealToast::draw(FrameContext& fc) {
-    const auto& ui_font = assets_.ui_font;
-    if (t <= 0.0 || inbox_.open || !ui_font) return;
-    present::Framebuffer& out = fc.fb;
-    const float S = static_cast<float>(fc.wnd_scale);
-    const std::string s = "SCOUTED: " + text;
-    const int tw = ui_font->text_width(s, S);
-    const int w = tw + static_cast<int>(10 * S);
-    const int h = static_cast<int>(13 * S);
-    const int x = std::max(4, out.w - tw - static_cast<int>(18 * S));
-    // Below the street view's title bar and icon strip.
-    const int y = 20 + WorldStripWindow::kBandH * fc.wnd_scale;
-    fill_rect_alpha(out, x, y, w, h, Rgba{28, 32, 18, 255}, 225);
-    outline_rect(out, x, y, w, h, 2, Rgba{148, 160, 96, 255});
-    ui_font->draw(out, x + static_cast<int>(5 * S),
-                  y + (h - ui_font->line_height(S)) / 2, s,
-                  Rgba{225, 232, 190, 255}, S);
 }
 
 }  // namespace goc::game::ui

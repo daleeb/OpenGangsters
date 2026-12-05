@@ -4,39 +4,28 @@
 #include <fstream>
 #include <sstream>
 
+#include "data/xtx/token_file.h"
+
 namespace goc::assets {
 
 std::optional<Palette> Palette::parse_jasc(const std::vector<std::uint8_t>& bytes) {
-    std::string text(bytes.begin(), bytes.end());
-    std::istringstream in(text);
-    std::string magic, ver, count_line;
-    if (!std::getline(in, magic)) return std::nullopt;
-    // Strip trailing CR.
-    if (!magic.empty() && magic.back() == '\r') magic.pop_back();
-    if (magic != "JASC-PAL") return std::nullopt;
-    std::getline(in, ver);
-    std::getline(in, count_line);
-    int count = 0;
-    try {
-        count = std::stoi(count_line);
-    } catch (...) {
-        return std::nullopt;
-    }
-    if (count <= 0 || count > 256) return std::nullopt;
-
+    // 0x62CB30: three skip-line reads (0x701A40), then 256 x (byte r, byte g,
+    // byte b) through the int reader (0x701E00). No "JASC-PAL" check and the count line is
+    // ignored; a read that fails stores 0 (index 0 stays the transparent key).
+    data::TokenFile tf(bytes);
+    for (int i = 0; i < 3; ++i) (void)tf.skip_line();
     Palette pal;
-    for (int i = 0; i < count; ++i) {
-        std::string line;
-        if (!std::getline(in, line)) break;
-        std::istringstream ls(line);
-        int r = 0, g = 0, b = 0;
-        ls >> r >> g >> b;
+    for (std::size_t i = 0; i < 256; ++i) {
+        std::uint8_t r = 0, g = 0, b = 0;
+        (void)tf.read_byte(r);
+        (void)tf.read_byte(g);
+        (void)tf.read_byte(b);
         Rgba c;
-        c.r = static_cast<std::uint8_t>(r);
-        c.g = static_cast<std::uint8_t>(g);
-        c.b = static_cast<std::uint8_t>(b);
+        c.r = r;
+        c.g = g;
+        c.b = b;
         c.a = (i == 0) ? 0 : 255;  // index 0 = transparent
-        pal.entries_[static_cast<std::size_t>(i)] = c;
+        pal.entries_[i] = c;
     }
     return pal;
 }

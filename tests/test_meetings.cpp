@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "core/economy/gang_finance.h"
 #include "core/move/traffic.h"
 #include "core/sim/meetings.h"
 #include "core/sim/world.h"
@@ -630,8 +631,10 @@ GOC_TEST(meetings_bank_income_full_take_when_content) {
     const std::int64_t banked = gangs[static_cast<std::size_t>(g)].cash - cash0;
     std::printf("  banked %lld of 500 (content member: no cut)\n",
                 static_cast<long long>(banked));
-    EXPECT_EQ(banked, 500);   // No cut off a content member
-    EXPECT_EQ(all[h1].till, 0);
+    // Re-pin: no in-week bank (0x4C3AA0 is the rollover's weekly; the arms moved to
+    // bank_posted_till, pinned in test_lane_w51l05 and below). Was banked == 500, till 0.
+    EXPECT_EQ(banked, 0);
+    EXPECT_EQ(all[h1].till, 500);
     EXPECT_EQ(all[h1].skim_kept, 0);
     EXPECT_EQ(static_cast<int>(all[h1].week_order_mode),
               static_cast<int>(goc::core::kModeNormal));
@@ -714,7 +717,15 @@ GOC_TEST(meetings_bank_cut_flow3_disgruntled_and_underpaid) {
         const std::int64_t cash0 = gd.cash;
         const std::int64_t lane0 = gd.ledger.legal_income;
         pump_meetings(*w, 4);
-        const std::int64_t take = gd.cash - cash0;
+        // The completion sweep banks nothing (0x4C3AA0's callers are the rollover's
+        // weeklies); the rule is gang_finance's bank_posted_till, which the remit runs.
+        EXPECT_EQ(gd.cash - cash0, 0);
+        EXPECT_EQ(p.till, a.till);
+        EXPECT_EQ(static_cast<int>(p.week_order_mode),
+                  static_cast<int>(goc::core::kModeNormal));
+        const std::int64_t take = goc::core::bank_posted_till(
+            p, static_cast<std::uint32_t>(h1) + 1, gd, w->grid());
+        EXPECT_EQ(gd.cash - cash0, take);
         std::printf("  %s: banked %lld of %d, box %d\n", a.name,
                     static_cast<long long>(take), a.till, p.skim_kept);
         EXPECT_EQ(take, a.expect_take);

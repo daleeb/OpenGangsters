@@ -261,6 +261,7 @@ GOC_TEST(justice_law1_weekly_tenth_decay_after_street_pass) {
     for (int k = 0; k < 6; ++k) {
         idx[k] = spawn_hood(*w, g);
         all[idx[k]].suspicion = seeds[k];
+        w->debug_set_reset_reach(idx[k], 1);   // The gang weekly's walk reached him
     }
     w->debug_run_person_upkeep();
     for (int k = 0; k < 6; ++k)
@@ -313,7 +314,7 @@ GOC_TEST(justice_law2_gang_fbi_suspicion_engine_exact) {
         a.kind = EntityKind::Person;
         a.raw_tag = 26;
         a.gang = g;
-        a.stealth = 150;     // the +0x80 skill proxy
+        a.intelligence = 150;   // +0x80 Intelligence
         ents.add(a);
     }
     std::vector<GangDef> gangs(4);
@@ -375,11 +376,13 @@ GOC_TEST(justice_law2_gang_fbi_suspicion_engine_exact) {
     js.fbi_gang_suspicion_weekly(gangs, wk, ents, 1);
     EXPECT_EQ(static_cast<int>(js.fbi().ops[0].kind), 37);
     EXPECT_EQ(js.fbi().ops[0].value, 300);
-    // The GangCommand weekly's tenth decay (weekly_finance_pass step 0):
-    // 255 -> 230; an inactive gang keeps its word.
+    // Re-pin: the GangCommand weekly's tenth decay (0x6CFB30) is gated on
+    // the command alive and unconvicted (@0x6D0491-@0x6D04A7) and runs in the World after the
+    // court (run_weekly_command_heat), no longer inside weekly_finance_pass: the finance core
+    // leaves the word alone; an inactive gang keeps its word.
     std::vector<GangLedger> snap;
     weekly_finance_pass(gangs, ents, nullptr, nullptr, nullptr, &snap);
-    EXPECT_EQ(static_cast<int>(gangs[0].fbi_suspicion), 230);
+    EXPECT_EQ(static_cast<int>(gangs[0].fbi_suspicion), 255);
     EXPECT_EQ(static_cast<int>(gangs[3].fbi_suspicion), 7);
 }
 
@@ -398,6 +401,10 @@ GOC_TEST(justice_law2_op_armed_after_justice_raid_next_week) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w || !ct) return;
+    // WK1: the opening window's week planners zero every gang's ledger block
+    // (0x6D6860 @0x6D6AA2 / 0x6D6070 @0x6D624A) before week 0's first tick, so the
+    // week's takings are booked after them.
+    w->advance(0.0);
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
     const std::size_t n = gangs.size() < 4 ? gangs.size() : 4;
     for (std::size_t g = 0; g < n; ++g) gangs[g].fbi_suspicion = 250;
@@ -550,7 +557,7 @@ GOC_TEST(justice_law6_accountant_flag_reads_the_evasion_ring) {
     EXPECT(g >= 0);
     if (g < 0) return;
     auto& acct = all[gangs[static_cast<std::size_t>(g)].accountant_index1 - 1];
-    acct.stealth = 100;
+    acct.intelligence = 100;
     goc::core::DefaultRng rng(8);
     for (int slots : {4, 5}) {
         acct.wanted = false;
@@ -585,8 +592,9 @@ GOC_TEST(justice_law6_held_accountant_files_row37_from_the_ring) {
     if (g < 0) return;
     const std::uint32_t a1 = gangs[static_cast<std::size_t>(g)].accountant_index1;
     auto& acct = all[a1 - 1];
-    acct.stealth = 255;   // keep the FBI flag quiet (bar 277)
+    acct.intelligence = 255;   // keep the FBI flag quiet (bar 277)
     acct.custody = true;
+    acct.arrested = true;   // D: the court reads bit 0x80 (0x485030), not custody
     acct.wanted = true;
     acct.evasion_ring.fill(0);
     for (int k = 0; k < 3; ++k) acct.evasion_ring[static_cast<std::size_t>(k)] = 40;
@@ -793,6 +801,7 @@ GOC_TEST(justice_law12_cop_kill_count_decays_every_8_weeks) {
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     all[h].cop_kills = 12;
     for (int week = 1; week <= 16; ++week) {
+        w->debug_set_reset_reach(h, 1);   // Reached by the gang weekly each week
         w->debug_run_person_upkeep();
         const int count = all[h].cop_kills & 0x1F;
         const int expect = 12 - week / 8;
@@ -847,7 +856,17 @@ GOC_TEST(justice_law11_defence_lawyer_skill_and_attorney_informant) {
         all[lawyer].raw_tag = 27;
         gd.attorney_index1 = static_cast<std::uint32_t>(lawyer) + 1;
     }
-    all[lawyer].stealth = 255;
+    all[lawyer].intelligence = 255;
+    // LAW2 re-stage (triage 50): 0x484670 reads the jurors' and the D.A.'s +0x18 toward the
+    // suspect's gang (0x5A2AB0), not the old favour byte (0 here). Scene1's bench
+    // averages ~85-90, which convicts both runs. Pin the bench: the D.A. at 0 and every
+    // civilian (the juror pool) at 13, so the strength is 0 + 0 + 2 * (13 + 177) = 380: above
+    // hired counsel's ceiling 59 + 255 + 65 = 379 (always guilty), not above the 255-lawyer's
+    // floor 127 + 255 + 0 = 382 (always acquitted).
+    all[att].attitude_hostility[static_cast<std::size_t>(g)] = 0;
+    for (auto& e : all)
+        if (e.kind == goc::core::EntityKind::Person && e.raw_tag == 16)
+            e.attitude_hostility[static_cast<std::size_t>(g)] = 13;
     goc::core::DefaultRng rng(13);
     const auto run_case = [&](int kind, int value, std::uint8_t loyalty) {
         const std::size_t hood = spawn_hood(*w, g);
@@ -858,6 +877,7 @@ GOC_TEST(justice_law11_defence_lawyer_skill_and_attorney_informant) {
             if (c.serial == s) c.suspicion = value;
         all[hood].wanted = true;
         all[hood].custody = true;
+        all[hood].arrested = true;   // D: the court reads bit 0x80 (0x485030), not custody
         all[hood].loyalty = loyalty;
         w->justice().mark_suspect_captured(static_cast<std::uint32_t>(hood) + 1);
         for (int week = 1; week <= 10; ++week) {
@@ -938,6 +958,7 @@ GOC_TEST(justice_court_case_machine_and_verdicts) {
     // holds) + custody; the custody insert solves the naming crime.
     all[perp].wanted = true;
     all[perp].custody = true;
+    all[perp].arrested = true;   // D: the court reads bit 0x80 (0x485030), not custody
     all[perp].loyalty = 250;   // no informant path on this one
     w->justice().mark_suspect_captured(static_cast<std::uint32_t>(perp) + 1);
     {
@@ -1015,6 +1036,21 @@ GOC_TEST(justice_court_case_machine_and_verdicts) {
     const std::size_t perp2 = find_gangster(*w);
     EXPECT(perp2 != SIZE_MAX);
     if (perp2 == SIZE_MAX) return;
+    // LAW2 re-stage (triage 50): 0x484670 reads the jurors' and the D.A.'s +0x18 hostility
+    // toward the suspect's gang (0x5A2AB0). Scene1's bench averages ~85-90 and convicts
+    // even a value-20 case (strength >= 140 + 85 + 2 * (85 + 20) > 379). A bench with no
+    // grudge against his gang (+0x18 = 0) and hired counsel acquits: strength <= 255 + 0 +
+    // 2 * (0 + 20) = 295, not under the hired defence's floor (80 >> 1) + 255 + 0 = 295.
+    {
+        const int g2 = all[perp2].gang;
+        if (g2 >= 0 && g2 <= 3) {
+            for (auto& e : all)
+                if (e.kind == goc::core::EntityKind::Person &&
+                    (e.raw_tag == 16 || e.raw_tag == 22))
+                    e.attitude_hostility[static_cast<std::size_t>(g2)] = 0;
+            gangs[static_cast<std::size_t>(g2)].attorney_index1 = 0;   // hired counsel
+        }
+    }
     const std::uint32_t s_petty = w->justice().file_crime(
         0x12, ents, perp2, 0, all[perp2].fine_col, all[perp2].fine_row,
         w->grid(), rng);
@@ -1023,6 +1059,7 @@ GOC_TEST(justice_court_case_machine_and_verdicts) {
         if (c.serial == s_petty) c.suspicion = 20;   // low case value
     all[perp2].wanted = true;
     all[perp2].custody = true;
+    all[perp2].arrested = true;   // D: the court reads bit 0x80 (0x485030), not custody
     all[perp2].loyalty = 250;
     w->justice().mark_suspect_captured(static_cast<std::uint32_t>(perp2) + 1);
     int acquitted_week = -1;
@@ -1081,6 +1118,7 @@ GOC_TEST(justice_verdict_inequality_exact) {
     EXPECT(s != 0);
     all[perp].wanted = true;
     all[perp].custody = true;
+    all[perp].arrested = true;   // D: the court reads bit 0x80 (0x485030), not custody
     all[perp].loyalty = 250;
     w->justice().mark_suspect_captured(static_cast<std::uint32_t>(perp) + 1);
 
@@ -1149,6 +1187,7 @@ GOC_TEST(justice_fbi_op_records_and_street_flags) {
         if (c.serial == s37) c.suspicion = 300;   // big financial case
     all[hood].wanted = true;
     all[hood].custody = true;
+    all[hood].arrested = true;   // D: the court reads bit 0x80 (0x485030), not custody
     all[hood].loyalty = 8;   // 100 + 8 < 180: informant
     w->justice().mark_suspect_captured(static_cast<std::uint32_t>(hood) + 1);
 
@@ -1265,9 +1304,10 @@ GOC_TEST(justice_arrest_escort_and_custody) {
     // stands in his HQ at every rollover, the human gang's too (0x460300
     // 0x6CFB30 runs for all four gangs), and the dispatch below runs
     // at the rollover after it, so the constable would be sent to the HQ. No
-    // employer: the recode's stand-in for +0x74 is a wage over 0
-    // (run_weekly_crew_morale). Set-up only.
+    // employer: Entity::no_employer, the recode's +0x74 (lane PAY1; a
+    // wage of 0 is no longer read as one). Set-up only.
     all[crook].wage = 0;
+    all[crook].no_employer = true;
     w->orders().clear(crook);
     // Park the crook outdoors next to the constable so the chase is short.
     auto& mv = w->movement();
@@ -1336,6 +1376,10 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
         if (w->gangs()[g].human) { human_g = g; break; }
     const std::size_t crook = spawn_hood(*w, static_cast<int>(human_g));
     all[crook].loyalty = 250;   // no squeal/informant noise on the timeline
+    // No employer (Entity::no_employer, the recode's +0x74, lane PAY1): the weekly
+    // reset's HQ setPos (0x460300) leaves him by the constable through the warm-up
+    // week (justice_arrest_escort_and_custody's set-up; jt1_add_hood's).
+    all[crook].no_employer = true;
     auto& mv = w->movement();
     bool placed = false;
     for (int r = 1; r <= 6 && !placed; ++r)
@@ -1352,6 +1396,12 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
                 }
             }
     EXPECT(placed);
+    // KIT1 (GOCS v109): the player's walks to the beat ride only a car on the man's own list
+    // (0x4C5810 boards his +0x154, dealt by 0x49C530 from his team's +0x220; the garage
+    // +0x19C is nobody's). The player gives him the gang's cars, the old garage pick.
+    for (auto& v : all)
+        if (v.kind == goc::core::EntityKind::Vehicle && v.gang == static_cast<int>(human_g))
+            v.car_holder1 = static_cast<std::uint32_t>(crook) + 1;
 
     // Warm up one week first: the recode synthesizes the judge/attorney
     // bench in the weekly population pass (the original ships it in the
@@ -1418,6 +1468,10 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
     while (!ents.all()[crook].convicted && w->week() < wk0 + 24 &&
            ++guard < 400000) {
         const std::uint32_t wb = w->week();
+        // 0x485030's guilty arm skips a man with no employer (+0x74 == 0,
+        // @0x485284-@0x48528B), so the crook is employed while he is held (the verdict) and
+        // no_employer while at large (the HQ setPos dodge above).
+        all[crook].no_employer = !ents.all()[crook].custody;
         // (JT1): released home and wanted, the idle human
         // gang's man is taken only on the street (the constable's sight memory 0x519A30 keeps
         // a wanted man, his walk's 64-tick pick forwards him to the squad, 0x7496F0 asks him
@@ -1523,10 +1577,11 @@ GOC_TEST(justice_responders_disperse_after_arrest) {
     for (std::size_t g = 0; g < w->gangs().size(); ++g)
         if (w->gangs()[g].human) { human_g = g; break; }
     all[crook].gang = static_cast<int>(human_g);   // no weekly AI orders
-    // No employer (wage 0, the recode's +0x74 stand-in): the weekly reset's HQ
-    // setPos (0x460300, every gang's members) leaves him where he is
-    // placed. Set-up only (S13; see justice_arrest_escort_and_custody).
+    // No employer (Entity::no_employer, the recode's +0x74, lane PAY1): the
+    // weekly reset's HQ setPos (0x460300, every gang's members) leaves him
+    // where he is placed. Set-up only (S13; see justice_arrest_escort_and_custody).
     all[crook].wage = 0;
+    all[crook].no_employer = true;
     w->orders().clear(crook);
     auto& mv = w->movement();
     bool placed = false;

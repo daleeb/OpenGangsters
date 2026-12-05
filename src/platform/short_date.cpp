@@ -1,0 +1,42 @@
+#include "platform/short_date.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace goc::platform {
+
+std::string short_date(std::time_t t) {
+    std::tm tmv{};
+#if defined(_WIN32)
+    if (localtime_s(&tmv, &t) != 0) return std::string();
+    // 0x703730: {year + 1900, mon + 1, wday, mday, hour, min, sec, ms 0}.
+    SYSTEMTIME st{};
+    st.wYear = static_cast<WORD>(tmv.tm_year + 1900);
+    st.wMonth = static_cast<WORD>(tmv.tm_mon + 1);
+    st.wDayOfWeek = static_cast<WORD>(tmv.tm_wday);
+    st.wDay = static_cast<WORD>(tmv.tm_mday);
+    st.wHour = static_cast<WORD>(tmv.tm_hour);
+    st.wMinute = static_cast<WORD>(tmv.tm_min);
+    st.wSecond = static_cast<WORD>(tmv.tm_sec);
+    st.wMilliseconds = 0;
+    char buf[100] = {};
+    // Locale 0 (LOCALE_NEUTRAL), flags 0x80000001 = LOCALE_NOUSEROVERRIDE | DATE_SHORTDATE.
+    if (GetDateFormatA(0, LOCALE_NOUSEROVERRIDE | DATE_SHORTDATE, &st, nullptr, buf, 99) == 0)
+        return std::string();
+    return buf;
+#else
+    if (localtime_r(&t, &tmv) == nullptr) return std::string();
+    char buf[32];
+    if (std::strftime(buf, sizeof(buf), "%x", &tmv) == 0) return std::string();
+    return buf;
+#endif
+}
+
+}  // namespace goc::platform

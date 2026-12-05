@@ -92,6 +92,14 @@ const CrimeEvent* j1_find(const JusticeSystem& js, std::uint32_t serial) {
     return nullptr;
 }
 
+// LAW2 re-stage (triage 50): the city's juror pool. 0x723FC0 case 4 seats 12 jurors from the
+// pool list city+0x27C (LABEL_31-LABEL_51) and, short of 12, drops the crime "couldn't arrest
+// anoyone" with the refund (LABEL_54); the recode no longer pads the bench with default
+// jurors. A live city always holds the pool; these set-ups get twelve civilians.
+void j1_jury_pool(EntityStore& ents) {
+    for (int i = 0; i < 12; ++i) j1_person(ents, 16, -1);
+}
+
 std::optional<goc::core::World> j1_scene1(const goc::data::CrimeTable* ct) {
     std::ifstream f(fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene1.dat", std::ios::binary);
     if (!f) return std::nullopt;
@@ -152,8 +160,8 @@ GOC_TEST(j1_dropped_crime_clears_wanted_only_at_its_delete) {
 }
 
 // 0x724DD0 tests no other crime: the man loses the bit at the delete, and a state-4 crime that
-// names him later in the same loop marks him again (0x723FC0 case 4 seats the jury and sets
-// 0x40 on every suspect each pass, waiting while nobody is held).
+// names him later in the same loop marks him again (0x723FC0 case 4 seats the jury from the
+// pool and sets 0x40 on every suspect each pass, waiting while nobody is held).
 GOC_TEST(j1_solved_crime_later_in_the_loop_marks_him_again) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto ct = j1_crime_table();
@@ -162,6 +170,7 @@ GOC_TEST(j1_solved_crime_later_in_the_loop_marks_him_again) {
     EntityStore ents;
     const std::size_t a = j1_person(ents, 29, 0);
     ents.all_mutable()[a].wanted = true;
+    j1_jury_pool(ents);
     JusticeSystem js;
     js.set_crime_table(&*ct);
     CrimeEvent dropped = j1_crime(js, 18, CrimeState::Dropped, a);
@@ -238,6 +247,7 @@ GOC_TEST(j1_released_wanted_hood_at_his_hq_drops_and_clears) {
         e.source_section = 0xFF;
         e.gang = static_cast<int>(human_g);
         e.loyalty = 250;
+        e.no_employer = true;   // (lane PAY1): no +0x74, no HQ setPos at the reset
         e.fine_col = 100;
         e.fine_row = 80;
         ents.add(e);
@@ -345,12 +355,14 @@ GOC_TEST(j1_released_wanted_hood_at_his_hq_drops_and_clears) {
                 min_reach);
     EXPECT_EQ(solved_wk, 2u);
     EXPECT_EQ(dropped_wk, 10u);
-    EXPECT_EQ(deleted_wk, 12u);
+    // 0x723FC0 LABEL_143 steps +0x28 down on the drop pass, so the state-3 crime is at 0 and
+    // the docket's state-3 arm (0x56D5E0 @0x56E22F-@0x56E249) deletes it a pass sooner (was 12).
+    EXPECT_EQ(deleted_wk, 11u);
     EXPECT(!cr.convicted);
     EXPECT(!cr.custody);
     EXPECT_EQ(escorts, 0);           // no dispatcher (retail has none; JT1, user ruling 2026-11-30)
     EXPECT(min_reach > 1);           // ... and no officer came within the cuff
     EXPECT(!cr.wanted);              // 0x724DD0 at the delete
-    EXPECT_EQ(unwanted_wk, 12u);
+    EXPECT_EQ(unwanted_wk, 11u);
     EXPECT_EQ(escorts_after_delete, 0);
 }

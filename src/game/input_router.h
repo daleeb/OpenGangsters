@@ -98,6 +98,13 @@ enum class Action : std::uint8_t {
     TeamKey6,
     TeamKey7,
     TeamKey8,
+    // Lane MAN1 (user request 2026-12-01; no retail counterpart): F9 opens
+    // the player's own Manual.pdf (game/manual.h). Window chrome like F12:
+    // live in every state (menu pages, briefings, street, book) except while
+    // an edit field has the keyboard; never a game action (no sim, book or
+    // pause effect). The menu has no router contexts, so the row is kCtxAny
+    // and the app evaluates it at ONE site before the fade input-eat.
+    OpenManual,
     Count
 };
 

@@ -77,6 +77,14 @@ const CrimeEvent* j2_find(const JusticeSystem& js, std::uint32_t serial) {
     return nullptr;
 }
 
+// LAW2 re-stage (triage 50): the city's juror pool. 0x723FC0 case 4 seats 12 jurors from the
+// pool list city+0x27C (LABEL_31-LABEL_51) and, short of 12, drops the crime "couldn't arrest
+// anoyone" with the refund (LABEL_54); the recode no longer pads the bench with default
+// jurors. A live city always holds the pool; these set-ups get twelve civilians.
+void j2_jury_pool(EntityStore& ents) {
+    for (int i = 0; i < 12; ++i) j2_person(ents, 16, -1);
+}
+
 }  // namespace
 
 // 0x723DA0's jumptable (byte_723E10 / jpt_723DD0): the default case takes 1, 2, 30, 38-40,
@@ -159,13 +167,15 @@ GOC_TEST(j2_skipped_kinds_keep_their_state_and_window) {
 }
 
 // police: the man is held (custody) but not wanted, and his crime is already
-// solved. The prisoner walk releases him first; the crime loop's case 4 then seats the jury,
-// marks him wanted and, with nobody held, waits (the docket-first order sent him to court).
+// solved. The prisoner walk releases him first; the crime loop's case 4 then seats the jury
+// from the pool, marks him wanted and, with nobody held, waits (the docket-first order sent him
+// to court).
 GOC_TEST(j2_police_walk_releases_before_the_crime_loop) {
     EntityStore ents;
     const std::size_t crook = j2_person(ents, 29, 0);
     j2_person(ents, 21, -1);   // a judge
     j2_person(ents, 22, -1);   // an attorney
+    j2_jury_pool(ents);
     ents.all_mutable()[crook].custody = true;
     ents.all_mutable()[crook].arrested = true;
     JusticeSystem js;
@@ -199,6 +209,7 @@ GOC_TEST(j2_fbi_custody_walk_runs_before_its_crime_loop) {
     const std::size_t crook = j2_person(ents, 29, 0);
     j2_person(ents, 21, -1);
     j2_person(ents, 22, -1);
+    j2_jury_pool(ents);
     ents.all_mutable()[crook].custody = true;
     ents.all_mutable()[crook].arrested = true;
     JusticeSystem js;
@@ -229,11 +240,13 @@ GOC_TEST(j2_fbi_custody_walk_runs_before_its_crime_loop) {
 // Kind 18 (below 0x2C), value 100, the detail's +0x70 128 (the recode's stand-in
 // for the drawn agent). rand % 32 = 27 gives 255, not above 255: no solve, +0x28 3 -> 2 (the
 // crime loop's step). 28 gives 256: solved, +0x28 := the row's byte (4 with no table), then
-// case 4 seats the default jury, marks the suspect wanted, waits (nobody held) and steps it to 3.
+// case 4 seats twelve jurors from the pool, marks the suspect wanted, waits (nobody held) and
+// steps it to 3.
 GOC_TEST(j2_fbi_detail_roll_solves_above_255) {
     for (const std::uint32_t v : {27u, 28u}) {
         EntityStore ents;
         const std::size_t crook = j2_person(ents, 29, 0);
+        j2_jury_pool(ents);
         JusticeSystem js;
         CrimeEvent c = j2_crime(js, 18, CrimeState::Pending, 1);
         c.suspicion = 100;

@@ -119,16 +119,18 @@ GOC_TEST(violence_sabotage_damage_models) {
     EXPECT(placed);
 
     // RAID (regression): the haul is the retail loot ROLL off the
-    // weekly profit (0x626620: profit·skill/126 + profit/2), funded by and
-    // clamped to the till — NEVER the whole accumulated till. Stage a rich
-    // old business (huge till) with a normal weekly profit: the loot must
-    // stay profit-sized (the round-3 windfall was one raid banking a
-    // five-figure lifetime till through the remit lane).
+    // weekly profit (0x626620: profit·Business/126 + profit/2, the raider's
+    // +0xAF @0x4D2561) — NEVER the whole accumulated till. SKL1:
+    // retail reads and writes no till (@0x4D257F banks the roll on the
+    // raider's +0x134), so the till stays as it was. Stage a rich old
+    // business (huge till) with a normal weekly profit: the loot must stay
+    // profit-sized (the round-3 windfall was one raid banking a five-figure
+    // lifetime till through the remit lane).
     target->biz_till = 50000;
     target->biz_profit = 300;
     const std::int32_t till0 = target->biz_till;
     const std::int32_t expected_loot =
-        300 * static_cast<int>(all[thug].stealth) / 126 + 150;
+        300 * static_cast<int>(all[thug].business) / 126 + 150;
     goc::core::Order o;
     o.kind = goc::core::OrderKind::Raid;
     o.dest_col = target->fine_col;
@@ -151,7 +153,7 @@ GOC_TEST(violence_sabotage_damage_models) {
                 static_cast<int>(all[thug].till), expected_loot, till0,
                 target->biz_till);
     EXPECT_EQ(static_cast<int>(all[thug].till), expected_loot);
-    EXPECT_EQ(target->biz_till, till0 - expected_loot);
+    EXPECT_EQ(target->biz_till, till0);
     EXPECT(all[thug].till < 1000);   // bounded: no lifetime-till windfall
     // No closure. 0x626620 sets the window bit (the week's money tick earns
     // nothing) and the exec drops the block's land value 16 (@0x4D2791).
@@ -359,13 +361,14 @@ GOC_TEST(violence_bomb_phase_machines) {
     bool saw_flight = false;
     for (; t3 < 600 && w.orders().queue(thug)->has_current(); ++t3) {
         w.debug_run_ticks(1);
-        if (released < 0)
-            for (const auto& p : w.fire().projectiles())
-                if (p.kind == 3 && p.armed && (p.vel_x != 0 || p.vel_y != 0)) released = t3;
+        // The order now ends after the throw row, when the bomb has landed, so the armed
+        // projectile in flight is watched while the order runs.
+        for (const auto& p : w.fire().projectiles())
+            if (p.kind == 3 && p.armed && (p.vel_x != 0 || p.vel_y != 0)) {
+                saw_flight = true;
+                if (released < 0) released = t3;
+            }
     }
-    for (const auto& p : w.fire().projectiles())   // released this tick
-        if (p.kind == 3 && p.armed && (p.vel_x != 0 || p.vel_y != 0))
-            saw_flight = true;
     EXPECT(!w.orders().queue(thug)->has_current());
     // (main's approval 2026-11-19): the throw arm walks before it
     // throws. 0x4D2950 converts the dest with 0x402333 = 0x60B5C0, which leaves this
@@ -376,12 +379,16 @@ GOC_TEST(violence_bomb_phase_machines) {
     std::printf("  throw: released at %d, order ended at %d, thrower (%u,%u) site (%u,%u)\n",
                 released, t3, all[thug].fine_col, all[thug].fine_row, t2->fine_col,
                 t2->fine_row);
+    // (0x6F22D0 case 8, 0x4D2950): the goal releases at frame 8 and
+    // pops at the row's last frame (13 frames), and the exec's done arm runs the update after:
+    // the order ends 6 person updates (12 base ticks) after the release, no longer within a few.
     EXPECT(released >= 0);
-    EXPECT(t3 - released <= 4);
+    EXPECT(t3 - released >= 8);
+    EXPECT(t3 - released <= 16);
     EXPECT(mv.walkable(all[thug].fine_col, all[thug].fine_row));   // at the door point
     EXPECT_EQ(static_cast<int>(all[thug].fine_col), 69);
     EXPECT_EQ(static_cast<int>(all[thug].fine_row), 7);
-    EXPECT(saw_flight);   // The Throw goal flies the bomb
+    EXPECT(saw_flight);   // The Throw goal flies the bomb (watched while the order runs)
     // S28 (main's approval): the bomb stock is the +0x340 word, kArmoryBomb (0x4D2950 @0x4D2CE1;
     // the -6 bump 0x6D4690); slot 4 was the recode's, which no retail word fills.
     // The second stick off the head; the gang's word untouched.
@@ -411,7 +418,7 @@ GOC_TEST(violence_kidnap_phase_machine) {
     EXPECT(thug != SIZE_MAX);
     if (thug == SIZE_MAX) return;
 
-    // Victim: a rival hood (gang target -> the ransom transfer runs), but
+    // Victim: a rival hood (a gang target; retail moves no ransom), but
     // civilian-seizable behaviour keeps the grab deterministic: use a
     // civilian and assign them a rival gang for the payoff.
     std::size_t vict = SIZE_MAX;
@@ -445,7 +452,6 @@ GOC_TEST(violence_kidnap_phase_machine) {
     goc::core::Order o;
     o.kind = goc::core::OrderKind::Kidnap;
     o.target_index1 = static_cast<std::uint32_t>(vict) + 1;
-    o.money = 500;   // ransom demand
     w.orders().clear(thug);
     w.orders().assign(thug, o);
 
@@ -464,10 +470,10 @@ GOC_TEST(violence_kidnap_phase_machine) {
     EXPECT_EQ(w.orders().abductions().size(), 1u);
     EXPECT(w.orders().abductions()[0].held);
     EXPECT(all[vict].arrested);
-    // Ransom stand-in moved victim-gang treasury -> captor gang at custody.
-    EXPECT_EQ(w.gangs()[static_cast<std::size_t>(vg)].cash, vcash0 - 500);
+    // Retail has no ransom - neither treasury moves at custody.
+    EXPECT_EQ(w.gangs()[static_cast<std::size_t>(vg)].cash, vcash0);
     EXPECT_EQ(w.gangs()[static_cast<std::size_t>(all[thug].gang)].cash,
-              mcash0 + 500);
+              mcash0);
     // Kidnapping drew a case.
     EXPECT(w.justice().crimes().size() >= 1u);
     // Custody survives the captor taking NEW orders (the retail order is
@@ -481,14 +487,18 @@ GOC_TEST(violence_kidnap_phase_machine) {
     EXPECT_EQ(w.orders().abductions().size(), 1u);
     EXPECT(all[vict].arrested);
     // The prisoner-choice layer resolves it: Release frees at once (0x4A7CD0);
-    // the closed record goes at the rollover.
+    // the closed record goes at the week planners (WK1: the rollover's
+    // prisoner pass keeps it; 0x6D6860 @0x6D68CC / 0x6D6070 @0x6D60EC unlink it).
     const int bg = all[thug].gang;
     EXPECT(w.set_prisoner_action(0, 4 /*kPrisonerRelease*/,
                                  static_cast<std::size_t>(bg)));
     w.debug_run_weekly_knowledge();   // the prisoner pass
+    EXPECT_EQ(w.orders().abductions().size(), 1u);
+    EXPECT_EQ(static_cast<int>(w.orders().abductions()[0].status), 1);
+    w.debug_run_week_planners();
     EXPECT(w.orders().abductions().empty());
     EXPECT(!all[vict].arrested);
-    std::printf("  kidnap custody registered in %d ticks; ransom 500 booked; "
+    std::printf("  kidnap custody registered in %d ticks; no ransom; "
                 "release freed the captive\n", t);
 }
 
@@ -515,7 +525,7 @@ GOC_TEST(violence_kidnap_interior_target_resolves) {
     if (thug == SIZE_MAX) return;
 
     // Victim: a civilian moved INSIDE a building (an unwalkable interior
-    // cell near the thug), rival-ganged for the ransom transfer. The
+    // cell near the thug), rival-ganged. The
     // civilian OnSeized outcome (follow) keeps the grab itself
     // deterministic — the interior routing is what this test pins.
     std::size_t vict = SIZE_MAX;
@@ -557,7 +567,6 @@ GOC_TEST(violence_kidnap_interior_target_resolves) {
     goc::core::Order o;
     o.kind = goc::core::OrderKind::Kidnap;
     o.target_index1 = static_cast<std::uint32_t>(vict) + 1;
-    o.money = 750;
     w.orders().clear(thug);
     w.orders().assign(thug, o);
 
@@ -577,11 +586,11 @@ GOC_TEST(violence_kidnap_interior_target_resolves) {
     EXPECT_EQ(w.orders().abductions().size(), 1u);
     EXPECT(w.orders().abductions()[0].held);
     EXPECT(all[vict].arrested);
-    EXPECT_EQ(w.gangs()[static_cast<std::size_t>(vg)].cash, vcash0 - 750);
+    EXPECT_EQ(w.gangs()[static_cast<std::size_t>(vg)].cash, vcash0);
     EXPECT_EQ(w.gangs()[static_cast<std::size_t>(all[thug].gang)].cash,
-              mcash0 + 750);
+              mcash0);
     std::printf("  interior kidnap registered custody in %d ticks "
-                "(captive held + ransom booked)\n", t);
+                "(captive held, no money moved)\n", t);
 }
 
 GOC_TEST(violence_intimidate_and_guard) {
@@ -1657,6 +1666,7 @@ GOC_TEST(violence_intimidate_roll_and_outcomes_ord6) {
     EXPECT_EQ(static_cast<int>(k3.racket_gang), g);
     // A hard resist over the >200 channel files the intimidation crime.
     goc::core::Cell& k4 = *shops[3];
+    k4.occ_crime[G] = 250;   // 0x4DE030 L64 reads the +0x20 channel
     EXPECT(run(site_order(k4, 250, 0)));
     EXPECT_EQ(static_cast<int>(k4.occ_hostility[G]), 250);
     EXPECT_EQ(static_cast<int>(k4.racket_gang), -1);
@@ -1683,11 +1693,12 @@ GOC_TEST(violence_cascade_officials_arms_ord7) {
     auto& w = ctx->w;
     auto& grid = const_cast<goc::core::CityGrid&>(*w.grid());
     auto& mayor = w.mayor_sentiment().hostility;
-    auto& police = w.justice().dept_favor_mutable();
+    auto& police = w.police_chief().a;   // FU1: 0x5A2B10 on the chief, +0x18+g
     goc::core::FireContext fc;
     fc.grid = &grid;
     fc.mayor = &w.mayor_sentiment();
     fc.justice = &w.justice();
+    fc.police_chief = &w.police_chief();
     const auto reset = [&] {
         for (std::size_t g = 0; g < 4; ++g) {
             mayor[g] = 0;
@@ -1833,7 +1844,7 @@ GOC_TEST(violence_kill_assault_cascades_ord8) {
     auto& grid = const_cast<goc::core::CityGrid&>(*w.grid());
     auto& mv = w.movement();
     auto& mayor = w.mayor_sentiment().hostility;
-    auto& police = w.justice().dept_favor_mutable();
+    auto& police = w.police_chief().a;   // FU1: 0x5A2B10 on the chief, +0x18+g
     const auto reset = [&] {
         for (std::size_t i = 0; i < 4; ++i) {
             mayor[i] = 0;
@@ -2298,6 +2309,10 @@ GOC_TEST(violence_projectile_producers_ord20) {
     }
     EXPECT_EQ(sites.size(), 3u);
     if (sites.size() != 3) return;
+    // The order now ends AFTER the throw goal's row has played out, so the flight is
+    // watched while the order runs (the bomb has landed by the time it ends).
+    bool seen_k1 = false, seen_k0 = false;
+    int events_at_k1 = -1;
     const auto run = [&](goc::core::OrderKind k, goc::core::Cell& t,
                          std::uint8_t flags) {
         bool placed = false;
@@ -2319,8 +2334,18 @@ GOC_TEST(violence_projectile_producers_ord20) {
         o.dest_row = t.fine_row;
         w.orders().clear(thug);
         w.orders().assign(thug, o);
-        for (int i = 0; i < 2000 && w.orders().queue(thug)->has_current(); ++i)
+        for (int i = 0; i < 2000 && w.orders().queue(thug)->has_current(); ++i) {
             w.debug_run_ticks(1);
+            for (const auto& p : w.fire().projectiles()) {
+                if (p.kind == 1 && p.armed && p.sprite == 11 && (p.vel_x != 0 || p.vel_y != 0) &&
+                    !seen_k1) {
+                    seen_k1 = true;
+                    events_at_k1 = w.fire().stats().events;
+                }
+                if (p.kind == 0 && p.armed && p.sprite == 10 && (p.vel_x != 0 || p.vel_y != 0))
+                    seen_k0 = true;
+            }
+        }
         EXPECT(!w.orders().queue(thug)->has_current());
     };
     using OK = goc::core::OrderKind;
@@ -2337,21 +2362,11 @@ GOC_TEST(violence_projectile_producers_ord20) {
     // SmashUp, bit2 CLEAR: a thrown, armed incendiary.
     const int ev1 = w.fire().stats().events;
     run(OK::SmashUpBusiness, *sites[1], 0);
-    EXPECT_EQ(w.fire().stats().events, ev1);   // no direct strike
-    bool flying1 = false;
-    for (const auto& p : w.fire().projectiles())
-        if (p.kind == 1 && p.armed && p.sprite == 11 &&
-            (p.vel_x != 0 || p.vel_y != 0))
-            flying1 = true;
-    EXPECT(flying1);
+    EXPECT_EQ(events_at_k1, ev1);   // no direct strike (read when the incendiary took off)
+    EXPECT(seen_k1);
     // Torch, bit2 CLEAR: a thrown molotov (record 10).
     run(OK::TorchBusiness, *sites[2], 0);
-    bool flying0 = false;
-    for (const auto& p : w.fire().projectiles())
-        if (p.kind == 0 && p.armed && p.sprite == 10 &&
-            (p.vel_x != 0 || p.vel_y != 0))
-            flying0 = true;
-    EXPECT(flying0);
+    EXPECT(seen_k0);
     // The thrown molotov lands on the site and strikes it (fire kind 2).
     for (int i = 0; i < 300 && sites[2]->works_state == 0; ++i)
         w.debug_run_ticks(1);

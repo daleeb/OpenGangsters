@@ -15,7 +15,7 @@
 //
 // The type records live in the asset layer (Furniture.dat); the app hands
 // the per-(type, part, facing) phase counts in (set_vehicle_aux_table).
-// Recorded scope: the road vehicles (tags 13 / 14) carry the model; the
+// Scope: the road vehicles (vans 12, cars 13 / 14) carry the model; the
 // rail kinds keep their own draw (their phase writers are unread). The
 // phases, directions and door cursor round-trip in the GOCS v56 tail.
 //
@@ -62,7 +62,10 @@ struct VehicleAuxTable {
 };
 
 inline bool aux_vehicle(const Entity& e) {
-    return e.kind == EntityKind::Vehicle && (e.raw_tag == 13 || e.raw_tag == 14);
+    // 0x611300 L261 returns early only for kinds 9 / 10 and L268 skips only kind 8, so
+    // the van (raw tag 12, subtype 0xC, ctor 0x605EB0) steps its door parts like a car.
+    return e.kind == EntityKind::Vehicle &&
+           (e.raw_tag == 12 || e.raw_tag == 13 || e.raw_tag == 14);
 }
 
 // 0x610F50: the count from the type record, phases -1, dirs 0.

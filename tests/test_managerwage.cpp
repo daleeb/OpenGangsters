@@ -50,7 +50,10 @@ GOC_TEST(managerwage_commit_lands_in_weekly_wage_bill) {
     if (!w) return;
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
 
-    // Human gang + one of its live persons to act as the occupier-manager.
+    // Human gang + one of its live persons to act as the occupier-manager. (lane
+    // PAY1): one on the gang's lists (an employer, +0x74): the panel's commit writes
+    // +0x7E alone (0x686220 -> 0x40355D) and the bill 0x6D3B20 walks the lists, so a
+    // mobile-list unit's wage never reaches it.
     int hg = -1;
     for (std::size_t g = 0; g < w->gangs().size(); ++g)
         if (w->gangs()[g].human) { hg = static_cast<int>(g); break; }
@@ -58,7 +61,7 @@ GOC_TEST(managerwage_commit_lands_in_weekly_wage_bill) {
     std::size_t mgr = SIZE_MAX;
     for (std::size_t i = 0; i < all.size() && mgr == SIZE_MAX; ++i)
         if (all[i].kind == goc::core::EntityKind::Person && all[i].alive &&
-            all[i].gang == hg && all[i].on_map())
+            all[i].gang == hg && all[i].on_map() && goc::core::on_gang_lists(all[i], hg))
             mgr = i;
     EXPECT(mgr != SIZE_MAX);
     if (mgr == SIZE_MAX) return;

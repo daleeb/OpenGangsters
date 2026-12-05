@@ -361,9 +361,17 @@ GOC_TEST(p2cell_cellinfo_business_names_match_econ) {
             EXPECT(info.has_value());
             if (info) {
                 EXPECT(info->is_business);
-                EXPECT(info->empty);
-                // Spec §"kind mapping": kind 0x80 / out-of-table -> "(no business)".
-                EXPECT(info->kind_name == "(no business)");
+                if (c.type == 3) {
+                    // (lane ORD7): on a type-3 master 0x80 is Economics row 128,
+                    // "Engineers", a real business (0x6B10A0 / 0x5271C0 have no
+                    // kind-128 test). Was: "(no business)" and the empty card.
+                    EXPECT(!info->empty);
+                    EXPECT(info->kind_name == (*econ)[0x80].name);
+                } else {
+                    EXPECT(info->empty);
+                    // Spec §"kind mapping": kind 0x80 / out-of-table -> "(no business)".
+                    EXPECT(info->kind_name == "(no business)");
+                }
             }
             ++vacant;
         }

@@ -1,10 +1,8 @@
 #include "data/xtx/constants.h"
 
 #include <cctype>
-#include <fstream>
-#include <iterator>
 
-#include "data/xtx/xtx.h"
+#include "data/xtx/data_file.h"
 
 namespace goc::data {
 
@@ -43,32 +41,22 @@ std::optional<GameConstants> GameConstants::parse(const std::string& text) {
     return out;
 }
 
-namespace {
-// A modded Constants.txt may be plain text; the shipped Constants.xtx is
-// XOR-obfuscated. Decode only when the head is not already printable ASCII.
-bool looks_ascii(const std::vector<std::uint8_t>& b) {
-    const std::size_t n = b.size() < 256 ? b.size() : 256;
-    if (n == 0) return false;
-    std::size_t printable = 0;
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::uint8_t c = b[i];
-        if ((c >= 0x20 && c < 0x7F) || c == '\r' || c == '\n' || c == '\t') ++printable;
+std::optional<GameConstants> GameConstants::load_from_dir(const std::string& data_dir,
+                                                          DataLoadError* err) {
+    // 0x72AED0 opens "Data\Constants.txt" (@0x72AEF3) through 0x701470:
+    // a plain Constants.txt wins, Constants.xtx (decoded) is the fallback. Retail
+    // never looks at the bytes to choose (the old head-is-ASCII sniff is gone).
+    RetailName& literal = retail_name(0x7C05BC, "Data\\Constants.txt");
+    const DataFile f = read_data_file_in_dir(data_dir, literal);
+    if (!f.ok()) {
+        if (err) err->add("Data\\Constants.txt", f.why());
+        return std::nullopt;
     }
-    return printable * 10 >= n * 9;
-}
-}  // namespace
-
-std::optional<GameConstants> GameConstants::load_from_dir(const std::string& data_dir) {
-    for (const char* name : {"/Constants.xtx", "/Constants.txt"}) {
-        std::ifstream f(data_dir + name, std::ios::binary);
-        if (!f) continue;
-        std::vector<std::uint8_t> raw((std::istreambuf_iterator<char>(f)),
-                                      std::istreambuf_iterator<char>());
-        if (raw.empty()) continue;
-        const std::vector<std::uint8_t> text = looks_ascii(raw) ? raw : xtx_decode(raw);
-        if (auto parsed = parse(std::string(text.begin(), text.end()))) return parsed;
-    }
-    return std::nullopt;
+    auto parsed = parse(f.text);
+    if (!parsed && err)
+        err->add("Data\\Constants.txt",
+                 f.opened + (f.decoded ? " (decoded)" : " (plain)") + " did not parse: no numbers");
+    return parsed;
 }
 
 }  // namespace goc::data

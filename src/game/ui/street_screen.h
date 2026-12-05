@@ -37,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "game/armed_orders.h"
 #include "game/input_router.h"
 #include "game/pick_mode.h"
 #include "game/ui/order_box.h"
@@ -67,6 +68,9 @@ struct ChipState;
 
 // The view switches the street input asks the frame driver for (they move
 // the street camera / the strip / the session view: run()'s own state).
+// The D[11] guard hand test of one local-gang man (0x5C8F80 @0x5CA2A8-0x5CA2E2).
+bool guard_hand(const core::World& w, std::size_t entity_index);
+
 struct StreetHooks {
     std::function<void()> open_city_plan;                     // id 102
     std::function<void(bool to_rooftop, int wx, int wy)> leave_city_plan;
@@ -79,6 +83,9 @@ struct StreetHooks {
     // The clock window's rect (dword_7C0020 +0..+12) the Order
     // Box steps aside from (0x70DA90); unset = no clock.
     std::function<OrderBox::ClockRect()> clock_rect;
+    // 0x752820 - open (or raise) the person's watch window; no cue (0x408BC0 is the
+    // press swallow, not a sound). `ent` = the entity index.
+    std::function<void(std::size_t ent)> open_watch;
 };
 
 class StreetScreen final : public Screen {
@@ -110,9 +117,9 @@ public:
     std::size_t selected_unit(const std::vector<std::size_t>& roster,
                               int roster_sel) const;
     // The street's arm keys (call with the book closed): a right-click
-    // disarms an armed pick; F1-F4 arm modes 0-3; End stops `actor`.
-    void arm_keys(const ActionFrame& act, PickMode& pick, std::size_t actor,
-                  SimCommands& cmd, UiCues& cues);
+    // disarms an armed pick; F1-F4 arm modes 0-3; End stops the street list.
+    void arm_keys(const ActionFrame& act, PickMode& pick, SimCommands& cmd,
+                  UiCues& cues);
     // The wheel zoom (anchored at the cursor) + the drag / arrow pan (call
     // with the book closed). `zoom` = the street zoom, clamped 0.25..4.
     static void camera_input(FrameContext& fc,
@@ -145,8 +152,7 @@ public:
     // arm modes 0-3, 417 = the End stop on `actor`, 418 = Cancel. True =
     // the box took the press (call before the armed machines / the city).
     bool box_press(FrameContext& fc, const platform::InputFrame& in,
-                   PickMode& pick, std::size_t actor, SimCommands& cmd,
-                   UiCues& cues);
+                   PickMode& pick, SimCommands& cmd, UiCues& cues);
     // One frame of the box: the button states (0x709380, with the
     // left button up) and the hover caption's 400 ms arm.
     void box_frame(const platform::InputFrame& in, const PickMode& pick,
@@ -172,14 +178,20 @@ public:
     // person / cell under the press for `actor`; true = the armed machines
     // own the press (always, once called).
     bool armed_click(FrameContext& ctx, const platform::InputFrame& in,
-                     PickMode& pick, std::size_t actor, float zoom,
+                     PickMode& pick, float zoom,
+                     SimCommands& cmd, UiCues& ui_cues, bool dbl = false);
+    // 0x708470 C2/C3, a fresh press on a painted label: opens the man's watch window
+    // (or, with an order mode 0-2 armed, a non-rank man / a rank man of another gang goes to
+    // 0x70C6D0). True = the press was a label press. `dbl` = the one-frame double-click latch
+    // (0x765760, WatchWindows::double_click()): the sprite's second press issues / watches.
+    bool label_press(FrameContext& ctx, const platform::InputFrame& in, PickMode& pick,
                      SimCommands& cmd, UiCues& ui_cues);
     // The plain city press (0x754420): the chip hit / same-cell re-click
     // opens the business popup on the cell; a fresh cell arms the tooltip
     // chip; off-map clears the selection. `qa_diag` = the qa-script
     // inspect diagnostic line.
     void world_click(FrameContext& ctx, const platform::InputFrame& in,
-                     ChipState& chip, BizPopupWindow& popup, bool qa_diag);
+                     ChipState& chip, BizPopupWindow& popup, bool qa_diag, bool dbl = false);
 
     // ---- the person labels ----
     // The live list (retail view +0x1D0) and the seconds left on its
@@ -206,7 +218,8 @@ public:
     // and labels him. False = no person under the press. `ctrl` = a Ctrl
     // key held (byte_8FCC2D / byte_8FCCAD, DIK 0x1D / 0x9D): the selection
     // is not emptied first and the man is toggled in or out (0x70C0D0(p, 0)).
-    bool person_click(const FrameContext& fc, float x, float y, bool ctrl = false);
+    bool person_click(const FrameContext& fc, float x, float y, bool ctrl = false,
+                      bool dbl = false);
     // T2 (0x709380): key n (0-7) steps through lieutenant n and
     // his team, centres the camera on the man and adds his label. False =
     // no such lieutenant / nobody to show.
@@ -250,6 +263,9 @@ public:
     // label deadline, the views' drag pan and follow keep running.
     void set_input_lock(bool on) { input_lock_ = on; }
     bool input_lock() const { return input_lock_; }
+    // Test / QA seam: 0x70C0D0's toggle on man `ent` without a pointer press (the street list's
+    // only writer is the street press, so a rig that has no picture to press uses this).
+    void debug_select(std::size_t ent) { select_toggle(ent); }
 
 private:
     bool input_lock_ = false;
@@ -299,13 +315,25 @@ private:
     void select_toggle(std::size_t ent);
     // Every member's mark cleared and the list freed (0x708470).
     void select_empty();
+    // 0x708470 (class 26..31, life-state 0, the local gang) and the select
+    // arm shared by the plain press and the armed press.
+    bool own_live_rank_man(std::size_t who) const;
+    void select_press(const FrameContext& fc, std::size_t who, float x, float y, bool ctrl);
+    // 0x708470: his watch window, and the lone-marked-man clear.
+    void watch_person(std::size_t who, PickMode& pick);
+    // 0x70C6D0 on a person for modes 0-2: the gate, then the order to the list.
+    void issue_on_person(std::size_t victim, PickMode& pick, SimCommands& cmd,
+                         UiCues& ui_cues);
+    void finish_issue(const core::Order& o, const std::vector<std::size_t>& men,
+                      const ArmedOrderMode& am, PickMode& pick, SimCommands& cmd,
+                      UiCues& ui_cues);
     // The issue tail: each member's mark cleared, the list kept.
     void select_unmark();
     bool marked(std::uint32_t id) const;
     // The men an armed issue / the stop goes to: the live list members
     // (retail drops the dead / arrested ones from the list first), else
-    // `actor` (the recode's roster fallback) when the list is empty.
-    std::vector<std::size_t> issue_targets(std::size_t actor);
+    // nobody when it is empty (0x70C780 L128 gates on the list count).
+    std::vector<std::size_t> issue_targets();
     int box_mode_ = -1;
     // Whether the street was up last frame, and the values
     // 0x707460 saves (dword_9008C8 / 9008CC / 9008BC: process globals, zero
@@ -316,8 +344,7 @@ private:
     double box_hover_t_ = 0.0;
     int box_scale_ = 1;   // the chrome scale of the last draw / open
     // End / 417: 0x70D680 on `actor`, then 0x70DA90(0).
-    void stop_selection(PickMode& pick, std::size_t actor, SimCommands& cmd,
-                        UiCues& cues);
+    void stop_selection(PickMode& pick, SimCommands& cmd, UiCues& cues);
     bool live_member(std::size_t ent) const;
     // The drag box (view +0x1B4..+0x1C4), framebuffer px.
     bool box_armed_ = false;   // an unclaimed city press is held

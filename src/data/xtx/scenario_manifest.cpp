@@ -1,10 +1,9 @@
 #include "data/xtx/scenario_manifest.h"
 
 #include <cctype>
-#include <fstream>
-#include <iterator>
+#include <filesystem>
 
-#include "data/xtx/xtx.h"
+#include "data/xtx/data_file.h"
 
 namespace goc::data {
 namespace {
@@ -85,13 +84,11 @@ std::optional<ScenarioManifest> ScenarioManifest::parse(const std::string& text)
 }
 
 std::optional<ScenarioManifest> ScenarioManifest::load(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::vector<std::uint8_t> raw{std::istreambuf_iterator<char>(f),
-                                  std::istreambuf_iterator<char>()};
-    if (raw.empty()) return std::nullopt;
-    std::vector<std::uint8_t> dec = xtx_decode(raw);
-    return parse(std::string(dec.begin(), dec.end()));
+    // 0x701470's rule (read_data_file; plain .txt first, decoded .xtx
+    // as the fallback, or the other way round for an ".xtx" path).
+    const DataFile f = read_data_file(std::filesystem::path(path));
+    if (!f.ok() || f.text.empty()) return std::nullopt;
+    return parse(f.text);
 }
 
 const ScenarioEntry* ScenarioManifest::by_stem(const std::string& stem) const {
@@ -152,13 +149,11 @@ std::optional<TutorialPageList> TutorialPageList::parse(const std::string& text)
 }
 
 std::optional<TutorialPageList> TutorialPageList::load(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::vector<std::uint8_t> raw{std::istreambuf_iterator<char>(f),
-                                  std::istreambuf_iterator<char>()};
-    if (raw.empty()) return std::nullopt;
-    std::vector<std::uint8_t> dec = xtx_decode(raw);
-    return parse(std::string(dec.begin(), dec.end()));
+    // 0x701470's rule (read_data_file; plain .txt first, decoded .xtx
+    // as the fallback, or the other way round for an ".xtx" path).
+    const DataFile f = read_data_file(std::filesystem::path(path));
+    if (!f.ok() || f.text.empty()) return std::nullopt;
+    return parse(f.text);
 }
 
 }  // namespace goc::data

@@ -439,6 +439,9 @@ GOC_TEST(m3b_journey_drives_the_planner_route_to_the_car_target) {
             }
         }
         if (person == static_cast<std::size_t>(-1)) continue;
+        // KIT1 (GOCS v109): a car is driven only from its holder's list (0x4C5810 boards the
+        // man's +0x154, dealt by 0x49C530 from his team's +0x220): the test car is his.
+        all[car].car_holder1 = static_cast<std::uint32_t>(person) + 1;
         for (std::size_t i = 0; i < all.size(); ++i)   // the test car is the only gang-0 car
             if (i != car && all[i].kind == EntityKind::Vehicle && all[i].gang == 0)
                 all[i].alive = false;
@@ -525,14 +528,17 @@ GOC_TEST(m3b_ambient_trip_resolves_through_the_spiral) {
         ts.bind(es, g);
         goc::core::DefaultRng twin(11u + static_cast<std::uint32_t>(k)), rng(11u + static_cast<std::uint32_t>(k));
         // The resolve, written out (no claims: no trips yet, no store in a bare call).
+        // 0x606AF0 returns the BUILDING, 0x6121F0 runs 0x60C0D0 on it (its own
+        // side and sub draws) before 0x607B10, and the loop has no round cap.
         const int fc = e.fine_col, fr = e.fine_row;
         const Cell* car_cell = g.at(e.fine_col, e.fine_row);
         CarPos target;
         bool got = false;
-        for (int round = 0; round < 8 && !got; ++round) {
+        for (int round = 0; !got && round < 100000; ++round) {
             int dc = 0, dr = 0;
             if (!ts.pick_destination(&fc, &fr, twin, dc, dr)) break;
             CarPos door = at(dc, dr);
+            if (!ts.door_step_60c0d0(dc, dr, &twin, door)) break;
             goc::core::lane_point_607b10(g, door, twin);
             int sdx = 0, sdy = 0;
             goc::core::spiral_first_step(e.facing, car_cell, twin, sdx, sdy);

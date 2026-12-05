@@ -34,11 +34,8 @@ void news_name_triple(const data::NamesDat* names, const Entity& e, std::string&
         last = pn.sur;
         return;
     }
-    const std::string full = person_display_name(names, e.id);
-    const std::size_t sp = full.find(' ');
-    first = sp == std::string::npos ? full : full.substr(0, sp);
+    person_display_parts(names, e.id, first, last);   // The two cells, no split
     nick = first;
-    last = identity_surname(full);
 }
 
 }  // namespace
@@ -89,7 +86,10 @@ std::string World::news_person_name(std::uint32_t index1) const {
         if (news_week_bosses_[g] == index1 ||
             (g < gang_boss_index1_.size() && gang_boss_index1_[g] == index1)) {
             std::string first, nick, last;
-            if (index1 == news_authored_boss1_[g] &&
+            // The command's own strings (a start identity 0x669210 wrote them) win
+            // over the authored triple; the file's stand-in prints only while they are empty.
+            if (index1 == news_authored_boss1_[g] && e.name_first.empty() &&
+                e.name_last.empty() &&
                 !(news_boss_names_[g][0].empty() &&
                   news_boss_names_[g][2].empty())) {
                 first = news_boss_names_[g][0];

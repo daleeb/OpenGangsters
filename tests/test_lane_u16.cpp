@@ -266,7 +266,7 @@ GOC_TEST(u16_box_flee_stops_every_selected_man_and_keeps_the_list) {
     in.click_x = in.mouse_x = static_cast<float>(box.x() + 15);
     in.click_y = in.mouse_y = static_cast<float>(box.y() + 4 + 22 * 4 + 11);   // 417
     auto fc = r.frame();
-    EXPECT(r.street.box_press(fc, in, pick, a, r.book.cmd, r.book.cues));
+    EXPECT(r.street.box_press(fc, in, pick, r.book.cmd, r.book.cues));
     for (const std::size_t m : {a, b}) {
         const goc::core::OrderQueue* q = r.book.world.orders().queue(m);
         EXPECT(q == nullptr || !q->has_current());
@@ -291,7 +291,7 @@ GOC_TEST(u16_armed_go_to_reaches_every_man_in_the_list) {
     in.click_x = in.mouse_x = 6.0f;
     in.click_y = in.mouse_y = 400.0f;
     auto fc = r.frame();
-    r.street.armed_click(fc, in, pick, a, 1.0f, r.book.cmd, r.book.cues);
+    r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues);
     EXPECT(std::holds_alternative<PickIdle>(pick));
     for (const std::size_t m : {a, b}) {
         const bool booked =

@@ -327,7 +327,9 @@ GOC_TEST(w6_vacant_shop_buy_razes_to_an_owned_lot) {
     EXPECT_EQ(static_cast<int>(m->runner_gang), g);
     EXPECT_EQ(m->runner_entity, 0u);
     EXPECT(m->vacant);
-    EXPECT_EQ(static_cast<int>(m->closed_weeks), 4);
+    // The vacant arm of 0x4CC8F0 ends vt+0xAC(command), whose tail is
+    // vt+0xBC(0) (0x525710 @0x526201); no vt+0xBC(4) follows it (that is 0x557AF0's per-Lot tail).
+    EXPECT_EQ(static_cast<int>(m->closed_weeks), 0);
 }
 
 // The quotes. 0x52C8D0 / 0x55EBF0 take their vacant form, 0x626CA0 quotes q

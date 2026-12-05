@@ -76,6 +76,10 @@ using goc::game::StripCover;
     w.orders().assign(ent, o);
     for (int t = 0; t < max_ticks && w.orders().queue(ent)->has_current(); ++t)
         w.debug_run_ticks(1);
+    // (lane ORD7): 0x4CC070 / 0x4CCEF0 / 0x4CE040 never call their settles; the posted man
+    // (or the head's +0x258 book, for a Donate) is settled by the rollover report (0x4C7DE0 cases
+    // 2 / 9, 0x49B700 case 8).
+    w.debug_settle_week_buys();
 }
 
 [[maybe_unused]] SetupSites planes(rev3::BookRig& b) {
@@ -132,6 +136,10 @@ std::size_t lot_block(goc::core::World& w, int g) {
                     c.closed_weeks = 0;
                     c.works_weeks = 0;
                     c.works_state = 0;
+                    // (lane ORD7): a Lot is always vacant (vt+0xD8 = 0x5274F0 forces +0x28
+                    // bit 4 on a type-1 cell), and the Set Up exec's 0x609F40 (0x4CCEF0 phase 1)
+                    // reads it: a vacant Lot with no door takes its block's held ring cell.
+                    c.vacant = true;
                     c.runner_gang = static_cast<std::int8_t>(g);
                 }
             return blk;
@@ -500,6 +508,7 @@ GOC_TEST(s40_refusals_that_file_mark_the_victim) {
     if (!k) return;
     k->occ_hostility[G] = 250;
     k->occ_fear[G] = 0;
+    k->occ_crime[G] = 250;   // The gate reads the +0x20 channel (0x4DE030 L64)
     EXPECT(park_near(w, thug, k->fine_col, k->fine_row));
     goc::core::Order o;
     o.kind = goc::core::OrderKind::IntimidatePerson;

@@ -86,7 +86,6 @@ GOC_TEST(street_screen_marker_only_with_selection) {
     EXPECT(sel.active);
     street.view->set_anim_time(b.world.sim_ticks());
     street.view->render(ref, cam);
-    street.view->render_entities(ref, cam, b.world.entities());
     goc::game::FrameContext fc{fb, cam, 1, sel};
     street.draw(fc);
     int diff = 0;

@@ -73,7 +73,7 @@ bool BookScreen::cancel(ModalLayer top) {
         // The pending confirm (begin-week / drag verbs) is the
         // front-most modal: ESC = the NO option (tear down,
         // stay on the spread — retail dialog option != 1).
-        book_confirm = BookConfirm{};
+        confirm_decline(book_confirm);   // Esc is the NO option (on_no runs)
         ui_cues.play(ui::UiCue::Click);
     } else if (top == ModalLayer::BookAutoPaper) {
         // During planning Esc does nothing to the auto-presented paper (seen
@@ -423,16 +423,23 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
     UiCues& ui_cues = bx_.cues;
     const present::Framebuffer& fb = frame.fb;
     drag_latch.step(in.lmb_down, in.mouse_x, in.mouse_y);
+    // The one-frame double-click pulse (0x765550 / 0x765760), ticked once per frame before
+    // any consumer.
+    clip.dbl.step(in.lmb_down || in.clicked, static_cast<double>(clip.clock_ms) / 1000.0);
     // Commit on a switch / leave; U17: the refill is cut to the
     // rung's capacity (0x5FB5F0).
     ui::book::team_line_sync(bx_, page_space(fb.w, fb.h).hi);
     ui::book::pay_clip_sync(bx_);    // (U11.3): likewise
+    ui::book::book_spin_tick(bx_, in.lmb_down);   // The held money-clip spinner
     // (8): the armed area pick's band (0x754E30).
     if (clip.open && !clip.news && !clip.saveload && !book_confirm.active &&
         map.band_step(page_space(fb.w, fb.h), drag_latch.press_x(),
                       drag_latch.press_y(), in.mouse_x, in.mouse_y,
                       drag_latch.latched(), drag_latch.released(), in.lmb_down))
         in.clicked = false;
+    // The map child's held-button service (0x4EC770 / 0x754E30).
+    map.plain_hold(page_space(fb.w, fb.h), in.mouse_x, in.mouse_y, in.lmb_down,
+                   clip.open && !clip.news && !clip.saveload && !book_confirm.active);
     if (!clip.open || clip.news || clip.saveload ||
         book_confirm.active) {
         // Sources live on the regular book spread only (the retail
@@ -480,12 +487,19 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
         //   hire-page row portraits = the retail hire-market rows
         //     (payload 6, pool_row).
         if (drag_latch.latched() && !drag.active()) {
+            // GH#1 (player report: "can't drag hoods into the lieutenant's pool"): retail
+            // registers the drag source on the PRESS (0x5E7990 / 0x5ED7A0 hit-test the press
+            // point; the move only lifts it), so the sources below test the press position,
+            // not where the cursor is on the first moved frame (a quick flick left the 64 x 64
+            // portrait before the latch and armed nothing).
+            const ui::PageProbe dpress{dps, drag_latch.press_x(), drag_latch.press_y()};
+            const float pmx = drag_latch.press_x(), pmy = drag_latch.press_y();
             // Portrait berth mirrors the draw pass (the
             // card plate's photo pane — one constant rect, clear
             // of the category column).
             if (clip.left_mode == BookLeft::Gang &&
                 !clip.roster.empty() &&
-                dover(ui::kCardPortX, ui::kCardPortY,
+                dpress(ui::kCardPortX, ui::kCardPortY,
                       ui::kCardPortS, ui::kCardPortS)) {
                 const std::size_t sel_e =
                     clip.roster[static_cast<std::size_t>(std::clamp(
@@ -522,7 +536,7 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
                     if (i >= total) break;
                     const ui::WidgetRect pr =
                         ui::book::hp_portrait_widget(dps, row);
-                    if (!ui::point_in_rect(dmx, dmy, pr.x, pr.y,
+                    if (!ui::point_in_rect(pmx, pmy, pr.x, pr.y,
                                            pr.w, pr.h))
                         continue;
                     if (hire_page) {
@@ -536,6 +550,11 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
                     } else {
                         const std::size_t ei =
                             rows_d[static_cast<std::size_t>(i)];
+                        // GU24 (OpenGOC lead, verified 2026-12-03): 0x5E7990 starts the
+                        // HOODS slot drag only while the slot's jailed (+0x0B, slot 0 = +9615) and
+                        // kidnapped (+0x0C, +9616) bytes are clear - the bytes 0x471AD0 draws as the
+                        // jail / kidnap overlays.
+                        if (!ui::book::hp_slot_draggable(world, ei)) break;
                         drag.code = ui::kDragPoolHood;
                         drag.person = ei;
                         drag.ghost_frame = 0;
@@ -668,6 +687,8 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
     // once the view or the book is left).
     saveload.track(page_space(fb.w, fb.h), in.mouse_x,
                                in.mouse_y, in.lmb_down);
+    // The hire pages' latched ids (0x5E7990 / 0x5E8140 run before the press handlers).
+    hire.track(page_space(fb.w, fb.h), in.mouse_x, in.mouse_y, in.lmb_down);
     // The gang page's right-click verbs (game/ui/book/
     // gang_page): the card's PAY slot -$5, then the
     // MEN spinner's decrement ("right click to decrease").

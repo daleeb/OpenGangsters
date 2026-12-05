@@ -218,16 +218,18 @@ GOC_TEST(s21_ai_weapon_and_car_buys_book_no_lane) {
     EXPECT_EQ(w->gangs()[g].ledger.purchases_paid, buys0);
 }
 
-// S21: the judge bribe needs one of the gang's own men in the dock. Task 34
-// Court Cases 0x4B2E90 walks the court list (police dept +0x158) and plants 36 {+8 = the
-// judge's entry} only when the entry's +0xC0 byte is set and 0x405FE7 -> 0x724D50(me) holds: one
-// of the entry's defendants (+0x10 list, count +0xC) carries my gang code (+0x84 & 0x1F ==
-// me, 0x724D50). C10's runs held no gang man in custody in any week, and retail g1's
-// +0x500 stays 0 to row 12. The recode bought the judge (the 15,019 quote) for any case filed
-// against the gang, in court or solved, every week its budget could pay.
+// S21, restaged by lane ACB1 (ACB1.2 / ACB1.4): the judge bribe
+// needs one of the gang's own men in the dock. Retail's judge bribe is task 40 A Case
+// 0x4B2150's rank-4 arm (@0x4B21FD): task 34 0x4B2E90's second arm (@0x4B3007) plants a 40 per
+// court record (city+0x6F20) not yet taken whose verdict roll 0x484670 reads guilty, ranked
+// by the gang's own suspects on the crime (+0x10): the command (class 30) -> 4. Rank 4 runs
+// 36 on the judge (+0x30), which books the lawyer's kind-41 order (0x4B3970 -> 0x75F940; with
+// no lawyer it plants 39). With no man of the gang on the crime the rank stays 0 and the 40
+// does nothing. (34's first arm bribes investigation details, not judges - the staged block's
+// "any case against the gang" judge bribe was a misread.)
 GOC_TEST(s21_judge_bribe_needs_a_defendant_of_the_gang) {
     if (!s21_install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    int favor_drop[2] = {0, 0};
+    int booked[2] = {0, 0};
     std::int64_t paid[2] = {0, 0};
     for (int docked = 0; docked <= 1; ++docked) {
         auto w = s21_scene1();
@@ -237,35 +239,71 @@ GOC_TEST(s21_judge_bribe_needs_a_defendant_of_the_gang) {
         EXPECT(g != SIZE_MAX);
         if (g == SIZE_MAX) return;
         auto& all = s21_people(*w);
-        std::uint32_t judge1 = 0, man1 = 0;
+        std::uint32_t judge1 = 0, da1 = 0, other1 = 0;
+        std::vector<std::uint32_t> jurors;
         for (std::size_t i = 0; i < all.size(); ++i) {
             if (all[i].kind != EntityKind::Person || !all[i].alive) continue;
-            if (judge1 == 0 && all[i].raw_tag == 21) judge1 = static_cast<std::uint32_t>(i) + 1;
-            if (man1 == 0 && all[i].gang == static_cast<int>(g) && all[i].raw_tag == 29)
-                man1 = static_cast<std::uint32_t>(i) + 1;
+            const auto i1 = static_cast<std::uint32_t>(i) + 1;
+            if (judge1 == 0 && all[i].raw_tag == 21) judge1 = i1;
+            if (da1 == 0 && all[i].raw_tag == 22) da1 = i1;
+            if (other1 == 0 && all[i].raw_tag == 29 && all[i].gang >= 0 &&
+                all[i].gang != static_cast<int>(g))
+                other1 = i1;
+            if (jurors.size() < 12 && all[i].raw_tag == 16) jurors.push_back(i1);
         }
-        EXPECT(judge1 != 0 && man1 != 0);
-        if (judge1 == 0 || man1 == 0) return;
-        all[judge1 - 1].official_favor[g] = 200;
-        all[man1 - 1].custody = docked != 0;
+        const std::uint32_t boss1 = w->designated_boss_index1(g);
+        EXPECT(judge1 != 0 && da1 != 0 && other1 != 0 && boss1 != 0 && jurors.size() == 12);
+        if (judge1 == 0 || da1 == 0 || other1 == 0 || boss1 == 0 || jurors.size() < 12) return;
+        for (const std::uint32_t j1 : jurors) all[j1 - 1].attitude_hostility[g] = 255;
+        all[da1 - 1].attitude_hostility[g] = 255;
         goc::core::CrimeEvent c;
         c.serial = 999001;
+        c.order_type = 0x1A;
         c.state = goc::core::CrimeState::InCourt;
         c.gang = static_cast<int>(g);
-        c.suspects.push_back(man1);
+        c.suspicion = 2000;   // guilty at any defence
+        c.suspects.push_back(docked ? boss1 : other1);
         c.judge_index1 = judge1;
+        c.attorney_index1 = da1;
+        c.jurors = jurors;
         w->justice().crimes_mutable().push_back(c);
+        goc::core::CourtCase r;
+        r.state = 1;
+        r.timer = 4;
+        r.docket = 1;
+        r.crime_serial = 999001;
+        w->justice().court_cases_mutable().push_back(r);
         w->debug_set_gang_cash(g, 200000);
         w->debug_set_gang_budget(g, 200000);
         const std::int64_t b0 = w->gangs()[g].ledger.purchases_paid;
         w->debug_run_gang_ai();
-        favor_drop[docked] = 200 - all[judge1 - 1].official_favor[g];
+        const std::uint32_t li1 = w->gangs()[g].attorney_index1;
+        if (const goc::core::OrderQueue* q = li1 ? w->orders().queue(li1 - 1) : nullptr) {
+            const auto hit = [&](const goc::core::Order& o) {
+                return o.kind == goc::core::OrderKind::BribeOfficial && o.target_index1 == judge1;
+            };
+            if (q->has_current() && hit(*q->current())) booked[docked] = 1;
+            for (const goc::core::Order& o : q->pending())
+                if (hit(o)) booked[docked] = 1;
+        }
+        // No lawyer: the judge's 36 is kept with its 39 below it.
+        std::vector<const goc::core::GangTask*> stack{w->debug_strategy(g).root.get()};
+        while (!stack.empty()) {
+            const goc::core::GangTask* t = stack.back();
+            stack.pop_back();
+            if (!t) continue;
+            if (li1 == 0 && t->type == 36 && t->pC == 0x15 &&
+                t->p8 == static_cast<int>(judge1))
+                booked[docked] = 1;
+            for (const auto& ch : t->children) stack.push_back(ch.get());
+        }
         paid[docked] = w->gangs()[g].ledger.purchases_paid - b0;
     }
-    std::printf("  judge favor drop / paid: no man in the dock %d / %lld, his man in the dock %d / %lld\n",
-                favor_drop[0], static_cast<long long>(paid[0]), favor_drop[1],
+    std::printf("  judge bribe booked / paid: no man in the dock %d / %lld, his command in the "
+                "dock %d / %lld\n", booked[0], static_cast<long long>(paid[0]), booked[1],
                 static_cast<long long>(paid[1]));
-    EXPECT_EQ(favor_drop[0], 0);
+    EXPECT_EQ(booked[0], 0);
     EXPECT_EQ(paid[0], 0);
-    EXPECT_EQ(favor_drop[1], 64);
+    EXPECT_EQ(booked[1], 1);
+    EXPECT_EQ(paid[1], 0);   // booked, not paid: the answer pays (0x75F940)
 }

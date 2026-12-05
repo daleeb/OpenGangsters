@@ -4,6 +4,8 @@
 #include <algorithm>
 
 #include "game/ui/hud_style.h"
+#include "game/ui/plan_overlays.h"
+#include "game/ui/press_label.h"
 #include "game/ui/scaled_blit.h"
 
 namespace goc::game::ui {
@@ -33,6 +35,7 @@ void CityPlanWindow::open(const core::CityGrid& grid, int world_x,
     // this[58] = 0). A re-centre of the open plan (vt+0x74 0x4EBB10) keeps
     // its cycle.
     if (!active_) {
+        refresh_all_pending_ = true;   // a created window, not a re-centre
         blink_ = 0;
         blink_left_ = -1.0;
     }
@@ -82,7 +85,7 @@ void CityPlanWindow::toggle_footprint(bool rooftop) {
 }
 
 void CityPlanWindow::tick(const core::CityGrid& grid, double dt, float mx,
-                          float my, bool rmb, int fbw, int fbh, int S) {
+                          float my, bool rmb, int fbw, int fbh, int S, bool lmb) {
     if (!active_) return;
     // 0x4EC770 runs 0x7368C0 first (L38); its colour cycle
     // (this[57] = -1 ends the two-entry list, so it alternates 1 / 0).
@@ -122,6 +125,10 @@ void CityPlanWindow::tick(const core::CityGrid& grid, double dt, float mx,
         flash_t_ += dt;
         if (flash_t_ >= 2.0) flash_ = false;   // GetTickCount()+2000
     }
+    // 0x4EC770: while the left button is held with no drag lock and
+    // the pointer on a map block, the label is re-run every frame (4 s each).
+    if (lmb && !fp_armed_ && !dragging_ && dmy >= static_cast<float>(kStripH))
+        set_label(grid, static_cast<int>(dmx), static_cast<int>(dmy) - kStripH);
     if (!label_.empty()) {
         label_t_ += dt;
         if (label_t_ >= kLabelLife) label_.clear();   // this[126] < now
@@ -149,32 +156,35 @@ CityPlanWindow::Press CityPlanWindow::click(const core::CityGrid& grid,
         wy = 480 * (dy + fp_h_ / 2 + cam_y_) / CityPlanView::kBlock;
         return fp_rooftop_ ? Press::OpenRooftop : Press::OpenStreet;
     }
-    // 0x4EC770: select the block under the pointer, 4-s label.
+    return set_label(grid, dx, dy) ? Press::Label : Press::None;
+}
+
+bool CityPlanWindow::set_label(const core::CityGrid& grid, int dx, int dy) {
+    // 0x4EC770: select the block under the pointer (NO +3 row bias,
+    // unlike the press 0x4ED9B0), 4-s label.
     const int bc = (cam_x_ + dx) >> 5;
     const int br = (cam_y_ + dy) >> 5;
     if (bc < 0 || br < 0 || bc >= static_cast<int>(grid.width()) ||
         br >= static_cast<int>(grid.height()))
-        return Press::None;
+        return false;
     const std::size_t blk = static_cast<std::size_t>(br) * grid.width() +
                             static_cast<std::size_t>(bc);
     label_ = CityPlanView::zone_label(grid.block_zone(blk));
     label_t_ = 0.0;
-    // 0x4EC3D0: w = text + 6, h = font + 6, above the pointer, clamped to
-    // the map client (map px).
-    const SprFont* f = assets_.tip_font  ? &*assets_.tip_font
-                       : assets_.ui_font ? &*assets_.ui_font
-                                         : nullptr;
+    // 0x4EC3D0: TextFont (dword_80C3CC, @0x4EC500), w = text + 6,
+    // h = font + 6, above the pointer, clamped to the map client (map px).
+    const SprFont* f = assets_.ui_font ? &*assets_.ui_font : nullptr;
     const int cw = last_cw_ > 0 ? last_cw_ : 0;
     const int mh = (last_ch_ > 0 ? last_ch_ : 0) - kStripH;
-    lb_w_ = (f ? f->text_width(label_) : static_cast<int>(label_.size()) * 6) + 6;
-    lb_h_ = (f ? f->line_height() : 8) + 6;
+    lb_w_ = press_label_w(f, label_);
+    lb_h_ = press_label_h(f);
     lb_x_ = cam_x_ + dx - (lb_w_ >> 1);
     lb_y_ = cam_y_ + dy - lb_h_ - 5;
     if (lb_w_ + lb_x_ - cam_x_ > cw) lb_x_ = cam_x_ + cw - lb_w_;
     if (lb_h_ + lb_y_ - cam_y_ > mh) lb_y_ = cam_y_ + mh - lb_h_;
     if (lb_x_ - cam_x_ < 0) lb_x_ = cam_x_ + 4;
     if (lb_y_ - cam_y_ < 0) lb_y_ = cam_y_;
-    return Press::Label;
+    return true;
 }
 
 void CityPlanWindow::draw(present::Framebuffer& fb, int S,
@@ -193,6 +203,7 @@ void CityPlanWindow::draw(present::Framebuffer& fb, int S,
     f.cam_y = cam_y_;
     f.layers = layers;
     f.local_gang = local_gang;
+    f.entities = entities;
     f.gang_rows = gang_rows;
     f.plane_phase = phase_;
     if (fp_x0_ != -1) {
@@ -222,17 +233,24 @@ void CityPlanWindow::draw(present::Framebuffer& fb, int S,
         ox = 0;
         oy = 0;
     }
+    // 0x4EB070 at create, then the rotating row of every draw.
+    WorldPlanHook hook(grid, local_gang, entities, gangs);
+    if (refresh_all_pending_) {
+        refresh_all_pending_ = false;
+        core::refresh_all_block_overlays(grid, local_gang, entities, gangs);
+    }
+    f.hook = &hook;
+    f.refresh_row = PlanRowClock::row();
     view.render(out, ox, oy, cw, ch - kStripH, f);
+    PlanRowClock::advance(static_cast<int>(grid.height()));
     if (!label_.empty() && assets_.pal) {
-        // The 0x4EC3D0 plate: fill 253, rule 213, text 134 at (3,3).
-        const auto& pal = *assets_.pal;
-        const SprFont* ft = assets_.tip_font  ? &*assets_.tip_font
-                            : assets_.ui_font ? &*assets_.ui_font
-                                              : nullptr;
+        // The 0x4EC3D0 plate: fill 253, 2-px rule 213, TextFont text
+        // 134 at (3,3); one surface blitted per pixel through the client rect
+        // (0x4EE5B0, clip this+168).
+        const SprFont* ft = assets_.ui_font ? &*assets_.ui_font : nullptr;
         const int lx = ox + lb_x_ - cam_x_, ly = oy + lb_y_ - cam_y_;
-        fill_rect_alpha(out, lx, ly, lb_w_, lb_h_, pal[253], 255);
-        outline_rect(out, lx, ly, lb_w_, lb_h_, 1, pal[213]);
-        hud_text(out, ft, lx + 3, ly + 3, 1, pal[134], label_);
+        draw_press_label(out, ft, label_, lx, ly, lb_w_, lb_h_, ox, oy, cw,
+                         ch - kStripH, *assets_.pal);
     }
     if (s == 1) return;
     const int px0 = kOriginX * s;

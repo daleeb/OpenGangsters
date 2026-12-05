@@ -138,6 +138,12 @@ GOC_TEST(s16_lawyer_bribes_the_chief_as_retail) {
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     w->set_suspicion_table(suspicion_table_for_tests());
     wire_app_crime_table(*w);
+    // FU1 (triage): the app's hit tables. Without them task 58's Kill on the planner's own
+    // accountant completes at once and settles (execute_kill's test-only CHOICE), and its
+    // claims arm (0x4DE430 @0x4DE769-@0x4DE789, 4 * 50 / 100 = +2) now lands on the chief's A
+    // (0x5A2B10). Retail never settles that order (C9: +0x50 stays 0; the
+    // cascade is not called in counters 0-3).
+    wire_app_combat_tables(*w);
     w->set_ticks_per_week(24000);
     w->set_opponents_ai(0);
     w->scheduler().set_speed_level(4);
@@ -167,7 +173,11 @@ GOC_TEST(s16_lawyer_bribes_the_chief_as_retail) {
     EXPECT_EQ(static_cast<int>(c.b[g]), 58);
     EXPECT_EQ(static_cast<int>(c.bribed), 1 << 2);
     EXPECT(cash0 - w->gangs()[g].cash >= 16941);
-    EXPECT(s16_chief_order(*w, g) == nullptr);
+    // (0x75F940 phase 2): an accepted order is not done at the answer: it holds
+    // CrimeTime[41] (the rest of the week) at phase 2.
+    const goc::core::Order* held = s16_chief_order(*w, g);
+    EXPECT(held != nullptr);
+    if (held) EXPECT_EQ(held->phase(), 2);
 }
 
 // 0x75F940's refusal arm (read, not seen in C7's run): res > the lawyer's +0x80 + 48
@@ -177,6 +187,12 @@ GOC_TEST(s16_chief_refuses_a_dull_lawyer) {
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     w->set_suspicion_table(suspicion_table_for_tests());
     wire_app_crime_table(*w);
+    // FU1 (triage): the app's hit tables. Without them task 58's Kill on the planner's own
+    // accountant completes at once and settles (execute_kill's test-only CHOICE), and its
+    // claims arm (0x4DE430 @0x4DE769-@0x4DE789, 4 * 50 / 100 = +2) now lands on the chief's A
+    // (0x5A2B10). Retail never settles that order (C9: +0x50 stays 0; the
+    // cascade is not called in counters 0-3).
+    wire_app_combat_tables(*w);
     w->set_ticks_per_week(24000);
     w->set_opponents_ai(0);
     w->scheduler().set_speed_level(4);
@@ -209,6 +225,12 @@ GOC_TEST(s16_mayor_pulls_the_chief_a_tenth_a_week) {
     auto w = s16_scene1();
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     w->set_ticks_per_week(400);
+    // FU1 (triage): the app's hit tables. Without them task 58's Kill on the planner's own
+    // accountant completes at once and settles (execute_kill's test-only CHOICE), and its
+    // claims arm (0x4DE430 @0x4DE769-@0x4DE789, 4 * 50 / 100 = +2) now lands on the chief's A
+    // (0x5A2B10). Retail never settles that order (C9: +0x50 stays 0; the
+    // cascade is not called in counters 0-3).
+    wire_app_combat_tables(*w);
     w->set_opponents_ai(0);
     w->mayor_sentiment().hostility = {170, 255, 239, 255};
     const std::array<std::uint8_t, 4> a0 = w->police_chief().a;

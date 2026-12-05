@@ -7,6 +7,7 @@
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
 #include "core/sim/world.h"
+#include "data/scenario/econ_state.h"
 #include "game/world_queries.h"
 
 namespace goc::game {
@@ -56,6 +57,54 @@ const core::Cell* master_of(const core::CityGrid& grid, const core::Cell* c) {
 
 bool is_centre(int x, int y) { return x % 5 == 2 && y % 5 == 2; }
 
+// 0x5AF9B0 (thunk 0x407E05): zero +0x12C / +0x13C / +0x14C, then rebuild them from +0x11C
+// (and +0x10C / +0x1DC). Also the build's tail, so one routine serves both.
+void build_s389(SetupSites& s) {
+    const int W = s.s1.w, H = s.s1.h;
+    for (SiteMask* m : {&s.s3, &s.s8, &s.s9}) std::fill(m->bits.begin(), m->bits.end(), std::uint8_t{0});
+    // 0x5AF9B0, first pass: size 3 = three in a row of +0x11C through a
+    // block's centre line (the inner ring's edge rows and columns).
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            if (!s.s1.test(x, y)) continue;
+            const int cx = x % 5, cy = y % 5;
+            if (cx == 2 && (cy == 1 || cy == 3) && s.s1.test(x - 1, y) && s.s1.test(x + 1, y)) {
+                s.s3.set(x - 1, y);
+                s.s3.set(x, y);
+                s.s3.set(x + 1, y);
+            }
+            if ((cx == 1 || cx == 3) && cy == 2 && s.s1.test(x, y - 1) && s.s1.test(x, y + 1)) {
+                s.s3.set(x, y - 1);
+                s.s3.set(x, y);
+                s.s3.set(x, y + 1);
+            }
+        }
+    // Second pass, per block centre (j, v): size 8 = the ring when its four
+    // corners are in +0x12C; size 9 = the ring plus the centre when the centre
+    // is in +0x10C. Then the centre leaves +0x10C when none of its eight
+    // neighbours is in +0x1DC.
+    for (int v = 2; v < H; v += 5)
+        for (int j = 2; j < W; j += 5) {
+            if (s.s3.test(j - 1, v - 1) && s.s3.test(j + 1, v - 1) && s.s3.test(j - 1, v + 1) &&
+                s.s3.test(j + 1, v + 1)) {
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        if (dx != 0 || dy != 0) s.s8.set(j + dx, v + dy);
+                if (s.ill.test(j, v))
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) s.s9.set(j + dx, v + dy);
+            }
+            if (s.ill.test(j, v)) {
+                bool any = false;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        if ((dx != 0 || dy != 0) && s.held.test(j + dx, v + dy)) any = true;
+                if (!any) s.ill.clear(j, v);
+            }
+        }
+}
+
+
 // 0x61FB40's occupier test on a master: the tag-30 command of the human
 // (the recode's runner_gang binding), a tag-28 runner whose employer is the
 // human (runner_entity), or the human's premises (retail's type-2 cell, its
@@ -99,6 +148,28 @@ bool buy_category_ok(const core::CityGrid&, const core::Cell& m, int human) {
 
 }  // namespace
 
+// 0x61F870 (vt+0x40 of every cell class; a part forwards to its master, 0x6B7A40): the
+// building class the Clipboard's lists and the Y3 category plane read, on cell+7.
+int cell_category(const core::Cell& m, int human) {
+    switch (m.kind_code) {
+        case 1:
+            if (is_centre(m.fine_col, m.fine_row) && !m.known_to(human)) return 8;
+            return m.vacant ? 2 : 8;
+        case 2:
+        case 4:
+            return m.known_to(human) ? (m.vacant ? 2 : 9) : 8;
+        case 3:
+        case 5:
+            return m.vacant ? 2 : (m.biz_kind >= 0x75 ? 1 : 0);
+        case 6: return m.vacant ? 2 : 1;
+        case 7: return m.vacant ? 2 : 5;
+        case 8: return 6;
+        case 9: return 7;
+        case 10: return 3;
+        default: return 8;
+    }
+}
+
 bool buy_block_reach(const core::CityGrid& grid, int human, int fc, int fr) {
     if (human < 0 || human > 3 || fc < 0 || fr < 0) return false;
     const int W = static_cast<int>(grid.width());
@@ -140,15 +211,13 @@ bool cell_held_by(const core::CityGrid& grid, const std::vector<core::Entity>& e
 bool cell_vacant_held(const core::CityGrid& grid, const std::vector<core::Entity>& ents,
                       int x, int y, int human) {
     const core::Cell* c = cell_at(grid, x, y);
-    // vt+0x40 == 2 needs the vacant flag (vt+0xDC); held, only a Lot carries
-    // it (header): the holder's install (vt+0xD8 = 0x5274F0) forces it on a Lot,
-    // so a held Lot always does (Cell::vacant is not re-read here). A
-    // Lot hosting the recode's premises is no longer vacant.
-    if (!c || c->type != 1 || (c->premises && c->premises->ill_type <= 14)) return false;
-    // 0x61F870 case 1: a block-centre Lot the human does not know is
-    // category 8. A held Lot is known in retail (header: the holder install
-    // reveals it), so for a held Lot the knownness test always passes and the
-    // recode's known_mask (which the shut-raze path leaves clear) is not read.
+    if (!c) return false;
+    // The cell's vt+0x40 (a part forwards to its master, 0x6B7A40) is 2 and vt+0x5C
+    // holds it (0x5AB500 @0x5AF837 / @0x5AF840). A holder's install reveals the Lot to him
+    // (0x525710 class 0x1E @0x5260F8; every set_gang_host does), so the knownness test of
+    // case 1 and the vacant flag are read as retail reads them, not assumed.
+    const core::Cell* m = master_of(grid, c);
+    if (!m || cell_category(*m, human) != 2) return false;
     return cell_held_by(grid, ents, x, y, human);
 }
 
@@ -361,25 +430,7 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
     //    tests on Entity::raw_tag; 0x404C32 = 0x461600 (+0x84 bits 8..11, identity known to
     //    g); 0x406B68 = 0x5DDC60 (the D.A. witness mark, Entity::case_witness_mark).
     {
-        const auto category = [&](const core::Cell& m) {
-            switch (m.kind_code) {
-                case 1:
-                    if (is_centre(m.fine_col, m.fine_row) && !m.known_to(human)) return 8;
-                    return m.vacant ? 2 : 8;
-                case 2:
-                case 4:
-                    return m.known_to(human) ? (m.vacant ? 2 : 9) : 8;
-                case 3:
-                case 5:
-                    return m.vacant ? 2 : (m.biz_kind >= 0x75 ? 1 : 0);
-                case 6: return m.vacant ? 2 : 1;
-                case 7: return m.vacant ? 2 : 5;
-                case 8: return 6;
-                case 9: return 7;
-                case 10: return 3;
-                default: return 8;
-            }
-        };
+        const auto category = [&](const core::Cell& m) { return cell_category(m, human); };
         struct Occ {
             bool any = false;      // vt+0xA8 != 0
             bool marked = false;   // 0x401A2D || 0x405213
@@ -537,46 +588,7 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
             }
     }
 
-    // 0x5AF9B0, first pass: size 3 = three in a row of +0x11C through a
-    // block's centre line (the inner ring's edge rows and columns).
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x) {
-            if (!s.s1.test(x, y)) continue;
-            const int cx = x % 5, cy = y % 5;
-            if (cx == 2 && (cy == 1 || cy == 3) && s.s1.test(x - 1, y) && s.s1.test(x + 1, y)) {
-                s.s3.set(x - 1, y);
-                s.s3.set(x, y);
-                s.s3.set(x + 1, y);
-            }
-            if ((cx == 1 || cx == 3) && cy == 2 && s.s1.test(x, y - 1) && s.s1.test(x, y + 1)) {
-                s.s3.set(x, y - 1);
-                s.s3.set(x, y);
-                s.s3.set(x, y + 1);
-            }
-        }
-    // Second pass, per block centre (j, v): size 8 = the ring when its four
-    // corners are in +0x12C; size 9 = the ring plus the centre when the centre
-    // is in +0x10C. Then the centre leaves +0x10C when none of its eight
-    // neighbours is in +0x1DC.
-    for (int v = 2; v < H; v += 5)
-        for (int j = 2; j < W; j += 5) {
-            if (s.s3.test(j - 1, v - 1) && s.s3.test(j + 1, v - 1) && s.s3.test(j - 1, v + 1) &&
-                s.s3.test(j + 1, v + 1)) {
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx)
-                        if (dx != 0 || dy != 0) s.s8.set(j + dx, v + dy);
-                if (s.ill.test(j, v))
-                    for (int dy = -1; dy <= 1; ++dy)
-                        for (int dx = -1; dx <= 1; ++dx) s.s9.set(j + dx, v + dy);
-            }
-            if (s.ill.test(j, v)) {
-                bool any = false;
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx)
-                        if ((dx != 0 || dy != 0) && s.held.test(j + dx, v + dy)) any = true;
-                if (!any) s.ill.clear(j, v);
-            }
-        }
+    build_s389(s);
     return s;
 }
 
@@ -622,8 +634,40 @@ const std::vector<std::size_t>* target_page_list(const SetupSites& s, int kind) 
     }
 }
 
+int size_class(const core::CityGrid& grid, const data::EconState& econ, int x, int y) {
+    const core::Cell* c = cell_at(grid, x, y);
+    if (!c) return 0;
+    int row = -1;
+    switch (c->type) {
+        case 1: case 2: case 4: return 1;
+        case 3: case 5: {
+            const core::Cell* m = c;
+            if (c->master_col != 0xFFFF && c->master_row != 0xFFFF)
+                m = cell_at(grid, c->master_col, c->master_row);
+            if (!m) return 0;
+            row = m->biz_kind;
+            break;
+        }
+        case 6: row = econ.group_starts[4]; break;
+        case 7: {
+            const int sub = grid.charity_subkind(static_cast<std::uint32_t>(x),
+                                                 static_cast<std::uint32_t>(y));
+            if (sub < 0) return 0;
+            row = econ.group_starts[5] + sub;
+            break;
+        }
+        case 8: row = c->civic_kind == 0xFF ? -1 : econ.group_starts[6] + c->civic_kind; break;
+        case 9: row = econ.group_starts[7]; break;
+        case 10: row = econ.group_starts[3]; break;
+        default: return 0;
+    }
+    if (row < 0 || static_cast<std::size_t>(row) >= econ.records.size()) return 0;
+    return econ.records[static_cast<std::size_t>(row)].size;
+}
+
 std::size_t page_row_person(const SetupSites& s, int kind, const core::CityGrid& grid,
-                            const std::vector<core::Entity>& ents, int fc, int fr) {
+                            const std::vector<core::Entity>& ents, int fc, int fr,
+                            const data::EconState* econ) {
     const SiteMask* plane = target_page_plane(s, kind);
     const std::vector<std::size_t>* list = target_page_list(s, kind);
     if (!plane || !list || !plane->test(fc, fr)) return SIZE_MAX;
@@ -647,15 +691,8 @@ std::size_t page_row_person(const SetupSites& s, int kind, const core::CityGrid&
         }
         if (t == 6 || t == 8 || t == 10) return tc->type == t;
         if (t == 7) {
-            // 0x528500 == 9: the size-9 charity (the block's whole inner 3x3). REDUCTION:
-            // read as the block holding nine type-7 cells.
-            int n7 = 0;
-            for (int yy = sy - sy % 5; yy < sy - sy % 5 + 5; ++yy)
-                for (int xx = sx - sx % 5; xx < sx - sx % 5 + 5; ++xx) {
-                    const core::Cell* p = cell_at(grid, xx, yy);
-                    n7 += (p && p->type == 7) ? 1 : 0;
-                }
-            return n7 >= 9 && tc->type == 7;
+            // 0x528C00 (@0x528DC2): only when 0x528500 == 9.
+            return econ && size_class(grid, *econ, sx, sy) == 9 && tc->type == 7;
         }
         return false;
     };
@@ -761,14 +798,17 @@ bool setup_front(const core::CityGrid& grid, const std::vector<core::Entity>& en
             ++masters;
     }
     if (n == 0) return false;
+    // 0x69DAB0 (@0x69DEC6-@0x69DEFC: the cascade re-tests the byte it
+    // just rewrote): count == 1 or masters == 1 takes the LOWEST set bit (0x06 -> 2).
+    // CHOICE (named): with several fronts retail opens the chooser (0x69DF30) and the
+    // confirm waits for a pick; the recode has no chooser UI, so it takes the same lowest
+    // neighbour (the chooser's first row) until the chooser ports.
     int pick = -1;
-    if (n == 1 || masters == 1) {
-        for (int k = 0; k < 8; ++k)   // the highest set bit
-            if (bits & (1 << k)) pick = k;
-    } else {
-        for (int k = 7; k >= 0; --k)   // REDUCTION: the chooser's first row
-            if (bits & (1 << k)) pick = k;
-    }
+    for (int k = 0; k < 8; ++k)
+        if (bits & (1 << k)) {
+            pick = k;
+            break;
+        }
     if (out_fc) *out_fc = fc + kDx[pick];
     if (out_fr) *out_fr = fr + kDy[pick];
     return true;
@@ -787,6 +827,84 @@ const StripCover& StripCoverCache::refresh(const core::World& w) {
 
 void StripCoverCache::note_setup_booked(int fc, int fr) {
     if (valid && is_centre(fc, fr) && sites.ill.test(fc, fr)) sites.ill.clear(fc, fr);
+}
+
+namespace {
+SiteMask* page_plane_of(SetupSites& s, int kind) {
+    switch (kind) {
+        case 0x06: return &s.buy;          // page 1
+        case 0x07: return &s.collect;      // page 4
+        case 0x05: return &s.adjust;       // page 5
+        case 0x1F: return &s.exp;          // page 6
+        case 0x01: return &s.guard;        // page 8
+        case 0x0C: return &s.explore;      // page 10
+        case 0x13: return &s.intimidate;   // page 14
+        case 0x12: return &s.extort;       // page 15
+        default: return nullptr;
+    }
+}
+
+// 0x5B9C00 / 0x5BA630 page-2 arm (@0x5BA1E0-@0x5BA297 / @0x5BA740-@0x5BA7EC).
+void set_up_planes(SetupSites& s, bool put_back, std::vector<std::pair<int, int>> cells) {
+    if (cells.empty() || s.ill.w <= 0) return;
+    // 0x411FF0: the integer mean of the set cells.
+    long sx = 0, sy = 0;
+    for (const auto& [x, y] : cells) {
+        sx += x;
+        sy += y;
+    }
+    const int cx = static_cast<int>(sx / static_cast<long>(cells.size()));
+    const int cy = static_cast<int>(sy / static_cast<long>(cells.size()));
+    const bool centre = is_centre(cx, cy);
+    const bool in_sel = std::find(cells.begin(), cells.end(), std::pair<int, int>{cx, cy}) != cells.end();
+    if (put_back) {
+        // NO / Edit: the centre bit is SET (0x411E80, unconditional), cleared in the copy;
+        // +0x11C |= copy.
+        if (centre && in_sel) {
+            s.ill.set(cx, cy);
+            cells.erase(std::find(cells.begin(), cells.end(), std::pair<int, int>{cx, cy}));
+        }
+        for (const auto& [x, y] : cells) s.s1.set(x, y);
+    } else {
+        // Success: the centre leaves +0x10C only when it is set there (0x401CC1 / 0x40200E).
+        if (centre && in_sel && s.ill.test(cx, cy)) {
+            s.ill.clear(cx, cy);
+            cells.erase(std::find(cells.begin(), cells.end(), std::pair<int, int>{cx, cy}));
+        }
+        for (const auto& [x, y] : cells) s.s1.clear(x, y);
+    }
+    build_s389(s);   // 0x407E05 = 0x5AF9B0
+}
+}  // namespace
+
+void StripCoverCache::note_booked(int kind, const std::vector<std::uint8_t>& sel, int fw, int fc,
+                                  int fr) {
+    if (!valid || fw <= 0) return;
+    if (kind == 0x09) {
+        // CHOICE: the recode's Set Up pick holds no footprint selection, so the
+        // staged site cell stands for the card's selection (the U12 behaviour, kept).
+        set_up_planes(sites, false, {{fc, fr}});
+        return;
+    }
+    SiteMask* plane = page_plane_of(sites, kind);
+    if (!plane) return;
+    for (std::size_t i = 0; i < sel.size(); ++i)
+        if (sel[i]) plane->clear(static_cast<int>(i % static_cast<std::size_t>(fw)),
+                                 static_cast<int>(i / static_cast<std::size_t>(fw)));
+}
+
+void StripCoverCache::note_unbooked(int kind, const std::vector<std::uint8_t>& sel, int fw, int fc,
+                                    int fr) {
+    if (!valid || fw <= 0) return;
+    if (kind == 0x09) {
+        set_up_planes(sites, true, {{fc, fr}});
+        return;
+    }
+    SiteMask* plane = page_plane_of(sites, kind);
+    if (!plane) return;
+    for (std::size_t i = 0; i < sel.size(); ++i)
+        if (sel[i]) plane->set(static_cast<int>(i % static_cast<std::size_t>(fw)),
+                               static_cast<int>(i / static_cast<std::size_t>(fw)));
 }
 
 }  // namespace goc::game

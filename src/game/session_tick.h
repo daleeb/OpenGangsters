@@ -45,14 +45,14 @@ public:
           hof_score_write_(std::move(hof_score_write)),
           clip_rebuild_roster_(std::move(clip_rebuild_roster)) {}
 
-    // The weekly rotating autosave failed SILENTLY when the saves
-    // dir went unwritable mid-session. Streak latch: the invalid cue fires
-    // on the FIRST failed rollover only (every failed week still logs, any
-    // success resets the latch).
+    // The last weekly autosave's result (a log latch: the failure surface is
+    // retail's error box, raised by the caller).
     bool autosave_fail_streak = false;
+    // The weekly rotating autosave (Autosave_WeeklySave 0x7041E0), written at the
+    // management screen's exit - Begin YES, the Ctrl+Q quit - not at the rollover. `cam` /
+    // `zoom` = the street view the file records. Returns false on a write failure.
+    bool write_weekly_autosave(const present::Camera& cam, float zoom);
     // The session-scoped case trackers (primed by the session-UI reset):
-    int prev_cases = 0;          // the case chime: open cases last frame
-    int ui_prev_cases = -1;      // "Police open a case": -1 = unprimed
 
     // The one owner-side sim step: advance the World by `dt`
     // (its fixed-step scheduler), timing it into `perf_sim`. Returns the
@@ -61,18 +61,15 @@ public:
     // QA, where every frame must run the same ticks.
     std::uint32_t step(double dt, double& perf_sim, bool fast_path = false);
     // The rollover chain when the step crossed a week (stop-all,
-    // the HoF re-score, the digest, the ledger bank, the
-    // weekly autosave), the Weekly report + the interstitial / paper, the
-    // autosave-failure cue. `cam` / `zoom` = the street view the
-    // autosave records.
-    void rollover(std::uint32_t week_before, const present::Camera& cam,
-                  float zoom);
+    // the HoF re-score, the digest, the ledger bank), the Weekly
+    // report + the interstitial / paper. (The weekly autosave moved to Begin.)
+    void rollover(std::uint32_t week_before);
     // The authentic sound events (Part A/C): the case
     // chime + the SoundEventService observer at the street camera.
     void sound_feed(const present::Camera& cam, const present::Framebuffer& fb,
                     double dt);
     // The telegram feed (Message_Enqueue 0x481C20 consumers).
-    void telegram_feed(std::uint32_t week_before);
+    void telegram_feed();
 
 private:
     const AppContext& app_;

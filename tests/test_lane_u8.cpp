@@ -405,9 +405,11 @@ GOC_TEST(u8_verb_caption_has_the_tooltip_backing) {
     const float mx = static_cast<float>(ps.X(sx + 10)), my = static_cast<float>(ps.Y(sy + 10));
     // U13 re-pin (main's approval): Tooltip_Update 0x42B600 shows a new id
     // after a 1000 ms hover, at the anchor 0x58EFD0 hands 0x42B4C0: the strip hit
-    // test 0x62A940 case 3 (offsTab 3) = x + item width 34 + offs_x + 5, y + offs_y.
+    // test 0x62A940 case 3 (offsTab 3) = x + item width + offs_x + 5, y + offs_y.
+    // GL1 re-pin (user rule 2026-12-01): the width is the frState1 frame's
+    // (0x62ACA0 L44 / L93; LieutRight 640 fr30 = 36), so + 41 (was the recode's 34 + 5).
     const auto& pal = *r.assets.pal;
-    const int x0 = ps.X(sx + 39), y0 = ps.Y(sy);
+    const int x0 = ps.X(sx + 41), y0 = ps.Y(sy);
     const auto at = [&](int x, int y) { return s.fb.px[static_cast<std::size_t>(y) * s.fb.w + x]; };
     const auto same = [](goc::assets::Rgba a, goc::assets::Rgba b) {
         return a.r == b.r && a.g == b.g && a.b == b.b;

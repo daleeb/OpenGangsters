@@ -271,6 +271,8 @@ inline short kRepItemY6[6] = {82, 117, 151, 185, 219, 253};
 inline short kRepItemY8[6] = {102, 145, 188, 231, 274, 317};
 inline constexpr unsigned kRepBaseFr = 82, kRepLitFr = 41;
 inline constexpr int kRepTipBase = 146;   // Tooltips.dat caption row base
+// GL1: the offsTab-3 strips' record + item tables (640 0x7A6680 / 0x7A6698,
+// 800 0x7AB370 / 0x7AB388), resolved by ui::verb_slot_b (verb_picker.h).
 inline B kBVerbStrip{324, 43, 410, 51};        // LR plates
 inline short kVerbItemX6 = 26, kVerbItemX8 = 27;
 inline short kVerbItemY06 = 6, kVerbItemY08 = 9;

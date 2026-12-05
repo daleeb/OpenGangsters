@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "core/move/car_planner.h"
+#include "core/move/movement.h"
 #include "core/move/template_exits.h"
 
 namespace goc::core {
@@ -616,72 +617,180 @@ void TrafficSystem::weekly_stop_reroll(EntityStore& entities, IRng& rng) {
     }
 }
 
-bool TrafficSystem::pick_destination(const int* from_col, const int* from_row,
-                                     IRng& rng, int& dest_col,
-                                     int& dest_row) const {
+namespace {
+// (civilian_director.cpp type_cell): a part (class 0x781260, ctor 0x6B7540)
+// answers GetType (vt+0x20), the flag window (vt+0x88) and the works state (vt+0xC8) with its
+// master's (+0x6C); every other class answers for itself. Null for a part whose master is missing.
+const Cell* type_cell_of(const CityGrid& grid, const Cell& c) {
+    if (c.cls != CellClass::BusinessB || (c.master_col == 0xFFFF && c.master_row == 0xFFFF))
+        return &c;
+    return grid.at(c.master_col, c.master_row);
+}
+}  // namespace
+
+// 0x60C0D0 (thunk 0x407509), read whole (060/0060C0D0.txt).
+bool TrafficSystem::door_step_60c0d0(int x, int y, IRng* rng, CarPos& out) const {
+    if (!grid_ || x < 0 || y < 0) return false;
+    const auto at = [&](int c, int r) -> const Cell* {
+        if (c < 0 || r < 0) return nullptr;
+        return grid_->at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+    };
+    const Cell* v4 = at(x, y);
+    const Cell* t = v4 ? type_cell_of(*grid_, *v4) : nullptr;
+    if (!t || t->type < 1 || t->type > 10) return false;   // GetType > 0 && < 11
+    int px = x, py = y;
+    if (x % 5 == 2 && y % 5 == 2) {   // L43: a block centre moves first, with no re-test
+        if (t->type == 2) {           // the link words +0x56 / +0x58
+            if (!v4->premises || v4->premises->tile_col == 0xFFFF) return false;   // GUARD
+            px = v4->premises->tile_col;
+            py = v4->premises->tile_row;
+        } else {
+            px = x - 1;
+        }
+        v4 = at(px, py);
+        if (!v4) return false;   // GUARD: retail reads a null cell here
+    }
+    // the door row of the cell's own template (vt+0x1C = this + 12), in the stock rec20
+    // table (the install file's copy is not handed to the traffic system).
+    const TemplateExits doors = stock_template_exits(v4->word_0c);
+    const MovementSystem* mv = movement_;
+    static const MovementSystem stock_plane;   // the stock section-11 quadrant plane
+    const auto& quads = (mv ? *mv : stock_plane).walk_quad_rows();
+    static constexpr int kSx[4] = {-1, 0, 0, 1};   // sides 0 west, 1 south, 2 north, 3 east
+    static constexpr int kSy[4] = {0, 1, -1, 0};
+    int side = rng ? static_cast<int>(rng->next_u32() % 4u) : 0;   // rand(0x13) % 4
+    bool found = false;
+    for (int k = 0; k < 4 && !found; ++k) {
+        const std::uint8_t door = doors[static_cast<std::size_t>(side)];
+        if (door != 0xFF) {
+            const Cell* n = at(px + kSx[side], py + kSy[side]);
+            // GetType 0, `+0x28 & 2`, a nonzero quadrant row for the shape (+0x29).
+            if (n && n->type == 0 && (n->attr & 2u) != 0 && n->shape < quads.size() &&
+                quads[n->shape] != 0)
+                found = true;
+        }
+        if (!found) side = (side + 1) & 3;
+    }
+    if (!found) return false;
+    out.x = px;
+    out.y = py;
+    out.sub_x = 48;
+    out.sub_y = 48;
+    const std::uint8_t door = doors[static_cast<std::size_t>(side)];
+    // one rand(0x13) % 12 on the travel axis, the door byte on the cross axis.
+    const int jitter = rng ? static_cast<int>(rng->next_u32() % 12u) : 0;
+    if (kSx[side] < 0) out.sub_x = static_cast<std::uint8_t>(92 - jitter);
+    else if (kSx[side] > 0) out.sub_x = static_cast<std::uint8_t>(jitter + 4);
+    if (kSy[side] < 0) out.sub_y = static_cast<std::uint8_t>(92 - jitter);
+    else if (kSy[side] > 0) out.sub_y = static_cast<std::uint8_t>(jitter + 4);
+    if (kSx[side] != 0) out.sub_y = door;   // sides 0 / 3: the door byte is +5
+    else out.sub_x = door;                  // sides 1 / 2: the door byte is +4
+    out.x += kSx[side];
+    out.y += kSy[side];
+    return true;
+}
+
+bool TrafficSystem::pick_destination(const int* from_col, const int* from_row, IRng& rng,
+                                     int& dest_col, int& dest_row) const {
     if (!grid_) return false;
     const int W5 = static_cast<int>(grid_->fine_width());
     const int H5 = static_cast<int>(grid_->fine_height());
     if (W5 <= 10 || H5 <= 10) return false;
+    const bool from_set = from_col && from_row;
+    // 0x606AF0: the redraw loop has no exit but its own condition. GUARD: a window that
+    // covers every sample the draw can give (x, y in [5, 5W-6] x [5, 5H-6]) would spin forever.
+    if (from_set && *from_col - 10 < 5 && *from_col + 10 > W5 - 6 && *from_row - 10 < 5 &&
+        *from_row + 10 > H5 - 6)
+        return false;
     const auto draw = [&]() { return static_cast<int>(rng.next_u32() & 0x7FFFFFFF); };
     // rng(0x11) % 10 -> the land value threshold; 1 also waives the river.
     static constexpr int kThreshold[10] = {10, 30, 140, 140, 110, 90, 70, 50, 30, 20};
     const int roll = draw() % 10;
     const int threshold = kThreshold[roll];
     const bool any_side = roll == 1;
-    bool accepted = false;
-    for (int tries = 0; tries < 400; ++tries) {
-        if (tries >= 100 && accepted) break;
+    bool accepted = false, stop = false;
+    // v13 is a byte (L22), no round cap.
+    std::uint8_t samples = 0;
+    std::uint32_t empty_run = 0;
+    bool probed = false;
+    const auto acceptable_exists = [&]() {   // GUARD scan, no draws
+        for (int y = 5; y <= H5 - 6; ++y)
+            for (int x = 5; x <= W5 - 6; ++x) {
+                if (from_set && std::abs(x - *from_col) < 10 && std::abs(y - *from_row) < 10)
+                    continue;
+                const Cell* c = grid_->at(static_cast<std::uint32_t>(x),
+                                          static_cast<std::uint32_t>(y));
+                const Cell* t = c ? type_cell_of(*grid_, *c) : nullptr;
+                if (!t || t->type < 1 || t->type > 11) continue;
+                if ((t->order_flags & 0x4C0u) != 0 || t->works_state != 0) continue;
+                CarPos door;
+                if (!door_step_60c0d0(x, y, nullptr, door)) continue;
+                if (!any_side && from_set) {
+                    const int a = river_.side(*from_col, *from_row);
+                    const int b = river_.side(x, y);
+                    if (a != 0 && b != 0 && a != b) continue;
+                }
+                return true;
+            }
+        return false;
+    };
+    while (!stop) {
+        if (samples >= 100 && accepted) break;   // L78
+        if (!accepted && !probed && ++empty_run > kHangProbe) {
+            probed = true;
+            if (!acceptable_exists()) return false;   // GUARD: retail never returns
+        }
         int x = 0, y = 0;
-        for (int again = 0; again < 64; ++again) {
+        do {   // redraw while BOTH axes lie within 10 of a2
             x = draw() % (W5 - 10) + 5;   // rng(0x12)
             y = draw() % (H5 - 10) + 5;   // rng(0x12)
-            if (!from_col || !from_row || std::abs(x - *from_col) >= 10 ||
-                std::abs(y - *from_row) >= 10)
-                break;
-        }
-        const Cell* c = grid_->at(static_cast<std::uint32_t>(x),
-                                  static_cast<std::uint32_t>(y));
-        if (!c) continue;
-        const int t = static_cast<std::int8_t>(c->type);
-        if (t < 1 || t > 11) continue;
-        const Cell* m = c;
-        if (c->master_col != 0xFFFF || c->master_row != 0xFFFF)
-            if (const Cell* mm = grid_->at(c->master_col, c->master_row)) m = mm;
-        if (m->works_state != 0 || m->pending_disposal() == 1) continue;
-        // 0x60C0D0: from a random side, the first side with a door whose
-        // neighbour is on the road net. Sides 0 west, 1 south, 2 north, 3 east.
-        const TemplateExits doors = stock_template_exits(c->word_0c);
-        static constexpr int kSx[4] = {-1, 0, 0, 1};
-        static constexpr int kSy[4] = {0, 1, -1, 0};
-        int side = draw() % 4;   // rng(0x13)
-        bool found = false;
-        for (int k = 0; k < 4 && !found; ++k) {
-            const Cell* out = doors[static_cast<std::size_t>(side)] != 0xFF
-                                  ? grid_->at(static_cast<std::uint32_t>(x + kSx[side]),
-                                              static_cast<std::uint32_t>(y + kSy[side]))
-                                  : nullptr;
-            if (out && out->type == 0 && (out->attr & 2u) != 0)   // cell +0x28 bit 1
-                found = true;
-            else
-                side = (side + 1) & 3;
-        }
-        if (!found) continue;
-        (void)draw();   // rng(0x13) % 12: the sub point across the door
-        const int dc = x + kSx[side], dr = y + kSy[side];
-        // 0x606540: the same bank of the river, unless either is on it.
-        if (!any_side && from_col && from_row) {
+        } while (from_set && std::abs(x - *from_col) < 10 && std::abs(y - *from_row) < 10);
+        ++samples;   // L121 (every round, accepted or not)
+        const Cell* c = grid_->at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+        const Cell* t = c ? type_cell_of(*grid_, *c) : nullptr;
+        // GetType 1..11 (a Lot passes), the window (vt+0x88) & 0x4C0 clear, the works
+        // state (vt+0xC8) zero, all virtual on the sampled object (a part: its master's).
+        if (!t || t->type < 1 || t->type > 11) continue;
+        if ((t->order_flags & 0x4C0u) != 0) continue;
+        if (t->works_state != 0) continue;
+        // L98: 0x60C0D0 on a COPY of the sample (rand(0x13) % 4, and % 12 on a hit).
+        CarPos door;
+        if (!door_step_60c0d0(x, y, &rng, door)) continue;
+        // L100: 0x606540 on the SAMPLE against a2 (the building's bank, not the door's).
+        if (!any_side && from_set) {
             const int a = river_.side(*from_col, *from_row);
-            const int b = river_.side(dc, dr);
+            const int b = river_.side(x, y);
             if (a != 0 && b != 0 && a != b) continue;
         }
+        if (threshold < c->land_value) {   // block +0x68
+            if ((draw() & 0xFF) < c->land_value) stop = true;   // rng(0x11)
+        }
         accepted = true;
-        dest_col = dc;
-        dest_row = dr;
-        const int lv = c->land_value;
-        if (threshold < lv && (draw() & 0xFF) < lv) return true;   // rng(0x11)
+        // the SAMPLE, the building cell (subs 48 / 48), not the door point.
+        dest_col = x;
+        dest_row = y;
     }
     return accepted;
+}
+
+// +0x2C bit 0x80, the cells of PARKED vehicles (0x614E10 L92 placement, the arrival park, the
+// 0x615B90 re-seat set it; the car leaving clears it, 0x6121F0 L390 / L508). Every Vehicle entity's cell
+// except the cars in motion: the ambient cars driving (not parked, no stop bit) and the journey cars in
+// Drive / Alight (ICarHoldProbe::moving_cars; their park cell is a 0x40 target claim instead).
+void TrafficSystem::parked_claims(const EntityStore& entities,
+                                  std::vector<std::uint32_t>& out) const {
+    std::vector<std::uint32_t> moving;
+    if (hold_probe_) hold_probe_->moving_cars(moving);
+    for (const Car& o : cars_)
+        if (!o.parked && !o.stop_bit) moving.push_back(o.entity_index);
+    const auto& all = entities.all();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const Entity& e = all[i];
+        if (e.kind != EntityKind::Vehicle) continue;
+        if (std::find(moving.begin(), moving.end(), static_cast<std::uint32_t>(i)) != moving.end())
+            continue;
+        out.push_back(pack_cell(e.fine_col, e.fine_row));
+    }
 }
 
 void TrafficSystem::trip_target_claims(std::vector<std::uint32_t>& out) const {
@@ -689,15 +798,113 @@ void TrafficSystem::trip_target_claims(std::vector<std::uint32_t>& out) const {
         if (!car.route.empty()) out.push_back(pack_cell(car.dest_col, car.dest_row));
 }
 
+// GUARD: retail's 0x6121F0 resolve has no round cap and no exit but its target
+// test, so a car with no feasible target freezes the original. After kHangProbe rounds without a
+// target this draws nothing and asks the question once: does ANY combination the loop can produce
+// pass the test? Every building 0x606AF0 can return (any threshold roll, "any bank" included),
+// every door side 0x60C0D0 can take (each qualifying side is reachable from some start side), every
+// lane point 0x607B10 can land on (the door cell, or for shape 20 each neighbour its scan can reach)
+// and every first step of the spiral (fixed by the facing or the car's cell code, else the four
+// random ones). The claims do not change inside the loop, so the enumeration is exact.
+bool TrafficSystem::trip_target_feasible(int fc, int fr, std::uint8_t facing, const Cell* car_cell,
+                                         const std::function<bool(int, int)>& claimed) const {
+    if (!grid_) return false;
+    const int W5 = static_cast<int>(grid_->fine_width());
+    const int H5 = static_cast<int>(grid_->fine_height());
+    if (W5 <= 10 || H5 <= 10) return false;
+    const auto at = [&](int x, int y) -> const Cell* {
+        if (x < 0 || y < 0) return nullptr;
+        return grid_->at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+    };
+    // The first steps the spiral can take (spiral_first_step without its draws).
+    std::vector<std::pair<int, int>> firsts;
+    switch (facing) {
+        case 0: firsts = {{0, -1}}; break;
+        case 4: firsts = {{1, 0}}; break;
+        case 8: firsts = {{0, 1}}; break;
+        case 12: firsts = {{-1, 0}}; break;
+        default:
+            switch (car_cell ? car_cell->shape : 0xFF) {
+                case 0: case 8: firsts = {{0, 1}}; break;
+                case 1: case 9: firsts = {{0, -1}}; break;
+                case 2: case 0xA: firsts = {{1, 0}}; break;
+                case 3: case 0xB: firsts = {{-1, 0}}; break;
+                default: firsts = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}}; break;
+            }
+    }
+    std::vector<std::uint64_t> tried;   // (lane col, lane row, first step) already run
+    const auto try_lane = [&](int lx, int ly) {
+        for (std::size_t f = 0; f < firsts.size(); ++f) {
+            const std::uint64_t key = (static_cast<std::uint64_t>(lx) << 40) |
+                                      (static_cast<std::uint64_t>(ly) << 8) | f;
+            if (std::find(tried.begin(), tried.end(), key) != tried.end()) continue;
+            tried.push_back(key);
+            int oc = lx, orow = ly, lc = lx, lr = ly;
+            const bool found = parking_spiral(*grid_, lx, ly, firsts[f].first, firsts[f].second,
+                                              claimed, oc, orow, lc, lr);
+            const int tx = found ? oc : lc, ty = found ? orow : lr;
+            if (tx != fc && ty != fr && !claimed(tx, ty)) return true;
+        }
+        return false;
+    };
+    for (int y = 5; y <= H5 - 6; ++y)
+        for (int x = 5; x <= W5 - 6; ++x) {
+            if (std::abs(x - fc) < 10 && std::abs(y - fr) < 10) continue;
+            const Cell* c = at(x, y);
+            const Cell* t = c ? type_cell_of(*grid_, *c) : nullptr;
+            if (!t || t->type < 1 || t->type > 11) continue;
+            if ((t->order_flags & 0x4C0u) != 0 || t->works_state != 0) continue;
+            // Every side the door step can take: probe each start side by forcing the scan.
+            // door_step_60c0d0 without a draw returns the first qualifying side from side 0, so
+            // enumerate the sides through a scripted stream: start side s = 0..3.
+            struct Fixed : IRng {
+                std::uint32_t v;
+                explicit Fixed(std::uint32_t n) : v(n) {}
+                std::uint32_t next_u32() override { return v; }
+                void seed(std::uint32_t n) override { v = n; }
+            };
+            for (std::uint32_t start = 0; start < 4; ++start) {
+                Fixed fx(start);   // rand % 4 = start, rand % 12 = the lowest jitter (travel
+                                   // axis only; 0x607B10 overwrites the subs)
+                CarPos door;
+                if (!door_step_60c0d0(x, y, &fx, door)) continue;
+                std::vector<std::pair<int, int>> lanes;
+                const Cell* dc = at(door.x, door.y);
+                if (dc && dc->type == 0 && dc->shape == 20) {
+                    for (int k = 0; k < 4; ++k) {
+                        static constexpr int kDx[4] = {1, 0, -1, 0};
+                        static constexpr int kDy[4] = {0, 1, 0, -1};
+                        const int nx = door.x + kDx[k], ny = door.y + kDy[k];
+                        if (nx >= 5 && W5 - 5 > nx && ny >= 5 && H5 - 5 > ny) {
+                            const Cell* n = at(nx, ny);
+                            if (n && n->type == 0 && (n->attr & 2u) != 0) {
+                                switch (n->shape) {
+                                    case 0: case 1: case 2: case 3: case 8: case 9: case 0xA:
+                                    case 0xB: lanes.emplace_back(nx, ny); break;
+                                    default: break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (lanes.empty()) lanes.emplace_back(door.x, door.y);
+                for (const auto& l : lanes)
+                    if (try_lane(l.first, l.second)) return true;
+            }
+        }
+    return false;
+}
+
 bool TrafficSystem::plan_trip(Car& car, int c, int r, int dx, int dy, IRng& rng) {
     if (!grid_) return false;
     const int fc = car.col, fr = car.row;
-    // +0x2C 0x80 / 0x40 / 0x20: a vehicle on the cell, the driven cars'
-    // targets and the other ambient cars' trip targets.
+    // +0x2C 0x80 / 0x40 / 0x20: 0x80 is a PARKED car on the cell (0x614E10 L92 placement,
+    // the arrival park, the 0x615B90 re-seat) and goes with the car leaving (0x6121F0 L390 / L508),
+    // so a car in motion is no claim: the ambient cars driving (not parked, no stop bit) and the
+    // journey cars in Drive / Alight are skipped. 0x40 / 0x20 are the driven cars' targets and the
+    // other ambient cars' trip targets.
     std::vector<std::uint32_t> claims;
-    if (tick_entities_)
-        for (const Entity& e : tick_entities_->all())
-            if (e.kind == EntityKind::Vehicle) claims.push_back(pack_cell(e.fine_col, e.fine_row));
+    if (tick_entities_) parked_claims(*tick_entities_, claims);
     if (hold_probe_) hold_probe_->target_claims(claims);
     for (const Car& o : cars_)
         if (&o != &car && !o.route.empty()) claims.push_back(pack_cell(o.dest_col, o.dest_row));
@@ -707,18 +914,20 @@ bool TrafficSystem::plan_trip(Car& car, int c, int r, int dx, int dy, IRng& rng)
     };
     const Cell* car_cell = grid_->at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr));
     const std::uint8_t facing = heading_of(dx, dy);
-    // 0x6121F0's resolve loop: the door (0x606AF0 + 0x60C0D0), its
-    // lane point (0x607B10), the parking spiral from it (0x6161E0, a5 = 1, the
-    // car's route empty: LABEL_109), until the cell differs from the car's in
-    // both column and row and carries no claim.
+    // 0x6121F0's resolve loop: 0x606AF0 (the building), 0x60C0D0 AGAIN on the returned
+    // building (its own side draw and sub draw), 0x607B10, the parking spiral from the lane point
+    // (0x6161E0, a5 = 1, the car's route empty: LABEL_109), until the target differs from the car's
+    // cell in both column and row and carries no claim. No round cap.
     CarPos target;
     bool got = false;
-    for (int k = 0; k < 8 && !got; ++k) {
-        int dc = 0, dr = 0;
-        if (!pick_destination(&fc, &fr, rng, dc, dr)) return false;
+    for (std::uint32_t round = 0; !got; ++round) {
+        if (round == kHangProbe &&
+            !trip_target_feasible(fc, fr, facing, car_cell, claimed))
+            return false;   // GUARD: retail never returns
+        int bc = 0, br = 0;
+        if (!pick_destination(&fc, &fr, rng, bc, br)) return false;   // GUARD only
         CarPos door;
-        door.x = dc;
-        door.y = dr;
+        if (!door_step_60c0d0(bc, br, &rng, door)) return false;   // GUARD: 0x606AF0 accepted a door
         lane_point_607b10(*grid_, door, rng);
         int sdx = 0, sdy = 0;
         spiral_first_step(facing, car_cell, rng, sdx, sdy);
@@ -740,7 +949,6 @@ bool TrafficSystem::plan_trip(Car& car, int c, int r, int dx, int dy, IRng& rng)
         }
         got = target.x != fc && target.y != fr && !claimed(target.x, target.y);
     }
-    if (!got) return false;
     // 0x618360 -> 0x5F2F60 from (c, r): the start heading by the cell's code,
     // else the facing; a4 = 0.
     CarPos from;

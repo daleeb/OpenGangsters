@@ -76,7 +76,6 @@ struct LabelRig {
         ref.px.assign(fb.px.size(), Rgba{0, 0, 0, 255});
         street.view->set_anim_time(book.world.sim_ticks());
         street.view->render(ref, cam);
-        street.view->render_entities(ref, cam, book.world.entities());
         return ref;
     }
     // The human gang's live roster members whose cell projects into the
@@ -406,16 +405,38 @@ GOC_TEST(u1_label_reads_forename_over_surname) {
     const auto& lh = r.street.labels()[0];
     EXPECT_EQ(lh.line1, first);
     EXPECT(lh.line1.find('"') == std::string::npos);
-    // The glyph of his state (idle at week start: Stop, TextFont frame 25).
-    const unsigned char gl = goc::game::ui::activity_glyph(
-        true, r.all()[hood].vehicle_index1 != 0,
-        r.book.wq->order_status_text(hood) != "No current orders.");
-    EXPECT(gl != goc::game::ui::kGlyphNone);
-    EXPECT_EQ(lh.line2, sur + ' ' + static_cast<char>(gl));
+    // The glyph of the weapon he carries (0x68EA80 on +0xC4; none when unarmed).
+    const unsigned char gl = goc::game::ui::weapon_glyph(r.all()[hood].weapon);
+    EXPECT_EQ(lh.line2, gl == goc::game::ui::kGlyphNone
+                            ? sur
+                            : sur + ' ' + static_cast<char>(gl));
     EXPECT(r.book.wq->person_triple(r.all()[civ], first, nick, sur));
     const auto& lc = r.street.labels()[1];
     EXPECT_EQ(lc.line1, first);
     EXPECT_EQ(lc.line2, sur);   // not ours: no glyph
+}
+
+// FIXES4 (player report "gangsters with no weapon still show a weapon icon"): the chip's glyph
+// is the carried weapon (0x68EA80 on +0xC4, 0068EA80) - an unarmed man shows NO icon
+// (retail's default arm returns 32 = space), an armed man shows his gun's frame. The old
+// activity projection gave every idle man the frame-25 rifle art.
+GOC_TEST(fixes4_unarmed_label_has_no_weapon_glyph) {
+    LabelRig r("fixes4_unarmed");
+    if (skip(r)) return;
+    const std::size_t hood = r.member(29);
+    EXPECT(hood != SIZE_MAX);
+    if (hood == SIZE_MAX) return;
+    std::string first, nick, sur;
+    EXPECT(r.book.wq->person_triple(r.all()[hood], first, nick, sur));
+    const auto set_weapon = [&](std::uint8_t w) {
+        r.book.world.entities_mutable().all_mutable()[hood].weapon = w;
+        r.street.show_label(hood);
+        return r.street.labels().empty() ? std::string() : r.street.labels().back().line2;
+    };
+    EXPECT_EQ(set_weapon(0), sur);                                  // unarmed: no glyph
+    EXPECT_EQ(set_weapon(5), sur);                                  // 5-8: default arm
+    EXPECT_EQ(set_weapon(1), sur + ' ' + static_cast<char>(25));    // rifle
+    EXPECT_EQ(set_weapon(9), sur + ' ' + static_cast<char>(27));    // pistol
 }
 
 // T2 (0x709380): key n steps through lieutenant n and his team -
@@ -701,13 +722,27 @@ GOC_TEST(u1_press_and_box_skip_men_indoors_and_aboard) {
 GOC_TEST(u1_armed_click_targets_the_man_under_the_press) {
     LabelRig r("u1_armed");
     if (skip(r)) return;
-    const std::size_t actor = r.member(29), target = r.member(29, 1);
+    const std::size_t actor = r.member(29);
+    // The target is a rival hood (your own men are selected by the press, 0x708470
+    // never handed to 0x70C6D0).
+    std::size_t target = SIZE_MAX;
+    for (std::size_t i = 0; i < r.all().size(); ++i) {
+        const auto& e = r.all()[i];
+        if (e.kind == goc::core::EntityKind::Person && e.alive && e.raw_tag == 29 &&
+            e.gang >= 0 && e.gang != r.book.human()) {
+            target = i;
+            break;
+        }
+    }
     EXPECT(actor != SIZE_MAX && target != SIZE_MAX);
     if (actor == SIZE_MAX || target == SIZE_MAX) return;
     r.stand_outdoors(target, 0);
     r.look_at(target);
     auto fc = r.frame();
     goc::game::PickMode pick = goc::game::PickArmed{0};   // F1: kill
+    // Re-pin: the issue goes to the street selection list only (0x70C780 L128), no
+    // roster fallback - the man is on the list first (0x70C0D0).
+    r.street.debug_select(actor);
     goc::platform::InputFrame in;
     float sx = 0.0f, sy = 0.0f;
     r.map_point(target, sx, sy);
@@ -715,16 +750,16 @@ GOC_TEST(u1_armed_click_targets_the_man_under_the_press) {
     in.click_x = sx;
     in.click_y = sy - 20.0f;   // his body
     r.book.cues.rows.clear();
-    r.street.armed_click(fc, in, pick, actor, 1.0f, r.book.cmd, r.book.cues);
+    r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues, true);   // The double click issues
     EXPECT_EQ(r.book.cues.rows.size(), std::size_t{1});
     EXPECT(!r.book.cues.rows.empty() &&
            r.book.cues.rows[0] == rev3::UiCue::Click);   // issued
-    // The old pick point is empty road: denied.
+    // The old pick point is empty road, 0x708470 returns silently (no beep).
     pick = goc::game::PickArmed{0};   // retail 0x70C6D0 -> 0x70DA90(0): the issue disarmed; re-arm
     in.click_x = sx - 48.0f;
     in.click_y = sy + 65.0f;
     r.book.cues.rows.clear();
-    r.street.armed_click(fc, in, pick, actor, 1.0f, r.book.cmd, r.book.cues);
-    EXPECT(!r.book.cues.rows.empty() &&
-           r.book.cues.rows[0] == rev3::UiCue::Invalid);
+    r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues);
+    EXPECT(r.book.cues.rows.empty());
+    EXPECT_EQ(goc::game::armed_mode_of(pick), 0);
 }

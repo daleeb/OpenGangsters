@@ -15,9 +15,7 @@
 //     elected Mayor's row is his person.
 //   * "Bribed" is known only for police (Entity::payroll_flags), so mode 3 and
 //     the row ticks show the payroll alone.
-//   * Won't Pay Protection and the Squealers have no store: empty.
-//   * The building class is the Economics Type plus the cell dispatch, because
-//     the retail vt+64 was not traced per class.
+//   * Won't Pay Protection has no store: empty (the Squealers' lists 26 / 29 read the tip marks).
 //   * The verb whitelist (0x50BD30) is the recode's stage gate on the row.
 #pragma once
 
@@ -76,6 +74,8 @@ void clipboard_close(const BookContext& bx);  // 0x50ED00(0)
 // On Payroll enabled. False, and the panel stays shut, when the list is empty.
 bool clipboard_open_bribed(const BookContext& bx);
 bool clipboard_open_payroll(const BookContext& bx);
+// 0x6C97D0 (the Squealers report 720): People masked to lists 26 / 29.
+bool clipboard_open_squealers(const BookContext& bx);
 // Those two reports' tab states (0x6004C0, +11611 and +10520).
 bool clipboard_bribed_any(const BookContext& bx);
 bool clipboard_payroll_any(const BookContext& bx);

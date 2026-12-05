@@ -525,9 +525,21 @@ GOC_TEST(s12_men_leaving_the_hq_together_all_arrive) {
     EXPECT(w.has_value());
     if (!w) return;
     auto& all = people_of(*w);
+    // Re-stage (lane DSP1, the user's rule 2026-12-01): the gang weekly 0x6CFB30
+    // keeps a POSTED class-28 head (+0x150 bit 0) at his post and re-makes only
+    // the unposted ones as hoods, so a gang's posted managers are no longer hoods at mid-week
+    // (Scene1 g3: 7 hoods, 1 posted head, 30 unposted heads at the sample). The week's reset
+    // 0x460300 L91 sets every man who is not posted in his HQ cell, heads included, so the
+    // men who leave the HQ together are the hoods and the unposted class-28 heads. A cell's
+    // runner (posted) is left alone.
+    std::vector<char> posted_now(all.size() + 1, 0);
+    for (const auto& c : w->grid()->cells())
+        if (c.runner_entity > 0 && c.runner_entity <= all.size()) posted_now[c.runner_entity] = 1;
     const auto eligible = [&](const Entity& e, int gang) {
+        const std::size_t i = static_cast<std::size_t>(&e - all.data());
+        const bool field = e.raw_tag == 29 || (e.raw_tag == 28 && e.type_index == 28);
         return e.kind == EntityKind::Person && e.alive && e.on_map() && e.gang == gang &&
-               e.raw_tag == 29 && !e.custody && !e.arrested && !e.aboard;
+               field && !posted_now[i + 1] && !e.custody && !e.arrested && !e.aboard;
     };
     // S33 (main's approval): the AI gang with the most eligible men at the sample (ties: the
     // lowest index), so the precondition does not hang on one gang's week-1 losses; it was g2,

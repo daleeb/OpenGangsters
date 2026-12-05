@@ -153,6 +153,13 @@ bool click_id(const Page& page, const PageSpace& ps, int id) {
     for (const auto& w : wl.widgets())
         if (w.id == id) {
             if (w.on_click) w.on_click();
+            // A press-latched vault button acts at the release over the same id
+            // (0x5EC440): run the page's per-frame track with the button up.
+            if constexpr (requires { const_cast<Page&>(page).track(ps, 0.0f, 0.0f, false); })
+                if (w.on_release)
+                    const_cast<Page&>(page).track(
+                        ps, static_cast<float>(w.rect.x + w.rect.w / 2),
+                        static_cast<float>(w.rect.y + w.rect.h / 2), false);
             return true;
         }
     return false;
@@ -183,7 +190,6 @@ bool click_widget(BookRig& r, const PageSpace& ps, int id) {
 }  // namespace
 
 GOC_TEST(book_resources_sweep2_weapons_and_vehicles) {
-    using W = goc::core::World;
     BookRig r;
     if (!r.assets_ok || !load_scene1(r.world)) {
         std::puts("  [skip] no GOG install");
@@ -245,12 +251,15 @@ GOC_TEST(book_resources_sweep2_weapons_and_vehicles) {
     EXPECT_EQ(r.world.gangs()[hg].cash, 100000 - 3000 + 1500);
     // Vehicles: the pool's sedan row moves onto the lieutenant's list.
     book::ResourcesPage::enter_vehicles(r.st, r.confirm, 0);
-    r.world.debug_set_armory(hg, W::kArmorySedan, 1);
-    EXPECT_EQ(r.world.res_vehicle_pool(hg, 0), 1);
+    // KIT1: the pool is the garage's sedans (Scene1's human: 4 authored).
+    const int p0 = r.world.res_vehicle_pool(hg, 0);
+    EXPECT(p0 >= 1);
     const int v0 = r.world.res_person_vehicles(t1, 0);
     EXPECT(click_widget(r, ps, book::kResGiveId0));   // cmd 31
-    EXPECT_EQ(r.world.res_vehicle_pool(hg, 0), 0);
+    EXPECT_EQ(r.world.res_vehicle_pool(hg, 0), p0 - 1);
     EXPECT_EQ(r.world.res_person_vehicles(t1, 0), v0 + 1);
+    for (int k = 1; k < p0; ++k) EXPECT(click_widget(r, ps, book::kResGiveId0));
+    EXPECT_EQ(r.world.res_vehicle_pool(hg, 0), 0);
     EXPECT(!click_widget(r, ps, book::kResGiveId0));  // the pool is empty
     // Both pages paint (the SP_Res1 fr15 / fr14 plates).
     auto fb = page_fb();
@@ -280,8 +289,10 @@ GOC_TEST(book_court_page_is_the_most_wanted_report) {
     // flag alone shows nothing; suspicion >= 10 at the rebuild does.
     std::size_t pick = SIZE_MAX;
     for (std::size_t i = 0; i < all.size(); ++i)
+        // 0x5C4C20 walks the lieutenants of +0xFC, not the pool: the pick is one.
         if (all[i].kind == goc::core::EntityKind::Person && all[i].alive &&
-            all[i].gang == hg) {
+            all[i].gang == hg && all[i].raw_tag == 28 && all[i].type_index == 31 &&
+            !all[i].second_list && !all[i].no_employer && all[i].source_section != 15) {
             r.world.entities_mutable().all_mutable()[i].wanted = true;
             pick = i;
             break;
@@ -492,9 +503,9 @@ GOC_TEST(book_lawyer_page_chips_rows_and_plates) {
         return false;
     };
     r.confirm = book::BookConfirm{};
-    EXPECT(rep_click(book::kLawRepCrimes));
-    EXPECT_EQ(r.st.law_report, static_cast<int>(book::kLawRepCrimes));
-    EXPECT(rep_click(book::kLawRepCrimes));
+    // (lane PAY1): Scene1 files no human-gang crime, so Crimes is state 2 (0x600940
+    // every type state 2) and takes no press.
+    EXPECT(!rep_click(book::kLawRepCrimes));
     EXPECT_EQ(r.st.law_report, -1);
     r.st.left_mode = goc::game::ui::BookLeft::Lawyer;
     EXPECT(rep_click(book::kLawRepMostWanted));
@@ -664,6 +675,9 @@ GOC_TEST(book_hire_page_rows_scroll_and_actions) {
         r.world.debug_set_gang_cash(goc::game::human_gang_slot(r.world), 0);
         const std::size_t refusals = r.refusals.size();
         EXPECT(click(570, 402));
+        // PERSONNEL 155 acts on the release over the same id (0x5E8140).
+        r.st.open = true;   // the track runs only while the book is up
+        r.screen->hire.track(ps, 570.0f, 402.0f, false);
         EXPECT(r.cues.rows.back().first == UiCue::Message);
         EXPECT_EQ(r.refusals.size(), refusals);
         EXPECT_EQ(r.world.entities().all()[prow[0]].gang, goc::game::human_gang_idx(r.world));
@@ -696,8 +710,11 @@ GOC_TEST(book_hire_page_rows_scroll_and_actions) {
         EXPECT_EQ(all[hoods[0]].paid_wage(), std::min(999, pay0 + 1));
     }
     // The sort strip: key 3 (Firearms) deselects and re-sorts.
+    // GL1 re-pin (user rule 2026-12-01): retail's item box is the frState1 frame
+    // (LieutRight 640 fr67, 36x36) with both edges counted, first item first
+    // (0x62A940): key 2's box runs to key 3's top + 2, so press at + 4.
     EXPECT(click(324 + goc::game::ui::kVerbSlotX + 2,
-                 43 + goc::game::ui::verb_slot_y(3) + 2));
+                 43 + goc::game::ui::verb_slot_y(3) + 4));
     EXPECT_EQ(r.st.hood_key, 3);
     EXPECT_EQ(r.st.hood_sel, -1);
     goc::present::Framebuffer fb = page_fb();
@@ -1320,6 +1337,15 @@ GOC_TEST(book_spread_chrome_slots) {
     // only handlers with a 709-716 arm). This pin read them on the Lawyer
     // page the tab click above had just opened; it now reads the same three
     // tabs and the same click on the gang page.
+    // (lane PAY1): 739 is live only while the Hoods register holds men (0x5FF5E0)
+    // : with no world it has no widget; Scene1's human gang has a pool.
+    {
+        WidgetList none;
+        r.st.left_mode = ui::BookLeft::Gang;
+        r.screen->chrome.tail().layout(ps, none);
+        for (const auto& w : none.widgets()) EXPECT(w.id != book::kBmPoolId);
+    }
+    EXPECT(load_scene1(r.world));
     r.st.left_mode = ui::BookLeft::Gang;
     r.st.roster = {1, 2, 3};
     WidgetList tail;
@@ -1649,6 +1675,10 @@ GOC_TEST(book_spine_bookmarks_sweep4) {
                 return;
             }
     };
+    // (lane PAY1): with an empty Hoods register (no world) 739 is state 2: inert.
+    press(0);
+    EXPECT(r.st.right_mode != ui::BookRight::Hoods);
+    EXPECT(load_scene1(r.world));
     press(0);   // Pool
     EXPECT(r.st.right_mode == ui::BookRight::Hoods &&
            r.st.left_mode == ui::BookLeft::Gang);
@@ -1730,6 +1760,77 @@ GOC_TEST(book_person_portrait_inputs_0x53D690) {
         goc::game::ui::book::person_appearance(*r.assets.heads_cat, e, 77u);
     EXPECT_EQ(biased.seed, 1234u + 77u);
     EXPECT_EQ(biased.head, 5u);   // the +0x24 parts do not move
+}
+
+// FIXES4 (player report "Recruitment shows black portraits"; investigated, NOT reproducible on the
+// stock install): every man the recruit lists can hold - the accountants / lawyers / hoods (raw
+// tags 26 / 27 / 29) the city holds free, the supply's mints (no +0x24 parts carried: the
+// id-derived look), men and women, and any outfit class 0x53D690 picks - composes a face on both
+// art rungs: person_portrait returns a sprite whose every pixel is painted (the head bank's
+// backdrop is layer 0), so the plate's black pane never shows. Pins the whole (head x class x
+// roll) space compose() can be asked for, so a wardrobe / outfit-class gap cannot ship unseen.
+GOC_TEST(fixes4_recruit_pool_portraits_are_never_blank) {
+    BookRig r;
+    if (!r.assets_ok || !r.assets.heads_cat || !load_scene1(r.world)) {
+        std::printf("  (skipped: install or Scene1 absent)\n");
+        return;
+    }
+    const auto painted_whole = [](const goc::assets::Sprite* s, int cell) {
+        if (s == nullptr || s->w != cell || s->h != cell) return false;
+        for (const auto& px : s->pixels)
+            if (px.a == 0) return false;
+        return true;
+    };
+    for (int rung = 0; rung < 2; ++rung) {
+        const bool hi = rung == 1 && r.assets.heads_cat_hi;
+        goc::game::ui::book::BookState st;
+        st.face_hi = hi;
+        const int cell = hi ? 80 : 64;
+        // The free men a recruit list can hold: Scene1's, then fresh mints of every listed kind
+        // (face_bits 0: the id-derived look), both genders.
+        std::vector<goc::core::Entity> men;
+        for (const auto& e : r.world.entities().all())
+            if (e.kind == goc::core::EntityKind::Person && e.gang < 0 &&
+                (e.raw_tag == 26 || e.raw_tag == 27 || e.raw_tag == 29))
+                men.push_back(e);
+        EXPECT(!men.empty());
+        for (int k = 0; k < 30; ++k)
+            for (const int tag : {26, 27, 29}) {
+                const std::size_t i = r.world.debug_mint_free_person(static_cast<std::uint8_t>(tag));
+                EXPECT(i != SIZE_MAX);
+                if (i == SIZE_MAX) continue;
+                goc::core::Entity m = r.world.entities().all()[i];
+                m.gender = static_cast<std::uint8_t>(1 + k % 2);
+                m.ethnic = static_cast<std::uint8_t>(k % 14);
+                men.push_back(m);
+            }
+        int blank = 0;
+        for (const auto& m : men)
+            if (!painted_whole(goc::game::ui::book::person_portrait(st, r.assets, m, 0), cell))
+                ++blank;
+        EXPECT_EQ(blank, 0);
+    }
+    // The composer itself: every head x every outfit class the kinds map to x a spread of rolls
+    // yields a painted sprite on both rungs (no wardrobe / candidate gap).
+    for (int rung = 0; rung < 2; ++rung) {
+        const auto* cat = rung == 0 ? &*r.assets.heads_cat
+                                    : (r.assets.heads_cat_hi ? &*r.assets.heads_cat_hi : nullptr);
+        if (cat == nullptr) continue;
+        int empty = 0;
+        for (std::uint32_t h = 0; h < cat->heads().size(); ++h)
+            for (int c = 0; c <= 10; ++c)
+                for (std::uint32_t seed = 0; seed < 24; ++seed) {
+                    goc::assets::Appearance ap;
+                    ap.head = h;
+                    ap.outfit_class = c;
+                    ap.seed = seed * 977u + 3u;
+                    ap.hair = seed % 2;
+                    ap.eyes = seed % 3;
+                    ap.mouth = seed % 3;
+                    if (cat->compose(ap, rung == 0 ? 64 : 80).w == 0) ++empty;
+                }
+        EXPECT_EQ(empty, 0);
+    }
 }
 
 // The photo style composes the 8-bit surface over the
@@ -2062,6 +2163,9 @@ GOC_TEST(gang_reports_deserters_and_seen_rivals) {
     EXPECT(!gang_report_enabled(bx, nullptr, 2));
     EXPECT(!gang_report_enabled(bx, nullptr, 3));
     core_walkout(all[mine], h);
+    // The walk-out files its type-1 node (0x460300 -> 0x438580), which the
+    // Deaths report walks (0x4AD030); the helper only flips the gang link.
+    r.world.orders().log_dead(all[mine], static_cast<std::uint32_t>(mine) + 1, true);
     EXPECT(gang_report_enabled(bx, nullptr, 2));
     r.world.orders().book_seen_rival(1, static_cast<std::uint32_t>(rival) + 1, 3, 4);
     EXPECT(gang_report_enabled(bx, nullptr, 3));
@@ -2096,4 +2200,143 @@ GOC_TEST(world_ledger_risk_bands) {
     goc::core::World w;
     EXPECT_EQ(w.gang_risk_level(0), 0);
     EXPECT_EQ(w.gang_risky_money(0), 0);
+}
+
+// RECRUIT-SORT (recode extra, the user's request of 2026-12-03): the PERSONNEL hire list sorts by a skill picked
+// on the selected man's card; the default and a second click keep retail's list order (0x602230); Close Page
+// clears it; a specialist tab takes only Intelligence (the one row its card shows).
+GOC_TEST(book_personnel_recruit_sort_by_skill) {
+    BookRig r;
+    if (!r.assets_ok || !load_scene1(r.world)) {
+        std::printf("  (skipped: install or Scene1 absent)\n");
+        return;
+    }
+    const PageSpace ps = goc::game::ui::page_space(640, 480);
+    const auto find = [](const WidgetList& wl, int id) {
+        const goc::game::ui::Widget* f = nullptr;
+        for (const auto& w : wl.widgets())
+            if (w.id == id) f = &w;
+        return f;
+    };
+    const auto click = [&](int x, int y) {
+        return book::BookScreen::page_click(r.screen->hire, ps, static_cast<float>(x),
+                                            static_cast<float>(y));
+    };
+    r.st.right_mode = goc::game::ui::BookRight::Personnel;
+    r.st.pers_tab = 2;
+    r.st.roster = goc::game::gang_roster(r.world);
+    const std::uint8_t fire[6] = {10, 50, 30, 70, 20, 50};
+    for (int k = 0; k < 6; ++k) {
+        goc::core::Entity fm;
+        fm.id = 0xFB200000u + static_cast<std::uint32_t>(k);
+        fm.kind = goc::core::EntityKind::Person;
+        fm.raw_tag = 29;
+        fm.gang = -1;
+        fm.fine_col = 10;
+        fm.fine_row = 10;
+        fm.firearms = fire[k];
+        r.world.entities_mutable().add(fm);
+        r.world.debug_list_recruit(goc::game::human_gang_slot(r.world),
+                                   static_cast<std::uint32_t>(r.world.entities().size()));
+    }
+    const std::vector<std::size_t> listed = book::personnel_rows(r.world, 2);
+    EXPECT_EQ(listed.size(), std::size_t{6});
+    // Default: retail's list order, no sort widgets before a man is selected.
+    EXPECT_EQ(r.st.pers_sort_key, -1);
+    EXPECT(book::hire_page_rows(r.st, r.world) == listed);
+    {
+        WidgetList wl;
+        r.screen->hire.layout(ps, wl);
+        EXPECT(find(wl, book::kHpSortId0 + 3) == nullptr);
+    }
+    EXPECT(click(390, 50));   // slot 0: the first listed man (Firearms 10)
+    EXPECT_EQ(r.st.pers_sel, 0);
+    const std::size_t picked = listed[0];
+    {
+        WidgetList wl;
+        r.screen->hire.layout(ps, wl);
+        const auto* f3 = find(wl, book::kHpSortId0 + 3);   // Firearms: label x 396, stars row y 351
+        EXPECT(f3 && rect_is(*f3, ps, 396, 351, 170, 13));
+        EXPECT(find(wl, book::kHpSortId0 + 10) != nullptr);
+    }
+    EXPECT(click(420, 356));   // Firearms
+    EXPECT_EQ(r.st.pers_sort_key, 3);
+    const std::vector<std::size_t> sorted = book::hire_page_rows(r.st, r.world);
+    EXPECT_EQ(sorted.size(), listed.size());
+    const auto& all = r.world.entities().all();
+    for (std::size_t i = 1; i < sorted.size(); ++i)
+        EXPECT(all[sorted[i - 1]].firearms >= all[sorted[i]].firearms);
+    EXPECT_EQ(sorted[1], listed[1]);   // the two 50s keep list order
+    EXPECT_EQ(sorted[2], listed[5]);
+    // The same man stays selected on his new row (last: Firearms 10 -> row 5 = page 4, slot 1).
+    EXPECT_EQ(r.st.hire_scroll, 4);
+    EXPECT_EQ(r.st.pers_sel, 1);
+    EXPECT_EQ(sorted[static_cast<std::size_t>(r.st.hire_scroll + r.st.pers_sel)], picked);
+    {
+        goc::present::Framebuffer fb = page_fb();
+        r.screen->hire.draw(book::BookPaint{fb, ps, r.assets});
+        EXPECT(painted(fb, 387, 49, 100, 40));
+    }
+    EXPECT(click(420, 356));   // the active row again: retail's order
+    EXPECT_EQ(r.st.pers_sort_key, -1);
+    EXPECT(book::hire_page_rows(r.st, r.world) == listed);
+    EXPECT_EQ(listed[static_cast<std::size_t>(r.st.hire_scroll + r.st.pers_sel)], picked);
+    // Specialist tabs: Intelligence only.
+    EXPECT_EQ(book::personnel_sort_key(0, 3), -1);
+    EXPECT_EQ(book::personnel_sort_key(1, 0), 0);
+    EXPECT_EQ(book::personnel_sort_key(2, 7), 7);
+    EXPECT_EQ(book::personnel_sort_key(2, 11), -1);
+    // Close Page clears the sort.
+    r.st.pers_sort_key = 5;
+    EXPECT(click(580, 42));   // 165 Close Page
+    EXPECT_EQ(r.st.pers_sort_key, -1);
+}
+
+// GU27 (OpenGOC lead, verified in 0x602230 0x418230): an empty PERSONNEL type tab re-syncs to the
+// first non-empty one (accountant, lawyer, hood); with every tab empty the page closes (setMode(0, 1)).
+// GU24 (0x5E7990): a jailed HOODS man does not start a drag.
+GOC_TEST(book_personnel_tab_resyncs_and_jailed_hood_no_drag) {
+    BookRig r;
+    if (!r.assets_ok || !load_scene1(r.world)) {
+        std::printf("  (skipped: install or Scene1 absent)\n");
+        return;
+    }
+    const PageSpace ps = goc::game::ui::page_space(640, 480);
+    r.st.roster = goc::game::gang_roster(r.world);
+    for (int t = 0; t < 3; ++t)
+        EXPECT(book::personnel_rows(r.world, t).empty());   // Scene1 boots with nobody listed
+    goc::core::Entity acc;
+    acc.id = 0xFB300000u;
+    acc.kind = goc::core::EntityKind::Person;
+    acc.raw_tag = 26;
+    acc.gang = -1;
+    acc.fine_col = 10;
+    acc.fine_row = 10;
+    r.world.entities_mutable().add(acc);
+    r.world.debug_list_recruit(goc::game::human_gang_slot(r.world),
+                               static_cast<std::uint32_t>(r.world.entities().size()));
+    EXPECT_EQ(book::personnel_rows(r.world, 0).size(), std::size_t{1});
+    r.st.right_mode = goc::game::ui::BookRight::Personnel;
+    r.st.pers_tab = 2;   // the hood tab is empty
+    {
+        WidgetList wl;
+        r.screen->hire.layout(ps, wl);
+    }
+    EXPECT_EQ(r.st.pers_tab, 0);
+    EXPECT(r.st.right_mode == goc::game::ui::BookRight::Personnel);
+    // Every tab empty: the page closes.
+    r.world.entities_mutable().all_mutable().back().alive = false;   // off the list (live men only)
+    EXPECT(book::personnel_rows(r.world, 0).empty());
+    {
+        WidgetList wl;
+        r.screen->hire.layout(ps, wl);
+    }
+    EXPECT(r.st.right_mode != goc::game::ui::BookRight::Personnel);
+    // GU24: a jailed pool hood is not draggable, a free one is.
+    const std::vector<std::size_t> pool = book::pool_hoods(r.world);
+    if (!pool.empty()) {
+        EXPECT(book::hp_slot_draggable(r.world, pool[0]));
+        r.world.entities_mutable().all_mutable()[pool[0]].arrested = true;
+        EXPECT(!book::hp_slot_draggable(r.world, pool[0]));
+    }
 }

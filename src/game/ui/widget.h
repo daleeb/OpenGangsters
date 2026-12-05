@@ -48,6 +48,13 @@ struct Widget {
     // paper — a pre-existing cursor/click disagreement the book's page
     // moves keep as data (named at each layout site) until its own fix.
     bool live = true;
+    // Retail's sprite-shaped hit (0x6A1420: the frame box, then the
+    // frame's 1-bit mask). When set, a point inside `rect` is a hit only if this answers
+    // true for it (same coordinates as `rect`: relative to the list origin).
+    std::function<bool(int, int)> mask;
+    // A press-latched retail button (0x5EBCF0 click-ack + latch): the press only
+    // latches (on_click); the action is this, run at the release over the same id (0x5EC440).
+    std::function<void()> on_release;
 };
 
 class WidgetList {
@@ -122,8 +129,9 @@ public:
 private:
     template <typename P>
     static bool contains(const Widget& w, P px, P py, int ox, int oy) {
-        return point_in_rect(px, py, ox + w.rect.x, oy + w.rect.y, w.rect.w,
-                             w.rect.h);
+        if (!point_in_rect(px, py, ox + w.rect.x, oy + w.rect.y, w.rect.w, w.rect.h))
+            return false;
+        return !w.mask || w.mask(static_cast<int>(px) - ox, static_cast<int>(py) - oy);
     }
 
     std::vector<Widget> ws_;

@@ -71,7 +71,22 @@ public:
 
     // Fire-and-forget one-shot. gain 0..1 (original SetSoundParams volume);
     // the master SFX volume multiplies on top.
-    void play(const SoundBuffer& s, float gain = 1.0f);
+    // s4C: which retail buffer family a one-shot belongs to. SoundMgr's stop-all
+    // 0x6ABA70 stops only the event nodes (Sound.dat clips, ev+10 bit 0 -> 0x4017AD); the
+    // 0x7301E0 streams (book voices, refusals, barks) and the static UI buffers survive it.
+    enum class VoiceGroup : std::uint8_t { Ui, Event, Stream };
+    void play(const SoundBuffer& s, float gain = 1.0f, VoiceGroup group = VoiceGroup::Ui);
+
+    // s4D: a stoppable handle for one event one-shot (0x4017AD StopVoice(def, handle),
+    // 0x6AAA50). The handle is slot | (generation << 8); a stolen or reused slot has a new
+    // generation, so a stale stop is ignored. -1 = nothing played.
+    static constexpr int voice_handle(int slot, unsigned gen) {
+        return slot | static_cast<int>(gen << 8);
+    }
+    static constexpr int voice_handle_slot(int h) { return h & 0xFF; }
+    static constexpr unsigned voice_handle_gen(int h) { return static_cast<unsigned>(h) >> 8; }
+    int play_panned_voice(const SoundBuffer& s, float lgain, float rgain);
+    void stop_voice(int handle);
 
     // ---- positional voices (SetSoundParams 0x733A10 pan/vol path) ----
     // Looping positional voice (the original's looping DSBuffers: engine
@@ -93,9 +108,9 @@ public:
     // stereo copy of the source). Mono sources expand to stereo; stereo
     // sources get per-channel scaling.
     void play_panned(const SoundBuffer& s, float lgain, float rgain);
-    // Silence every one-shot voice (SoundMgr stop-all
-    // 0x6ABA70's event pass); loops, music and narration are untouched.
-    void stop_oneshots();
+    // Silence the one-shot voices of `group` (default: the event nodes, SoundMgr
+    // stop-all 0x6ABA70's pass); loops, music, narration and the other groups are untouched.
+    void stop_oneshots(VoiceGroup group = VoiceGroup::Event);
 
     // ---- music channel (replaces the MCI CD player) ----
     // Queue a whole decoded track on the dedicated music stream, replacing
@@ -110,11 +125,26 @@ public:
     void set_music_paused(bool paused);
     bool music_paused() const { return music_paused_; }
 
-    // Window-focus suspend (WM_ACTIVATE -> SoundStage_suspendAll 0x732F50 /
-    // resumeAll 0x733100): the whole device pauses — every voice, loop, the
-    // narration and the music freeze in place and resume where they stopped.
+    // SoundStage suspendAll 0x732F50 / resumeAll 0x733100, retail's
+    // minimize / restore pair (WM_SIZE 0x69F1E0; NOT focus: WM_ACTIVATE goes
+    // to DefWindowProc, so a focus change suspends nothing). Touches only the
+    // game's own buffers: the Sound.dat event voices (one-shots, loops) and
+    // the streamed WAVs (narration, bark) unbind and rebind; a loop restarts
+    // from its start on resume (0x732F50 Stop + SetCurrentPosition
+    // (0), 0x733100). CHOICE: a one-shot resumes in place, not from
+    // 0 (its SDL stream has no rewind 558's per-(def,
+    // instance) buffers). The music (the CD pause) and the reel's
+    // soundtrack (SMACKW32's own buffer, in none of the +20 / +24 / +48 lists)
+    // are never touched.
     void set_suspended(bool on);
     bool suspended() const { return suspended_; }
+
+    // ---- the reel soundtrack: SMACKW32 owns the buffer, so
+    // set_suspended never touches it (the game's import table has no
+    // SmackSoundOnOff). One stoppable stream, same gain gate as narration.
+    void reel_start(const SoundBuffer& s);
+    bool reel_playing() const;
+    void reel_stop();
 
     // ---- narration voice (the wave player's mode-7 speech path 0x7301E0:
     // tutorial-briefing narration) ----
@@ -125,6 +155,13 @@ public:
     void voice_start(const SoundBuffer& s);
     bool voice_playing() const;
     void voice_stop();
+
+    // ---- bark stream: SoundMgr's speech handle +0x2804, streamed
+    // by 0x6AC400 -> 0x403995 -> 0x7301E0 with flags 0: no pan, no volume
+    // control, a flat centred sample. Its own voice, so stop_oneshots()
+    // (0x6ABA70, which never touches +0x2804..+0x281E) leaves it playing.
+    void bark_start(const SoundBuffer& s);
+    void bark_stop();
 
 private:
     bool valid_ = false;
@@ -139,10 +176,16 @@ private:
     std::uint32_t device_ = 0;              // SDL_AudioDeviceID
     static constexpr int kVoices = 8;       // concurrent one-shots
     void* voices_[kVoices] = {};            // SDL_AudioStream*
+    VoiceGroup voice_group_[kVoices] = {};  // The slot's buffer family
+    unsigned voice_gen_[kVoices] = {};      // Per-slot generation (stale-stop guard)
+    int play_impl(const SoundBuffer& s, float gain, VoiceGroup group);
     void* music_ = nullptr;                 // SDL_AudioStream* (music channel)
     bool music_paused_ = false;
-    bool suspended_ = false;                // window focus lost (device paused)
+    bool suspended_ = false;                // minimized (suspendAll 0x732F50)
+    void* bark_ = nullptr;                  // SDL_AudioStream* (speech stream)
     void* narration_ = nullptr;             // SDL_AudioStream* (voice channel)
+    void* reel_ = nullptr;                  // SDL_AudioStream* (reel soundtrack)
+    bool reel_mirror_ = false;              // headless stub: a reel was started
 
     // Looping voice slots (engine/footstep beds).
     static constexpr int kLoopVoices = 8;
@@ -158,9 +201,5 @@ private:
     LoopVoice loops_[kLoopVoices];
     void loop_fill(LoopVoice& v);
 };
-
-// Broadcast a window focus change to every live AudioSystem (the SDL window
-// pump calls it on SDL_EVENT_WINDOW_FOCUS_LOST / _GAINED).
-void notify_window_focus(bool focused);
 
 }  // namespace goc::platform

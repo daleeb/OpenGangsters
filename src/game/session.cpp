@@ -16,11 +16,13 @@
 #include <vector>
 
 #include "core/map/city_gen.h"
+#include "core/map/territory_planes.h"
 #include "core/sim/sim_log.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
 #include "data/scenario/retail_save.h"
 #include "data/scenario/scenario_load.h"
+#include "data/xtx/data_file.h"
 #include "data/xtx/xtx_tables.h"
 #include "game/app.h"
 #include "game/app_assets.h"
@@ -29,13 +31,37 @@
 #include "game/sim_commands.h"
 #include "game/ui/book_tables.h"
 #include "game/world_queries.h"
+#include "platform/host_language.h"
 #include "platform/vfs/vfs.h"
 
 namespace goc::game {
 
+namespace {
+// The loaded scene's own section-1 economy byte (city+0xA04; 100 in every stock file).
+int scene_economy_pct(const core::World& w) {
+    return w.econ_state() ? w.econ_state()->strength_pct : 100;
+}
+// / RESAVE-13: the garage rule a refused scenario file is rebuilt under, once: the other
+// one. The first boot follows the file's stamp. A pre-v119 stamp on a new-rule body (a restamped
+// file) retries the current rule. A v119+ stamp on a staged body retries the staged rule: a
+// pre-v119 game continued in a v119+ session keeps the staged store it booted with, and that
+// session's saves carry its own stamp (the writer stamps kVersion), so a 1.2 (v108) game re-saved
+// by 1.3 is a v161 file holding the staged store. A real file loads on the first pass.
+std::uint32_t retry_garage_stamp(std::uint32_t file_version) {
+    return file_version < core::World::kExactScenarioGarageStamp
+               ? 0
+               : core::World::kStagedScenarioGarageStamp;
+}
+}  // namespace
+
 // Data-table injection shared by every world-build path (the session
 // lifecycle writes the World itself).
 void Session::inject_tables() {
+    // dword_902860 == 7, read in the app layer only; logged so a report from a
+    // German host can be attributed (a person set on fire dies at once there, as in retail).
+    const bool german = platform::host_is_german();
+    world_.set_host_german(german);
+    if (german) core::sim_log("host language: German (0x5DC080 set-on-fire dies at once)");
     if (assets_.actions) world_.set_actions_table(&*assets_.actions);
     if (assets_.combat) world_.set_combat_tables(&*assets_.combat);
     if (assets_.crime_table) world_.set_crime_table(&*assets_.crime_table);
@@ -45,6 +71,9 @@ void Session::inject_tables() {
     if (assets_.chargen_table) world_.set_chargen_table(&*assets_.chargen_table);
     if (assets_.hoods_table) world_.set_hoods_table(&*assets_.hoods_table);
     if (assets_.names_dat) world_.set_names(&*assets_.names_dat);
+    // The exact locations.dat registry (0x727660's content object); the
+    // grid-derived stand-in is no longer what the game's rolls read.
+    if (assets_.appearance_registry) world_.set_appearance_registry(&*assets_.appearance_registry);
     // Police roster formers read the Economics.xtx guard/patrol/post
     // quota columns; without the table they fall back to civic defaults.
     world_.set_economics_table(assets_.econ ? &*assets_.econ : nullptr);
@@ -102,7 +131,6 @@ void Session::rebuild_view(const std::string& name) {
     view = std::make_unique<present::IsoView>(*world_.grid(), *assets_.tiles, *assets_.templates);
     if (assets_.furniture) view->set_furniture(&*assets_.furniture);
     if (assets_.people) view->set_people(&*assets_.people);
-    if (assets_.gang_flags) view->set_gang_flags(&*assets_.gang_flags);
     if (assets_.shadow) view->set_shadow(&*assets_.shadow);
     if (assets_.damage) view->set_damage(&*assets_.damage);   // Fire decals
     // The session's street window starts with the cut-away master ON
@@ -122,8 +150,9 @@ void Session::rebuild_view(const std::string& name) {
     // minimap and its supersampled ground cache are gone (recode-only;
     // retail's whole-city views are the on-demand type-0 panel / the book
     // City-Maps child).
-    // game.pal for the strip's cell-tint layers (Land Value).
-    if (assets_.pal) view->set_palette(&*assets_.pal);
+    // 0x5FD8A0 -> 0x5C3C80 at the HUD's creation (session start, a
+    // load, a new city, a restart: 0x72BA90 / 0x703BC0 / 0x7045F0 / 0x7047D0).
+    core::rebuild_territory_planes(*world_.grid(), human_gang_idx(world_));
     scene_name = name;
     std::printf("[app] %s: %ux%u blocks, %zu cells, %zu gangs, %zu entities%s\n",
                 name.c_str(), world_.grid()->width(), world_.grid()->height(),
@@ -143,12 +172,22 @@ bool Session::load_scene(const std::string& name) {
     const bool is_save = name.rfind("save:", 0) == 0;
     const bool is_tutorial = name.rfind("tutorial:", 0) == 0;
     std::optional<std::vector<std::uint8_t>> dat;
+    // A scenario / tutorial file opens through 0x403067 like every binary
+    // (0x450F80 L671 / 0x657D90 -> 0x42C8F0 on the heap buffer dword_90293C): a
+    // miss re-spells the name "...txt" and reads that plain. The buffer is rebuilt
+    // per selection, so the rewrite does not persist (string_view overload). Saves
+    // are the retail-save import.
+    const auto route = [&](const std::string& rel) -> std::optional<std::vector<std::uint8_t>> {
+        const data::DataFile f = data::read_data_file(vfs_.root(), rel);
+        if (!f.ok()) return std::nullopt;
+        return std::vector<std::uint8_t>(f.text.begin(), f.text.end());
+    };
     if (is_save)
         dat = vfs_.read("Saved Games/" + name.substr(5));
     else if (is_tutorial)
-        dat = vfs_.read("Tutorials/" + name.substr(9) + ".dat");
+        dat = route("Tutorials\\" + name.substr(9) + ".dat");
     else
-        dat = vfs_.read("Scenarios/" + name + ".dat");
+        dat = route("Scenarios\\" + name + ".dat");
     if (!dat) { std::fprintf(stderr, "[app] cannot read %s\n", name.c_str()); return false; }
     std::vector<data::Section> secs;
     try {   // decompress/parse throw on corrupt containers (size caps)
@@ -195,8 +234,49 @@ bool Session::load_scene(const std::string& name) {
                 world_.politics().mayor_gang);
         }
     }
+    // The session description city[8630]. A scenario-dialect start takes the manifest
+    // entry's text (0x450F80 overwrites the file's own with strdup(dword_902940));
+    // a file with no entry (a CLI --scene of an unlisted stem) and every save-dialect load
+    // (tutorial, retail save: 0x657D90) take the section-25 string when the file
+    // flags one. A flagged empty string still counts as set.
+    {
+        const core::VictoryInfo& vic = world_.victory();
+        std::optional<std::string> desc;
+        const data::ScenarioEntry* me = nullptr;
+        if (!dialect_save && manifest_ && *manifest_) me = (*manifest_)->by_stem(name);
+        if (me)
+            desc = me->description;
+        else if (vic.has_briefing)
+            desc = vic.briefing;
+        world_.set_description(std::move(desc));
+    }
     rebuild_view(name);
     return true;
+}
+
+// 0x657D90 (0x65D200 x4): after a master load identity[g] is the loaded
+// command g's own identity (strings, gender, ethnic, face bits).
+void Session::capture_start_ids() {
+    for (std::size_t g = 0; g < 4; ++g) {
+        core::CityGenParams::LeaderIdentity id;
+        const std::uint32_t b1 = world_.designated_boss_index1(g);
+        std::string first, nick, last;
+        if (g < world_.gangs().size() && b1 != 0 &&
+            world_.command_identity(g, first, nick, last, id.female, id.ethnic, id.face)) {
+            id.first = first;
+            id.nick = nick;
+            id.last = last;
+        }
+        start_ids_[g] = id;
+    }
+}
+
+// 0x669190 - 0x669210 over the four commands (a forename-less block entry is a no-op).
+void Session::apply_start_ids() {
+    for (std::size_t g = 0; g < 4; ++g) {
+        const auto& id = start_ids_[g];
+        world_.apply_start_identity(g, id.first, id.nick, id.last, id.female, id.ethnic, id.face);
+    }
 }
 
 // Procedural New Game (core/map/city_gen — the 0x5330C0/0x654C50 port):
@@ -226,16 +306,29 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
                              int ai_difficulty,
                              const std::string& player_name,
                              const core::SaveGenIdentity* ident) {
+    data_fail_file_.clear();
     auto data_dir = vfs_.resolve("Data");
     if (!data_dir) {
         std::fprintf(stderr, "[app] new-game: no Data dir\n");
+        data_fail_file_ = "Data";
         return false;
     }
-    auto econ_tables = data::EconomyTables::load_from_dir(data_dir->string());
+    data::DataLoadError data_err;
+    auto econ_tables = data::EconomyTables::load_from_dir(data_dir->string(), &data_err);
     if (!econ_tables) {
-        // The original aborts the same way ("Unable to start game as I
-        // can't access the economic model").
-        std::fprintf(stderr, "[app] new-game: economics tables failed\n");
+        // The original aborts the same way: 0x5330C0 @0x5331AC / 0x53321F,
+        // MessageBoxA "Sorry..\n\nUnable to start game as I can't access the
+        // economic model" (or "... the illegal economics"). Its text,
+        // then which table and why (the names tried; not found / short read /
+        // the line the parse stopped on), to stderr and so to log.txt.
+        std::string retail = data_err.retail_text;
+        for (char& c : retail)
+            if (c == '\n') c = ' ';
+        std::fprintf(stderr, "[app] new-game: economics tables failed - %s\n",
+                     retail.c_str());
+        for (const std::string& d : data_err.details)
+            std::fprintf(stderr, "[app] new-game: %s\n", d.c_str());
+        data_fail_file_ = data_err.file;
         return false;
     }
     core::AppearanceTables app_tables;
@@ -274,6 +367,8 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     params.generator_pre_v93 = ident && core::regen_pre_v93(*ident);
     // PT3 (GOCS v105): a pre-v105 save's roster has the old rows.
     params.generator_pre_v105 = ident && core::regen_pre_v105(*ident);
+    // (GOCS v139): a pre-v139 save's roster has the old CharGen draw order and mapping.
+    params.generator_pre_v139 = ident && core::regen_pre_v139(*ident);
     // PT12 (GOCS v108): a pre-v108 save's department is the old 200 with two
     // sergeants.
     params.generator_pre_v108 = ident && core::regen_pre_v108(*ident);
@@ -284,7 +379,7 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
         params.leader.female = ident->leader_female;
         params.leader.ethnic = ident->leader_ethnic;
     } else if (!ident || ident->version == 0) {
-        params.leader = leader_blob_;
+        params.leader = start_ids_[0];   // 0x654C50 @0x656177: identity[0]
     }
     // New Game knobs (F6 sliders / §A.8): DEFAULT_MONEY -> city[2416],
     // DEFAULT_HOODS -> city[2417] (2..50 clamp inside the generator).
@@ -379,7 +474,8 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
                               std::move(result->econ),
                               std::move(result->gangs),
                               std::move(result->entities),
-                              result->victory, garage_seed) ||
+                              result->victory, garage_seed,
+                              &result->civic_door, &result->fbi_zeal) ||
         !world_.grid()) {
         std::fprintf(stderr, "[app] new-game: world install failed\n");
         return false;
@@ -480,6 +576,7 @@ bool Session::reload_from_save(const std::string& spath,
             seed != 0 && generate_scene(seed, gen_diff, opp, player, &gi);
     } else {
         if (rebuilt) *rebuilt = true;
+        world_.set_scenario_boot_stamp(gi.version);   // The garage rule the file was written under
         scene_ok = load_scene(sscene);
     }
     bool ok =
@@ -493,6 +590,17 @@ bool Session::reload_from_save(const std::string& spath,
         core::SaveGenIdentity gi80 = gi;
         gi80.version = core::current_save_version();   // G2B: the current generator
         scene_ok = generate_scene(seed, gen_diff, opp, player, &gi80);
+        ok = scene_ok && core::load_world_state(world_, scene_name, spath, &sv);
+        if (ok) core::rebuild_territory_planes(*world_.grid(), human_gang_idx(world_));
+    }
+    // A scenario file stamped below v119 loads under the staged garage rule it was
+    // written with; a RESTAMPED file (a new-rule body under an old stamp) refuses it, so it is
+    // rebuilt once under the current rule. A real old file loads on the first pass.
+    // RESAVE-13: and a v119+ file refused under the current rule is rebuilt once under the
+    // staged one (retry_garage_stamp).
+    if (!ok && scene_ok && sscene.rfind("New City #", 0) != 0 && gi.version != 0) {
+        world_.set_scenario_boot_stamp(retry_garage_stamp(gi.version));
+        scene_ok = load_scene(sscene);
         ok = scene_ok && core::load_world_state(world_, scene_name, spath, &sv);
     }
     if (scene_ok) {
@@ -513,6 +621,7 @@ bool Session::reload_from_save(const std::string& spath,
         if (colour >= 0 && !own_colours && sscene.rfind("New City #", 0) == 0)
             cmd_.set_gang_colour({colour});
     }
+    if (ok) capture_start_ids();   // 0x657D90 after any master load
     return ok;
 }
 
@@ -536,8 +645,9 @@ bool Session::boot() {
         // so a scenario keeps the byte at 0. the "copies the menu record at
         // every start" doesn't hold on this path. generate_scene already covers the
         // --new-game boot branch above.
-        cmd_.set_economy_strength({ui::kEconomyPct[std::clamp(
-            settings_.get_int("DEFAULT_ECONOMY", 1), 0, 2)]});
+        // The scenario's own section-1 economy byte (0x450F80); the menu's
+        // Economy reaches only a generated city (0x654C50).
+        cmd_.set_economy_strength({scene_economy_pct(world_)});
         cmd_.set_opponents_ai({0});
     }
     // --ai passive|normal|aggressive (QA): explicit boot-session override
@@ -570,6 +680,7 @@ Session::StartResult Session::start_pick(const std::string& pick,
                     .count() &
                 0x7FFFFFFF);
         res.started = generate_scene(seed, economy, opponents, leader);
+        if (!res.started) res.data_fail_file = data_fail_file_;
         res.restart_pick = "new:" + std::to_string(seed);   // replay
     } else if (pick.rfind("gocsave:", 0) == 0) {
         // R9: menu-load a native GOCS save (quicksave / weekly
@@ -588,16 +699,30 @@ Session::StartResult Session::start_pick(const std::string& pick,
         // picked scenario was already loaded, so "New Game"
         // resumed the previous session (old week/cash/
         // casualties) instead of starting fresh.
+        const bool is_tutorial = pick.rfind("tutorial:", 0) == 0;
+        const bool is_save = pick.rfind("save:", 0) == 0;
         res.started = load_scene(pick);
         res.scenario_start = res.started;
-        // A scenario start's knobs, settled here with every other
-        // pick's (they were the app's two lines after this call). The
-        // economy band is the menu's. DEFAULT_OPPONENTS reaches no
-        // scenario, a retail scenario reads the opponents byte
-        // 0 whatever the menu's Normal says.
         if (res.started) {
-            cmd_.set_economy_strength(
-                {ui::kEconomyPct[std::clamp(economy, 0, 2)]});
+            // / (0x72BA90 case 4 / 6, case 3 for a retail save). The menu's
+            // identity[0] is applied right after a scenario load (L163 / L169); a tutorial
+            // master-loads (identity[0..3] := the commands'), restores identity[0] (L176),
+            // applies (L177) and sets city+0x2EC2 (L178); a retail save import applies
+            // nothing (case 3) but leaves identity[] = the commands'.
+            if (is_tutorial || is_save) {
+                const auto keep0 = start_ids_[0];
+                capture_start_ids();
+                if (is_tutorial) start_ids_[0] = keep0;
+            }
+            if (!is_save) apply_start_ids();
+            if (is_tutorial) world_.set_tutorial(true);
+        }
+        // A scenario start's knobs, settled here with every other pick's.
+        // The economy is the file's own section-1 byte, never the menu's (0x450F80
+        // / 0x657D90 @0x658071). DEFAULT_OPPONENTS reaches no scenario,
+        // a retail scenario reads the opponents byte 0 whatever the menu's Normal says.
+        if (res.started) {
+            cmd_.set_economy_strength({scene_economy_pct(world_)});
             cmd_.set_opponents_ai({0});
         }
     }
@@ -634,6 +759,7 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
         scene_ok = seed != 0 &&
                    generate_scene(seed, economy, opponents, leader, &gi);
     } else {
+        world_.set_scenario_boot_stamp(gi.version);   // The garage rule the file was written under
         scene_ok = load_scene(sscene);
     }
     bool loaded = scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
@@ -647,7 +773,15 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
         scene_ok = generate_scene(seed, economy, opponents, leader, &gi80);
         loaded = scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
     }
+    if (!loaded && scene_ok && !generated && gi.version != 0) {
+        // / RESAVE-13: once under the other garage rule (retry_garage_stamp).
+        world_.set_scenario_boot_stamp(retry_garage_stamp(gi.version));
+        scene_ok = load_scene(sscene);
+        loaded = scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
+    }
     if (loaded) {
+        core::rebuild_territory_planes(*world_.grid(), human_gang_idx(world_));
+        capture_start_ids();   // 0x657D90 after any master load
         res.started = true;
         res.gsv_loaded = true;
         // "play again" from a loaded session restarts the
@@ -661,9 +795,12 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
         // took the menu's: a scenario session (opponents AI 0) came back at
         // the menu's level, and so did a game saved under other settings.
         const bool own = gi.has_session;
+        // A pre-v62 scenario file takes the scene's own section-1 byte; only a
+        // generated city falls back to the menu (the regeneration input).
         cmd_.set_economy_strength(
             {own ? world_.economy_strength()
-                 : ui::kEconomyPct[std::clamp(economy, 0, 2)]});
+                 : generated ? ui::kEconomyPct[std::clamp(economy, 0, 2)]
+                             : scene_economy_pct(world_)});
         cmd_.set_opponents_ai({own ? world_.opponents_ai() : opponents});
         return res;
     }
@@ -671,6 +808,7 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
     // half of one) and the session that was live is gone; the caller is
     // told, so nothing offers to continue it.
     res.rebuilt = world_builds_ != builds0;
+    if (generated && !scene_ok) res.data_fail_file = data_fail_file_;
     if (scene_ok && world_.grid() && sgw != 0 &&
         (sgw != world_.grid()->width() || sgh != world_.grid()->height())) {
         // F2 (formalized deviation of record): retail
@@ -691,7 +829,9 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
 
 bool Session::load_snapshot(const std::string& scene, const std::string& path,
                             core::SaveView* sv) {
-    return core::load_world_state(world_, scene, path, sv);
+    const bool ok = core::load_world_state(world_, scene, path, sv);
+    if (ok) core::rebuild_territory_planes(*world_.grid(), human_gang_idx(world_));
+    return ok;
 }
 
 }  // namespace goc::game

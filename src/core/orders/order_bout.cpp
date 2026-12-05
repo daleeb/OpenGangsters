@@ -9,7 +9,9 @@
 // 20-21 (Entity::beaten). A downed loser gets up and walks away.
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
 
+#include "core/entity/person_arms.h"
 #include "core/entity/person_class.h"
 #include "core/fire/fire_system.h"
 #include "core/orders/order_system.h"
@@ -37,11 +39,20 @@ bool hood_class(const Entity& e, std::uint32_t index1, const GangCommands* cmd) 
     return field_class(person_class(e, index1, cmd));
 }
 
-// Retail has no cap, and two fighters whose hit chance rounds to 0 would trade
-// misses for ever. The owner's rule is that every fight ends, so this is the
-// recode's own bound, not a retail number: the longest captured fight is 89
-// updates (t2305000..178), and at this cap the goal pops as if re-target failed.
+// NOT DONE: retail has no cap (0x5D2740 case 0xD keeps no per-record counter; the only
+// increment is ++person+0x44, f.2711). Two fighters whose hit chance rounds to 0 would trade misses
+// for ever, so the recode's own bound stays: with it removed, violence_assault_never_kills_ord3
+// (a repeat-victim civilian beating) never completed within 6,000 ticks - the cap was ending a loop
+// that 460 b / c (the Walk goals and the raw step) are meant to remove. The longest captured fight
+// is 89 updates (t2305000..178); at this cap the goal pops as if re-target failed.
 constexpr std::uint16_t kBoutUpdateCap = 2048;
+
+// A: a policeman (17-20) is never in goal 13 in retail (his vt+0xA8 never takes it:
+// 0x51B5C0 / 0x429A30 answer through the squad object, part D), so no retail path leaves him in
+// phase 7 with nobody. CHOICE kept until the squad objects land: the recode still starts a
+// bout on a policeman it assaults, and he pops at phase 7 with no opponent instead of standing
+// in a state retail never reaches.
+bool police_class(int cls) { return cls >= 17 && cls <= 20; }
 
 // Recode-only phase: the Stop goal 0x5DE580 pushes while the loser gets up.
 constexpr std::uint8_t kBoutRecover = 9;
@@ -89,6 +100,12 @@ bool OrderSystem::in_close_combat(std::size_t i) const {
     return r && r->phase != kBoutRecover && r->top_is_13();
 }
 
+// No hand while goal 13 / its walk is on top; the get-up Stop shows it again.
+bool OrderSystem::bout_covers_stop(std::size_t i) const {
+    const BoutRecord* r = bout_of(i);
+    return r && r->phase != kBoutRecover;
+}
+
 bool OrderSystem::bout_holds_orders(std::size_t i) const {
     const BoutRecord* r = bout_of(i);
     return r && (r->phase != kBoutRecover || r->cart_row != 0);
@@ -109,11 +126,13 @@ BoutTables OrderSystem::bout_tables(const MovementSystem& m) const {
 // weapon byte +0x73; a hood set 0 when +0xB8 bit 1 is set (his last order ended,
 // 0x4C5D70), else 11 when Fists <= Knives or she is a woman (+0x28 bit 0), else
 // rng(0x297) between 5 and 4; anyone else 0. Otherwise he stands, frame 0.
-// Not modelled: the 0x296 draw's clear of +0x64 bit 7, set 7 for +0x64 bit 18, and
-// the facing 0x5D7A50 writes at the end.
+// d.1: 0x5D7110 L356 / L371 end with 0x5D7A50(goal 13), whose case 0xD (f.62-f.66)
+// faces the goal's opponent (0x5D7FA0 on his +4) when there is one: every refresh turns him
+// to the opponent, except phase 7 with nobody. Not modelled: the 0x296 draw's clear of +0x64
+// bit 7 (no reader found, d.2) and set 7 for +0x64 bit 18 (no writer found).
 void OrderSystem::bout_refresh(std::size_t i, MovementSystem& movement, IRng& rng) {
     auto& all = world_.store->all_mutable();
-    const BoutRecord* r = bout_of(i);
+    BoutRecord* r = bout_of(i);
     if (!r || i >= all.size()) return;
     Entity& e = all[i];
     (void)rng.next_u32();   // 0x296
@@ -139,6 +158,10 @@ void OrderSystem::bout_refresh(std::size_t i, MovementSystem& movement, IRng& rn
         e.action = 2;
     }
     if (movement.actions()) e.anim_id = movement.actions()->anim_for(e.anim_set, e.action);
+    if (r->opp1 != 0 && r->opp1 <= all.size()) {
+        const Entity& o = all[r->opp1 - 1];
+        bout_face_point(e, *r, 96 * o.fine_col + o.sub_x, 96 * o.fine_row + o.sub_y);
+    }
 }
 
 // The goal record's ctor + push, then the starter's vt+0x80. The word's facing is
@@ -362,10 +385,10 @@ std::uint32_t OrderSystem::bout_retarget(std::uint32_t leader1) const {
         const std::uint32_t o = bout_of(i)->opp1;
         return fighter_valid(all, o) ? o : 0;
     };
+    // G: the +0x114 lists are the roster links (+0xBC = head_index1), not the live squad.
     std::uint32_t v2 = enemy_of(leader1 - 1);
     if (v2 == 0)
-        for (std::uint32_t f : all[leader1 - 1].squad) {
-            if (f == 0 || f > all.size()) continue;
+        for (std::uint32_t f : roster_staff(all, leader1)) {
             v2 = enemy_of(f - 1);
             if (v2 != 0) break;
         }
@@ -373,41 +396,41 @@ std::uint32_t OrderSystem::bout_retarget(std::uint32_t leader1) const {
     const std::uint32_t head = bout_head_of(v2);
     if (head == 0 || !fighter_valid(all, head) || !in_close_combat(head - 1)) return 0;
     if (bout_of(head - 1)->opp1 == 0) return head;
-    for (std::uint32_t f : all[head - 1].squad)
-        if (f != 0 && f <= all.size() && in_close_combat(f - 1) && bout_of(f - 1)->opp1 == 0)
-            return f;
+    for (std::uint32_t f : roster_staff(all, head))
+        if (in_close_combat(f - 1) && bout_of(f - 1)->opp1 == 0) return f;
     return 0;
 }
 
 // 0x4E02E0 (thunk 0x40255E): is `self`'s side a match for `other`'s? Mine is my
-// followers + 1; his by class: a head (28 / 31) his followers + 1, a 29 his leader's
-// followers + 1 (1 with no leader), police and F.B.I. their squad object's count
-// (not modelled: 1), anyone else passes. With my order's flag bit 1 clear his must
-// not exceed mine; set, 2 * mine >= his when I hold a gun, else 3 * mine >= 2 * his.
+// followers (+0x120) + 1; his by the OTHER's class byte (jump table @0x4E0302): a head
+// (28 / 31) his followers + 1, a 29 his leader's followers + 1 (1 with no leader), police
+// and F.B.I. their squad object's count + 1 (the objects are not modelled: 1), every
+// other class, the command (30) included, passes (f.66-f.67, "default case, cases 21-27,30").
+// With my order's flag bit 1 clear his must not exceed mine; set, 2 * mine >= his when I
+// hold a gun (vt+0x148), else 3 * mine >= 2 * his. C / G.
 bool OrderSystem::bout_side_matches(std::size_t self, std::size_t other) const {
     const auto& all = world_.store->all();
-    const Entity& me = all[self];
-    const Entity& him = all[other];
-    const int v2 = static_cast<int>(me.squad.size()) + 1;
+    const int v2 = static_cast<int>(roster_staff(all, static_cast<std::uint32_t>(self) + 1).size()) + 1;
     int v5 = 1;
-    switch (him.raw_tag) {
+    switch (person_class(all[other], static_cast<std::uint32_t>(other) + 1, world_.gang_command)) {
         case 17: case 18: case 19: case 20:
             break;
         case 28: case 31:
-            v5 = static_cast<int>(him.squad.size()) + 1;
+            v5 = static_cast<int>(roster_staff(all, static_cast<std::uint32_t>(other) + 1).size()) + 1;
             break;
-        case 29:
-            if (him.squad_leader1 != 0 && him.squad_leader1 <= all.size())
-                v5 = static_cast<int>(all[him.squad_leader1 - 1].squad.size()) + 1;
+        case 29: {
+            const std::uint32_t leader = all[other].head_index1;
+            if (leader != 0 && leader <= all.size())
+                v5 = static_cast<int>(roster_staff(all, leader).size()) + 1;
             break;
+        }
         default:
             return true;
     }
     const Slot* s = slot_for(self);
     const Order* o = s ? s->q.current() : nullptr;
     if (!o || (o->flags & kOrderAggressive) == 0) return v5 <= v2;
-    const bool gun = me.weapon == 1 || me.weapon == 2 || me.weapon == 3 || me.weapon == 9 ||
-                     me.weapon == 10;
+    const bool gun = vt148_armed(all, static_cast<std::uint32_t>(self) + 1, world_.gang_command);
     return gun ? 2 * v2 >= v5 : 3 * v2 >= 2 * v5;
 }
 
@@ -419,8 +442,8 @@ std::uint32_t OrderSystem::bout_head_of(std::uint32_t index1) const {
     const Entity& t = all[index1 - 1];
     switch (t.raw_tag) {
         case 28: return index1;
-        case 29: return t.squad_leader1;
-        case 31: return crew_head_of(all, index1) == index1 ? index1 : t.squad_leader1;
+        case 29: return t.head_index1;   // G: +0xBC, the roster link
+        case 31: return crew_head_of(all, index1) == index1 ? index1 : t.head_index1;
         default: return 0;
     }
 }
@@ -435,7 +458,7 @@ void OrderSystem::bout_brawl(std::size_t self, std::uint32_t head1, MovementSyst
     if (head1 == 0 || head1 > all.size()) return;
     std::vector<std::uint32_t> list;
     list.push_back(head1);
-    for (std::uint32_t f : all[head1 - 1].squad)
+    for (std::uint32_t f : roster_staff(all, head1))
         if (fighter_valid(all, f)) list.push_back(f);
     const int esi_facing = all[self].facing;
     const std::uint32_t self1 = static_cast<std::uint32_t>(self) + 1;
@@ -467,7 +490,8 @@ void OrderSystem::bout_brawl(std::size_t self, std::uint32_t head1, MovementSyst
         bout_erase(self, movement);   // a get-up in progress
         bout_push(self, opp_for(take_nearest(self), self1), esi_facing, movement, rng);
     }
-    const std::vector<std::uint32_t> followers = all[self].squad;
+    const std::vector<std::uint32_t> followers =
+        roster_staff(all, static_cast<std::uint32_t>(self) + 1);
     for (std::uint32_t f : followers) {
         if (!fighter_valid(all, f) || in_close_combat(f - 1)) continue;
         bout_erase(f - 1, movement);
@@ -475,17 +499,108 @@ void OrderSystem::bout_brawl(std::size_t self, std::uint32_t head1, MovementSyst
     }
 }
 
+// vt+0xAC of a person. 0x5DE4B0: with a current order record, `+0x0C |= 0x10`
+// (kOrderPlanned: 0x568870 case 0 passes it as the walk's speed byte), 0x5663E0 on its goal
+// list (every Walk goal kind 2 gets +0x10 := 1 = a run; every Stop goal kind 1 is unlinked and
+// deleted), and a man whose action byte +0x11 is 0 (Walk) goes to 1 (Run) with the anim row
+// 0x48A750(set, 1). Without an order record nothing. "He hurries", not "he stands".
+// Stop goals: the recode has no goal list; its Stop analogues are the exec-held waits
+// (Slot::wait_ticks) of many executors, several of which are timers retail does not hold as
+// Stops. Only the Kill search's Stop(80) is dropped here (hand-back: PARTIAL, the
+// other executors' Stop analogues were not classified).
+void OrderSystem::hurry(std::size_t i, MovementSystem& movement) {
+    Slot* s = slot_for(i);
+    Order* o = s ? s->q.current_mutable() : nullptr;
+    if (!o) return;
+    auto& all = world_.store->all_mutable();
+    if (i >= all.size()) return;
+    o->flags |= kOrderPlanned;
+    if (movement.goto_active(i)) movement.set_run(i, true);
+    if (o->kind == OrderKind::KillPerson && o->phase() == kOrderPhaseKillSearch)
+        s->wait_ticks = 0;   // the Stop(80) behind the search walk is deleted
+    Entity& e = all[i];
+    if (e.action == 0) {
+        e.action = 1;
+        if (movement.actions()) e.anim_id = movement.actions()->anim_for(e.anim_set, 1);
+    }
+}
+
+// 0x4E08B0: 0x5DE4B0 on himself, then each man of his +0x114 list's own vt+0xAC (a head on the
+// list recurses: his vt+0xAC is 0x4E08B0 too).
+void OrderSystem::hurry_team(std::size_t head, MovementSystem& movement, int depth) {
+    auto& all = world_.store->all_mutable();
+    if (head >= all.size()) return;
+    hurry(head, movement);
+    if (depth > 2) return;
+    const std::uint32_t h1 = static_cast<std::uint32_t>(head) + 1;
+    for (const std::uint32_t m1 : roster_staff(all, h1)) {
+        if (m1 == h1) continue;
+        const int mc = person_class(all[m1 - 1], m1, world_.gang_command);
+        if (mc == 28 || mc == 31)
+            hurry_team(m1 - 1, movement, depth + 1);
+        else
+            hurry(m1 - 1, movement);
+    }
+}
+
+// 0x4E0A20 (vt+0xB4 != -1): his own top goal is a Shoot (0x5DE530), else the first man of his
+// +0x114 list whose vt+0xB4 is not -1 (a head on the list answers through his own list).
+bool OrderSystem::team_shooting(std::size_t i, int depth) const {
+    const auto& all = world_.store->all();
+    if (i >= all.size()) return false;
+    const Slot* s = slot_for(i);
+    const Order* o = s ? s->q.current() : nullptr;
+    if (o && o->kind == OrderKind::Shoot) return true;
+    if (depth > 2) return false;
+    const std::uint32_t i1 = static_cast<std::uint32_t>(i) + 1;
+    const int cls = person_class(all[i], i1, world_.gang_command);
+    if (cls != 28 && cls != 31) return false;
+    for (const std::uint32_t m1 : roster_staff(all, i1))
+        if (m1 != i1 && team_shooting(m1 - 1, depth + 1)) return true;
+    return false;
+}
+
+// 0x4E0A60 (vt+0xB0): his own top goal is 13 (0x5DE500), or any +0x114 man's vt+0xB0.
+bool OrderSystem::team_in_bout(std::size_t i, int depth) const {
+    const auto& all = world_.store->all();
+    if (i >= all.size()) return false;
+    if (in_close_combat(i)) return true;
+    if (depth > 2) return false;
+    const std::uint32_t i1 = static_cast<std::uint32_t>(i) + 1;
+    const int cls = person_class(all[i], i1, world_.gang_command);
+    if (cls != 28 && cls != 31) return false;
+    for (const std::uint32_t m1 : roster_staff(all, i1))
+        if (m1 != i1 && team_in_bout(m1 - 1, depth + 1)) return true;
+    return false;
+}
+
 // target.vt+0xA8(attacker): 0 no fight now, 1 fight, 2 he shoots.
 // Gang persons (28/29/31): 0x4E0620. Everyone else: 0x5DE3B0, always 1.
-// Not modelled, documented the +0x18/+0x1C per-gang attitude bytes
-// behind 0x408D64 (> 0x80 adds 1; both bytes 0 reads 128, so it adds nothing).
-int OrderSystem::bout_target_reacts(std::size_t target, std::size_t attacker,
+// The 0x408D64 attitude term (> 0x80 adds 1) reads the reactor's +0x18 / +0x1C bytes.
+int OrderSystem::bout_target_reacts(std::size_t target_in, std::size_t attacker,
                                     MovementSystem& movement, IRng& rng) {
     auto& all = world_.store->all_mutable();
-    Entity& t = all[target];
     const Entity& a = all[attacker];
     const std::uint32_t a1 = static_cast<std::uint32_t>(attacker) + 1;
-    if (!hood_class(t, static_cast<std::uint32_t>(target) + 1, world_.gang_command)) {
+    // D: a hood's vt+0xA8 0x6F9A70 (f.14-f.18) answers through his leader (+0xBC):
+    // `leader.vt+0xA8(attacker)`, with no leader 0x5DE3B0 on himself. So the 0x4E0620 arm below
+    // runs on the leader (his order, his INT, his staff count, his gun, his stance, the 48 px
+    // test against the LEADER, his brawl over him and his men), and a command leader takes
+    // 0x5DE3B0. (Police take no goal 13 in retail, 0x51B5C0 / 0x429A30 answer through the squad
+    // object, not modelled; see police_class above.)
+    std::size_t target = target_in;
+    bool own_goal = false;   // 0x5DE3B0 on the person himself
+    if (person_class(all[target_in], static_cast<std::uint32_t>(target_in) + 1,
+                     world_.gang_command) == 29) {
+        const std::uint32_t leader = all[target_in].head_index1;
+        if (leader != 0 && leader <= all.size() && all[leader - 1].kind == EntityKind::Person)
+            target = leader - 1;
+        else
+            own_goal = true;
+    }
+    Entity& t = all[target];
+    if (own_goal ||
+        !hood_class(t, static_cast<std::uint32_t>(target) + 1, world_.gang_command)) {
         if (!in_close_combat(target)) bout_push(target, a1, t.facing, movement, rng);
         return 1;
     }
@@ -495,23 +610,34 @@ int OrderSystem::bout_target_reacts(std::size_t target, std::size_t attacker,
         engage(target, a1, a.id);
         return 2;
     };
-    // vt+0xB4 0x5DE530: already on a Shoot goal.
-    if (to && to->kind == OrderKind::Shoot) return shoot_back();
-    if (in_close_combat(target)) return 1;   // vt+0xB0
+    // vt+0xB4 0x4E0A20 vt+0xB0 0x4E0A60 are the head's AND his
+    // +0x114 men's: any man on a Shoot goal -> he shoots back; any man in goal 13 -> 1.
+    if (team_shooting(target)) return shoot_back();
+    if (team_in_bout(target)) return 1;
     int v2 = 0;
     if (to) {
         const int kind = static_cast<int>(to->kind);
         v2 = (kind == 0 || kind == 14) ? 2 : 1;
         if ((to->flags & kOrderAggressive) != 0) --v2;
     }
+    // C (0x4E0620): `0x408D64(attacker +0x84 & 0x1F) > 0x80` = 0x5A4400 on the
+    // reactor, (hostility[g] - fear[g] + 256) >> 1 for a gang code g under 4, 128 above.
+    {
+        int res = 128;
+        if (a.gang >= 0 && a.gang < 4)
+            res = (static_cast<int>(t.attitude_hostility[static_cast<std::size_t>(a.gang)]) -
+                   static_cast<int>(t.attitude_fear[static_cast<std::size_t>(a.gang)]) + 256) >> 1;
+        if (res > 0x80) ++v2;
+    }
     if (t.intelligence > 0x20) --v2;
     // `(unsigned __int8)v2 > 3` clamps, and a negative wraps there too.
     int u = v2 & 0xFF;
     if (u > 3) u = 3;
-    const int odds = (u - static_cast<int>(a.squad.size()) +
-                      static_cast<int>(t.squad.size() & 0xFF)) & 0xFF;
-    const bool armed = t.weapon == 1 || t.weapon == 2 || t.weapon == 3 ||
-                       t.weapon == 9 || t.weapon == 10;
+    // The +0x120 counts (G: the roster staff walk).
+    const int odds = (u - static_cast<int>(roster_staff(all, a1).size()) +
+                      static_cast<int>(roster_staff(all, static_cast<std::uint32_t>(target) + 1).size() & 0xFF)) &
+                     0xFF;
+    const bool armed = vt148_armed(all, static_cast<std::uint32_t>(target) + 1, world_.gang_command);
     const auto wants_to_shoot = [&] {
         if (!armed) return false;
         int stance = 4;
@@ -522,12 +648,16 @@ int OrderSystem::bout_target_reacts(std::size_t target, std::size_t attacker,
         return stance >= 3 || t.intelligence < 0x10;
     };
     if (odds < 3) {
-        // 0x4E0620 refuses at 48 px on either axis: the attacker's walk goal ended
-        // by a target who has since moved on. The recode's contact is the chase's
-        // one cell (the goal's approach closes the rest), so a stale arrival is a
-        // target past that cell.
+        // 0x4E0620 refuses at 48 px on either axis (0x60AC90 / 0x60ACC0: 96 * cells + sub),
+        // the attacker's walk goal ended by a target who has since moved on. D.4 is
+        // NOT DONE (a named reduction kept): the recode's Assault chase arrives within one
+        // CELL (chase_target, stop_range 1) and phase 7's approach closes the rest, so the px
+        // test would refuse every ordinary contact; it needs the retail walk to the target's
+        // point first. The test stays the chase's one cell, now measured to the leader (D).
         if (std::abs(a.fine_col - t.fine_col) > 1 || std::abs(a.fine_row - t.fine_row) > 1) {
-            movement.cancel_goto(target);   // vt+0xAC: he stands
+            // vt+0xAC (@0x4E0778) = 0x4E08B0 / 0x5DE4B0: the team HURRIES, it does not
+            // stand: run bit on every current order, walks made runs, walking men to Run.
+            hurry_team(target, movement);
             return 0;
         }
     }
@@ -556,6 +686,27 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
         const int f = e.frame + speed;
         const int n = frames_now();
         e.frame = static_cast<std::uint8_t>(f >= n ? n - 1 : f);
+    };
+    // E: the leader's vt+0xB0 (0x6F22D0 f.4014): 0x4E0A60 for a class 28 / 31 leader is
+    // his own top goal 13 (0x5DE500) or any of his +0x114 men's vt+0xB0 (recursive); every other
+    // class 0x5DE500 alone. CAPTURE (kept as the old leader-alone test, kLeaderVtB0Staff false):
+    // the man running this arm is himself in goal 13 AND in his leader's +0x114 list, so the
+    // literal read makes `leader.vt+0xB0` true for every hood that has a leader: such a hood never
+    // pops here, and a pair broken by a sidestep (each side's mirror check sets opp 0, phase 7, and
+    // the re-target finds nobody) stands frozen in phase 7 until the weekly person reset, which
+    // freezes every crew order behind it (the close_combat_every_fight_ends gate goes red). A live
+    // run must show whether a retail hood with a +0xBC head pops or freezes after his fight's
+    // pairing breaks (watch his goal stack / action over 60 ticks after a sidestep).
+    constexpr bool kLeaderVtB0Staff = false;
+    const std::function<bool(std::uint32_t, int)> leader_vt_b0 = [&](std::uint32_t l1, int depth) {
+        if (l1 == 0 || l1 > all.size()) return false;
+        if (in_close_combat(l1 - 1)) return true;
+        if (!kLeaderVtB0Staff || depth > 2 || !(person_class(all[l1 - 1], l1, world_.gang_command) == 28 ||
+                           person_class(all[l1 - 1], l1, world_.gang_command) == 31))
+            return false;
+        for (const std::uint32_t m : roster_staff(all, l1))
+            if (leader_vt_b0(m, depth + 1)) return true;
+        return false;
     };
 
     if (rp->phase == kBoutRecover) {
@@ -615,12 +766,13 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
             // 0x6F6074-0x6F60C9: the re-target is asked of his LEADER (+0xBC), then
             // vt+0x80; with nobody found and the leader not in goal 13 himself the
             // goal pops and he is refreshed again.
-            const std::uint32_t leader = e.squad_leader1;
+            // G / E: +0xBC is the roster link; `leader.vt+0xB0` (0x4E0A60 for a
+            // 28 / 31 leader) is true when he or any of his staff is in goal 13.
+            const std::uint32_t leader = e.head_index1;
             const std::uint32_t found = bout_retarget(leader);
             rp->opp1 = found;
             bout_refresh(i, movement, rng);
-            if (found == 0 &&
-                !(leader != 0 && leader <= all.size() && in_close_combat(leader - 1))) {
+            if (found == 0 && !leader_vt_b0(leader, 0)) {
                 bout_pop(i, movement, rng);
                 return;
             }
@@ -636,18 +788,35 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
                 if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, 2);
             }
             return;
-        } else {
-            // Retail's gang-15 hoods skip the arm and the other classes have none:
-            // they would stand in phase 7 for ever. Simple choice: they pop.
+        } else if (police_class(person_class(e, static_cast<std::uint32_t>(i) + 1,
+                                              world_.gang_command))) {
+            // CHOICE kept (see police_class): retail's police never hold goal 13.
             bout_pop(i, movement, rng);
             return;
         }
+        // A: retail's gang-15 hoods skip the hood arm (0x6F6074: gang code == 15 ->
+        // the base 0x460AE0) and every other class has none: 0x5D2740 phase 7 with no
+        // opponent clamps the frame and only class 16 pops (@0x5D5A18, `cmp al, 10h; jnz`).
+        // The command, a gang-less hood, a reporter, a spy: he stays in goal 13, phase 7,
+        // opp 0, until something clears his goal stack (the weekly person reset, the
+        // command's weekly 0x6CFB30, the Die, a flee). bout_holds_orders keeps his order
+        // waiting under the record, as retail's order waits under goal 13.
     }
 
     // The base arm's mirror check.
     BoutRecord* op = nullptr;
     if (rp->opp1 != 0) {
         if (rp->opp1 > all.size() || !fighter_valid(all, rp->opp1)) {
+            // A: a BURNING opponent (state 4) is not in the pop list (f.2717: states
+            // 1 / 2 / 3): his top goal is the burn goal 9, so the survivor takes the f.2725-
+            // f.2731 arm, `opp := 0, phase := 7`. Falling / dead / removed / held: LABEL_706.
+            const Entity* bo = rp->opp1 <= all.size() ? &all[rp->opp1 - 1] : nullptr;
+            if (bo && bo->kind == EntityKind::Person && bo->on_map() &&
+                (!bo->arrested || bo->held_standing) && bo->burning) {
+                rp->opp1 = 0;
+                rp->phase = 7;
+                return;
+            }
             bout_pop(i, movement, rng);   // LABEL_706
             return;
         }
@@ -662,18 +831,10 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
         rp->phase = 7;
     }
     const std::size_t oi = rp->opp1 ? rp->opp1 - 1 : 0;
-    // Recode only: "moved mid-fight". Retail's goal owns the fighter's position, but
-    // here a walk re-plan can still hop a man off a built cell (movement.cpp), and
-    // at 0x465150's range band 1 fists never land, so the pair would trade misses to
-    // the cap. Simple choice: a pair a cell or more apart walks in again.
-    if (op && rp->phase != 7) {
-        const Entity& far = all[oi];
-        if (range_cells(e.fine_col, e.fine_row, e.sub_x, e.sub_y, far.fine_col, far.fine_row,
-                        far.sub_x, far.sub_y) >= 1) {
-            rp->phase = 7;
-            op->phase = 7;
-        }
-    }
+    // F: the recode-only "moved mid-fight" re-approach (a pair a cell or more apart sent
+    // back to phase 7) is gone. Retail's case 0xD has no such test: after the mirror check the
+    // phase switch runs; the only distance tests are phase 7's approach and the swing's range
+    // band inside 0x465150. MovementSystem skips pinned fighters now, so nothing hops a man.
 
     switch (rp->phase) {
         case 0: {
@@ -766,8 +927,13 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
         case 7: {
             const int n = frames_now();
             const int f = e.frame + speed;
+            // 0x5D2740 f.3539-f.3562: with no opponent the frame is CLAMPED to the row's last
+            // (A, @0x5D5A0D-@0x5D5A16); with one it wraps (`v296 % v297`).
+            if (rp->opp1 == 0) {
+                e.frame = static_cast<std::uint8_t>(n <= f ? n - 1 : f);
+                return;
+            }
             e.frame = static_cast<std::uint8_t>(n <= f ? f % n : f);
-            if (rp->opp1 == 0) return;
             Entity& o = all[oi];
             const int dx = 96 * (o.fine_col - e.fine_col) + o.sub_x - e.sub_x;
             const int dy = 96 * (o.fine_row - e.fine_row) + o.sub_y - e.sub_y;

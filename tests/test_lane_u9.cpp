@@ -104,6 +104,24 @@ GOC_TEST(u9_adjust_protection_card_books_the_picked_level) {
     EXPECT(press(r.screen->gang, ps, book::kJcLevelUpId));
     EXPECT(press(r.screen->gang, ps, book::kJcLevelUpId));
     EXPECT_EQ(r.st.prot_level, 3);
+    // (0x5B1D70 L246 -> 0x5B7800 / 0x5B7AD0): the Adjust card opens with the lieutenant's
+    // allocated area as its selection, or none ("Select territory", Confirm dead); it no longer
+    // stages his own cell. Nothing is allocated here, so the block is picked as the band would.
+    EXPECT(!r.st.target_staged);
+    press(r.screen->gang, ps, book::kTrayIssueId);   // nothing to book until a territory is picked
+    EXPECT_EQ(r.st.order_status, std::string("Pick a target first."));
+    {
+        const std::size_t pl = r.st.roster[static_cast<std::size_t>(r.st.roster_sel)];
+        const goc::core::Entity& pe = r.world.entities().all()[pl];
+        const goc::core::CityGrid& pg = *r.world.grid();
+        const int pfw = static_cast<int>(pg.fine_width());
+        r.st.area_sel.assign(static_cast<std::size_t>(pfw) * pg.fine_height(), 0);
+        r.st.area_sel[static_cast<std::size_t>(pe.fine_row) * pfw + pe.fine_col] = 1;
+        r.st.area_sel_kind = static_cast<int>(OrderKind::AdjustProtection);
+        r.st.target_fc = pe.fine_col;
+        r.st.target_fr = pe.fine_row;
+        r.st.target_staged = true;
+    }
     EXPECT(press(r.screen->gang, ps, book::kTrayIssueId));
     const std::vector<goc::core::Order> b = booked(r, OrderKind::AdjustProtection);
     EXPECT_EQ(b.size(), std::size_t{1});
@@ -309,6 +327,11 @@ void make_held_lot(goc::core::Cell& c, int h) {
     c.runner_entity = 0;
     c.occupied = 0;
     c.runner_gang = static_cast<std::int8_t>(h);
+    // (as test_lane_u12's make_held_lot): what 0x525710's install leaves on a Lot is
+    // vacant (0x525710 tail vt+0xD8 on a Lot) and known to its holder (class 0x1E @0x5260F8);
+    // the Buy category test 0x61F870 (setup_cover buy_category_ok) reads both.
+    c.vacant = true;
+    c.known_mask = static_cast<std::uint8_t>(1u << h);
 }
 
 // A block whose inner 3x3 nobody holds (no gang binding, no premises).
@@ -337,6 +360,10 @@ void run_booked(BookRig& r, std::size_t ent, const goc::core::Order& o) {
     r.world.orders().assign(ent, o);
     for (int t = 0; t < 3000 && r.world.orders().queue(ent)->has_current(); ++t)
         r.world.debug_run_ticks(1);
+    // (lane ORD7): 0x4CC070 / 0x4CCEF0 / 0x4CE040 never call their settles; the posted man
+    // (or the head's +0x258 book, for a Donate) is settled by the rollover report (0x4C7DE0 cases
+    // 2 / 9, 0x49B700 case 8).
+    r.world.debug_settle_week_buys();
 }
 
 }  // namespace

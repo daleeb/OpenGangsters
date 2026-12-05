@@ -70,6 +70,8 @@ public:
     // and the Orders item state (VM +477).
     std::array<int, kAcctReports> report_states() const;
     int audit_order_state() const;
+    // The Orders toggle 'w' disabled face (0x601020: +5218 == 2, LL 40).
+    bool orders_toggle_disabled() const;
 
     // 0x5207F0: close the open report (switch on +5324).
     void close_report() const;

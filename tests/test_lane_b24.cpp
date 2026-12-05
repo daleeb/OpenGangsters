@@ -90,12 +90,23 @@ GOC_TEST(b24_da_bribe_marks_the_case_lists) {
     const auto bit = static_cast<std::uint8_t>(1u << human);
     all[s.w1 - 1].identity_known_mask = 0;
     all[s.j1 - 1].identity_known_mask = 0;
-    all[s.j1 - 1].official_favor[human] = 90;
-    all[s.da1 - 1].official_favor[human] = 80;
     w->debug_set_gang_cash(human, 1000000);
     const std::int64_t cash0 = w->gangs()[human].cash;
-    const int q = w->bribe_official_quote(human, goc::core::World::BribeTarget::DA);
+    all[s.da1 - 1].attitude_fear[human] = 255;   // res <= 128: the lawyer is heard
+    const int q = w->bribe_official_quote(human, goc::core::World::BribeTarget::DA, s.da1);
+    // LAW2: the card books the lawyer's kind-41 order (nothing paid yet); his answer
+    // (0x75F940 phase 1) accepts at res <= Intelligence + 48 and pays the quote.
     EXPECT(w->bribe_official(human, goc::core::World::BribeTarget::DA, s.da1));
+    EXPECT_EQ(w->gangs()[human].cash, cash0);
+    const std::uint32_t law1 = w->gangs()[human].attorney_index1;
+    EXPECT(law1 != 0);
+    if (law1 == 0) return;
+    all[law1 - 1].intelligence = 200;
+    goc::core::Order bo;
+    bo.kind = goc::core::OrderKind::BribeOfficial;
+    bo.bkind = 0x16;
+    bo.target_index1 = s.da1;
+    EXPECT(w->official_bribe_answer(law1 - 1, bo));
     EXPECT_EQ(w->gangs()[human].cash, cash0 - q);
     const auto mark = static_cast<int>(human) + 1;
     EXPECT_EQ(static_cast<int>(all[s.w1 - 1].case_witness_mark), mark);
@@ -104,8 +115,6 @@ GOC_TEST(b24_da_bribe_marks_the_case_lists) {
     EXPECT_EQ(static_cast<int>(all[s.j1 - 1].case_witness_mark), 0);
     // Retail's reveal is that field: the identity bit and the favours do not move.
     EXPECT(!(all[s.w1 - 1].identity_known_mask & bit));
-    EXPECT_EQ(static_cast<int>(all[s.j1 - 1].official_favor[human]), 90);
-    EXPECT_EQ(static_cast<int>(all[s.da1 - 1].official_favor[human]), 80);
     // 0x70C6D0: the marked witness can now be picked on the map.
     EXPECT(goc::game::stage_person_ok(all[s.w1 - 1], static_cast<int>(human)));
     // Another D.A. has no case: the favour arm, on him alone.
@@ -118,9 +127,10 @@ GOC_TEST(b24_da_bribe_marks_the_case_lists) {
         }
     EXPECT(other1 != 0);
     if (other1) {
-        all[other1 - 1].official_favor[human] = 100;
-        EXPECT(w->bribe_official(human, goc::core::World::BribeTarget::DA, other1));
-        EXPECT_EQ(static_cast<int>(all[other1 - 1].official_favor[human]), 50);
+        all[other1 - 1].attitude_hostility[human] = 100;   // LABEL_59: 80%
+        bo.target_index1 = other1;
+        EXPECT(w->official_bribe_answer(law1 - 1, bo));
+        EXPECT_EQ(static_cast<int>(all[other1 - 1].attitude_hostility[human]), 80);
     }
 }
 
@@ -133,7 +143,8 @@ GOC_TEST(b24_gocs_v58_roundtrip) {
     const std::size_t human = human_of(*w);
     const Staged s = stage_case(*w, human);
     w->debug_set_gang_cash(human, 1000000);
-    EXPECT(w->bribe_official(human, goc::core::World::BribeTarget::DA, s.da1));
+    // LAW2: the bribe is now the lawyer's order; the marks are its D.A. arm.
+    EXPECT(w->mark_case_lists(human, s.da1));
     auto& all = w->entities_mutable().all_mutable();
     std::size_t rival_man = SIZE_MAX;
     for (std::size_t i = 0; i < all.size() && rival_man == SIZE_MAX; ++i)
@@ -205,7 +216,7 @@ GOC_TEST(b24_walkout_records_the_gang_it_left) {
 }
 
 // A closed record outlives the per-tick abduction upkeep: the card still reads
-// "(Killed)" / "(Released)" until the rollover.
+// "(Killed)" / "(Released)" until the week planners (WK1).
 GOC_TEST(b24_closed_prisoner_record_stays_until_the_rollover) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = scene1();
@@ -233,6 +244,12 @@ GOC_TEST(b24_closed_prisoner_record_stays_until_the_rollover) {
     w->debug_run_ticks(4);
     EXPECT_EQ(w->orders().abductions().size(), std::size_t{1});
     EXPECT_EQ(static_cast<int>(w->orders().abductions()[0].status), 2);
+    // WK1: the rollover's prisoner pass keeps it (retail's finance-core walk
+    // 0x6CFB30 has no +0x55 test); the week planners unlink it (0x6D6860 @0x6D68CC /
+    // 0x6D6070 @0x6D60EC, 0x6E8690) at the end of the planning window.
     w->debug_run_weekly_knowledge();
+    EXPECT_EQ(w->orders().abductions().size(), std::size_t{1});
+    EXPECT_EQ(static_cast<int>(w->orders().abductions()[0].status), 2);
+    w->debug_run_week_planners();
     EXPECT(w->orders().abductions().empty());
 }

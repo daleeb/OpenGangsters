@@ -66,21 +66,14 @@ std::uint32_t SessionTick::step(double dt, double& perf_sim, bool fast_path) {
     return week_before;
 }
 
-void SessionTick::rollover(std::uint32_t week_before,
-                           const present::Camera& cam, float zoom) {
+void SessionTick::rollover(std::uint32_t week_before) {
     const core::World& world = app_.world;
     SoundDirector& snd = snd_;
     ui::book::BookState& clip = clip_;
-    ui::MsgReader& msg_reader = msg_reader_;
-    ui::UiCues& ui_cues = ui_cues_;
     ui::WeekEnd& week_end = week_end_;
-    const std::string& scene_name = scene_name_;
     const bool auto_present_news = auto_present_news_;
     const auto& hof_score_write = hof_score_write_;
     const auto& clip_rebuild_roster = clip_rebuild_roster_;
-    // The autosave-failure cue fires below the week-report
-    // block (the rollover's other cue).
-    bool autosave_failed_now = false;
     if (world.week() != week_before) {
         // Rollover step 2 (0x65FA00 -> 0x6ABA70) stops
         // every sound - the playing events, the pending lists and
@@ -97,57 +90,18 @@ void SessionTick::rollover(std::uint32_t week_before,
         // management ctor 0x5FC8F0 at every entry, whose 0x594EA0 zeroes the
         // section sub-pages (+0x3B90..): no carry-over between papers.
         clip.news_sub = {};
-        // Weekly rotating autosave (Autosave_WeeklySave 0x7041E0,)
-        // : two slots alternating on week parity (the
-        // original's "Week %i.011"/".012"), each write replacing the
-        // previous same-parity file; skipped once the outcome has
-        // latched (the world+0xB0 saving-gate equivalent). Continue
-        // cold-loads the newest of these.
-        if (world.outcome() == core::Outcome::None) {
-            std::error_code aec;
-            std::filesystem::create_directories("saves", aec);
-            core::SaveView asv{cam.x(), cam.y(), zoom, true};
-            // U15: retail's names (0x7041E0, single player): the slot's
-            // listed file is unlinked, then "Week <counter + 1>.011" (even)
-            // / ".012" (odd) is written - the vault's slots 11 / 12. The
-            // name holds no scene text, so the stem rule is moot.
-            // (The pre-U15 auto_even / auto_odd files stay readable: the
-            // vault lists them for an empty slot, Continue still finds
-            // them.)
-            const int aslot = ui::book::autosave_slot(world.week());
-            const std::string listed = ui::book::listed_slot_file(aslot);
-            if (!listed.empty()) std::filesystem::remove(listed, aec);
-            const std::string apath = ui::book::autosave_file(world.week());
-            if (core::save_world_state(world, scene_name, apath,
-                                       &asv)) {
-                std::printf("[autosave] week %u -> %s\n", world.week(),
-                            apath.c_str());
-                autosave_fail_streak = false;
-            } else {
-                // Mirror the F5 failure surface (banner +
-                // log), non-fatal - the session plays on and the
-                // next writable rollover resumes the rotation.
-                std::printf("[autosave] week %u FAILED -> %s\n",
-                            world.week(), apath.c_str());
-                autosave_failed_now = !autosave_fail_streak;
-                autosave_fail_streak = true;
-            }
-        }
+        // No autosave here. Retail's weekly save is the management screen's exit
+        // (0x5E4500 state 4-6: the Begin YES 0x5EE440 and the Ctrl+Q quit, both ahead of the
+        // leave), so it is written at Begin / on the quit chord (write_weekly_autosave, called
+        // from app.cpp) with the planning window's edits in it; the planning-off flow writes
+        // it at the rollover tail's begin instant (World::set_begin_instant_hook).
     }
     if (world.week() != week_before && world.last_week().businesses > 0) {
         const auto& r = world.last_week();
         std::printf("[week %u] %d businesses  income $%ld  costs $%ld  net $%ld\n",
                     r.week, r.businesses, r.gross_income, r.running_costs, r.net);
-        // The week's net rides the reader's Weekly report
-        // message below (+ the week-end interstitial and the paper)
-        // - the old "WEEK n REPORT" HUD banner is gone.
-        ui_cues.play(ui::UiCue::Message);   // the telegram chime
-        msg_reader.enqueue(9, "Weekly report",
-                      "The city's businesses banked a net of " +
-                          format_money(static_cast<int>(r.net)) +
-                          " across " + std::to_string(r.businesses) +
-                          " premises last week.",
-                      -1, -1, true);
+        // Retail files no week-end telegram (the rollover 0x65FA00 is reached only
+        // from 0x5C3BC0; the twelve Message_Enqueue builders never run there).
         // Week flow: the rollover interposes
         // the type-18 "week ended" interstitial — RETURN / OK / the
         // 300-tick auto-advance then opens the book on the paper.
@@ -174,11 +128,32 @@ void SessionTick::rollover(std::uint32_t week_before,
             }
         }
     }
-    if (autosave_failed_now) {
-        // The invalid cue (the [autosave] FAILED line logs
-        // above; retail 0x7041E0 draws no notice).
-        ui_cues.play(ui::UiCue::Invalid);
+}
+
+// Autosave_WeeklySave 0x7041E0 (single player): the slot's listed file is unlinked,
+// then "Week <counter + 1>.011" (even counter) / ".012" (odd) is written - the vault's slots
+// 11 / 12. Skipped once the outcome has latched (the world+0xB0 saving-gate stand-in;
+// city+0x2EC2 set = no autosave of any week, 0x7041E0 L36). Returns the writer's result, as the
+// retail function does; the caller owns the failure surface (0x7044B0's error box).
+bool SessionTick::write_weekly_autosave(const present::Camera& cam, float zoom) {
+    const core::World& world = app_.world;
+    if (world.outcome() != core::Outcome::None) return true;
+    if (world.tutorial()) return true;   // 0x7041EF-@0x704206: `if (city[11970]) return 1;`
+    std::error_code aec;
+    std::filesystem::create_directories("saves", aec);
+    core::SaveView asv{cam.x(), cam.y(), zoom, true};
+    const int aslot = ui::book::autosave_slot(world.week());
+    const std::string listed = ui::book::listed_slot_file(aslot);
+    if (!listed.empty()) std::filesystem::remove(listed, aec);
+    const std::string apath = ui::book::autosave_file(world.week());
+    if (core::save_world_state(world, scene_name_, apath, &asv)) {
+        std::printf("[autosave] week %u -> %s\n", world.week(), apath.c_str());
+        autosave_fail_streak = false;
+        return true;
     }
+    std::printf("[autosave] week %u FAILED -> %s\n", world.week(), apath.c_str());
+    autosave_fail_streak = true;
+    return false;
 }
 
 // ---- authentic sound events ----
@@ -196,13 +171,6 @@ void SessionTick::sound_feed(const present::Camera& cam,
     const core::World& world = app_.world;
     core::World& sim_world = app_.sim_world;
     SoundDirector& snd = snd_;
-    ui::UiCues& ui_cues = ui_cues_;
-    const std::size_t hg = human_gang_slot(world);
-    const int cases =
-        world.justice().open_crimes_against(static_cast<int>(hg));
-    if (cases > prev_cases) ui_cues.play(ui::UiCue::Message);
-    prev_cases = cases;
-
     SoundListener lis;
     lis.x = cam.x();
     lis.y = cam.y();
@@ -212,6 +180,8 @@ void SessionTick::sound_feed(const present::Camera& cam,
     lis.speed_mult = core::Scheduler::speed_multiplier(
         world.scheduler().speed_level());
     lis.paused = world.scheduler().paused();
+    // The week-complete latch (+0x16E8) holds the street's sound (0x709380).
+    lis.hold = week_end_.active;
     // Frame driver: SoundEventService::update drains the order
     // system's audio-feedback + exchange feeds (World&).
     // No music follows combat (jukebox +3 / +4 are
@@ -224,48 +194,14 @@ void SessionTick::sound_feed(const present::Camera& cam,
 // inbox here — police cases, member arrests, gang-war deaths,
 // a new mayor. Cues marked quiet where the sound-event sweep
 // above already rang for the same beat.
-void SessionTick::telegram_feed(std::uint32_t week_before) {
-    const core::World& world = app_.world;
+void SessionTick::telegram_feed() {
     SimCommands& cmd = app_.cmd;
     ui::MsgReader& msg_reader = msg_reader_;
     ui::Inbox& inbox = msg_reader.inbox;
-    // The v0.13.50 dead/arrested counter stand-ins ("Blood on
-    // the streets" / "Member arrested") are retired this wave:
-    // the builders drained below deliver the retail
-    // sources for exactly those events (Msg_Dead/Msg_Arrested —
-    // named reporter, location, verbatim text). "Police open a
-    // case" stays: the case-opened surface is a justice event,
-    // not one of the twelve builders.
-    const std::size_t hg = human_gang_slot(world);
-    const int cases =
-        world.justice().open_crimes_against(static_cast<int>(hg));
-    if (ui_prev_cases >= 0 && cases > ui_prev_cases) {
-        // Anchor the reader's GOTO at the newest case cell.
-        int cc = -1, cr = -1;
-        for (const core::CrimeEvent& c :
-             world.justice().crimes())
-            if (c.gang == static_cast<int>(hg)) {
-                cc = c.col;
-                cr = c.row;
-            }
-        msg_reader.enqueue(
-            8, "Police open a case",
-            "Detectives have linked a fresh crime to your "
-            "organisation. A lawyer may prove useful.",
-            cc, cr, true);   // the case chime already rang
-    }
-    ui_prev_cases = cases;
-    if (new_mayor_telegram_due(world.week() != week_before,
-                               world.news_digest().mayor_new,
-                               world.politics().mayor_gang)) {
-        const int mg = world.politics().mayor_gang;
-        msg_reader.enqueue(
-            10, "A new mayor",
-            "City Hall has a new occupant, swept to office by "
-            "the " +
-                world.gangs()[static_cast<std::size_t>(mg)].name +
-                " machine.");
-    }
+    // The v0.13.50 dead/arrested counter stand-ins are retired: the builders drained
+    // below deliver the retail sources. The recode's "Police open a case" and "A new
+    // mayor" telegrams (and their chimes) are gone - retail files only the twelve builders'
+    // records (the sole Message_Enqueue 0x481C20 callers).
     // Drain the sim-side telegram builders — the
     // twelve retail Msg_* records (member reports, raids,
     // sightings, the order-report family), already gate-checked

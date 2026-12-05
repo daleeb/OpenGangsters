@@ -140,9 +140,8 @@ GOC_TEST(partial_extort_refusal_messages) {
     EXPECT_EQ(static_cast<int>(biz->racket_gang), -1);   // nothing flipped
 }
 
-// Collect with nothing to serve (racket lost mid-walk) -> Msg_OrderFailed
-// unconditionally (the old flags-5&7 gate completed a player sweep as plain
-// success).
+// Collect with nothing to serve (no kind-7 candidate) ends silently: 0x4CD730
+// phase 4 -> the done bit, and the function holds no 0x40818E (no Msg_OrderFailed, no bark).
 GOC_TEST(partial_collect_zero_served_messages) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = scene1();
@@ -161,7 +160,7 @@ GOC_TEST(partial_collect_zero_served_messages) {
     o.dest_col = biz->fine_col;
     o.dest_row = biz->fine_row;
     const FeedbackWatch fw = run_order_watched(*w, thug, o, 200);
-    EXPECT(fw.plain_fail);
+    EXPECT(!fw.plain_fail);
 }
 
 // Kill: a target LOST to the map (custody) fails; a DEAD target completes
@@ -275,7 +274,12 @@ GOC_TEST(partial_setup_and_run_settle_failures_message) {
     EXPECT(biz != nullptr);
     if (!biz) return;
 
-    // (a) SetUp with money above the treasury -> reasoned -7.
+    // (a) (lane ORD7): SetUp on the front business itself, with money above the
+    // treasury. 0x4CCEF0 phase 1 needs a type-1 cell at the order's +0x14; a
+    // business is not one, so the exec takes its failed arm (bark 4 / 5, Msg_OrderFailed
+    // 0x40818E, the done bit): a plain fail. Retail has no -7 voice on this order at all: its
+    // funds test is the rollover report's (0x4C7DE0 case 9, +0x514 >= +0x1C, else LABEL_7's
+    // plain failed report). Was: a reasoned -7 from the recode's mid-week funds gate.
     w->debug_set_gang_cash(static_cast<std::size_t>(g), 10);
     EXPECT(park_near(*w, thug, biz->fine_col, biz->fine_row));
     goc::core::Order su;
@@ -286,8 +290,8 @@ GOC_TEST(partial_setup_and_run_settle_failures_message) {
     su.bkind = 3;
     su.money = 500;
     FeedbackWatch fw = run_order_watched(*w, thug, su);
-    EXPECT(fw.reasoned);
-    EXPECT_EQ(fw.last_reason, goc::core::kRefusalNotEnoughMoney);
+    EXPECT(fw.plain_fail);
+    EXPECT(!fw.reasoned);
     EXPECT(!biz->premises);   // nothing installed
 
     // (b) SetUp whose site refuses the build (the front ALREADY hosts a
@@ -305,6 +309,13 @@ GOC_TEST(partial_setup_and_run_settle_failures_message) {
     rb.dest_col = biz->fine_col;
     rb.dest_row = biz->fine_row;
     fw = run_order_watched(*w, thug, rb);
+    // (lane ORD7): 0x4CC070 posts the man at phase 2 and never settles; the settle
+    // 0x4CC360 runs from the rollover report (0x4C7DE0 case 2), whose not-ours arm is the
+    // plain failed report. The report's feedback is read before the next tick clears it.
+    w->debug_settle_week_buys();
+    for (const auto& fb : w->orders().feedback())
+        if (fb.entity_index == thug && fb.kind == rb.kind && fb.reason == goc::core::kRefusalNone)
+            fw.plain_fail = true;
     EXPECT(fw.plain_fail);
     EXPECT_EQ(biz->runner_entity, 0u);
 }
@@ -325,18 +336,18 @@ GOC_TEST(partial_politics_no_effect_arms_message) {
     const int g = w->entities().all()[thug].gang;
     const auto gs = static_cast<std::size_t>(g);
 
-    // (a) BribeOfficial, funds fine, NO live case -> plain fail.
+    // (a) a classless BribeOfficial (0x75F940 @0x75F9A8) ends done, silent.
     w->debug_set_gang_cash(gs, 50000);
     goc::core::Order bo;
     bo.kind = goc::core::OrderKind::BribeOfficial;
     FeedbackWatch fw = run_order_watched(*w, thug, bo, 50);
-    EXPECT(fw.plain_fail);
+    EXPECT(!fw.plain_fail);
+    EXPECT(!fw.reasoned);
 
-    // (b) BribeOfficial cash short -> reasoned -7.
+    // (b) ... with cash short too: nothing paid, nothing said.
     w->debug_set_gang_cash(gs, 1);
     fw = run_order_watched(*w, thug, bo, 50);
-    EXPECT(fw.reasoned);
-    EXPECT_EQ(fw.last_reason, goc::core::kRefusalNotEnoughMoney);
+    EXPECT(!fw.reasoned);
 
     // (c) EmployPolice without a police officer target -> plain fail.
     // Re-pin: the order names an officer and moves no money (the

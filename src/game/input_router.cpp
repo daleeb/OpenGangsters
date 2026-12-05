@@ -125,6 +125,9 @@ constexpr std::array kTable = {
     chr('6', Action::TeamKey6, kCtxStreet),
     chr('7', Action::TeamKey7, kCtxStreet),
     chr('8', Action::TeamKey8, kCtxStreet),
+    // Lane MAN1: F9 = the player's own Manual.pdf (no retail key; retail
+    // F1-F8 above are untouched). Global: see Action::OpenManual.
+    key(Key::F9, Action::OpenManual, kCtxAny),
     // The gamepad (a recode extension — retail read no pad). Each
     // button fires its keyboard twin's action in the twin's context; the
     // positional buttons (South/West = the virtual cursor's clicks) and the

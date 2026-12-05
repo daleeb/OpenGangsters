@@ -94,8 +94,11 @@ void SpyPatrol::tick(EntityStore& entities, MovementSystem& movement,
         }
         int dcol = dest.col, drow = dest.row;
         if (tries == 4) {                         // 0x4056E1 -> 0x606840
-            int rc = 0, rr = 0;
-            if (civ.pick_destination(e.fine_col, e.fine_row, movement, rng, rc, rr)) {
+            // (0x630F30 f.84-f.85, @0x63101E-@0x63101F): 0x606840 on +0x70 with a2 = +0x70, so
+            // the river-bank reference is the destination slot (home, or the 4th waypoint) and then
+            // each accepted sample, not the spy's own position.
+            int rc = dest.col, rr = dest.row;
+            if (civ.pick_destination(dest.col, dest.row, movement, rng, rc, rr, true)) {
                 dcol = rc;
                 drow = rr;
             }

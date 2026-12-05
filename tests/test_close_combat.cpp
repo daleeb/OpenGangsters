@@ -70,10 +70,15 @@ auto& mutable_all(World& w) {
 }
 
 // A hood of `gang`: a class 31, as the capture had, then 29s. Skip the 28 boss.
+// A: and skip the gang's command (class 30, the recode's tag-31 boss): 0x5D2740 @0x5D5A18
+// leaves every class but 16 in goal 13, phase 7 once his pairing breaks, so the command stays
+// until the gang weekly (0x6CFB30 f.300 / f.868) clears his stack; "every fight ends" is
+// pinned for the men who pop (w51_458_phase7_no_arm_stays pins the command's stay).
 std::size_t find_hood(World& w, int gang, int skip = 0) {
     const auto& all = w.entities().all();
     for (std::size_t i = 0; i < all.size(); ++i) {
         const Entity& e = all[i];
+        if (w.designated_boss_index1(static_cast<std::size_t>(gang)) == i + 1) continue;
         if (e.kind == EntityKind::Person && e.alive && e.gang == gang && e.on_map() &&
             (e.raw_tag == 31 || e.raw_tag == 29) && skip-- == 0)
             return i;

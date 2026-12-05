@@ -64,6 +64,7 @@
 #include "assets/tyl/tyl.h"
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/sim/gang.h"
 #include "data/xtx/xtx_tables.h"
 #include "present/views/iso_view.h"
 #include "present/views/poi_icons.h"
@@ -86,6 +87,9 @@ struct RooftopFrame {
     int cam_x = 0, cam_y = 0;    // this[70]/[71], map px
     std::uint32_t layers = 0;    // +0x200, the 108-117 filter bits
     int local_gang = -1;         // map+0x505
+    // The gang commands (map[132] kin) the 0x200 arm reads for a
+    // gang-run lot's record (0x5A4400 on cmd+0x18+local).
+    const std::vector<goc::core::GangDef>* gangs = nullptr;
     // map+0x214, each gang's colour row (the rings,
     // HQ circles, stars and plane edges all index their art by it).
     poi::GangRows gang_rows = poi::kIdentityRows;
@@ -120,6 +124,11 @@ struct RooftopFrame {
     static constexpr std::uint8_t kMarkerColour0 = 177;   // base ctor this[55]
     static constexpr std::uint8_t kMarkerColour1 = 182;   // base ctor this[56]
     bool borders = true;
+    // Part B (0x4A9F60 L358 / L678, 0x756FE0 L828 / L1137): the mobile pass and the
+    // train-car pass are skipped while city+0x16E8 != 0 (the week-complete latch: from the
+    // week end until Begin the Working Week, and at every session start). The rail deck, the
+    // cell art and every overlay still draw. Callers set it from !World::planning().
+    bool mobiles = true;
     const goc::core::Entity* marker = nullptr;
     std::uint8_t marker_colour = kMarkerColour0;
     // The view-request grids the job card installs (0x759DA0 ops
@@ -195,9 +204,6 @@ public:
     static int footprint_h(int client_h);
     // The medborders frame of an off-map cell (-1 = black fill).
     static int border_frame(int col, int row, int fine_w, int fine_h);
-    // The 0x5C3C80 edge bits of gang g's territory around block (bc, br):
-    // 1 top, 2 bottom, 4 left, 8 right (0 = not g's block).
-    int edge_bits(int g, int bc, int br) const;
 
     // Draw the map into fb's rect (x0,y0,w,h) — the map client below the
     // strip — at 1:1 design px. `entities` may be null (no mobile pass).
@@ -209,11 +215,13 @@ public:
     // 0x5A4400 on its vt+0xA8 record toward gang g (-1 = no record).
     static int security(const goc::core::Cell& m,
                         const std::vector<goc::core::Entity>* entities);
+    // `gangs` supplies the gang command record (0x5A4400 on the
+    // kind-0x1E occupier of a gang-run lot: hostility[local], +0x1C = 0).
     static int hostility(const goc::core::Cell& m, int g,
-                         const std::vector<goc::core::Entity>* entities);
+                         const std::vector<goc::core::Entity>* entities,
+                         const std::vector<goc::core::GangDef>* gangs = nullptr);
 
 private:
-    bool claim_visible(int g, int bc, int br, int local) const;
     int rail_col() const;
 
     const goc::core::CityGrid& grid_;

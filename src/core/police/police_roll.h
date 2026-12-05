@@ -54,8 +54,14 @@ void roll_police_officer(Entity& e, int difficulty, const data::GameConstants* c
     e.police_stats[1] = static_cast<std::uint8_t>(stat() % span + base);   // rand(0x2CD)
     e.police_stats[2] = static_cast<std::uint8_t>(stat() % span + base);   // rand(0x2CE)
 
+    // Both divisors are signed idivs (`idiv dword_902840` @0x5163E8, `idiv
+    // dword_9027F4` @0x516406) of a draw that is never negative, so a negative modded range
+    // gives r % |range| (the x86 remainder keeps the dividend's sign). A range of 0 is retail's
+    // divide fault (a crash); the guard stays as a deliberate non-crash.
     const auto range = [](std::int32_t r) {
-        return static_cast<std::uint32_t>(r > 0 ? r : 1);   // retail would divide by 0
+        if (r == 0) return std::uint32_t{1};
+        return r < 0 ? static_cast<std::uint32_t>(-static_cast<std::int64_t>(r))
+                     : static_cast<std::uint32_t>(r);
     };
     const std::uint32_t host_range = range(data::constant_or(constants, 44, 256));
     const std::int32_t host_base = data::constant_or(constants, 45, 0);

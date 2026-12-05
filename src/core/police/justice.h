@@ -13,7 +13,7 @@
 // per-gang pressure dwords +0x190, street wanted threshold suspicion >
 // 200+rng%64, arrest-on-sight at >10 cop-kills), the prisoner hold/release
 // pass, tax-evasion filings from held accountants (row 37), and the
-// chief-bribe -> favor-blend corruption channel (04 §9).
+// chief-bribe corruption channel (04 §9: no favour words).
 //
 // Staging notes (documented deviations from the original):
 // - Squad/detail OBJECTS are not modeled; investigation assignment is a
@@ -27,10 +27,10 @@
 //   "judge.skill" transcription was the ATTORNEY read). Judges (tag 21)
 //   and jurors (tag 16) carry no skill byte (the judge's authored +0x80
 //   u8 has no recovered reader); official_skill() remains the id-derived
-//   64..191 stand-in for legacy-save officials with stealth 0. Favor (the
-//   marker15 per-gang channel) lives on the Entity (official_favor[4]),
-//   default 0 = unhostile court (04 §6.4 interpretation note: bribes
-//   lower it, docket pressure raises it).
+//   64..191 stand-in for legacy-save officials with stealth 0. (lane
+//   LAW2): the verdict's per-gang channel is the person +0x18 hostility
+//   (Entity::attitude_hostility, 0x5A2AB0) of the jurors and the D.A.; the
+//   old recode-only Entity::official_favor is gone.
 // - The FBI heat bytes (+0x15E/+0x162/+0x166) are not modeled
 //   settled them INERT in retail: their pass 0x4F4C60 runs
 //   weekly (the post-rollover driver 0x7669D0 phase 0, not daily; +0x15E :=
@@ -66,7 +66,9 @@ struct CrimeEvent {
     std::uint8_t owner = 0;         // +0x20: 0 = police docket, 1 = FBI docket
     int suspicion = 0;              // +0x24 case VALUE (grows 25%/witness;
                                     // feeds the verdict + dispatch rolls)
-    int grace = 0;                  // +0x28: ticks ONLY in state Dropped
+    int grace = 0;                  // +0x28: steps down once a pass (0x723FC0 LABEL_143, a drop
+                                    // inside the pass included); the docket deletes a Dropped
+                                    // crime found at 0
     int gang = 15;                  // lead-suspect gang (+0x40; 15 = none)
     std::uint16_t col = 0, row = 0;
     std::vector<std::uint32_t> suspects;    // entity index + 1 (cap 10)
@@ -78,12 +80,14 @@ struct CrimeEvent {
     int investigator_skill = -1;    // assigned detail's interrogation skill
                                     // (+0x2C; -1 = none, state 2 reverts to 1)
     int investigation_weeks = 0;    // detail work countdown ("out of time")
+    // ACB1: +0x2C's detail as a person. Retail's is the investigation squad (police +0x158
+    // list, class 0x12; its +0xC0 names this crime, 0x576B30); the recode's detail is the
+    // officer the former drafts (entity idx+1; 0 = none). Task 34 bribes him and 0x75F940's
+    // class-0x12 arm drops this crime (0x406276). GOCS v116 tail.
+    std::uint32_t investigator_index1 = 0;
     std::uint32_t judge_index1 = 0;     // +0x30 assigned judge (entity idx+1)
     std::uint32_t attorney_index1 = 0;  // +0x34 prosecuting attorney
     std::vector<std::uint32_t> jurors;  // +0x3C {person} pairs, target 12
-    // marker15 per-gang favor bytes: weekly blend toward the dept channel
-    // (04 §4 step 2 — the police-chief corruption bleed).
-    std::array<std::int16_t, 4> favor{};
     // (GOCS v55). +0x14 bits 5-6: the ctor 0x722DF0 sets 2 and the
     // weekly 0x723DA0 steps it down, so a crime prints in exactly the paper
     // of the week that filed it (the 0x598140 / 0x599520 gate `& 0x60`).
@@ -102,6 +106,10 @@ struct CourtCase {
     std::uint8_t docket = 1;   // 1 = crime lives in the police list, 0 = FBI
     std::uint8_t verdict = 0;  // 1 acquitted, 2 guilty, 3 void/no-case
     std::uint32_t crime_serial = 0;
+    // ACB1: +8, "a gang AI's 40 A Case holds this record" (ctor 0x484500 zeroes it; task 34
+    // 0x4B2E90 sets it when it adopts the 40 @0x4B31B6 / @0x4B329E, the 40 0x4B2150 clears
+    // it when it ends @0x4B2E5A). GOCS v116 tail.
+    std::uint8_t ai_taken = 0;
 };
 
 // FBI per-gang operation record (fbi+0x170 {u8 kind, u32 value} — the
@@ -174,6 +182,17 @@ struct JusticeWeekly {
     // a setPos), which the World re-seats on the map.
     std::vector<std::uint32_t> fbi_walked;
     std::vector<std::uint32_t> fbi_sent_home;
+    // The on-map men the walk set down at the F.B.I. station point (a named gang
+    // command): the World cancels his walk leg so the executor re-plans his order from there.
+    std::vector<std::uint32_t> fbi_stationed;
+    // (lane LAW2): with set_defer_release(true) (the World), the guilty verdict
+    // leaves each convict's gang to the World, which runs the gang release 0x6D87A0
+    // (0x485030 @0x485317 `call sub_40819D`; World::release_gang_member) for every index here
+    // (entity index + 1), in verdict order.
+    std::vector<std::uint32_t> convicted_index1;
+    // (lane LAW2): convicts 0x4849C0 removed who were not at a station (vt+8 on
+    // every jailed-list suspect, held or not); the World drops their orders and walk.
+    std::vector<std::uint32_t> removed_at_large;
 };
 
 // A queued constable response; the World drains it per tick and sends the
@@ -192,26 +211,40 @@ struct CrimeAlert {
 // comparator |R - res_o(g)| + |R - o+0x70|, the first minimum in pool order;
 // res_o = (hostility[g] - fear[g] + 256) >> 1 (0x5A4400), o+0x70 =
 // police_stats[0]. R is the department's own 0x5A4400 toward the crime
-// gang; the recode has no department attitude object, so R is the neutral
-// 128 (documented reduction). pool.size() when nothing is left.
+// gang (the caller passes the chief sub-object's res(g), 128 for a gang
+// outside 0..3). pool.size() when nothing is left.
 std::size_t pick_detective(const std::vector<std::size_t>& pool, std::size_t from,
-                           const std::vector<Entity>& all, int gang);
+                           const std::vector<Entity>& all, int gang, int R);
 
 class JusticeSystem {
 public:
+    // Test hook: the 0x4849C0 delete.
+    void debug_case_delete(CourtCase& cc, EntityStore& entities, JusticeWeekly& out) {
+        case_delete(cc, entities, out);
+    }
     void set_crime_table(const data::CrimeTable* t) { crimes_table_ = t; }
     void set_constants(const data::GameConstants* c) { constants_ = c; }
     // The city grid the FBI docket dispatch reads for the kind >= 44
     // racket branch (0x4F5AE0: the crime cell's GetType and its
     // vt+0xA8 occupier). The World re-binds it before each weekly pass.
     void set_grid(const CityGrid* g) { grid_ = g; }
+    // (lane LAW2): the World releases convicts itself (JusticeWeekly::
+    // convicted_index1); standalone, the verdict applies the release's loyalty toll and
+    // clears the gang as before.
+    void set_defer_release(bool on) { defer_release_ = on; }
     // Each gang's command object (entity index + 1; the World's
     // boss latches), retail's class 30, which the recode spawns as raw_tag 31.
     void set_gang_commands(const std::array<std::uint32_t, 4>& c) { commands_ = c; }
     const std::array<std::uint32_t, 4>* gang_commands() const { return &commands_; }
     const std::vector<CrimeEvent>& crimes() const { return crimes_; }
     std::vector<CrimeEvent>& crimes_mutable() { return crimes_; }
+    // The Crime.xtx row of a kind (the case price reads its +0x0D).
+    data::CrimeRow crime_row(int order_type) const { return row_for(order_type); }
     const std::vector<CourtCase>& court_cases() const { return court_cases_; }
+    // ACB1: 0x484670 (thunk 0x404DA9) as the gang AI calls it from tasks 34 / 40: the
+    // verdict roll itself, RNG draws and the missing judge / D.A. pick included.
+    int verdict_roll(CourtCase& cc, CrimeEvent& crime, EntityStore& entities,
+                     std::vector<struct GangDef>* gangs, IRng& rng);
     // The type-9 press records (0x438C80, deduped by person): who
     // the custody insert took this week and the crime that named him.
     struct NewsArrest {
@@ -255,7 +288,7 @@ public:
                              const CityGrid* grid, IRng& rng);
 
     // THE weekly justice pass, in the original's order (02 §6 steps 25-26):
-    //   PoliceForce_Weekly 0x56D5E0: favor blend -> the squads' weeklies (0x7425E0) ->
+    //   PoliceForce_Weekly 0x56D5E0: the force blend (World::police_force_toward_chief) -> the squads' weeklies (0x7425E0) ->
     //   prisoner walk -> docket pass (dedupe / grace / court pipeline 0x723FC0) ->
     //   FBI_Weekly 0x4F4340: custody walk + docket pass -> raid planner 0x4F5AE0
     //   (op consumption, accountant flags, street wanted/arrest-on-sight) ->
@@ -347,19 +380,12 @@ public:
     // Pending alert queue (drained by the World's response pass).
     std::vector<CrimeAlert>& alerts() { return alerts_; }
 
-    // ---- corruption / favor channel (04 §9) --------------------------------
-    // Police-chief bribe: lowers dept.favor[gang]; the weekly blend then
-    // drags every crime's favor toward it, and juror/judge favor feeds the
-    // verdict roll directly.
-    void bribe_police_chief(int gang, int favor_delta);
-    const std::array<std::int16_t, 4>& dept_favor() const { return dept_favor_; }
-    std::array<std::int16_t, 4>& dept_favor_mutable() { return dept_favor_; }
-    // Gang-AI court bribery (tasks 34/40, 03 §9): on the oldest live case
-    // against `gang`, lower the judge's (bribe_judge) or the most hostile
-    // juror's favor toward the gang — the exact verdict-roll swing. Returns
-    // false when no live case / official offers a target (caller keeps its
-    // money).
-    bool bribe_court(int gang, EntityStore& entities, bool bribe_judge);
+    // The recode-only dept / per-crime "favor" words and the weekly favor_blend are
+    // gone (retail has no such field; 0x56D5E0's "blend" is the force walk, World::
+    // police_force_toward_chief).
+    // ACB1: the gang AI's court bribe is retail's task chain now (31 -> 34 Court Cases
+    // 0x4B2E90 -> 36 Bribe 0x4B3970 -> the lawyer's kind-41 order 0x75F940, World); the
+    // staged bribe_court (judge / most hostile juror) is gone.
     // Stable official skill byte (64..191) derived from the entity id
     // (stand-in for the +0x70 skill of judge/attorney persons).
     static int official_skill(std::uint32_t entity_id);
@@ -371,9 +397,10 @@ public:
     // press types 10 / 11. Index 0 police, 1 F.B.I.; col -1 = no post.
     struct ChiefPost {
         int col = -1, row = -1;
+        int sub_x = 48, sub_y = 48;   // The Pos6's sub bytes (section 2 +4 / +5)
     };
-    void set_chief_post(int which, int col, int row) {
-        chief_posts_[static_cast<std::size_t>(which & 1)] = {col, row};
+    void set_chief_post(int which, int col, int row, int sub_x = 48, int sub_y = 48) {
+        chief_posts_[static_cast<std::size_t>(which & 1)] = {col, row, sub_x, sub_y};
     }
     const ChiefPost& chief_post(int which) const {
         return chief_posts_[static_cast<std::size_t>(which & 1)];
@@ -404,12 +431,24 @@ public:
         filed_since_tick_ = filed;
         witnessed_since_tick_ = witnessed;
     }
+    // FU1 (Graphs Crimes): gang g's +0x834, the week's filings of kinds 21 / 23..28 by
+    // its employed men (0x4DB700 @0x4DB884). The stats sample reads it and the gang's
+    // weekly process zeroes it (0x6D6070 @0x6D607E / 0x6D6860 @0x6D687F: World::run_ai_think /
+    // run_human_turn_head, at Begin). Retail keeps it on the gang command and does not save it:
+    // every load leaves it 0 (GOCS v118).
+    std::int32_t gang_crimes_week(int g) const {
+        return g >= 0 && g < 4 ? gang_crimes_week_[static_cast<std::size_t>(g)] : 0;
+    }
+    void set_gang_crimes_week(int g, std::int32_t v) {
+        if (g >= 0 && g < 4) gang_crimes_week_[static_cast<std::size_t>(g)] = v;
+    }
 
 private:
     const data::CrimeTable* crimes_table_ = nullptr;
     const data::GameConstants* constants_ = nullptr;
     const CityGrid* grid_ = nullptr;   // Racket branch (set_grid)
     std::array<std::uint32_t, 4> commands_{};   // set_gang_commands (a copy: a moved World keeps it)
+    bool defer_release_ = false;                 // set_defer_release
     std::vector<CrimeEvent> crimes_;
     std::vector<CourtCase> court_cases_;
     std::vector<NewsArrest> news_arrests_;   // (GOCS v55)
@@ -420,7 +459,7 @@ private:
     // by weekly_tick into JusticeWeekly.filed/witnessed).
     int filed_since_tick_ = 0;
     int witnessed_since_tick_ = 0;
-    std::array<std::int16_t, 4> dept_favor_{};      // police dept marker15
+    std::array<std::int32_t, 4> gang_crimes_week_{};   // FU1: gang +0x834 (not saved since v118)
     std::array<ChiefPost, 2> chief_posts_{};
     unsigned chief_hits_ = 0;
     FbiState fbi_;                                  // ops + pressure
@@ -428,7 +467,6 @@ private:
     CrimeEvent* find_by_serial(std::uint32_t serial);
     data::CrimeRow row_for(int order_type) const;
     // Weekly sub-passes (04 §4 / §6 / §8).
-    void favor_blend();
     void prisoner_pass(EntityStore& entities, std::vector<GangDef>* gangs,
                        JusticeWeekly& out);
     // Stage 3: the F.B.I. weekly 0x4F4340's custody walk (+0xB0).
@@ -451,9 +489,8 @@ private:
                          JusticeWeekly& out, IRng& rng);
     void court_case_sync(EntityStore& entities, std::vector<GangDef>* gangs,
                          JusticeWeekly& out, IRng& rng);
-    int verdict_roll(CourtCase& cc, CrimeEvent& crime, EntityStore& entities,
-                     std::vector<GangDef>* gangs, IRng& rng);
     void case_delete(CourtCase& cc, EntityStore& entities, JusticeWeekly& out);
+    friend struct JusticeTestAccess;
     bool squeal_check(CrimeEvent& c, EntityStore& entities);
 };
 

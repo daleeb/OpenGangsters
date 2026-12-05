@@ -10,6 +10,7 @@
 
 #include "assets/heads/heads.h"
 #include "core/rng/rng.h"
+#include "data/xtx/data_file.h"
 #include "game/app_assets.h"
 #include "game/app_dumps.h"
 #include "game/cell_info.h"
@@ -343,8 +344,11 @@ void MenuScreen::load_brief_deck() {
     if (brief_deck_) return;
     // (2026-11-04, retail-exact): the deck is exactly the shipped
     // page list — the recode-authored "intel-loop" slide is gone.
-    if (auto p = app_.vfs.resolve("Tutorials/Tutorial1.xtx"))
-        brief_deck_ = data::TutorialPageList::load(p->string());
+    // wsprintfA("Tutorials\\Tutorial%i.txt", 1) @0x64A195, opened
+    // through 0x701470's rule (plain .txt first, the decoded .xtx as the fallback).
+    if (const data::DataFile f = data::read_data_file(app_.vfs.root(), "Tutorials\\Tutorial1.txt");
+        f.ok() && !f.text.empty())
+        brief_deck_ = data::TutorialPageList::parse(f.text);
 }
 
 // Show slide `idx`: backdrop from the deck's BMP path, narration WAV on the
@@ -1246,7 +1250,7 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
                 brief_show_page(0);
             });
         } else {
-            m.status = "OVERVIEW UNAVAILABLE - Tutorials\\Tutorial1.xtx";
+            m.status = "OVERVIEW UNAVAILABLE - Tutorials\\Tutorial1.txt";
             m.status_t = 4.0;
             cues_.play(UiCue::Invalid);
         }
@@ -2240,14 +2244,25 @@ void MenuScreen::draw(FrameContext& fc) {
     // quit-confirm furniture, thinner) - Continue/Load failures were
     // previously invisible on screen.
     if (ui_font && ms.status_t > 0.0 && !ms.status.empty()) {
-        std::string t = ms.status;
+        // A status may carry a second line ('\n'; the data-table
+        // failure banner's pointer to log.txt). The plate grows upward by one
+        // text line; a one-line status draws exactly as before.
+        const std::size_t nl = ms.status.find('\n');
+        std::string t = ms.status.substr(0, nl);
+        std::string t2 = nl == std::string::npos ? std::string() : ms.status.substr(nl + 1);
         if (t.size() > 52) t = t.substr(0, 49) + "...";
-        fill_rect_alpha(mfb, ps.X(120), ps.Y(406), ps.W(400), ps.W(26),
+        if (t2.size() > 52) t2 = t2.substr(0, 49) + "...";
+        const int extra = t2.empty() ? 0 : ui_font->line_height(ts) + ps.W(2);
+        fill_rect_alpha(mfb, ps.X(120), ps.Y(406) - extra, ps.W(400), ps.W(26) + extra,
                         Rgba{28, 18, 8, 255}, 210);
-        outline_rect(mfb, ps.X(120), ps.Y(406), ps.W(400), ps.W(26),
+        outline_rect(mfb, ps.X(120), ps.Y(406) - extra, ps.W(400), ps.W(26) + extra,
                      std::max(1, ps.W(2)), Rgba{190, 60, 50, 255});
-        ui_font->draw_centred(mfb, ps.X(320), ps.Y(412), t,
+        ui_font->draw_centred(mfb, ps.X(320), ps.Y(412) - extra, t,
                               Rgba{235, 120, 100, 255}, ts);
+        if (!t2.empty())
+            ui_font->draw_centred(mfb, ps.X(320), ps.Y(412) - extra + ui_font->line_height(ts) +
+                                                      ps.W(2),
+                                  t2, Rgba{235, 120, 100, 255}, ts);
     }
 }
 

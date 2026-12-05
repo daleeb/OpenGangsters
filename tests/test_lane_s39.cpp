@@ -293,6 +293,9 @@ GOC_TEST(s39_a_walk_to_the_hq_ends_at_its_door) {
     auto w = s39_scene1();
     EXPECT(w.has_value());
     if (!w) return;
+    // (0x6D6DA0 f.126-f.141): the opening window's AI think deletes every pool man's order
+    // and 0x6D4690 drafts him with no "has an order" test (f.234-f.247); the walk is staged past it.
+    w->debug_skip_opening_plan();
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     std::size_t man = all.size();
     for (std::size_t i = 0; i < all.size() && man == all.size(); ++i)
@@ -390,6 +393,7 @@ GOC_TEST(s39_a_heads_box_is_banked_before_his_reset) {
     if (head >= all.size()) return;
     Entity& e = all[head];
     e.raw_tag = 28;
+    e.type_index = 31;            // Only a class-31 lieutenant's weekly banks a box
     e.wage = 100;
     e.wage_demand = 100;          // paid his demand at the rollover
     e.attitude_hostility[3] = 230;

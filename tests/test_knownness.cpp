@@ -219,12 +219,8 @@ GOC_TEST(knownness_arrival_writer) {
     if (after) EXPECT(after->known_to(human));
 }
 
-// ---- the / reveal-flip feed (the toast bridge) --------------
-// A human-gang arrival that FLIPS a venue known queues exactly one
-// RevealFlip at the master cell; re-arriving at the now-known venue queues
-// nothing (flip = 0 -> 1 only). Presentation-only feed: transient, cleared
-// by the drainer, never serialized.
-GOC_TEST(knownness_reveal_flip_feed) {
+// ---- an arrival sets the known bit and nothing else (0x4DD1B0 / 0x5256E0): retail has no reveal toast.
+GOC_TEST(knownness_reveal_sets_known_bit_only) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = load_world("Scene1");
     EXPECT(w.has_value());
@@ -251,23 +247,10 @@ GOC_TEST(knownness_reveal_flip_feed) {
         }
         EXPECT(!w->orders().queue(u)->has_current());
     };
-    const auto human_flips_at = [&](std::uint16_t c, std::uint16_t r) {
-        int n = 0;
-        for (const auto& f : w->orders().reveal_flips())
-            if (f.gang == human && f.fine_col == c && f.fine_row == r) ++n;
-        return n;
-    };
-
-    w->orders().clear_reveal_flips();
     walk_to(dc, dr);
+    EXPECT(w->grid()->at(dc, dr)->known_to(human));   // known bit only (no toast feed)
+    walk_to(dc, dr);   // re-arrival leaves it known
     EXPECT(w->grid()->at(dc, dr)->known_to(human));
-    EXPECT_EQ(human_flips_at(dc, dr), 1);   // the flip queued exactly once
-    // The drain contract + the no-reflip arm: a second arrival at the
-    // now-known venue queues nothing.
-    w->orders().clear_reveal_flips();
-    EXPECT(w->orders().reveal_flips().empty());
-    walk_to(dc, dr);
-    EXPECT_EQ(human_flips_at(dc, dr), 0);
 }
 
 // ---- the authored HQ prominence byte (port) ----------
@@ -968,7 +951,23 @@ GOC_TEST(knownness_snitch_purchase_feeds_kidnap_person_gate) {
     const int human = human_gang(*w);
     EXPECT(human >= 0);
     if (human < 0) return;
-    const std::size_t rival = static_cast<std::size_t>((human + 1) & 3);
+    std::size_t rival = static_cast<std::size_t>((human + 1) & 3);
+    for (std::size_t k = 1; k < 4; ++k) {   // A rival with list entries to name
+        const std::size_t cand = static_cast<std::size_t>((human + static_cast<int>(k)) & 3);
+        if (w->gang_list_sequence(static_cast<int>(cand)).size() >= 2) { rival = cand; break; }
+    }
+    // staging: stock Scene1 already shows the human every rival LIST entry (the unknown
+    // people are the specialists / boss / employer-less men, which 0x632940 never walks), so
+    // stage six list entries as unscouted. The check below is unchanged.
+    {
+        int staged = 0;
+        auto& mut = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
+        for (const std::size_t i : w->gang_list_sequence(static_cast<int>(rival))) {
+            if (staged == 6) break;
+            mut[i].identity_known_mask &= static_cast<std::uint8_t>(~(1u << human));
+            ++staged;
+        }
+    }
     // Kidnap IS a person-class verb (the gate the QA finding rode).
     EXPECT(goc::game::stage_target_class(goc::core::OrderKind::Kidnap) ==
            goc::game::StageTargetClass::Person);
@@ -977,13 +976,9 @@ GOC_TEST(knownness_snitch_purchase_feeds_kidnap_person_gate) {
     // 0x631830 walk order = the reveal's naming order), plus a full
     // identity-mask + cell-knownness snapshot for the no-side-effects pin.
     const auto& all = w->entities().all();
-    std::vector<std::size_t> unknown;
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        const Entity& e = all[i];
-        if (e.kind == EntityKind::Person && e.alive &&
-            e.gang == static_cast<int>(rival) && !e.identity_known_to(human))
-            unknown.push_back(i);
-    }
+    std::vector<std::size_t> unknown;   // The list walk's order (0x631830)
+    for (const std::size_t i : w->gang_list_sequence(static_cast<int>(rival)))
+        if (!all[i].identity_known_to(human)) unknown.push_back(i);
     EXPECT(unknown.size() >= 2);   // Scene1 rosters: boss + lieutenants + hoods
     std::vector<std::uint8_t> pre_mask(all.size());
     for (std::size_t i = 0; i < all.size(); ++i)

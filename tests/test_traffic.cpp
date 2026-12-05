@@ -269,7 +269,9 @@ GOC_TEST(traffic_population_scales_with_road_net) {
     std::size_t stock = 0, ambient = 0, vans = 0;
     for (const auto& e : w->entities().all()) {
         // (sec. 3): the section-14 tag-12 vans drive the lanes too.
-        if (e.kind == goc::core::EntityKind::Vehicle && e.raw_tag == 12) ++vans;
+        // KIT1 (GOCS v109): a gang's authored van (sections 6-9, 0x4474A0) is a garage
+        // vehicle, not road-net traffic (Scene1: 3 / 4 / 5 for g0..g2).
+        if (e.kind == goc::core::EntityKind::Vehicle && e.raw_tag == 12 && e.gang < 0) ++vans;
         if (e.kind != goc::core::EntityKind::Vehicle || e.raw_tag != 13) continue;
         if (e.gang >= 0) continue;   // gang garage cars: the driving system's
                                      // fleet, not road-net traffic agents

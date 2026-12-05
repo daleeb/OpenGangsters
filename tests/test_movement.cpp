@@ -682,6 +682,7 @@ GOC_TEST(move_ambient_walkers_stay_on_walkable_cells) {
         std::vector<goc::core::Entity> probes;
         for (const auto& e : store.all()) {
             if (e.kind != goc::core::EntityKind::Vehicle || e.raw_tag != 12) continue;
+            if (e.gang >= 0) continue;   // KIT1: the gangs' authored vans (Scene1: 3 / 4 / 5)
             goc::core::Entity p;
             p.id = 0xFFF1C000u + static_cast<std::uint32_t>(probes.size());
             p.kind = goc::core::EntityKind::Person;

@@ -31,7 +31,7 @@ struct GangLedger {
     std::int64_t illegal_income = 0;   // +0x4F4 illegal premises profits
     std::int64_t sales_income = 0;     // +0x4F8 depot liquidation sales
     std::int64_t wages_paid = 0;       // +0x4FC payroll bill (+ lawyer retainer)
-    std::int64_t purchases_paid = 0;   // +0x500 equipment/vehicle/bribe buys
+    std::int64_t purchases_paid = 0;   // +0x500 the bribe lane (0x4DD6A0, 0x75F940)
     std::int64_t protection_paid = 0;  // +0x504 repair installments + election week
     std::int64_t setup_paid = 0;       // +0x508 setup installments + new builds
     std::int64_t levy_base = 0;        // +0x50C 20% of weekly net
@@ -265,7 +265,16 @@ struct VictoryInfo {
     // 0x6161E0 spiral takes the first free two-lane cell (DrivingSystem::seed_gang_garages).
     // Off: the recode's lane berth (a pre-v93 generated city). Not saved: the generator sets it.
     bool starting_cars_at_hq = false;
+    // KIT1 (G1, GOCS v109): a generated city's starting stock words, written on all four
+    // commands by 0x6CC190: +0x330 (revolvers) = the clamped hoods - 1 (L257) and +0x340
+    // (dynamite) = Constants[4], dword_902848. -1 = none (a scenario, whose
+    // stock is its sections 6-9 words). Not saved: the generator sets it, and a save's own
+    // armory block carries the stock (so a pre-v109 "New City" save keeps its old, empty
+    // start).
+    int starting_revolvers = -1;
+    int starting_dynamite = -1;
     std::string briefing;      // optional embedded string -> city[8630]
+    bool has_briefing = false; // The flag byte was set (a flagged empty string is non-null)
 };
 
 // Weekly outcome byte (city+0x16D0; evaluator sub_666F40 + lose checks).

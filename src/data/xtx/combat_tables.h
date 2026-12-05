@@ -13,14 +13,18 @@
 #include <string>
 #include <vector>
 
+#include "data/xtx/data_file.h"
+
 namespace goc::data {
 
 class HitDamageTables {
 public:
     static std::optional<HitDamageTables> parse(const std::string& hit_text,
                                                 const std::string& damage_text);
-    // Loads + XTX-decodes "Hit Table.xtx" and "Damage Table.xtx" from data_dir.
-    static std::optional<HitDamageTables> load_from_dir(const std::string& data_dir);
+    // Loads "Hit Table.txt" and "Damage Table.txt" from data_dir through
+    // read_data_file (0x5A8200 @0x5A8238 / 0x5A8300; 0x701470's .txt-first rule).
+    static std::optional<HitDamageTables> load_from_dir(const std::string& data_dir,
+                                                        DataLoadError* err = nullptr);
 
     // Base hit % (sub_5A80A0 semantics): 0 when row < 0 or range out of bounds.
     int hit(int row, int range_cells) const;
@@ -52,7 +56,9 @@ struct CrimeRow {
 class CrimeTable {
 public:
     static std::optional<CrimeTable> parse(const std::string& text);
-    static std::optional<CrimeTable> load_from_dir(const std::string& data_dir);
+    // "crime.txt" through read_data_file (0x650EE0 @0x6523AC).
+    static std::optional<CrimeTable> load_from_dir(const std::string& data_dir,
+                                                   DataLoadError* err = nullptr);
 
     std::size_t size() const { return rows_.size(); }
     const CrimeRow& operator[](std::size_t order_type) const { return rows_[order_type]; }

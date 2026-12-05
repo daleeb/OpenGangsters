@@ -11,12 +11,15 @@
 // app state) stays in run() until the screens are modules.
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <memory>
 #include <string>
 
 #include "core/map/city_gen.h"
 #include "core/sim/save_state.h"
+#include "data/xtx/scenario_manifest.h"
 #include "game/app_context.h"
 #include "present/views/iso_view.h"
 
@@ -68,7 +71,15 @@ public:
                         const core::SaveGenIdentity* ident = nullptr);
     // G2B: the New Game identity blob a fresh generated city's human command
     // takes (0x6CBE10's named arm); the app sets it from the Change Details page.
-    void set_leader_blob(const core::CityGenParams::LeaderIdentity& b) { leader_blob_ = b; }
+    // Also the menu copy of the session start block's identity[0] (dword_902910 +0x34,
+    // 0x63C090 @0x63DCB4); identity[1..3] are zero (0x633E50 L258). A restart does NOT call it:
+    // 0x7047D0 applies the block as it stands.
+    void set_leader_blob(const core::CityGenParams::LeaderIdentity& b) {
+        start_ids_ = {b, {}, {}, {}};
+    }
+    // The scenario manifest (the session description of a scenario start is its
+    // manifest text, 0x450F80). Owned by the app's catalog.
+    void set_manifest(const std::optional<data::ScenarioManifest>* m) { manifest_ = m; }
     // The boot-path AI difficulty: --ai wins over DEFAULT_OPPONENTS.
     int boot_ai_difficulty() const;
     // The one-line "[sim] config" echo of the applied difficulty knobs.
@@ -102,6 +113,11 @@ public:
         // The world behind the menu is a fresh scene nobody asked for and the
         // session that was live is gone: the caller drops it.
         bool rebuilt = false;
+        // A new city (or a New City save's rebuild) stopped by a data
+        // table: the table's name as retail asks for it ("Data\\economics.txt";
+        // "Data" when the folder itself is missing). Empty otherwise. The full
+        // reason went to stderr, and so to log.txt.
+        std::string data_fail_file;
     };
     // `economy` = the New Game economy band (0..2), `opponents` the AI
     // difficulty, `leader` the "F. Last" session name (generated cities).
@@ -128,7 +144,16 @@ private:
     // Stepped where a build starts replacing the World (load_scene
     // / generate_scene): start_save reads whether its attempt got that far.
     std::uint32_t world_builds_ = 0;
-    core::CityGenParams::LeaderIdentity leader_blob_;   // G2B
+    // The data table that stopped the last generate_scene (empty
+    // when it did not stop on one): StartResult::data_fail_file.
+    std::string data_fail_file_;
+    // The session start block's four identities (dword_902910 +0x34 / +0x88 / +0xDC /
+    // +0x130). [0] is the menu's Change Details blob (G2B) until a master load
+    // overwrites all four from the loaded commands (0x657D90).
+    std::array<core::CityGenParams::LeaderIdentity, 4> start_ids_{};
+    const std::optional<data::ScenarioManifest>* manifest_ = nullptr;
+    void capture_start_ids();   // 0x657D90: identity[g] = command g's identity
+    void apply_start_ids();     // 0x669190: 0x669210 over the four commands
 };
 
 }  // namespace goc::game

@@ -24,8 +24,17 @@
 //   pass 3: free = team people +0x1AC - Σwhole-week crew - Σgroup max
 //       crew + 1; free < 0 -> -2 (loc_491CA6); else the bin-packer (below),
 //       and the return team+0x174 (>= 0).
-//   The recode's plan entries carry no per-order assignee (+0x58), so pass 2
-//   never runs (its -4 / group -1 have no recode input).
+//   (lane ORD7): the assignee +0x58 is the card's preferred person (0x682450 cmd 21
+//   -> 0x48F860 L76, card +11820 packed by 0x5B9A00). The recode books such
+//   an order on the preferred man himself (gang_page: unit = pref), so a plan entry whose
+//   unit is not the team's head carries one (GroupTimeTeam::assignees). Pass 1 skips its
+//   time test and bins (L365 `if (+0x58) goto LABEL_33`); pass 2 groups the list by +0x58
+//   (0x402B53(0x403B20)): every group's person must be on the team (0x407054, else -4),
+//   then each group's Σ 0x408152 order times over city[8634] = 12000 is -1; each group adds
+//   its largest crew to the pass-3 count (v113, L845) and to +0x174 (L1149).
+//   REDUCTIONS: the groups run in ascending entity order (retail: its pointer sort), and
+//   each group order's time is priced from the team position (the group's own +0x50 start
+//   word is not modelled), as pass 1 prices its orders.
 //
 // The pass-3 bin-packer (0x4917D0, 0x493230 via thunk
 // 0x4016C7; decoded 2026-11-05):
@@ -163,11 +172,17 @@ struct OrderTimeEnv {
 // One team as 0x4917D0 sees it.
 struct GroupTimeTeam {
     std::vector<const Order*> orders;   // the team list, new order included
+    // Each order's +0x58 assignee (entity index + 1, 0 = none), parallel to orders
+    // (shorter = the rest 0), and the team's +0x1A0 member list (index + 1) 0x407054 tests.
+    std::vector<std::uint32_t> assignees;
+    std::vector<std::uint32_t> members;
     long long others_money = 0;   // Σ +0x20 of kinds 6/8/9/0x11, other teams
     long long cash = 0;           // gang +0x514
     bool ai_gang = false;         // 0x46C4B0 (city+1532+g) byte
     int guns = 0;                 // Σ team +0x184..+0x194
     int bombs = 0;                // team +0x198
+    // team +0x19C, written by every group_time_check on this team (the last run's count).
+    mutable int bombs_counted = 0;
     int people = 0;               // team +0x1AC (member-list count)
     bool car = false;             // team +0x278 (vehicle list +0x22C > 0)
     int from_col = 0, from_row = 0;   // team +0x250 (fine cell)

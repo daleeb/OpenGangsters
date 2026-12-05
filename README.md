@@ -14,7 +14,7 @@ same police and F.B.I., now running natively on 64-bit Windows 10 and 11.
 
 ### Windows
 
-Get `OpenGangsters-Setup-1.2.exe` from the [Releases](../../releases) page and run it.
+Get `OpenGangsters-Setup-1.3.exe` from the [Releases](../../releases) page and run it.
 
 The setup:
 
@@ -27,7 +27,7 @@ No Visual C++ redistributable or other runtime is needed.
 
 ### Linux (64-bit)
 
-Get `OpenGangsters-1.2-linux-x86_64.tar.gz` from the same page, unpack it anywhere and run `./OpenGangsters`. SDL3 comes
+Get `OpenGangsters-1.3-linux-x86_64.tar.gz` from the same page, unpack it anywhere and run `./OpenGangsters`. SDL3 comes
 in the archive.
 
 The game folder comes from a Windows install, a Wine prefix, or the GOG.com installer unpacked with `innoextract`.
@@ -46,6 +46,10 @@ You can also start it with `--game-root <folder>`. Saves and settings go to `~/.
 - **Your saves are safe.** Saves, settings and the Hall of Fame live in `%APPDATA%\OpenGangsters`, so they survive
   reinstalls and upgrades; uninstalling asks before deleting them. The original game's folder is only read, never
   written to.
+- **The original manual on F9.** Press F9 in the game to open the original manual (`Manual.pdf`, included with the
+  GOG.com release) from your game folder in your PDF viewer.
+- **Data mods.** Plain-text data files in the game's `Data` folder (for example `Constants.txt`) are read before the
+  shipped `.xtx` files, as the original game does.
 - **Cutscenes and soundtrack.** The original Smacker videos and the GOG.com soundtrack play as they did.
 - **Tested.** More than 2,000 automated tests check the rules of the game.
 
@@ -55,7 +59,7 @@ The first time it starts, OpenGangsters asks whether it may check GitHub for new
 say yes.
 
 If you say yes, the game sends one request to `api.github.com` at most once a day, asking for the latest OpenGangsters
-release. The request carries the game's version (`User-Agent: OpenGangsters/1.2`) and nothing else: no ID, no
+release. The request carries the game's version (`User-Agent: OpenGangsters/1.3`) and nothing else: no ID, no
 statistics, no cookies. Like any web request, it shows GitHub your IP address. If a newer version is out, a line on the
 main menu says so; click it to open the release page in your browser. The game never downloads or installs anything
 itself.
@@ -84,6 +88,13 @@ from `%APPDATA%\OpenGOC` to `%APPDATA%\OpenGangsters`.
 folder and change the `GameRoot=` line.
 
 **Where are my saves?** Press Win+R and type `%APPDATA%\OpenGangsters`.
+
+**A game won't start (LOAD FAILED).** The red banner names the data file that could not be read. `log.txt` in the
+saves folder (`%APPDATA%\OpenGangsters` on Windows, `~/.local/share/OpenGangsters` on Linux) has the details: the file
+names tried and why each failed. The previous run's log is kept as `log.old.txt`. Include it when you report a problem.
+
+**F9 says there is no Manual.pdf.** The manual comes with the GOG.com release of the original game. Put `Manual.pdf` in
+the game folder (the one with the `Graphics` folder inside it).
 
 ## Building from source
 

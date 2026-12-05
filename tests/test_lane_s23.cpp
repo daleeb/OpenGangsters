@@ -150,6 +150,8 @@ GOC_TEST(s23_weekly_hire_culls_the_list_then_hires_its_head) {
     std::vector<std::size_t> men;
     for (int k = 0; k < 6; ++k) {
         men.push_back(s23_free_man(*w, 29, hc + 1, hr + 1, 0xFA231000u + static_cast<std::uint32_t>(k)));
+        // The unemployed arm debits +0x518 by his OLD +0x7E word (0x6D7080 L418).
+        const_cast<Entity&>(w->entities().all()[men.back()]).baked_wage = 17;
         w->debug_list_recruit(1, static_cast<std::uint32_t>(men.back()) + 1);
     }
     const std::size_t clerk = s23_free_man(*w, 26, hc + 1, hr + 1, 0xFA231100u);
@@ -176,7 +178,9 @@ GOC_TEST(s23_weekly_hire_culls_the_list_then_hires_its_head) {
         EXPECT(!s23_listed(*w, 1, men[k]));
     }
     EXPECT_EQ(w->entities().all()[clerk].gang, -1);
-    EXPECT_EQ(gd.ledger.ai_budget, budget0 - paid);
+    // 0x6D7080 L418: +0x518 -= the old +0x7E word (17 each), taken before the register.
+    EXPECT_EQ(gd.ledger.ai_budget, budget0 - 3 * 17);
+    (void)paid;
     // No hood is minted at the HQ: the list is 0x6D7080's only source.
     std::size_t minted = 0;
     for (const Entity& e : w->entities().all())

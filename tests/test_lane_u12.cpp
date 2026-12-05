@@ -73,6 +73,10 @@ void make_held_lot(Cell& c, int h) {
     c.runner_entity = 0;
     c.occupied = 0;
     c.runner_gang = static_cast<std::int8_t>(h);
+    // What 0x525710's install leaves on a Lot: vacant (0x525710 tail vt+0xD8 on a Lot)
+    // and known to its holder (class 0x1E @0x5260F8).
+    c.vacant = true;
+    c.known_mask = static_cast<std::uint8_t>(1u << h);
 }
 
 // A block whose inner 3x3 nobody holds (no gang binding, no premises).
@@ -176,14 +180,14 @@ GOC_TEST(u12_held_vacant_3x3_gives_cap_9_and_the_illegal_list) {
     EXPECT(goc::game::setup_front(g, ents, h, cx, cy, &fx, &fy));
     EXPECT_EQ(fx, cx);
     EXPECT_EQ(fy, cy - 1);
-    // With exactly one type 3 master among them, the cascade keeps the
-    // highest set bit of all the passing neighbours: NW (0x80).
+    // With exactly one type 3 master among them, the cascade keeps the LOWEST set bit
+    // of all the passing neighbours (0x69DAB0 @0x69DEC6-@0x69DEFC): N.
     Cell& nw = *grid_of(r).at_mutable(static_cast<std::uint32_t>(cx - 1),
                                       static_cast<std::uint32_t>(cy - 1));
     nw.type = 3;
     nw.cls = CellClass::Business;
     EXPECT(goc::game::setup_front(g, ents, h, cx, cy, &fx, &fy));
-    EXPECT_EQ(fx, cx - 1);
+    EXPECT_EQ(fx, cx);
     EXPECT_EQ(fy, cy - 1);
     // A single passing neighbour is the front: only E held.
     for (int dy = -1; dy <= 1; ++dy)

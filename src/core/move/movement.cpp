@@ -2,6 +2,7 @@
 #include "core/move/movement.h"
 
 #include <algorithm>
+#include <limits>
 
 #include "core/move/civilian_director.h"
 #include "core/move/ped_router.h"
@@ -100,6 +101,13 @@ std::uint8_t MovementSystem::flip_from_delta(int dx, int dy) {
 constexpr std::uint8_t kT16[33] = {2,  10, 9,  9,  8,  7,  7,  6,  6,  6,  5,
                                    5,  4,  3,  3,  2,  2,  2,  1,  1,  0,  15,
                                    15, 14, 14, 14, 13, 13, 12, 11, 11, 10, 10};
+
+void MovementSystem::stand_block(Entity& e, bool zero_facing, bool zero_frame) const {
+    e.action = static_cast<std::uint8_t>(data::PersonAction::Stand);
+    if (actions_) e.anim_id = actions_->anim_for(e.anim_set, e.action);
+    if (zero_facing) e.facing = 0;
+    if (zero_frame) e.frame = 0;
+}
 
 void MovementSystem::face_toward(int dx, int dy, int facings, std::uint8_t& facing,
                                  std::uint8_t& flip) {
@@ -810,6 +818,28 @@ bool MovementSystem::order_goto(std::size_t entity_index, int dest_col, int dest
     return true;
 }
 
+// 0x565120's whole axis rule inside one cell (0x564060 0x565E40 L44's
+// same-cell arm): PedRouter::leg already ports @0x565182-@0x52523C (M4 verified the operands),
+// so the goals are its push order reversed into walk order (the last pushed walks first).
+std::vector<MovementSystem::LaneGoal> MovementSystem::lane_route_cell(int col, int row, int ax,
+                                                                      int ay, int bx,
+                                                                      int by) const {
+    if (!grid_ || legacy_walk_ || grid_->fine_height() > 256) return lane_route(ax, ay, bx, by);
+    if (!cache_valid_) rebuild_walk_cache();
+    const PedRouter r(*grid_, river_, 0);
+    const std::vector<PedGoal> g = r.leg(PedPos{col, row, ax, ay}, PedPos{col, row, bx, by}, false);
+    std::vector<LaneGoal> out;
+    for (auto it = g.rbegin(); it != g.rend(); ++it) {
+        LaneGoal k;
+        k.sx = static_cast<std::int8_t>(it->sx);
+        k.sy = static_cast<std::int8_t>(it->sy);
+        k.gx = static_cast<std::int8_t>(it->dx);
+        k.gy = static_cast<std::int8_t>(it->dy);
+        out.push_back(k);
+    }
+    return out;
+}
+
 // 0x565120 (056/00565120.txt) with start and end on one cell, not in a
 // building (0x4080C6 false: the L13 test). The goals are pushed at the list head, the
 // full-destination goal first, so the second runs first: |dy| <= |dx| runs y (to the
@@ -1102,10 +1132,11 @@ void MovementSystem::pick_directed_step(Entity& e, State& s, IRng& rng) const {
         // 0x564060 to the order's dest; C13 s3: the men walk 1-2 sub a tick
         // inside the post cell). Only these walks carry dest sub bytes on a
         // police walker (set_dest_sub); every other walk arrives on the cell
-        // as before. REDUCTION: inside the cell he takes the y byte, then the x
-        // byte (C13's heads 7648 / 6397 do); retail's lane chain through the
-        // cell (0x564060's in-cell nodes) is not reproduced. Eight in-cell legs
-        // that never reach the bytes give up (a blocked step).
+        // as before. Inside the cell his route is 0x564060 = one 0x565120
+        // (the same-cell arm), whose axis rule is lane_route_cell (the old y-then-x legs and
+        // their eight-leg give-up were recode-only). INTERIM P3 walks the
+        // router's goals end to end: the in-cell route is installed when he reaches the cell
+        // with no lane.
         // A walk with in-cell goals (set_lane: a post
         // man's 0x565F00 copy, his head's 0x565120 route) runs them in order, each a leg on
         // its sign bytes (both set: a diagonal), ending on its bytes (0x5D2740's Walk goal
@@ -1117,23 +1148,15 @@ void MovementSystem::pick_directed_step(Entity& e, State& s, IRng& rng) const {
         const bool police = e.raw_tag >= 17 && e.raw_tag <= 20;
         if (police && s.dest_sx >= 0 && s.dest_sy >= 0 &&
             (e.sub_x != s.dest_sx || e.sub_y != s.dest_sy) && s.repath < 8) {
-            ++s.repath;
-            const bool along_y = e.sub_y != s.dest_sy;
-            const int stop = along_y ? s.dest_sy : s.dest_sx;
-            const int d = sign(stop - (along_y ? e.sub_y : e.sub_x));
-            start_walk(e, s, along_y ? 0 : d, along_y ? d : 0);
-            s.leg_stop = static_cast<std::uint8_t>(stop + 1);
-            if (along_y) {
-                s.lane_x = e.sub_x;   // the x byte he holds on the y leg
-                s.lane_y = static_cast<std::int8_t>(stop);
-            } else {
-                s.lane_x = static_cast<std::int8_t>(stop);
-                s.lane_y = e.sub_y;
+            ++s.repath;   // GUARD (not retail): eight installs that never reach the bytes end the walk
+            s.lane = lane_route_cell(e.fine_col, e.fine_row, e.sub_x, e.sub_y, s.dest_sx,
+                                     s.dest_sy);
+            s.lane_at = 0;
+            s.lane_stop_x = s.lane_stop_y = -1;
+            if (!s.lane.empty()) {
+                run_lane_goal(e, s);
+                return;
             }
-            s.target_col = e.fine_col;
-            s.target_row = e.fine_row;
-            s.path.clear();
-            return;
         }
         s.directed = false;
         s.done = true;
@@ -1408,7 +1431,18 @@ void MovementSystem::tick(EntityStore& entities, IRng& rng, int tick_scale) {
     // the CURRENT car state (pure function of serialized state — a loaded
     // game re-derives the same holds; nothing is saved).
     if (traffic_ && crossing_checks_) traffic_->rebuild_sweep(entities);
-    plan_budget_ = kPlanBudgetPerTick;
+    // P2 (lane DSP1, the user's ruling "1:1 with retail, fix every
+    // compromise", 2026-12-01): no plan budget. Retail builds a walk's route in the call that
+    // sets the walk: the order compiler 0x568870 case 0 calls 0x407068 = 0x564060, which
+    // returns the goal list there and then (0x5642C0 / 0x563DB0 / 0x565120, the PedRouter
+    // port, route_goals); nothing queues or defers it, and found no per-tick cap.
+    // The recode's flat 24 plans a tick held late agents (the gang's men, made after the
+    // city's walkers) for ten times the game time at 10X: at the commit the crews stood at
+    // the HQ to t ~ 1700 of the week where 1X let them out before t = 200 (investigation
+    // runs k / l). SP1's fast path is not involved (it sets only how many ticks a frame
+    // runs). Moves the AI's pacing at speed 4 (crossing 100 blocks in week 1-2
+    // with no budget, retail 4): that gap is another deviation the budget was hiding.
+    plan_budget_ = std::numeric_limits<int>::max();
     auto& all = entities.all_mutable();
     for (State& s : states_) {
         if (s.entity_index >= all.size()) continue;
@@ -1634,8 +1668,18 @@ void MovementSystem::tick(EntityStore& entities, IRng& rng, int tick_scale) {
             const int goal = target * 96 + stop, nw = cell * 96 + pos;
             return (dir > 0 ? nw >= goal : nw <= goal) ? goal - cell * 96 : pos;
         };
+        // (STR-A1, 0x5D2740 @0x5D2BE3-@0x5D2C10): a routed leg's stop byte
+        // is a goal's Pos6 too, so the stride that reaches or passes it clamps onto it (cell
+        // and byte) before the cell-change / walkability / fence tests, at any speed. The
+        // travel axis is x for a leg with dx, else y (the axis pick_directed_step wrote the
+        // stop byte for). Without it a 16-20 px stride crossed the target cell's edge and
+        // the step was dropped or the leg ended off-plan.
+        const int stop_x = s.lane_stop_x >= 0 ? s.lane_stop_x
+                           : (s.leg_stop && s.dx != 0 ? s.leg_stop - 1 : -1);
+        const int stop_y = s.lane_stop_y >= 0 ? s.lane_stop_y
+                           : (s.leg_stop && s.dy != 0 && s.dx == 0 ? s.leg_stop - 1 : -1);
         {
-            int nx = lane_clamp(x + step_px * s.dx, col, s.dx, s.lane_stop_x, s.target_col);
+            int nx = lane_clamp(x + step_px * s.dx, col, s.dx, stop_x, s.target_col);
             int ncol = col;
             while (nx < 0) { nx += 96; --ncol; }
             while (nx >= 96) { nx -= 96; ++ncol; }
@@ -1674,7 +1718,7 @@ void MovementSystem::tick(EntityStore& entities, IRng& rng, int tick_scale) {
             }
         }
         {
-            int ny = lane_clamp(y + step_px * s.dy, row, s.dy, s.lane_stop_y, s.target_row);
+            int ny = lane_clamp(y + step_px * s.dy, row, s.dy, stop_y, s.target_row);
             int nrow = row;
             while (ny < 0) { ny += 96; --nrow; }
             while (ny >= 96) { ny -= 96; ++nrow; }

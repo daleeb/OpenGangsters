@@ -63,12 +63,6 @@ void SimCommands::erase_telegram(std::uint32_t id) {
     w_.telegram_feed().erase(id);
 }
 
-std::vector<core::OrderSystem::RevealFlip> SimCommands::take_reveal_flips() {
-    std::vector<core::OrderSystem::RevealFlip> out = w_.orders().reveal_flips();
-    if (!out.empty()) w_.orders().clear_reveal_flips();
-    return out;
-}
-
 // ---- orders -------------------------------------------------------------------
 
 // The planning-vs-live routing the book tray and the armed click shared:
@@ -125,9 +119,75 @@ CmdResult SimCommands::issue_armed_order(const ArmedOrderCmd& c) {
             id = static_cast<CmdId>(0x0100 | kArmedOrderModes[m].net_cmd);
             break;
         }
+    // (lane ORD7): every armed verb ends in 0x6DA370 (0x70C780 / 0x70CB40 / 0x70CF00
+    // via 0x40277A; a network client's cmd 11 reaches it through 0x6DDF40). For kind 26 it
+    // tests each listed crew head's own +0xC4 (a tag-29 man's head is his +0xBC, else
+    // himself): a gun code 1 / 2 / 3 / 9 / 10 passes, anything else issues nothing,
+    // the man keeps his order and, for the local gang, says bark 9. A head that
+    // passes goes to 0x6DA6D0, the group dispatch: there is no 0x4917D0 (GroupTime, the
+    // armory / time refusals) on this path. Planning keeps the recode's week-plan routing.
+    const auto& all = w_.entities().all();
+    if (c.order.kind == core::OrderKind::KillPerson && c.unit < all.size()) {
+        const core::Entity& man = all[c.unit];
+        std::size_t head = c.unit;
+        if (man.raw_tag == 29 && man.head_index1 != 0 && man.head_index1 <= all.size())
+            head = man.head_index1 - 1;
+        if (!core::is_gun_code(all[head].weapon)) {
+            if (static_cast<int>(c.gang) == human_gang_idx(w_))
+                w_.push_order_bark(static_cast<std::uint32_t>(head), 9);
+            return fire(id, refused({}, core::kRefusalNone));
+        }
+    }
+    if (!w_.planning()) {
+        if (c.unit >= all.size() ||
+            (all[c.unit].kind == core::EntityKind::Person && !all[c.unit].alive))
+            return fire(id, refused({}, core::kRefusalNotEnoughPeople));
+        w_.orders().clear(c.unit);
+        w_.orders().assign(c.unit, c.order);
+        return fire(id, done());
+    }
     const int r = route_order(c.gang, c.unit, c.order);
     if (r != core::kRefusalNone) return fire(id, refused({}, r));
     return fire(id, done());
+}
+
+void SimCommands::street_ack(std::uint32_t gang, const std::vector<std::size_t>& men,
+                             core::OrderKind kind) {
+    // 0x6DA6D0: the planning halt has no 0x6DA6D0 call (the week plan books
+    // through 0x48FF60); the ack is the local gang's (@0x6DBAF5).
+    if (w_.planning() || static_cast<int>(gang) != human_gang_idx(w_)) return;
+    const auto& all = w_.entities().all();
+    const auto head_of = [&](std::size_t m) {
+        std::size_t head = m;
+        if (all[m].raw_tag == 29 && all[m].head_index1 != 0 &&
+            all[m].head_index1 <= all.size())
+            head = all[m].head_index1 - 1;
+        return head;
+    };
+    std::vector<std::size_t> heads;
+    for (const std::size_t m : men) {
+        if (m >= all.size()) continue;
+        const std::size_t head = head_of(m);
+        if (std::find(heads.begin(), heads.end(), head) == heads.end()) heads.push_back(head);
+    }
+    for (const std::size_t head : heads) {
+        // 0x6DA370: a Kill head without a gun was refused (bark 9), no order.
+        if (kind == core::OrderKind::KillPerson && !core::is_gun_code(all[head].weapon))
+            continue;
+        // 0x6DA6D0: the group's rank-28 / 31 members; exactly one and he
+        // is riding a car (vt+0xA4 = 0x5DDD60) -> the order goes to him whole, no ack.
+        int ranked = 0;
+        std::size_t last = head;
+        for (const std::size_t m : men) {
+            if (m >= all.size() || head_of(m) != head) continue;
+            if (all[m].raw_tag == 28 || all[m].raw_tag == 31) {
+                ++ranked;
+                last = m;
+            }
+        }
+        if (ranked == 1 && all[last].aboard) continue;
+        w_.push_order_bark(static_cast<std::uint32_t>(head), core::World::kBarkAckMarker);
+    }
 }
 
 CmdResult SimCommands::stop_unit(const StopUnitCmd& c) {
@@ -188,7 +248,31 @@ CmdResult SimCommands::plan_remove(const PlanRemoveCmd& c) {
     note(c);
     CmdResult r;
     r.ok = w_.plan_remove(c.gang, c.entry);
+    r.refusal = w_.last_cancel_refusal();   // 0x5BA630: the re-run's voiced code
     return fire(CmdId::PlanRemove, r);
+}
+
+CmdResult SimCommands::plan_book_dup(const IssueOrderCmd& c) {
+    note(c);
+    CmdResult r;
+    if (!w_.planning()) return fire(CmdId::PlanBookDup, r);
+    const std::size_t idx = w_.plan_book_raw(c.gang, c.unit, c.order);
+    if (idx == SIZE_MAX) return fire(CmdId::PlanBookDup, r);
+    w_.plan_group_time(c.gang, c.unit);   // 0x5B9C00 L139: the verdict is dropped
+    r.ok = true;
+    r.amount = static_cast<std::int64_t>(idx);
+    return fire(CmdId::PlanBookDup, r);
+}
+
+CmdResult SimCommands::plan_gate_booked(const PlanRemoveCmd& c) {
+    note(c);
+    CmdResult r;
+    core::Order trimmed;
+    const int rc = w_.plan_gate_booked(c.gang, c.entry, &trimmed);
+    r.ok = rc == core::kRefusalNone;
+    r.refusal = rc;
+    if (rc == core::kRefusalOnlyThisMuch) r.area = trimmed.area;
+    return fire(CmdId::PlanGateBooked, r);
 }
 
 // ---- the roster verbs ------------------------------------------------------------
@@ -363,11 +447,12 @@ CmdResult SimCommands::dismiss(const DismissCmd& c) {
 CmdResult SimCommands::kill_member(const KillMemberCmd& c) {
     note(c);
     if (!w_.card_kill(c.unit)) return fire(CmdId::KillMember, refused());
-    const std::uint32_t l1 = c.unit + 1;
-    // RE-findings C1: retail's ordered execution (0x680730) is voice-only —
-    // mark the flip so the death observer skips the gunshot+scream
-    // one-shots.
-    if (snd_) snd_->note_card_kill(l1);
+    // Retail's ordered execution (0x680730 local branch -> 0x680810 / 0x67C7B0) is
+    // voice-only: the management book's one voice, ManDie / WomenDie by the victim's +0x28 bit
+    // 0, flat, wherever the camera is, dropped while the book's voice handle is busy.
+    if (snd_ && c.unit < w_.entities().all().size())
+        snd_->play_book_voice(
+            death_rel_path(snd_->voice_female(w_.entities().all()[c.unit], c.unit)));
     return fire(CmdId::KillMember, done());
 }
 
@@ -375,7 +460,8 @@ CmdResult SimCommands::kill_member(const KillMemberCmd& c) {
 
 CmdResult SimCommands::bribe_official(const BribeOfficialCmd& c) {
     note(c);
-    const int q = w_.bribe_official_quote(c.gang, c.target);
+    // (lane LAW2): books the lawyer's kind-41 order; the price is paid at his answer.
+    const int q = w_.bribe_official_quote(c.gang, c.target, c.official_index1);
     if (w_.bribe_official(c.gang, c.target, c.official_index1)) {
         CmdResult r = done();
         r.amount = q;
@@ -467,7 +553,22 @@ CmdResult SimCommands::set_prisoner_read_cursor(const SetPrisonerCursorCmd& c) {
 CmdResult SimCommands::set_prisoner_action(const SetPrisonerActionCmd& c) {
     note(c);
     CmdResult r;
+    std::size_t captive1 = 0;
+    if (c.abduction < w_.orders().abductions().size())
+        captive1 = w_.orders().abductions()[c.abduction].captive_index1;
     r.ok = w_.set_prisoner_action(c.abduction, c.action, c.gang);
+    // The book's voice (+0x33EC) at the prisoner screen. Kill 0x682BB0:
+    // Man/WomenDie; beat 0x682980: Man/WomenKillAssault when the prisoner's life
+    // state is non-zero after the beating (progress >= 16 killed him), else Man/WomenAssault.
+    // By his +0x28 bit 0. The street AssaultPerson order voices nothing.
+    if (r.ok && snd_ && captive1 != 0 && captive1 <= w_.entities().all().size() &&
+        (c.action == core::kPrisonerKill || c.action == core::kPrisonerAssault)) {
+        const core::Entity& v = w_.entities().all()[captive1 - 1];
+        const bool fem = snd_->voice_female(v, captive1 - 1);
+        snd_->play_book_voice(c.action == core::kPrisonerKill
+                                  ? death_rel_path(fem)
+                                  : assault_rel_path(fem, !v.alive));
+    }
     return fire(CmdId::SetPrisonerAction, r);
 }
 
@@ -506,7 +607,7 @@ CmdResult SimCommands::book_sale(const CellGangCmd& c) {
     const int fc = static_cast<int>(c.fc), fr = static_cast<int>(c.fr);
     const core::Cell* cc = q.biz_cell(fc, fr);
     if (!cc) return fire(CmdId::BookSale, refused());
-    const int v = w_.sale_value_at(cc->fine_col, cc->fine_row);
+    const int v = w_.cell_quote_value(cc->fine_col, cc->fine_row);   // The confirm's quote
     const auto r = w_.book_sale(cc->fine_col, cc->fine_row, c.gang);
     if (r == core::World::DisposalRefusal::Ok) {
         CmdResult ok = done();

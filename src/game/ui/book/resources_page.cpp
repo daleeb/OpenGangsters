@@ -577,15 +577,15 @@ void ResourcesPage::draw_left(const BookPaint& p) const {
             digits(p, a.mg_ll1, 43, Box{kBCardDigit[i], 18, 13, 18, 13}, v, false);
         };
         if (target == 0) {
-            // +15180: the banner is the team name (entity +352), the gang
-            // card's rule: a boss's team carries the gang name.
+            // +15180: the banner is the team name. (lane PAY1): 0x531030
+            // (and 0x531170 / 0x5312D0 / 0x5315B0) set it from the roster
+            // person's +352 (Entity::team_name), the name the gang card's line
+            // edits; it was the first word of his name + "'s team". The gang
+            // card's rules stay: a boss's team carries the gang name, an unset
+            // lieutenant's line reads "No name" (0x687170).
             std::string team;
-            if (e.raw_tag != 31) {
-                std::string ln = bx_.wq.person_name(e);
-                const std::size_t sp = ln.find(' ');
-                if (sp != std::string::npos) ln.resize(sp);
-                if (!ln.empty()) team = ln + "'s team";
-            }
+            if (e.raw_tag == 28)
+                team = e.team_name.empty() ? std::string("No name") : e.team_name;
             if (team.empty()) team = w.gangs()[g].name;
             p.textB(kBCardBanner, team, ink);
             p.put_hotB(a.mg_ll, 17, kBCardBtn[2]);

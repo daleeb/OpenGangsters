@@ -6,7 +6,7 @@ int lieutenant_count(const std::vector<core::Entity>& all, int gang) {
     int n = 0;
     for (const core::Entity& e : all)
         if (e.kind == core::EntityKind::Person && e.alive && e.gang == gang &&
-            e.raw_tag == 28)
+            e.raw_tag == 28 && !e.no_employer)
             ++n;
     return n;
 }

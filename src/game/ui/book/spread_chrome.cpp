@@ -15,11 +15,13 @@
 #include "game/ui/biz_popup.h"
 #include "game/ui/book/accountant_page.h"
 #include "game/ui/book/gang_page.h"
+#include "game/ui/book/hire_page.h"
 #include "game/ui/book_layout.h"
 #include "game/ui/book_tables.h"
 #include "game/ui/drag_payload.h"
 #include "game/ui/book/lawyer_page.h"
 #include "game/ui/book/resources_page.h"
+#include "game/ui/book/strip_hit.h"
 #include "game/ui/graphs_layout.h"
 #include "game/ui/hud_style.h"
 #include "game/ui/scaled_blit.h"
@@ -51,6 +53,9 @@ WidgetRect confirm_single_rect(const PageSpace& ps, const AppAssets& a,
 }
 
 void SpreadChrome::layout_confirm(const PageSpace& ps, WidgetList& wl) const {
+    // Style 9003 (0x4A5800 "Generating new city. Please wait.....") has no button and
+    // nothing to click.
+    if (bx_.confirm.buttons == kConfirmNoButtons) return;
     if (confirm_button_frame(bx_.confirm.buttons) >= 0) {
         // The one-button message box — its button closes it.
         wl.add(kCfOkId,
@@ -73,7 +78,7 @@ void SpreadChrome::layout_confirm(const PageSpace& ps, WidgetList& wl) const {
            });
     wl.add(kCfNoId, page_widget(ps, kCfNoX, kCfNoY, kCfBtnW, kCfBtnH),
            [this] {
-               bx_.confirm = BookConfirm{};
+               confirm_decline(bx_.confirm);   // NO runs on_no
                bx_.cues.play(UiCue::Click);
                std::printf("[drag] confirm declined\n");
            });
@@ -172,8 +177,12 @@ void SpreadChrome::layout_tail(const PageSpace& ps, WidgetList& wl) const {
     const bool gang_bm = lp == BookLeft::Gang;
     const bool res_bm = lp == BookLeft::Resources;
     const bool card_bm = lp == BookLeft::Accountant || lp == BookLeft::Lawyer;
+    // (lane PAY1): the pool bookmark 739 is state 2 while the Hoods register is
+    // empty (+15068 := 2 on +9796 == 0, 0x5FF5E0 0x600EF0): no press.
+    const bool pool_empty = pool_hoods(bx_.app.world).empty();
     for (int i = 0; i < 3; ++i) {
         if (!gang_bm && !res_bm && !(card_bm && i == 1)) continue;
+        if (i == 0 && pool_empty) continue;
         wl.add(kBmPoolId + i, page_widget(ps, ui::kBmHit[i]),
                [this, &clip, i] {
                    bx_.cues.play(UiCue::Click);
@@ -353,8 +362,7 @@ HelpClick SpreadChrome::help_click(const PageSpace& cps, float click_x,
                               ? kAcctReports
                               : 1;
             for (int i = 0; i < n && topic < 0; ++i)
-                if (hit(ui::kCatColX + ui::kCatSlotX, ui::kRepItemY6[i], 34,
-                        34))
+                if (hit.berth(ui::rep_tab_b(i), 34, 34))
                     topic = n == 1 ? kAcctAuditOrderCap
                                    : kAcctReportCap0 + i;
             // The name rows +98/+118/+138 (120,63..109) carry help 355
@@ -372,26 +380,28 @@ HelpClick SpreadChrome::help_click(const PageSpace& cps, float click_x,
         if (topic < 0 && clip.left_mode == BookLeft::Gang &&
             !clip.book_open) {
             for (int t = 0; t < ui::kRepTabs && topic < 0; ++t)
-                if (hit(ui::kCatColX + ui::kCatSlotX,
-                        ui::kRepItemY6[t], 34, 34))
+                if (hit.berth(ui::rep_tab_b(t), 34, 34))
                     topic = ui::kRepTipBase + t;
         }
         if (topic < 0 && clip.left_mode == BookLeft::Gang &&
             clip.book_open) {
+            // GL1: the strips' own hit (book/strip_hit.h).
+            const AppAssets& ha = bx_.app.assets;
+            const StripHit cat_hit{cps, book_bank(ha, cps.hi, ha.mg_ll), ui::kBCatCol,
+                                   ui::kCatBaseFr, ui::kCatLitFr};
             for (int i = 0; i < 4 && topic < 0; ++i)
-                if (hit(ui::kCatColX + ui::kCatSlotX,
-                        ui::kCatColY + ui::kCatSlotY[i], 34,
-                        34))
+                if (cat_hit.over_item(ui::cat_tab_b(i), click_x, click_y))
                     topic = 152 + i;
-            if (topic < 0 && clip.right_mode == BookRight::Map) {
+            if (topic < 0 && clip.right_mode == BookRight::Map &&
+                !clip.roster.empty()) {
                 const ui::VerbCat& hc =
                     ui::kVerbCats[clip.book_cat];
+                const StripHit verb_hit{cps, book_bank(ha, cps.hi, ha.mg_lr),
+                                        ui::kBVerbStrip, hc.base_fr, hc.lit_fr};
                 for (int j = 0; j < hc.count && topic < 0;
                      ++j)
-                    if (hit(ui::kVerbStripX + ui::kVerbSlotX,
-                            ui::kVerbStripY +
-                                ui::verb_slot_y(j),
-                            34, 34))
+                    if (verb_hit.over_item(ui::verb_slot_b(ui::kBVerbStrip, j),
+                                           click_x, click_y))
                         topic = static_cast<int>(
                             hc.verbs[j].caption);
             }
@@ -561,10 +571,19 @@ void SpreadChrome::draw_spine(const BookPaint& p) const {
          ui::kBSpine);
     if (mg_spres) {
         p.putB(mg_spres, 0, ui::kBBmBase);
-        for (int i = 0; i < 3; ++i)
+        // (lane PAY1): the strip record +2088 (0x7A62E8: t7, SP_Res base fr0, lit
+        // fr1+i, dim fr4+i, n 3, id 739) draws item 0 dim while the Hoods register is
+        // empty (state +15068 = 2; leaving the Hoods page resets it, 0x414BA0 L575).
+        const bool pool_empty = pool_hoods(bx_.app.world).empty();
+        for (int i = 0; i < 3; ++i) {
+            if (i == 0 && pool_empty && clip.right_mode != BookRight::Hoods) {
+                p.putB(mg_spres, 4, ui::kBBmItem[0]);
+                continue;
+            }
             if (ui::bookmark_lit(i, clip.right_mode, clip.res_section))
                 p.putB(mg_spres, 1 + static_cast<std::size_t>(i),
                      ui::kBBmItem[i]);
+        }
     }
 }
 
@@ -617,6 +636,7 @@ void SpreadChrome::draw_confirm(const BookPaint& p) const {
         }
         flush();
     }
+    if (book_confirm.buttons == kConfirmNoButtons) return;   // Text only
     // A one-button message box paints its Buttons.spr face (the
     // normal frame; the red-ringed +1 twin is not wired to a state here).
     if (const int fr = confirm_button_frame(book_confirm.buttons); fr >= 0) {

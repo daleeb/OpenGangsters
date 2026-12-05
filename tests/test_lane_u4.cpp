@@ -502,43 +502,6 @@ GOC_TEST(u4_scene1_hq_footprint_corner_plain_and_flipped) {
 
 // ---- the users of the point --------------------------------------------------
 
-// IsoView::render_entities' fallback marker (a person with no people bank
-// wired) sits on the centre of his cell's diamond.
-GOC_TEST(u4_fallback_marker_on_the_diamond_centre) {
-    const auto grid = flat_grid(8, 8);
-    goc::assets::TileBank empty;
-    goc::assets::LocationsDat notpl;
-    IsoView view(grid, empty, notpl);
-    goc::core::EntityStore store;
-    goc::core::Entity e;
-    e.kind = goc::core::EntityKind::Person;
-    e.fine_col = 20;
-    e.fine_row = 21;
-    e.gang = 1;
-    store.add(e);
-    Camera cam;
-    float fx = 0.0f, fy = 0.0f;
-    IsoView::cell_centre_view(20, 20, fx, fy);   // the cell above-right of his
-    cam.set_focus(fx, fy);
-    Framebuffer fb;
-    fb.w = 640;
-    fb.h = 480;
-    const goc::assets::Rgba bg{1, 2, 3, 255};
-    fb.px.assign(static_cast<std::size_t>(fb.w) * fb.h, bg);
-    view.render_entities(fb, cam, store);
-    Framebuffer blank = fb;
-    blank.px.assign(blank.px.size(), bg);
-    const Box b = diff_box(fb, blank);
-    float cx = 0.0f, cy = 0.0f, sx = 0.0f, sy = 0.0f;
-    IsoView::cell_centre_view(20, 21, cx, cy);
-    cam.world_to_screen(cx, cy, 640.0f, 480.0f, sx, sy);
-    std::printf("  marker [%d,%d]..[%d,%d], diamond centre (%.0f,%.0f)\n", b.x0, b.y0,
-                b.x1, b.y1, sx, sy);
-    EXPECT(!b.empty());
-    EXPECT((b.x0 + b.x1) / 2 == static_cast<int>(sx) &&
-           (b.y0 + b.y1) / 2 == static_cast<int>(sy));
-}
-
 // The rotate pivot: the glide's target is the focus that puts
 // the pivot block's centre (cell c - c%5 + 2) on the client centre.
 GOC_TEST(u4_rotate_glide_targets_the_block_centre) {
@@ -562,15 +525,16 @@ GOC_TEST(u4_rotate_glide_targets_the_block_centre) {
     cam.set_focus(fx, fy);
     goc::game::Selection sel;
     goc::game::FrameContext fc{fb, cam, 1, sel};
-    // Press on the screen centre; the facade-aware pick names the cell.
+    // Press on the screen centre; the pivot is the plain ground-plane inversion of the
+    // press (0x709380 @0x70A0E8-0x70A12F: 0x7381B0 then idiv 96), not the facade-aware pick.
     int pc = -1, pr = -1;
-    EXPECT(street.view->pick_cell(512.0f, 384.0f, fb, cam, pc, pr));
+    street.view->screen_to_fine(512.0f, 384.0f, fb, cam, pc, pr);
     goc::game::PickMode pick = goc::game::PickRotate{};
     goc::platform::InputFrame in;
     in.clicked = true;
     in.click_x = 512.0f;
     in.click_y = 384.0f;
-    street.armed_click(fc, in, pick, SIZE_MAX, 1.0f, r.book.cmd, r.book.cues);
+    street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues);
     EXPECT(std::holds_alternative<goc::game::PickGlide>(pick));
     if (!std::holds_alternative<goc::game::PickGlide>(pick)) return;
     const auto& g = std::get<goc::game::PickGlide>(pick);
@@ -598,16 +562,17 @@ GOC_TEST(u4_watch_follow_puts_his_map_point_48px_below_centre) {
     IsoView::cell_to_view(110, 90, 30, 61, mx, my);
     for (int flip = 0; flip < 2; ++flip)
         for (float z : {1.0f, 2.0f}) {
-            float fx = 0.0f, fy = 0.0f;
-            goc::game::ui::WatchWindows::follow_focus(e, flip != 0, fx, fy);
             Camera cam;
-            cam.set_focus(fx, fy);
+            goc::game::ui::WatchWindows::follow_camera(e, flip != 0, 124, 239, cam);
             cam.set_zoom(z);   // the chrome scale S
             cam.set_flipped(flip != 0);
             float sx = 0.0f, sy = 0.0f;
             cam.world_to_screen(mx, my, 124.0f * z, 239.0f * z, sx, sy);
-            EXPECT(sx == 62.0f * z);
-            EXPECT(sy == (119.5f + 48.0f) * z);
+            // Re-pin (0x4A9380): the scroll is integer with x & ~1,
+            // X = 19291: plain (19291 - 62) & ~1 = 19228 -> x 63 (was 62), flipped
+            // (19291 + 62) & ~1 = 19352 -> x 61; y = h / 2 (119, integer) + 48 = 167.
+            EXPECT(sx == (flip != 0 ? 61.0f : 63.0f) * z);
+            EXPECT(sy == 167.0f * z);
         }
 }
 

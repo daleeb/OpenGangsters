@@ -1,4 +1,5 @@
 #include "game/cell_info.h"
+#include "core/map/cell_names.h"
 
 #include <cstdio>
 
@@ -37,14 +38,7 @@ const Cell* resolve_master(const CityGrid& grid, const Cell& cell) {
 
 // Illegal-business display names, index = CellPremises::ill_type (the
 // section-1 part-B type order, econ_state.h).
-const char* illegal_name(int t) {
-    static const char* kNames[15] = {
-        "Card Game", "Casino", "Counterfeit Press", "Dice Game",
-        "Gambling Den", "Grifters", "Insider Trading", "Loan Shark",
-        "Moonshine Still", "Numbers Racket", "Office", "Prizefight Ring",
-        "Speakeasy", "Teamsters", "Whorehouse"};
-    return (t >= 0 && t < 15) ? kNames[t] : "Business";
-}
+const char* illegal_name(int t) { return goc::core::illegal_business_name(t); }
 
 std::optional<CellInfo> make_cell_info(const CityGrid& grid,
                                        const goc::data::EconomicsTable& econ,
@@ -125,7 +119,11 @@ std::optional<CellInfo> make_cell_info(const CityGrid& grid,
     }
 
     info.is_business = true;
-    const bool has_kind = cell->biz_kind != 0x80 && cell->biz_kind < econ.size();
+    // (lane ORD7): Economics row 128 ("Engineers") is a real business on a type-3
+    // master; 0x6B10A0 has no kind-128 test. 0x80 is only the recode's "none"
+    // default on the cells that carry no Economics row.
+    const bool has_kind = (cell->type == 3 || cell->biz_kind != 0x80) &&
+                          cell->biz_kind < econ.size();
     info.kind_name = has_kind ? econ[cell->biz_kind].name : "(no business)";
     info.empty = !has_kind;
     info.bankrupt = cell->biz_till < 0;

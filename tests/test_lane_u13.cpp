@@ -173,13 +173,15 @@ GOC_TEST(u13_savename_path_trim_and_capacity) {
     st.save_name_focus = true;
     EXPECT(book::save_name_has_keyboard(st));
     book::save_name_type(st, "A:b?c*d/e\\f|g<h>i\"jklmnopq");
-    EXPECT_EQ(st.save_name, std::string("Abcdefghijkl"));   // 12, no path characters
+    // Re-pin: `? " * < > /` are charset bytes and ARE inserted (0x5FB110; the save
+    // then fails on the file-name rule, 0x7017F0); `: \ |` stay refused (not in the set).
+    EXPECT_EQ(st.save_name, std::string("Ab?c*d/efg<h"));   // 12
     book::save_name_backspace(st);
-    EXPECT_EQ(st.save_name, std::string("Abcdefghijk"));
+    EXPECT_EQ(st.save_name, std::string("Ab?c*d/efg<"));
     st.opt.slot_mode = 1;   // the load list has no edit
     EXPECT(!book::save_name_has_keyboard(st));
     book::save_name_type(st, "z");
-    EXPECT_EQ(st.save_name, std::string("Abcdefghijk"));
+    EXPECT_EQ(st.save_name, std::string("Ab?c*d/efg<"));
 }
 
 // A save written under the pre-U13 naming still lists and loads; the save-mode pick
@@ -355,8 +357,10 @@ GOC_TEST(u13_verb_caption_reshows_within_500ms_of_a_close) {
     const auto fill_at = [&](int slot) {
         const int sx = ui::kVerbStripX + ui::kVerbSlotX;
         const int sy = ui::kVerbStripY + ui::verb_slot_y(slot);
+        // GL1 re-pin (user rule 2026-12-01): the anchor is x + the frState1
+        // frame's width 36 + offs_x + 5 (0x62ACA0 L93; was the recode's 34 + 5).
         const goc::assets::Rgba px =
-            fb.px[static_cast<std::size_t>(ps.Y(sy) + 1) * fb.w + ps.X(sx + 39) + 1];
+            fb.px[static_cast<std::size_t>(ps.Y(sy) + 1) * fb.w + ps.X(sx + 41) + 1];
         return px.r == pal[247].r && px.g == pal[247].g && px.b == pal[247].b;
     };
     const auto draw = [&](int slot, std::uint32_t now) {

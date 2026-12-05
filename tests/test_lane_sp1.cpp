@@ -505,20 +505,20 @@ GOC_TEST(lane_sp1_locked_street_ignores_client_and_order_box_presses) {
     {
         auto fc = r.frame();
         const auto in = r.press_at(bx, by);
-        EXPECT(r.street.box_press(fc, in, pick, hood, r.book.cmd, r.book.cues));
+        EXPECT(r.street.box_press(fc, in, pick, r.book.cmd, r.book.cues));
     }
     EXPECT_EQ(goc::game::armed_mode_of(pick), -1);
     {
         auto fc = r.frame();
         const auto in = r.press_at(static_cast<float>(b.x() + 27), by);
-        EXPECT(!r.street.box_press(fc, in, pick, hood, r.book.cmd, r.book.cues));
+        EXPECT(!r.street.box_press(fc, in, pick, r.book.cmd, r.book.cues));
     }
     // Unlocked: 413 arms mode 0.
     r.street.set_input_lock(false);
     {
         auto fc = r.frame();
         const auto in = r.press_at(bx, by);
-        EXPECT(r.street.box_press(fc, in, pick, hood, r.book.cmd, r.book.cues));
+        EXPECT(r.street.box_press(fc, in, pick, r.book.cmd, r.book.cues));
     }
     EXPECT_EQ(goc::game::armed_mode_of(pick), 0);
 }

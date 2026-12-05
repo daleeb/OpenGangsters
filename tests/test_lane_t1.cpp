@@ -186,7 +186,7 @@ GOC_TEST(t1_savestate_v75_nickname_ladder) {
         std::vector<char> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
         std::uint32_t stamp = 0;
         if (bytes.size() >= 8) std::memcpy(&stamp, bytes.data() + 4, 4);
-        EXPECT_EQ(stamp, 108u);   // S38: v78; S40: v79 (tip marks); -48: v80-v108
+        EXPECT_EQ(stamp, 161u);   // S38: v78; S40: v79 (tip marks); -48: v80-v108; KIT1: v109; PAY1: v110; WK1: v114 (v111-v113 unused); FU1: v115; ACB1: v116 Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161
     }
     {
         BookRig r2("t1lad2");

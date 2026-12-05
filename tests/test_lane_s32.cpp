@@ -186,7 +186,10 @@ GOC_TEST(s32_extort_dwell_counts_person_updates) {
     std::printf("  gang %d: rolled @%d, done @%d: the dwell took %d ticks\n", g, rolled, done,
                 done - rolled);
     EXPECT(rolled >= 0);
-    EXPECT(done - rolled >= 2 * 166 - 4 && done - rolled <= 2 * 166 + 4);
+    // (0x4D0B10): the roll call also takes the first decrement (165 more calls to
+    // reach 0), then the reload call -> ph0, ph0's empty area -> ph4, ph4's done bit, and the
+    // call that ends the order (0x4C5D70 at the top): 169 updates after the roll call.
+    EXPECT(done - rolled >= 2 * 169 - 4 && done - rolled <= 2 * 169 + 4);
 }
 
 // / (S32.3): an AI gang's week re-makes its lieutenants. 0x6D6DA0

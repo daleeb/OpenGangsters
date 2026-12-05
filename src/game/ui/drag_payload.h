@@ -113,6 +113,10 @@ inline int pay_step(int current_wage, bool up) {
 // every tab-drop promote verb): live crew leaders (tag 28) of `gang`. The
 // tag-31 boss is not a lieutenant slot (the recode convention everywhere:
 // AI quota, meetings promotion, succession all count/write tag 28).
+// (lane PAY1): a tag-28 unit with no employer (Entity::no_employer, the city's
+// mobile list: Scene1's human gang has 10 of them) stands on no roster list and
+// is not counted; with them the count read 14 in Scene1 and every promote was
+// refused.
 int lieutenant_count(const std::vector<core::Entity>& all, int gang);
 
 // Team size for one leader — the team-band gate (retail `rec[8] < 9`):

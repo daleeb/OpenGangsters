@@ -198,6 +198,17 @@ void spiral_first_step(std::uint8_t facing, const Cell* car_cell, IRng& rng, int
 // 3/B (24, 24). A building cell keeps the random subs.
 void lane_point_607b10(const CityGrid& grid, CarPos& p, IRng& rng);
 
+// 0x60C0D0 on a Pos6 (the door fix-up 0x617090 runs on the car's target after the
+// spiral, hit or miss): acts only when the point's cell is a building (type 1..10). A block
+// centre point (x % 5 == 2 && y % 5 == 2) first moves: a type-2 cell to its front link
+// (premises tile), else to x - 1. From the side rand(0x13) % 4 it takes the first side
+// (0 west, 1 south, 2 north, 3 east) that has a door byte and whose neighbour is a type-0
+// road-net cell (attr bit 1) with a non-zero walk quadrant (the static plane city+4640:
+// codes 0..32 and 41), steps onto it and sets the sub across the door to rand(0x13) % 12 + 4
+// (or 92 - rand % 12) and the other sub to the door's own byte. Returns false (nothing
+// drawn past the side pick) on a non-building cell or when no side qualifies.
+bool door_point_60c0d0(const CityGrid& grid, CarPos& p, IRng& rng);
+
 // 0x618360's start heading when the route has no step node: the
 // cell code 0/8 (0, 1) subX 72, 1/9 (0, -1) subX 24, 2/A (-1, 0) subY 72,
 // 3/B (1, 0) subY 24; else the facing (n = 16): 0 (0, -1), n/4 (1, 0), n/2

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "core/police/payroll.h"
+#include "core/sim/election.h"   // territory_lv_sum, remove_participant (header-only)
 
 namespace goc::core {
 namespace {
@@ -68,6 +69,7 @@ void works_tick_cell(Cell& c, std::vector<GangDef>& gangs, std::vector<long>* ga
         }
     }
     if (--c.works_weeks == 0) {
+        c.works_bit14 = false;   // 0x527640 L81 / 0x6272B0 L138 / 0x6ED000 L119 / 0x55F270 L89
         // 0x6272B0's gang branch sets the operational bit at count 0
         // (`BYTE1(flags) |= 1`); the base weekly 0x527640 (a civilian occupier) does not.
         // A Lot / type-10 cell runs 0x527640 whatever its occupier (vt+0x18 of
@@ -82,6 +84,53 @@ void works_tick_cell(Cell& c, std::vector<GangDef>& gangs, std::vector<long>* ga
         c.works_marked = false;
         c.works_pool = 0;
     }
+}
+
+// ------------------------------------------------------- posted manager bank
+
+// 0x4C3AA0's posted arm; the rule moved here from MeetingSystem::bank_till, whose
+// only caller was the in-week completion sweep. Retail's weekly vt+0x50 is its only caller
+// (0x4049B2 from 0x48E140 and 0x6CFB30's +0x1BC walk), so the bank runs at the rollover.
+// Reductions (as the meeting-side rule had them): the runner test reads the master cell's
+// runner_entity binding (vt+0xA8); the home re-anchor (pos := home, +0xC0 := 0, the posted
+// bit's clear at L67) is the movement system's; a man with no home set banks with
+// no gate and no lane, as retail's home (0, 0) would.
+std::int64_t bank_posted_till(Entity& e, std::uint32_t index1, GangDef& gang,
+                              const CityGrid* grid) {
+    int home_type = -1;
+    if (grid && e.has_home) {
+        const Cell* c = grid->at(e.home_col, e.home_row);
+        if (c) {
+            home_type = c->type;
+            if (home_type == 2 || home_type == 3 || home_type == 9) {
+                const Cell* m = c;
+                if (c->master_col != 0xFFFF || c->master_row != 0xFFFF)
+                    m = grid->at(c->master_col, c->master_row);
+                if (!m || m->runner_entity != index1)
+                    return 0;   // a premises he does not run: till kept
+            }
+        }
+    }
+    const int g = e.gang;
+    const int disgruntle =
+        g >= 0 && g < 4
+            ? static_cast<int>(e.attitude_hostility[static_cast<std::size_t>(g)]) -
+                  static_cast<int>(e.attitude_fear[static_cast<std::size_t>(g)])
+            : 0;
+    if (disgruntle <= 64) {
+        e.skim_kept = 0;
+    } else if (e.underpaid()) {   // wage +0x7E < demand +0x9A (signed words, @0x4C3C95)
+        const auto resistance =   // 0x5A4400 (h - f + 256) >> 1, as u8
+            static_cast<std::uint8_t>((disgruntle + 256) >> 1);
+        const std::int64_t cut = (static_cast<std::int64_t>(e.till) * resistance) >> 8;
+        e.skim_kept = cut < 0 ? 0 : static_cast<std::int32_t>(cut);
+    }
+    const std::int64_t take = static_cast<std::int64_t>(e.till) - e.skim_kept;
+    if (home_type == 2) gang.ledger.illegal_income += take;   // +0x4F4
+    else if (home_type == 3 || home_type == 9) gang.ledger.legal_income += take;   // +0x4F0
+    gang.cash += take;   // +0x514
+    e.till = 0;
+    return take;
 }
 
 // ----------------------------------------------------------- warehouse pass
@@ -113,6 +162,7 @@ void warehouse_tick_cell(Cell& c, std::vector<GangDef>& gangs, EntityStore& enti
         if (c.works_weeks != 0) {
             c.works_marked = true;
             if (--c.works_weeks == 0) {
+                c.works_bit14 = false;   // 0x527640 L81
                 c.works_marked = false;
                 c.works_state = 0;
             }
@@ -216,6 +266,7 @@ void warehouse_tick_cell(Cell& c, std::vector<GangDef>& gangs, EntityStore& enti
             c.works_pool -= inst;
         }
         if (--c.works_weeks == 0) {
+            c.works_bit14 = false;   // 0x52D330 L131
             // count 0 -> unmark, status 0, flags |= 0x100 (operational).
             c.order_flags = static_cast<std::uint16_t>(c.order_flags | 0x100);
             c.works_state = 0;
@@ -232,9 +283,17 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                          CityGrid* grid, PoliticsState* politics,
                          std::vector<long>* gang_net,
                          std::vector<GangLedger>* report_ledgers,
-                         int opponents_ai) {
+                         int opponents_ai, std::int32_t election_cost_divisor) {
     if (report_ledgers) report_ledgers->assign(gangs.size(), GangLedger{});
     auto& ents = entities.all_mutable();
+
+    // +0x150 bit 0, the posted bit, travels with the cell's occupier pointer (World's
+    // posted_managers: a cell's runner_entity).
+    std::vector<char> posted(ents.size(), 0);
+    if (grid)
+        for (const Cell& c : grid->cells())
+            if (c.runner_entity > 0 && c.runner_entity <= ents.size())
+                posted[c.runner_entity - 1] = 1;
 
     for (std::size_t g = 0; g < gangs.size(); ++g) {
         GangDef& gang = gangs[g];
@@ -249,11 +308,7 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
         // the gang's FBI suspicion word. Nothing in the finance core
         // reads the word; the 0x4F5860 rise runs after the justice weekly
         // (JusticeSystem::fbi_gang_suspicion_weekly).
-        {
-            const int v = gang.fbi_suspicion;
-            const int d = v + v / -10;
-            gang.fbi_suspicion = static_cast<std::int16_t>(d < 0 ? 0 : d);
-        }
+        // The decay moved to World (World rollover, after the court).
 
         // 0a. Every row of the book falls 4 a week, floor 106, the gang's own
         // slot included (0x6CFB30: above 90, `sub_401942(i, -4)` then vt+0x68(i, 106)).
@@ -265,63 +320,71 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
             gang.hostility[i] = static_cast<std::uint8_t>(h < 106 ? 106 : h);
         }
 
-        // 1. Remit: carried tills reach the treasury (0x48E140 / 0x4C3AA0
-        // lane). The underpaid-greed skim (05 §8.2/§8.3): when the member
-        // is underpaid (paid wage below his demand) AND his confidence channel
-        // clears the gate he pockets skim = f·till>>8 — money that leaves
-        // the gang economy. the gate reads the member's REAL
-        // pair, Block = hostility[g] − fear[g] (0x48E140: 0x5A2AB0 −
-        // 0x5A42B0), skim iff Block > 64, f = the 0x5A4400 resistance
-        // (Block+256)>>1 as u8 (the retired proxy was loyalty−128, sign-
-        // inverted: crew healing toward loyalty 251 skimmed).
-        // The underpaid test is retail's per-person
-        // `wage(+0x7E) < demand(+0x9A)` (Entity::underpaid), replacing the
-        // gang-level "last week short" pay-ladder proxy.
-        // The +0x13C box is WEEK-SCOPED: retail's
-        // remit prolog zeroes it every weekly call (@0x48E276), so it holds
-        // this week's skim only — never a lifetime sum. The remit lane split
-        // (+0x17C legal / +0x180 illegal) stays merged into the single till
-        // (10.5 residue).
-        for (Entity& e : ents) {
-            if (!is_gang_member(e, g) || !e.alive) continue;
+        // 1. Remit (FIELD-2). Retail banks a till in exactly two places: a class-31
+        // lieutenant's weekly 0x48E140 (his own +0x134 reaches the treasury whole, in no lane,
+        // with no cut) and a posted man's 0x4C3AA0 (bank_posted_till:
+        // the lane of his home cell's type, the stale-cut rule). The class-28 / 29 records the
+        // +0x1BC walk finds unposted or dying are re-made as 0xCC hoods (0x6CFB30,
+        // 0x6F8B60 copies no +0x134), so their till is gone; a dead lieutenant's goes with his
+        // record (0x48E140). The old remit skimmed and booked every till into +0x4F0.
+        // Neither the command, the specialists nor a section-15 unit (on no gang list) is on any
+        // of those walks: their till carries. The +0x13C prolog zero is the
+        // lieutenant's (run_weekly_crew_morale); only a box cut below writes it here.
+        for (std::size_t i = 0; i < ents.size(); ++i) {
+            Entity& e = ents[i];
+            if (!is_gang_member(e, g)) continue;
+            const bool listed = on_gang_lists(e, static_cast<int>(g));
+            if (!e.alive) {
+                if (e.till != 0 && listed) e.till = 0;
+                continue;
+            }
             const bool underpaid = e.underpaid();
-            e.skim_kept = 0;   // the retail prolog zero (0x48E140 @0x48E276)
             const int block =
                 g < 4 ? static_cast<int>(e.attitude_hostility[g]) -
                             static_cast<int>(e.attitude_fear[g])
                       : 0;
+            const bool held = e.arrested || e.custody;
+            const bool posted_here = posted[i] != 0 && e.raw_tag != 31;
             // The head's +0x180 team box (0x48E140
             // inside the alive + not-arrested (+0x84 bit 7) gate):
             // cut = box * (u8)0x5A4400(g) >> 8 when Block > 64 and wage
             // +0x7E < demand +0x9A (into +0x13C), the illegal lane +0x4F4
             // += box - cut, box := 0.
-            if (e.team_box != 0 && !e.arrested && !e.custody) {
-                std::int32_t cut = 0;
-                if (underpaid && block > 64) {
-                    const auto f = static_cast<std::uint8_t>((block + 256) >> 1);
-                    cut = static_cast<std::int32_t>(
-                        (static_cast<std::int64_t>(e.team_box) * f) >> 8);
-                    e.skim_kept += cut;
-                }
-                const std::int32_t banked_box = e.team_box - cut;
+            // Only a class-31 lieutenant's weekly banks it (box_banker); a box on
+            // any other man is never banked (the fix39b CHOICE is retired).
+            if (e.team_box != 0 && !held && box_banker(e, static_cast<int>(g))) {
+                const std::int32_t kept0 = e.skim_kept;
+                const std::int32_t banked_box = bank_team_box(e, underpaid, block);
+                if (posted_here) e.skim_kept += kept0;   // A runner's +0x13C is 0x4C3AA0's
                 gang.cash += banked_box;
                 led.illegal_income += banked_box;   // +0x4F4 lane
                 track(gang_net, g, banked_box);
-                e.team_box = 0;
             }
-            if (e.till == 0) continue;
-            std::int32_t skimmed = 0;
-            if (underpaid && e.till > 0 && block > 64) {
-                const auto f = static_cast<std::uint8_t>((block + 256) >> 1);
-                skimmed = static_cast<std::int32_t>(
-                    (static_cast<std::int64_t>(e.till) * f) >> 8);
-                e.skim_kept += skimmed;
+            const bool lieutenant = listed && e.raw_tag == 28 && e.type_index == 31;
+            if (lieutenant) {
+                // 0x48E140: held -> 0x4C3AA0 only when posted (@0x48F42A), then
+                // his record goes (till := 0, L1334); not held: +0x514 += +0x138 - +0x13C with
+                // +0x13C = 0 on a till, then 0x4C3AA0 on the emptied till.
+                if (held) {
+                    if (posted_here)
+                        track(gang_net, g, bank_posted_till(e, static_cast<std::uint32_t>(i + 1),
+                                                            gang, grid));
+                    e.till = 0;
+                } else if (e.till != 0) {
+                    gang.cash += e.till;
+                    track(gang_net, g, e.till);
+                    e.till = 0;
+                }
+            } else if (posted_here) {
+                // 0x6CFB30: a posted, living member runs his own vt+0x50 = 0x4C3AA0
+                // (no arrest test: a held posted man banks). The recode's posted manager is the
+                // runner a cell names; (lane DSP1) stands any posted man for class 28.
+                track(gang_net, g, bank_posted_till(e, static_cast<std::uint32_t>(i + 1), gang,
+                                                    grid));
+            } else if (listed && (e.raw_tag == 28 || e.raw_tag == 29) && e.till != 0) {
+                sim_log("remit: g%zu drops %d on unposted %zu", g, static_cast<int>(e.till), i);
+                e.till = 0;
             }
-            const std::int32_t banked = e.till - skimmed;
-            gang.cash += banked;
-            led.legal_income += banked;   // +0x4F0 lane (collections/runners)
-            track(gang_net, g, banked);
-            e.till = 0;
         }
 
         // 1b. The retained accountant's weekly (gang+0x488; 0x4BEF30, which
@@ -345,10 +408,11 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
             // -31` (C truncation; the RAW lane, so a loss week GROWS the
             // pool), floor 0 (0x4BEF30, the `v10 = +0x4F0 * +0x80 / -31`
             // stanza). The pool used to only ever grow, heating every
-            // premises forever once it passed $2k.
+            // premises forever once it passed $2k. SKL1: the skill
+            // is his +0x80 Intelligence (0x4BEF30 L73 `*(this + 128)`).
             if (!acct->arrested && !acct->custody) {
                 led.launder_pool +=
-                    led.legal_income * static_cast<int>(acct->stealth) / -31;
+                    led.legal_income * static_cast<int>(acct->intelligence) / -31;
                 if (led.launder_pool < 0) led.launder_pool = 0;
             }
         }
@@ -365,11 +429,15 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
         // verdict's Gang_RemoveMemberForJail) is billed like any other; the
         // old on_map() gate gave riders a free week. (World::weekly_wages,
         // the report's figure, already summed every live member.)
+        // (lane PAY1): the lists are the employer's (on_gang_lists, +0x74), not a
+        // wage over 0; a man paid $0 adds 0 to the bill and stays on the lists.
         long long bill = 0;
         for (const Entity& e : ents)
-            if (is_gang_member(e, g) && e.alive && e.wage > 0)
+            if (on_gang_lists(e, static_cast<int>(g)) && e.alive)
                 bill += e.wage;
-        if (bill > 0) {
+        // 0x6D3D20 has no `bill > 0` test: a $0 bill with the treasury
+        // below 0 fails both tries (0 / 1, 0 / 2) and takes the none arm (+32 / -48, level 0).
+        {
             int loyalty_hit = 0;
             int hostility_hit = 0;
             long long paid = 0;
@@ -399,17 +467,37 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                 // lieutenant's three lists and their crews, and the lists at
                 // +0x13C, +0x15C and +0x1BC. The command's own person and a
                 // unit of the city's mobile list stand on none of them. The
-                // bill above takes a wage over 0 for "on the lists"; the hits
-                // take the same people.
+                // bill above and the hits take the same people (on_gang_lists;
+                // A man paid $0 is hit too).
                 for (Entity& e : ents) {
-                    if (!is_gang_member(e, g) || !e.alive || e.wage == 0) continue;
+                    if (!on_gang_lists(e, static_cast<int>(g)) || !e.alive) continue;
                     person_add_hostility(e, static_cast<int>(g), hostility_hit);
                     e.loyalty = static_cast<std::uint8_t>(
                         e.loyalty > loyalty_hit ? e.loyalty - loyalty_hit : 0);
                 }
             }
-        } else {
-            led.pay_level = 2;
+        }
+
+        // 2a. The campaign stanza (0x6CFB30 @0x6D10E6-@0x6D1132), after
+        // the member weeklies' remits and the wage ladder (L1248, 0x6D3D20) - so the test reads
+        // the treasury they left - and ahead of the retainer (2b) and the levy. cost = the
+        // land-value sum over the gang's blocks (0x6DD210) / the Constants election divisor
+        // (dword_902814); `+1300 - cost >= 0` (jns) -> +1300 = v, +1284 (+0x504) += cost;
+        // else +1227 = 0 and 0x4BC0A0 (the withdrawal). Retail gates the whole block on the
+        // command alive and unconvicted (L671); the recode's `active` stands in
+        // supplies that input (it also gates step 0).
+        if (politics && g < 4 && politics->campaigning[g]) {
+            const std::int32_t div = election_cost_divisor > 0 ? election_cost_divisor : 1;
+            const long long cost = grid ? election::territory_lv_sum(*grid, g) / div : 0;
+            if (gang.cash - cost >= 0) {
+                gang.cash -= cost;
+                led.protection_paid += cost;   // +0x504, ahead of the levy base
+                politics->campaign_spend[g] += cost;
+                track(gang_net, g, -cost);
+            } else {
+                politics->campaigning[g] = false;   // +1227 = 0: forced withdrawal
+                election::remove_participant(*politics, static_cast<int>(g));   // 0x4BC0A0
+            }
         }
 
         // 2b. The retained lawyer's police retainer
@@ -434,12 +522,12 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
         // 3. Net -> the boss levy (0x6CFB30). base (+0x50C) =
         // 20% of the positive net. The skim applies only for
         // the gang's RETAINED accountant (+0x488) and only while he evades
-        // (his +0xF8 toggle — the recode's PoliticsState::tax_evading, the
-        // EvadeTax order's write) for a human gang, ALWAYS for an AI gang
+        // (his +0xF8 toggle, Entity::evade_tax: the man's own byte, written by the
+        // Evade Tax button 0x680530) for a human gang, ALWAYS for an AI gang
         // (0x407AF4 = the city+1532+g is-AI byte). 0x4BF180: an arrested
         // accountant (+0x84 bit 7 — the recode splits it across
         // arrested/custody) skims nothing; otherwise skim = base·skill/256
-        // (+0x80 = the recode's Entity::stealth skill proxy) into this
+        // (+0x80 = Intelligence, 0x4BF180 L17; SKL1) into this
         // week's ring slot and the launder pool (+0x830). The rest (+0x510)
         // leaves the treasury EVERY week — retail keeps no arrears (the old
         // "evading = the whole levy goes unpaid into tax_due" deferral had
@@ -447,10 +535,10 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
         const std::int64_t net = led.net();
         led.levy_base = net < 0 ? 0 : 20 * net / 100;
         std::int64_t skim = 0;
-        const bool evading = politics && g < 4 && politics->tax_evading[g];
+        const bool evading = acct && acct->evade_tax;   // The accountant's +0xF8
         if (acct && (evading || !gang.human)) {
             if (!acct->arrested && !acct->custody) {
-                skim = led.levy_base * acct->stealth / 256;
+                skim = led.levy_base * acct->intelligence / 256;
                 acct->evasion_ring[acct->evasion_slot] =
                     static_cast<std::int32_t>(skim);
                 led.launder_pool += skim;

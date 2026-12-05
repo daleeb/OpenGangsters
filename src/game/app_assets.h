@@ -22,6 +22,7 @@
 #include "assets/sound_dat.h"
 #include "assets/spr/spr.h"
 #include "assets/tyl/tyl.h"
+#include "core/fire/appearance_gen.h"
 #include "core/move/movement.h"
 #include "data/names/names_dat.h"
 #include "data/xtx/actions_table.h"
@@ -43,9 +44,12 @@ struct AppAssets {
     std::optional<assets::Palette> pal;              // Graphics/game.pal
     std::optional<assets::TileBank> tiles;           // locations.tyl
     std::optional<assets::LocationsDat> templates;   // locations.dat
+    // The exact registry of the same file (0x727660's content object at
+    // city+0x7B8), injected into the World by Session::inject_tables.
+    std::optional<core::AppearanceRegistry> appearance_registry;
     std::optional<assets::FurnitureBank> furniture;
     std::optional<assets::PeopleBank> people;
-    std::optional<assets::SpriteBank> gang_flags, shadow;   // 6id / shadow
+    std::optional<assets::SpriteBank> shadow;   // shadow.spr
     std::optional<assets::DamageBank> damage;
 
     // ---- data tables the World is injected with ----------------------------

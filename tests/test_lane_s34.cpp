@@ -391,7 +391,8 @@ GOC_TEST(s34_ai_collect_head_hands_in_to_himself) {
         if (e.kind != EntityKind::Person || !e.alive || e.raw_tag != 28 || e.gang < 1 ||
             e.gang > 3)
             continue;
-        if (goc::core::crew_head_of(all, static_cast<std::uint32_t>(i) + 1) != i + 1) continue;
+        // Only a class-31 lieutenant has a +0x180 box to hand a till in to.
+        if (goc::core::box_head_of(all, static_cast<std::uint32_t>(i) + 1) != i + 1) continue;
         head = i;
     }
     EXPECT(head != SIZE_MAX);
@@ -735,6 +736,11 @@ GOC_TEST(s34_ai_collects_run_on_heads_never_hoods) {
 // class-31 team as a class-29 hood (C17REMAKE: 11-32 a counter) and last week's class-28 heads
 // come back as hoods too: roster +0x13C is all class 29 before the plan. So at Scene1's week-1
 // turn none of week 0's heads is still a rank-28 head, and no man is left in a released crew.
+// Re-pin (lane DSP1, the user's rule 2026-12-01): C17.3's untraced path is the gang
+// weekly 0x6CFB30 over the command's class-28 heads (+0x1BC): a head without the
+// posted bit (+0x150 & 1 == 0), or a dying / dead one, is re-made a 0xCC hood; a posted live
+// head keeps class 28 at his post. So every unposted head of week 0 is a hood (or this week's
+// team) again, and every head still at rank 28 is one a cell names as its runner.
 GOC_TEST(s34_ai_release_makes_last_weeks_heads_hoods) {
     if (!s34_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = s34_scene1();
@@ -760,12 +766,20 @@ GOC_TEST(s34_ai_release_makes_last_weeks_heads_hoods) {
     }
     EXPECT_EQ(w->week(), 1u);
     const auto& all = w->entities().all();
-    int still = 0, to29 = 0, to31 = 0, stale = 0;
+    std::vector<char> posted(all.size() + 1, 0);
+    for (const auto& c : w->grid()->cells())
+        if (c.runner_entity > 0 && c.runner_entity <= all.size()) posted[c.runner_entity] = 1;
+    int still = 0, still_posted = 0, to29 = 0, to31 = 0, stale = 0;
     for (const std::size_t i : heads) {
         const Entity& e = all[i];
-        if (e.raw_tag == 28 && e.type_index == 28) ++still;
-        else if (e.raw_tag == 29 && e.type_index == 29) ++to29;
-        else if (e.raw_tag == 28 && e.type_index == 31) ++to31;   // this week's team again
+        if (e.raw_tag == 28 && e.type_index == 28) {
+            ++still;
+            if (posted[i + 1] && e.alive) ++still_posted;
+        } else if (e.raw_tag == 29 && e.type_index == 29) {
+            ++to29;
+        } else if (e.raw_tag == 28 && e.type_index == 31) {
+            ++to31;   // this week's team again
+        }
     }
     for (const Entity& e : all) {
         if (e.kind != EntityKind::Person || e.gang < 1 || e.gang > 3 || e.crew_leader_index1 == 0 ||
@@ -774,11 +788,11 @@ GOC_TEST(s34_ai_release_makes_last_weeks_heads_hoods) {
         const Entity& l = all[e.crew_leader_index1 - 1];
         if (l.raw_tag == 29) ++stale;   // a crew link to a hood
     }
-    std::printf("  week 0's heads %zu: still heads %d, hoods %d, this week's teams %d; links to a "
-                "hood %d\n", heads.size(), still, to29, to31, stale);
+    std::printf("  week 0's heads %zu: still heads %d (posted %d), hoods %d, this week's teams %d; "
+                "links to a hood %d\n", heads.size(), still, still_posted, to29, to31, stale);
     EXPECT(heads.size() >= 5);
-    EXPECT_EQ(still, 0);
-    EXPECT_EQ(to29 + to31, static_cast<int>(heads.size()));
+    EXPECT_EQ(still, still_posted);   // only posted heads keep class 28 (0x6CFB30)
+    EXPECT_EQ(to29 + to31 + still_posted, static_cast<int>(heads.size()));
     EXPECT_EQ(stale, 0);
 }
 

@@ -300,9 +300,9 @@ GOC_TEST(rev1_f5_sound_observer_restarts_with_the_session) {
         shots = screams = voices = 0;
         for (int t = 0; t < frames; ++t)
             for (const AudioEvent& ev : svc.update(w, lis, 0.25)) {
-                if (ev.type == AudioEvent::Type::Voice) ++voices;
+                if (ev.type == AudioEvent::Type::BookVoice) ++voices;
                 if (ev.type != AudioEvent::Type::Clip) continue;
-                if (std::strcmp(ev.what, "death gunshot") == 0) ++shots;
+                if (std::strcmp(ev.what, "dying cry") == 0) ++shots;
                 if (std::strcmp(ev.what, "death scream") == 0) ++screams;
             }
         return shots + screams + voices;
@@ -310,17 +310,19 @@ GOC_TEST(rev1_f5_sound_observer_restarts_with_the_session) {
     SoundEventService svc;
     svc.set_pan_curve(PanCurve::synthetic());
     EXPECT_EQ(pump(svc, *a, 2), 0);   // the old session: prime, a quiet frame
-    // A card-kill mark left pending in the old session.
-    svc.note_card_kill(static_cast<std::uint32_t>(next) + 1);
+    // RE-PIN: a book voice left pending in the old session (was: a card-kill mark).
+    svc.play_book_voice("Samples/ManDie.wav");
     svc.reset();                      // the session build
     EXPECT_EQ(pump(svc, *b, 3), 0);   // the new session's first frames
     EXPECT_EQ(svc.queued_speech(), static_cast<std::size_t>(0));
-    // The observer is live on the new session, and the stale mark did not
-    // carry: this death has its gunshot and scream (a marked one is
-    // voice-only).
+    // The observer is live on the new session, and the stale voice did not carry. RE-PIN
+    // (0x6A89D0): a street Die (the fall: `falling`, frame < 5) sounds ONE dying cry from
+    // the victim's node - no gunshot, no scream, no death voice (was: all three).
     ball[next].alive = false;
+    ball[next].falling = true;
+    ball[next].frame = 0;
     EXPECT(pump(svc, *b, 3) > 0);
-    EXPECT(shots > 0 && screams > 0 && voices > 0);
+    EXPECT(shots == 1 && screams == 0 && voices == 0);
 }
 
 #include "game/ui/book/book_faces.h"

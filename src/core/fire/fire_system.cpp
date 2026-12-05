@@ -7,8 +7,10 @@
 #include "core/entity/person_class.h"
 #include "core/map/gang_host.h"   // S41: vacate_cell (0x525710 null arm)
 #include "core/move/movement.h"   // The city+0x94C/+0x955 facings
+#include "core/move/reporter_patrol.h"   // The org / reporter walk
 #include "core/orders/order_system.h"   // CivicSentiment channels
 #include "core/police/justice.h"
+#include "core/sim/keeper_attitudes.h"   // keeper_crime_baseline
 #include "core/sim/gang.h"   // GangDef (the 0x4DE430 gang-host arm)
 #include "core/sim/sim_log.h"
 
@@ -326,8 +328,47 @@ void FireSystem::spawn_thrown_projectile(
 // |dy| < 40 world px gets vt+0x90 each time - on the person classes the
 // set-on-fire 0x5DC080. The first call takes a live person out of the
 // alive state, so calls 2..9 return at once (no further RNG draws).
-// Recorded reduction: the recode's chain is the persons standing on the
-// cell (the vehicle classes' vt+0x90 is not read).
+// Vehicles are never reached - every vehicle ctor writes a class byte under 0x10
+// (root 0x712580 @0x71259E: 3; 0x620D80 @0x620E1B: 8; 0x52B230 @0x52B26A: 9; 0x725C50
+// @0x725C9D: 10; 0x4A5050 @0x4A5098: 11; 0x605EB0 @0x605EF2: 12; 0x5FA0D0 @0x5FA105: 13), and
+// the loop's `cmp cl, 10h; jb` (@0x722580-@0x722586) skips them, so the persons-only walk IS
+// retail's. A rider is off the cell chain (boarding unlinks him, goal 10 phase 1 0x460AE0
+// -> 0x712810) and a held man is skipped by 0x5DC080's state test, so `aboard` /
+// `custody` men are not walked. vt+0x90 by class is `ignite` (0x4E25C0 / 0x6E1140 / 0x5DC080).
+// 0x5DC080's caller side: a no-door ignition is the Die at once (@0x5DC203); the man is
+// left in the burning state for it. Without ctx.die (unit tests) the legacy fold stands: the body
+// at once (action 13) and the `fallen` queue for World's team-arm drain.
+// (vt+0x90 by class): 28 / 31 = 0x4E25C0 = 0x5DC080, THEN (whether or not it lit him,
+// even on a front who is already dead) the posted man's hand-over: the cell at his
+// post whose vt+0xA8 is he gets vt+0xAC(+0x74), the cell passes to his gang command
+// (0x525710's teardown arm for him, the class-30 install arm for the command). The recode's
+// posted bit is the cell's runner_entity link (the raw-29 stand-in is cell-named too).
+// 29 / police / civilians = 0x5DC080 alone; 30 = 0x6E1140, the Die at once (die_at_once).
+// The same write as hand_over_team's class-28 Die arm (0x4C7700).
+static void ignite(const FireContext& ctx, Entity& e, std::size_t i, const BurnEnv& be, IRng& rng) {
+    bool no_door = false;
+    if (set_on_fire(e, be, rng, &no_door) && no_door) {
+        if (ctx.die) {
+            ctx.die(i, 0, 0);
+        } else {
+            e.burning = false;
+            e.action = 13;
+            if (ctx.fallen) ctx.fallen->push_back(static_cast<std::uint32_t>(i) + 1);
+        }
+    }
+    if (!ctx.grid || e.kind != EntityKind::Person || e.gang < 0) return;
+    const std::uint32_t i1 = static_cast<std::uint32_t>(i) + 1;
+    const GangCommands* cmds = ctx.justice ? ctx.justice->gang_commands() : nullptr;
+    if (!field_class(person_class(e, i1, cmds))) return;
+    for (Cell& c : ctx.grid->cells_mutable()) {
+        if (c.runner_entity != i1) continue;
+        c.runner_entity = 0;
+        const bool ours = c.runner_gang == e.gang ||
+                          (c.premises && c.premises->owner_gang == e.gang);
+        if (c.type >= 1 && c.type <= 11 && ours) set_gang_host(*ctx.grid, c, e.gang);
+    }
+}
+
 void FireSystem::street_molotov(const FireContext& ctx, const Projectile& p,
                                 IRng& rng) {
     if (!ctx.entities) return;
@@ -343,13 +384,17 @@ void FireSystem::street_molotov(const FireContext& ctx, const Projectile& p,
             Entity& e = all[i];
             if (e.kind != EntityKind::Person || e.raw_tag < 0x10) continue;
             if (e.fine_col != p.col || e.fine_row != p.row) continue;
+            if (e.aboard || e.custody) continue;
             const int dx = 96 * static_cast<int>(e.fine_col) + e.sub_x - px;
             const int dy = 96 * static_cast<int>(e.fine_row) + e.sub_y - py;
             if ((dx < 0 ? -dx : dx) >= 40 || (dy < 0 ? -dy : dy) >= 40)
                 continue;
+            // A German host, or the command's own vt+0x90 0x6E1140.
+            const GangCommands* cmds = ctx.justice ? ctx.justice->gang_commands() : nullptr;
+            be.die_at_once = host_german_ ||
+                             person_class(e, static_cast<std::uint32_t>(i) + 1, cmds) == 30;
             // No door is the vt+0x30 at once (0x5DC080 @0x5DC203).
-            if (set_on_fire(e, be, rng) && !e.burning && ctx.fallen)
-                ctx.fallen->push_back(static_cast<std::uint32_t>(i) + 1);
+            ignite(ctx, e, i, be, rng);
         }
 }
 
@@ -370,18 +415,26 @@ void FireSystem::street_bomb(const FireContext& ctx, const Projectile& p,
             if ((dx < 0 ? -dx : dx) >= 40 || (dy < 0 ? -dy : dy) >= 40)
                 continue;
             int wx = 0, wy = 0;
-            if (ctx.movement)
-                ctx.movement->walk_dir(i, wx, wy);
+            const bool has_walk = ctx.movement && ctx.movement->walk_dir(i, wx, wy);
             // The walk's vt+0x30 (0x722610 @0x722710) is a gang head's
-            // team arm too (0x4C7700 / 0x496FF0); World runs it after the tick.
-            if (person_die_drift(e, ctx.grid, wx, wy, rng) && ctx.fallen)
+            // team arm too (0x4C7700 / 0x496FF0). With ctx.die it is the full class Die
+            // (the command / a lieutenant do not take 0x5DB940's fall); without, the legacy
+            // inline fall and World's drain of `fallen`.
+            if (ctx.die_walk) {
+                ctx.die_walk(i, has_walk, wx, wy);
+            } else if (ctx.die) {
+                ctx.die(i, wx, wy);
+            } else if (person_die_drift(e, ctx.grid, wx, wy, rng, has_walk,
+                                        ctx.movement ? ctx.movement->actions() : nullptr) &&
+                       ctx.fallen) {
                 ctx.fallen->push_back(static_cast<std::uint32_t>(i) + 1);
+            }
         }
 }
 
 void FireSystem::tick(const FireContext& ctx, IRng& rng, int tick_scale) {
     if (projectiles_.empty()) {
-        tick_fire_visuals(ctx, rng);
+        if (ctx.heavy) tick_fire_visuals(ctx, rng);
         return;
     }
     const int speed = tick_scale > 0 ? tick_scale : 1;
@@ -488,7 +541,7 @@ void FireSystem::tick(const FireContext& ctx, IRng& rng, int tick_scale) {
         if (alive) projectiles_[out++] = p;
     }
     projectiles_.resize(out);
-    tick_fire_visuals(ctx, rng);
+    if (ctx.heavy) tick_fire_visuals(ctx, rng);
 }
 
 // ---- FireVisual's flag frames + 0x5560B0 / 0x528170 / 0x529140 -------
@@ -519,7 +572,9 @@ void FireSystem::redress_block(const FireContext& ctx, std::uint16_t col,
                 static_cast<std::uint16_t>(bc * 5 + x),
                 static_cast<std::uint16_t>(br * 5 + y));
             if (!c) continue;
-            const int t = static_cast<std::int8_t>(c->type);
+            // vt+0x20 of a footprint part forwards to its master (0x6B79A0).
+            const Cell* pm = master_of(*ctx.grid, c);
+            const int t = static_cast<std::int8_t>(pm ? pm->type : c->type);
             if (t > 0 && t < 11) redress_cell(ctx, *c, rng);
         }
     }
@@ -547,7 +602,14 @@ void FireSystem::redress_cell(const FireContext& ctx, Cell& cell, IRng& rng) {
     CityGrid& grid = *ctx.grid;
     // vt+0xC8 = the damage state; the recode keeps it on the footprint master.
     const Cell* m = master_of(grid, &cell);
-    if (!m || m->works_state != 3) return;
+    if (!m) return;
+    // 0x528170 state 1 or 2 sets the cell's own bit 14 and draws nothing
+    // (the layer-0 variant grids and the post-pass floor of 0x5C7430).
+    if (m->works_state == 1 || m->works_state == 2) {
+        cell.works_bit14 = true;
+        return;
+    }
+    if (m->works_state != 3) return;
 
     const int x = cell.fine_col, y = cell.fine_row;
     const auto neighbour = [&](int nx, int ny) -> Cell* {
@@ -814,6 +876,26 @@ long long FireSystem::apply_damage(const FireContext& ctx, Cell& master,
 // The table lists class 30 (the gang's command object, the
 // recode's raw_tag-31 boss) under "default, cases 21-27,30": `cls` is the class
 // byte person_class() reads, so the boss takes the flat 32.
+// The blast's occupant reach (step 2): not the works mask but the class's vt+0xD0
+// forwarding. A part answers through its master (0x6B7B50); the business / residential
+// master (0x627700 / 0x58ED30) runs the base on itself and on every type-3 / type-9 cell of
+// its block whose vt+0x11C is it (0x6B7B70 -> 0x524820 on each); the municipal 0x6FD910 on
+// itself and every other type-8 cell of the block with the same +0x44; Lot, warehouse,
+// charity, premises and type 10 (base 0x524820 alone) reach the struck cell only.
+bool fire_blast_reach(const Cell& master, const Cell& c) {
+    if (&master == &c) return true;
+    switch (master.type) {
+        case 3:
+        case 9:
+            return c.type == master.type && c.master_col == master.fine_col &&
+                   c.master_row == master.fine_row;
+        case 8:
+            return c.type == 8 && c.civic_kind == master.civic_kind;
+        default:
+            return false;
+    }
+}
+
 static int blast_defence(const Entity& p, int cls) {
     if (cls >= 17 && cls <= 20) return p.police_stats[0];
     if (field_class(cls)) return p.stealth;
@@ -844,6 +926,27 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
     if (!struck) return;
     Cell* master = master_of(*ctx.grid, struck);
     ++stats_.events;
+    // 0x524820 (@0x52489A-@0x5248A3) steps the OCCUPYING gang's +0x3C tier
+    // (0x529000(this, vt+0x68() = 0x61FC30)) before the mode switch, for every mode. It runs
+    // on every cell the base event reaches (a part forwards to its master, 0x6B7B50; a
+    // business / residential master runs it on itself and each linked type-3 / type-9 cell,
+    // 0x627700 / 0x58ED30; a type-8 cell on the block's type-8 cells of the same kind,
+    // 0x6FD910); each cell answers with its master's occupier.
+    if (const int og = cell_occupier_gang(*master); og <= 3) {
+        step_gang_tier(*master, og);
+        const std::size_t tblk = ctx.grid->cell_index_of(*master) / 25;
+        for (int sub = 0; sub < 25; ++sub) {
+            Cell& part = ctx.grid->cell_at_slot(tblk, sub);
+            if (&part == master) continue;
+            const bool linked = part.master_col == master->fine_col &&
+                                part.master_row == master->fine_row;
+            if (((master->type == 3 || master->type == 9) && part.type == master->type &&
+                 linked) ||
+                (master->type == 8 && master->civic_kind != 0xFF && part.type == 8 &&
+                 part.civic_kind == master->civic_kind))
+                step_gang_tier(part, og);
+        }
+    }
     // 0x524820's cell event byte kind 1 (bomb)
     // vt+0x2C(vt+0x28() | 1) @0x524943, kind 2 (fire) | 4 @0x52497A; the
     // torch's -63 arm sets none. It runs on every cell the base event
@@ -943,7 +1046,7 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
             if (e.fine_col != struck->fine_col ||
                 e.fine_row != struck->fine_row) {
                 const Cell* pc = ctx.grid->at(e.fine_col, e.fine_row);
-                if (!pc || !footprint_member(*master, *pc)) continue;
+                if (!pc || !fire_blast_reach(*master, *pc)) continue;
             }
             if (!e.alive) continue;
             const int cls = person_class(e, static_cast<std::uint32_t>(bi) + 1, commands);
@@ -972,17 +1075,24 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
                 be.grid = ctx.grid;
                 be.movement = ctx.movement;
                 be.civilians = ctx.civilians;
+                be.die_at_once = host_german_ || cls == 30;   // (cls: person_class above)
+                // 0x524820 files the record FIRST (0x43AB60(occ, kind != 1),
+                // cause 0 explosion / 1 fire), then runs vt+0x90. The kill counter is the Die's
+                // (OrderSystem::die); without ctx.die (unit tests) it is counted here as before.
+                if (ctx.telemetry && ctx.die)
+                    ctx.telemetry->file_death(static_cast<std::uint32_t>(bi) + 1,
+                                              static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
                 // No door is the vt+0x30 at once (0x5DC080 @0x5DC203).
-                if (set_on_fire(e, be, rng) && !e.burning && ctx.fallen)
-                    ctx.fallen->push_back(static_cast<std::uint32_t>(bi) + 1);
+                ignite(ctx, e, bi, be, rng);
             }
             ++stats_.deaths;
             if (ctx.telemetry) {
                 // The type-6 death book's cause char - 0x524820
                 // passes `kind != 1` (0 explosion for the bomb, 1 fire).
-                ctx.telemetry->count_kill(
-                    static_cast<std::uint32_t>(bi) + 1,
-                    static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
+                if (!ctx.die)
+                    ctx.telemetry->count_kill(
+                        static_cast<std::uint32_t>(bi) + 1,
+                        static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
                 sim_log("kill: blast at (%u,%u) took tag-%u of gang %d",
                         struck->fine_col, struck->fine_row, e.raw_tag, e.gang);
             }
@@ -1003,7 +1113,9 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
     // by the same 0x43AB60 record + vt+0x90: unseen victims of the blast),
     // queued for World's post-tick drain (store growth is a tick-boundary
     // operation); the counter keeps feeding the digests.
-    if (master->works_state == 0) {
+    // The gawker block sits inside 0x524820's `if (power > 0)` (L154, @0x524983 jle
+    // 0x5253E1), so a kind-3 event (power -63) draws no 0x1D9 and spawns nobody.
+    if (power > 0 && master->works_state == 0) {
         const int gawk = static_cast<int>(rng.next_u32() % 3u);
         stats_.corpses += gawk;
         if (ctx.dressing && gawk > 0) {
@@ -1022,36 +1134,52 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
     // base event does (the tough survive / answer; the rest die, 0x43AB60 +
     // vt+0x90), so no survivor is sent away.
 
-    // Registered occupier / extortion marker (cell+0x2C): defense default 32.
-    // skill + power beats it -> the marker burns with the building; the
-    // racket claim riding on it is destroyed too (city+0x27C unlink).
-    // S41: a class-15 keeper (no gang host on the cell) is removed through
-    // his vt+8 = 0x5A3830, which detaches him from the cell (vt+0xAC(0) -> 0x525710 with a
-    // null occupier): the shop falls vacant, every gang's known bit clears and it is closed
-    // 4 weeks (vacate_cell). The other arm below is the recode's older reduction.
+    // Registered occupier (cell+0x2C, 0x525700 = `return this[11]`), power > 0 only (L154).
+    // The occupier read @0x5250F8-@0x52511B: a live class-15 keeper takes the keeper arm
+    // (@0x525121-@0x52534E, skill + power > 32); any other occupier takes the person arm
+    // (@0x525360-@0x5253DB). S41: the keeper is removed through his vt+8 =
+    // 0x5A3830, which detaches him from the cell (vt+0xAC(0) -> 0x525710 with a null
+    // occupier): the shop falls vacant, every gang's known bit clears and it is closed 4 weeks
+    // (vacate_cell).
+    // The person arm writes NOTHING to the cell, its racket or its claim: it kills a
+    // person occupier (class >= 0x10, not the command 0x1E) whose defence (+0x70 police / +0xB0
+    // Stealth of a 28 / 29 / 31 / else 32) is under skill + power, and runs his vt+0x90 always.
+    // A class-30 gang host (a cell with a runner_gang and no runner entity, or a premises
+    // owner) is skipped. The recode's older reduction (occupied := 0, the racket and claim torn
+    // down for any gang-hosted cell) was invented and is gone.
     const bool keeper15 =
         master->runner_gang < 0 &&
         !(master->premises && master->premises->ill_type <= 14 &&
           master->premises->owner_gang >= 0);
-    if (master->occupied && skill + power > 32 && keeper15) {
-        vacate_cell(*ctx.grid, *master);
-        ++stats_.deaths;
-        ++stats_.markers_destroyed;
-    } else if (master->occupied && skill + power > 32) {
-        master->occupied = 0;
-        if (master->racket_gang >= 0) {
-            // teardown: the racket marker dies with the keeper —
-            // its gang's knownness bit drops (the only clear path).
-            conceal_cell_from_gang(*master, master->racket_gang);
-            // The setter teardown's claim step (@0x5265E4).
-            ctx.grid->step_block_claim(master->fine_col, master->fine_row,
-                                       master->racket_gang, -1);
-            master->racket_gang = -1;
-            master->racket_level = 0;
-            master->biz_prot_demand = 0;
+    if (power > 0) {
+        if (master->occupied && skill + power > 32 && keeper15) {
+            vacate_cell(*ctx.grid, *master);
+            ++stats_.deaths;
+            ++stats_.markers_destroyed;
+        } else if (master->runner_entity > 0 && ctx.entities &&
+                   master->runner_entity <= ctx.entities->size()) {
+            const std::uint32_t fi1 = master->runner_entity;
+            auto& fall = ctx.entities->all_mutable();
+            Entity& f = fall[fi1 - 1];
+            const GangCommands* fcmd = ctx.justice ? ctx.justice->gang_commands() : nullptr;
+            const int fcls = person_class(f, fi1, fcmd);
+            if (f.kind == EntityKind::Person && skill + power > blast_defence(f, fcls) &&
+                fcls >= 16 && fcls != 30) {
+                if (f.alive && !f.burning && !f.custody) {   // +0x24 & 0x38000000 == 0
+                    if (ctx.telemetry && ctx.die)
+                        ctx.telemetry->file_death(fi1, static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
+                    ++stats_.deaths;
+                    if (ctx.telemetry && !ctx.die)
+                        ctx.telemetry->count_kill(fi1, static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
+                }
+                BurnEnv fbe;
+                fbe.grid = ctx.grid;
+                fbe.movement = ctx.movement;
+                fbe.civilians = ctx.civilians;
+                fbe.die_at_once = host_german_;
+                ignite(ctx, f, fi1 - 1, fbe, rng);   // vt+0x90 by class, even on a dead front
+            }
         }
-        ++stats_.deaths;
-        ++stats_.markers_destroyed;
     }
 
     // Damage hook (vt+0x84 twins) on the footprint master.
@@ -1110,7 +1238,29 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
 
     // worksFunded gate (§4.7 step 7): non-bomb events on a gang-run cell fund
     // the repair (the weekly tick then drains pool/weeksLeft from the gang).
-    if (fire_kind != 1 && master->runner_gang >= 0) master->works_funded = true;
+    // (0x524820, @0x5253E1-@0x52541B): read the occupier AFTER the arms;
+    // `kind != 1 && class in {0x1C, 0x1E} && 0x407AF4(+0x84 & 0x1F)` (0x46C4B0 = the gang's AI
+    // byte) sets +0x40 bit 1. A runner person stands for class 28 (a cell-named raw-29 is the
+    // stand-in), a class-31 lieutenant never funds; a runner-less gang host / a premises
+    // owner is the command (30). A HUMAN gang's cell is not funded by a rival's strike.
+    if (fire_kind != 1) {
+        int fund_gang = -1;
+        if (master->runner_entity > 0 && ctx.entities &&
+            master->runner_entity <= ctx.entities->size()) {
+            const Entity& f = ctx.entities->all()[master->runner_entity - 1];
+            const GangCommands* fc = ctx.justice ? ctx.justice->gang_commands() : nullptr;
+            const int fcls = person_class(f, master->runner_entity, fc);
+            if (f.kind == EntityKind::Person && (fcls == 28 || fcls == 29)) fund_gang = f.gang;
+        } else if (master->runner_gang >= 0) {
+            fund_gang = master->runner_gang;
+        } else if (master->premises && master->premises->ill_type <= 14 &&
+                   master->premises->owner_gang >= 0) {
+            fund_gang = master->premises->owner_gang;
+        }
+        const bool human = ctx.gangs && fund_gang < static_cast<int>(ctx.gangs->size()) &&
+                           fund_gang >= 0 && (*ctx.gangs)[static_cast<std::size_t>(fund_gang)].human;
+        if (fund_gang >= 0 && !human) master->works_funded = true;
+    }
 
     // Active-fire flags (cell+0x08): bit0 bombed / bit2 molotov; torch burns
     // delayed (the smoulder state carries it). Block counters derive from
@@ -1173,8 +1323,21 @@ void FireSystem::violence_cascade(const FireContext& ctx, int perp_gang,
             if (ctx.entities && v.person_index1 != 0 &&
                 v.person_index1 <= ctx.entities->all().size())
                 p = &ctx.entities->all_mutable()[v.person_index1 - 1];
-            if (!p || !pg_ok) break;
             const int v6 = 10 * a2 / 100 + 100;
+            // An OFFICIAL victim (32 mayor / 33 chief / 34 F.B.I. head) is not an
+            // entity: a3 is his own attitude object, scaled first (@0x4DE590-@0x4DE606).
+            if (!p && pg_ok) {
+                const auto fs = [&](std::uint8_t& f) {
+                    const int x = v6 * static_cast<int>(f) / 100;
+                    f = static_cast<std::uint8_t>(x < 0 ? 0 : (x > 255 ? 255 : x));
+                };
+                if (v.cls == 32 && ctx.mayor) fs(ctx.mayor->counter[pg]);
+                if (v.cls == 33 && ctx.police_chief) fs(ctx.police_chief->b[pg]);
+                if (v.cls == 34 && ctx.fbi_head)
+                    ctx.fbi_head->a[pg] = static_cast<std::uint8_t>(
+                        ((20 * a2 / 100 + 100) * static_cast<int>(ctx.fbi_head->a[pg]) / 100) & 0xFF);
+            }
+            if (!p || !pg_ok) break;
             const auto fear_scale = [&] {   // 0x5A42B0 get / 0x5A42E0 set
                 const int f = v6 * static_cast<int>(p->attitude_fear[pg]) / 100;
                 p->attitude_fear[pg] =
@@ -1224,52 +1387,146 @@ void FireSystem::violence_cascade(const FireContext& ctx, int perp_gang,
             return;   // 23 / outside 15..35: the routine ends here
     }
 
-    // Second switch (@0x4DE6CC jump table) — the officials' arms.
-    // Each official's +0x48 attitude record takes vt+0x6C = 0x5A2B10, the
-    // saturating add: the mayor org (game+0x2A4) on CivicSentiment, the
-    // police dept (game+0x29C) on the justice dept-favor channel (the
-    // mapping). The FBI dept (game+0x2A0) and every per-person record (the
-    // police / FBI members, the official lists game+0xE4/+0x104/+0x04/+0x44)
-    // carry no recode state — unmodeled.
+    // Second switch (@0x4DE6CC jump table) - the officials' arms. Each
+    // official's +0x48 attitude record takes vt+0x6C = 0x5A2B10, the saturating add (g above
+    // 3 does nothing): the mayor org (game+0x2A4) on CivicSentiment, the police dept's chief
+    // and the F.B.I. head (game+0x2A0 + 0x48) on their own hostility +0x18+g, and every
+    // person on the walked lists: the police force (0x573BA0 walk: tags 17 / 18), the F.B.I.
+    // walk (0x4F7A80: tags 19 / 20), the judges (city+0xE4: tag 21, the elected official
+    // is off the list since 0x4BD310 @0x4BD4DA-@0x4BD4E6), the D.A.s (city+0x104: tag 22), the
+    // priests (city+0x04, class 24) and the newspaper orgs (city+0x44) with their reporters
+    // (each org's +0x7C list). The walks have no a3 test unless the arm says so below.
+    // Every arm tests `if (city[169])` before the mayor's add (f.408-f.418).
+    const bool mayor_present = !ctx.politics || ctx.politics->mayor_org;
     const auto mayor_add = [&](int gang, int d) {
-        if (!ctx.mayor || gang < 0 || gang > 3) return;
+        if (!ctx.mayor || !mayor_present || gang < 0 || gang > 3) return;
         add_clamped(ctx.mayor->hostility[static_cast<std::size_t>(gang)], d);
     };
+    // 0x5A2B10: g (perp +0x84 & 0x1F) above 3 does nothing; the byte clamps 0..255.
     const auto police_add = [&](int gang, int d) {
-        if (!ctx.justice || gang < 0 || gang > 3) return;
-        auto& df = ctx.justice->dept_favor_mutable()[static_cast<std::size_t>(gang)];
-        const int x = static_cast<int>(df) + d;
-        df = static_cast<std::int16_t>(x > 255 ? 255 : x);
+        if (!ctx.police_chief || gang < 0 || gang > 3) return;
+        add_clamped(ctx.police_chief->a[static_cast<std::size_t>(gang)], d);
     };
+    const auto fbi_head_add = [&](int gang, int d) {
+        if (!ctx.fbi_head || gang < 0 || gang > 3) return;
+        add_clamped(ctx.fbi_head->a[static_cast<std::size_t>(gang)], d);
+    };
+    const auto person_add = [&](Entity& e, int d) {
+        if (perp_gang < 0 || perp_gang > 3) return;
+        const int x = static_cast<int>(e.attitude_hostility[pg]) +
+                      static_cast<std::int16_t>(d);   // 0x5A2B10 takes the int16 low word
+        e.attitude_hostility[pg] = static_cast<std::uint8_t>(x < 0 ? 0 : (x > 255 ? 255 : x));
+    };
+    // The list walks. `skip1` is a3 (entity index + 1) where the arm tests it.
+    const auto walk_tags = [&](int tag, int d, std::uint32_t skip1, bool building,
+                               bool skip_elected) {
+        if (!ctx.entities || perp_gang < 0 || perp_gang > 3) return;
+        auto& all = ctx.entities->all_mutable();
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            Entity& e = all[i];
+            if (!e.alive || e.raw_tag != tag) continue;
+            if (building ? e.kind != EntityKind::Building : e.kind != EntityKind::Person) continue;
+            const auto i1 = static_cast<std::uint32_t>(i + 1);
+            if (skip1 != 0 && i1 == skip1) continue;
+            if (skip_elected && ctx.politics && ctx.politics->mayor_org &&
+                i1 == ctx.politics->mayor_person_index1)
+                continue;
+            person_add(e, d);
+        }
+    };
+    const auto force = [&](int d) { walk_tags(17, d, 0, false, false); walk_tags(18, d, 0, false, false); };
+    const auto fbi_walk = [&](int d) { walk_tags(19, d, 0, false, false); walk_tags(20, d, 0, false, false); };
+    const auto judges = [&](int d, std::uint32_t skip1) { walk_tags(21, d, skip1, false, true); };
+    const auto das = [&](int d, std::uint32_t skip1) { walk_tags(22, d, skip1, false, false); };
+    const auto priests = [&](int d, std::uint32_t skip1) { walk_tags(24, d, skip1, true, false); };
+    // Every org on city+0x44 (not gone) and every member of its list.
+    const auto press = [&](int d_org, int d_member, std::uint32_t skip_person1, int skip_org) {
+        if (!ctx.reporters) return;
+        const auto& orgs = ctx.reporters->orgs();
+        if (perp_gang >= 0 && perp_gang <= 3 && ctx.newspaper_orgs)
+            for (std::size_t oi = 0; oi < orgs.size() && oi < ctx.newspaper_orgs->size(); ++oi) {
+                if (orgs[oi].gone || static_cast<int>(oi) == skip_org) continue;
+                add_clamped((*ctx.newspaper_orgs)[oi].hostility[pg], d_org);
+            }
+        if (!ctx.entities) return;
+        auto& all = ctx.entities->all_mutable();
+        for (const auto& w : ctx.reporters->walkers()) {
+            if (w.org >= orgs.size() || orgs[w.org].gone) continue;
+            if (w.entity_index >= all.size()) continue;
+            Entity& e = all[w.entity_index];
+            if (!e.alive || (skip_person1 != 0 && w.entity_index + 1 == skip_person1)) continue;
+            person_add(e, d_member);
+        }
+    };
+    const std::uint32_t a3 = v.person_index1;
     switch (v.cls) {
-        case 17: case 18:   // a police victim (@0x4DE952..0x4DE9B0)
+        case 17: case 18:   // a police victim (@0x4DE952..0x4DEA12)
             mayor_add(perp_gang, 8 * a2 / 100);
             police_add(perp_gang, 16 * a2 / 100);
+            force(8 * a2 / 100);
             return;
-        case 19: case 20:   // an FBI victim (@0x4DEA15): FBI dept unmodeled
+        case 19: case 20:   // an F.B.I. victim (@0x4DEA15..0x4DEACC)
             mayor_add(perp_gang, 8 * a2 / 100);
+            fbi_head_add(perp_gang, 16 * a2 / 100);
+            fbi_walk(8 * a2 / 100);
             return;
-        case 21: case 22:   // @0x4DEAD8 / @0x4DECDF
+        case 21:            // a judge (@0x4DEAD8)
             mayor_add(perp_gang, 16 * a2 / 100);
             police_add(perp_gang, 16 * a2 / 100);
+            fbi_head_add(perp_gang, 16 * a2 / 100);
+            judges(32 * a2 / 100, a3);
+            das(16 * a2 / 100, 0);
             return;
-        case 24:            // @0x4DEEE8
+        case 22:            // a D.A. (@0x4DECDF)
+            mayor_add(perp_gang, 16 * a2 / 100);
+            police_add(perp_gang, 16 * a2 / 100);
+            fbi_head_add(perp_gang, 16 * a2 / 100);
+            judges(16 * a2 / 100, 0);
+            das(32 * a2 / 100, a3);
+            return;
+        case 24:            // a priest (@0x4DEEE8)
             mayor_add(perp_gang, 64 * a2 / 100);
             police_add(perp_gang, 64 * a2 / 100);
+            fbi_head_add(perp_gang, 32 * a2 / 100);
+            judges(32 * a2 / 100, 0);
+            das(32 * a2 / 100, 0);
+            priests(64 * a2 / 100, a3);
+            press(16 * a2 / 100, 16 * a2 / 100, 0, -1);
             return;
-        case 32:            // @0x4DF3EA: police (and the unmodeled FBI)
+        case 25: case 35:   // a reporter / an org (@0x4DF2A7..0x4DF367): the press only
+            press(64 * a2 / 100, 64 * a2 / 100, v.cls == 25 ? a3 : 0,
+                  v.cls == 35 ? v.org_index : -1);
+            return;
+        case 32:            // the mayor (@0x4DF3EA)
             police_add(perp_gang, 64 * a2 / 100);
+            force(8 * a2 / 100);
+            fbi_head_add(perp_gang, 64 * a2 / 100);
+            fbi_walk(8 * a2 / 100);
+            judges(32 * a2 / 100, 0);
+            das(32 * a2 / 100, 0);
             return;
-        case 33: case 34:   // @0x4DF668 / @0x4DF89C: mayor (and FBI)
+        case 33:            // the chief (@0x4DF668)
             mayor_add(perp_gang, 64 * a2 / 100);
+            fbi_head_add(perp_gang, 64 * a2 / 100);
+            force(8 * a2 / 100);
+            judges(16 * a2 / 100, 0);
+            das(16 * a2 / 100, 0);
+            return;
+        case 34:            // the F.B.I. head (@0x4DF89C): city+0x2A0 + 0x48 is the victim himself
+            mayor_add(perp_gang, 64 * a2 / 100);
+            fbi_head_add(perp_gang, 64 * a2 / 100);
+            fbi_walk(8 * a2 / 100);
+            judges(16 * a2 / 100, 0);
+            das(16 * a2 / 100, 0);
             return;
         case 15: case 16: case 26: case 27: case 28: case 29: case 30:
         case 31:
             break;          // the claims arm + the walk, below
         default:
-            return;         // 25/35: the official lists only
+            return;
     }
-    if (v.fine_col < 0 || v.fine_row < 0) return;
+    // No unplaced-centre guard in 0x4DE430: a3+4 / a3+6 = -1 divides (cwd; idiv 5,
+    // @0x4DE6FB-@0x4DE716) to block (0, 0), which C++ int division reproduces.
     // The claims arm (@0x4DE734..0x4DE790): every gang claiming a3's OWN
     // block angers the mayor and the police by 4*a2/100 — the perp only if
     // he is one of them.
@@ -1330,11 +1587,18 @@ void FireSystem::violence_cascade(const FireContext& ctx, int perp_gang,
 // ---- weekly footprint spread / ruins / completion re-roll -------------------
 
 bool FireSystem::footprint_member(const Cell& trigger, const Cell& c) {
-    // 0x558D00/0x558EC0 mask rule (§4.11), trigger already the master.
-    if (&trigger == &c) return true;
+    // 0x558D00/0x558EC0 mask rule (§4.11), trigger already the master. The
+    // switch on the iterated cell's vt+0x20 is the whole rule - no "the trigger itself"
+    // preamble: types 0 / 4 / 5 / 10+ are the default arm (`dec eax; cmp eax, 8; ja`
+    // @0x558D30-@0x558D34, cases 4, 5 in the default list), never marked, the trigger
+    // included.
     switch (c.type) {
+        case 1:
+        case 2:
+            return &trigger == &c;
         case 3:
         case 9:
+            if (&trigger == &c) return true;
             if (trigger.type != c.type) return false;
             // 0x558D00 compares the kinds as well (vt+0x12C), but
             // a part's getter 0x6B7600 returns its MASTER's kind, so for a
@@ -1349,12 +1613,18 @@ bool FireSystem::footprint_member(const Cell& trigger, const Cell& c) {
         case 6:
         case 8:
             return trigger.type == c.type;
-        case 7:
-            // Charity multi-cell (Church/Orphanage) — sub-kind byte is not
-            // modeled; same-type-in-block approximates tab {1,2}.
-            return trigger.type == 7;
+        case 7: {
+            // 0x558D00 (@0x558DF7-@0x558E17): the trigger must be type
+            // 7 (vt+0x20 != 7 -> no); k = 0x404237 = 0x55EBD0 = the ITERATED cell's +0x44
+            // (@0x558E02 `mov ecx, ebp`): 0 -> marked only when it is the trigger,
+            // 1..2 -> marked (the Church / Orphanage tab), any other k -> not.
+            if (trigger.type != 7) return false;
+            const std::uint8_t k = c.civic_kind;            // 0xFF = none: any other k
+            if (k == 0) return &trigger == &c;
+            return k == 1 || k == 2;
+        }
         default:
-            return false;   // Lots/premises mark only the trigger itself
+            return false;
     }
 }
 
@@ -1432,6 +1702,7 @@ void FireSystem::convert_to_ruins(const FireContext& ctx, Cell& master) {
         for (int g = 0; g < 4; ++g) {
             c.occ_hostility[g] = 128;
             c.occ_fear[g] = 128;
+            c.occ_crime[g] = 0;
         }
         c.biz_backlog = 0;
         c.premises.reset();
@@ -1471,6 +1742,7 @@ void FireSystem::weekly_pre_works(const FireContext& ctx, IRng& rng) {
     if (!ctx.grid) return;
     CityGrid& grid = *ctx.grid;
     completing_.clear();
+    revealed_.clear();
     ruining_.clear();
     tearing_.clear();
     stats_.spreads = 0;
@@ -1547,6 +1819,9 @@ void FireSystem::weekly_pre_works(const FireContext& ctx, IRng& rng) {
         // State-3 masters completing this week re-roll after the works pass.
         if (master.works_state == 3 && master.works_weeks == 1)
             completing_.push_back(idx);
+        // Every countdown that steps 1 -> 0 is a reveal point (0x527640,
+        // 0x6272B0, 0x52D330, 0x55F270, 0x6ED000).
+        if (master.works_weeks == 1) revealed_.push_back(idx);
     }
 }
 
@@ -1618,24 +1893,41 @@ void FireSystem::weekly_post_works(const FireContext& ctx, IRng& rng) {
             grid.log_churn(grid.cell_index_of(c));
         }
         // The rebuilt shell reopens staffed (ensure-occupier at works end).
-        if (master.is_business() && !master.occupied && master.runner_gang < 0)
+        if (master.is_business() && !master.occupied && master.runner_gang < 0) {
             master.occupied = 1;
+            // 0x5A2CD0 seeds the reopened keeper's +0x20 with his baseline at
+            // block (0, 0), off the h / f vacate_cell left (stale rolls them).
+            for (int g = 0; g < 4; ++g)
+                master.occ_crime[g] = keeper_crime_baseline(grid, master, g, 0, 0);
+        }
     }
     completing_.clear();
 
     // Burn-end sweep: countdowns that ran out this week (any state) douse
-    // their fire flags and masks (0x558EC0 clear-fire twin 0x558EC0/0x558EC0).
+    // their fire flags (the recode's decal model, the).
     for (Cell& c : grid.cells_mutable()) {
-        if (c.fire_flags == 0 && c.tile_skip_mask == 0) continue;
+        if (c.fire_flags == 0) continue;
         const Cell* m = c.master_col != 0xFFFF
                             ? grid.at(c.master_col, c.master_row)
                             : &c;
         if (!m) m = &c;
-        if (m->works_weeks == 0) {
-            c.fire_flags = 0;
-            c.tile_skip_mask = 0;
+        if (m->works_weeks == 0) c.fire_flags = 0;
+    }
+    // The 537 slab mask (appearance +0x12) clears ONLY at retail's reveal points,
+    // 0x726670 L39 via 0x558EC0 on the footprint of a master whose count stepped
+    // 1 -> 0 this rollover. A churned Lot (fresh +0x35 == 0, 0x523FD0 L30) never reaches one,
+    // so its slab stays until the Lot is replaced by a develop (0x726340 L18 starts at 0).
+    for (const std::uint32_t idx : revealed_) {
+        if (idx >= grid.cells().size()) continue;
+        Cell& master = grid.cells_mutable()[idx];
+        if (master.works_weeks != 0) continue;
+        const std::size_t blk = idx / 25;
+        for (int sub = 0; sub < 25; ++sub) {
+            Cell& c = grid.cell_at_slot(blk, sub);
+            if (footprint_member(master, c)) c.tile_skip_mask = 0;
         }
     }
+    revealed_.clear();
 }
 
 int FireSystem::block_burning_cells(const CityGrid& grid, std::uint32_t bcol,

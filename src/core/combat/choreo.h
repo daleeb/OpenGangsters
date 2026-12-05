@@ -13,6 +13,10 @@
 #include "core/map/city_grid.h"
 #include "core/rng/rng.h"
 
+namespace goc::data {
+class ActionsTable;
+}
+
 namespace goc::core {
 
 class MovementSystem;
@@ -25,6 +29,12 @@ struct BurnEnv {
     const CityGrid* grid = nullptr;
     const MovementSystem* movement = nullptr;
     const CivilianDirector* civilians = nullptr;
+    // The person dies at once through the Die (vt+0x30), no state 4, no draws.
+    // Two retail sources: 0x5DC080 (@0x5DC0AF-@0x5DC0B7) `dword_902860 == 7`, the
+    // host's primary language id = LANG_GERMAN (GetSystemDefaultLangID() & 0x3FF at start,
+    // 0x729EF0), read before the order block and every draw; and the command's
+    // vt+0x90 0x6E1140 (`return this->vt+0x30(this)`, no callees), on every host.
+    bool die_at_once = false;
 };
 
 // 0x5DC080 (vt+0x90 of every person class): a LIVE person catches fire.
@@ -32,46 +42,66 @@ struct BurnEnv {
 // drops at once and Entity::burning starts the run: inside a building the
 // direction is the sign of (door point - pos) with sub = rng(0x2A4)%96 /
 // rng(0x2A5)%96 — no door = instant death; on the street rng(0x1D7)%3-1 /
-// rng(0x1D8)%3-1, forced non-zero; then the timer rng(0x2A6)%100. The
-// German build's instant death (dword_902860 == 7, a localisation censor)
-// is not ported. Returns false when the person was not alive.
-bool set_on_fire(Entity& e, const BurnEnv& env, IRng& rng);
+// rng(0x1D8)%3-1, forced non-zero; then the timer rng(0x2A6)%100. A German host
+// (dword_902860 == 7) and the command's own vt+0x90 take BurnEnv::die_at_once: the Die
+// at once, no draw. Returns false when the person was not alive.
+// No door (or die_at_once) = the Die at once: *no_door is set and the CALLER runs
+// OrderSystem::die (the no-door man stays in the burning state for it). With no_door null the
+// die_at_once arm writes the body at once (the legacy fold).
+bool set_on_fire(Entity& e, const BurnEnv& env, IRng& rng, bool* no_door = nullptr);
 
-// 0x5D2740 case 9, one person update (heavy tick): timer >= 100 -> death;
-// else timer += tickSpeed and step along (burn_dx, burn_dy); a crossing
-// into a missing / built (type != 0) cell is death too. Death = burning
-// cleared, action 13 (the body). Returns the number of deaths this pass.
-// Each death is the person's vt+0x30 (@0x5D4D65 / @0x5D4DA8 /
-// @0x5D4DB4); `died` (optional) receives their indices in store order, so the
-// caller runs a head's team arm (OrderSystem::hand_over_team).
+// 0x5D2740 case 9, one person update (heavy tick): timer >= 100 -> Die; else timer += tickSpeed and
+// step along (burn_dx, burn_dy); a crossing into a missing / built / shape > 0x36 cell is a Die too.
+// The Die is the CALLER's (died receives the indices in store order: the burning state is
+// left standing for OrderSystem::die). Returns the number of Dies asked for this pass.
+// Movement (optional) supplies the anim bank for the stride and the frame wrap.
 int tick_burning(std::vector<Entity>& all, const CityGrid* grid, int tick_scale,
-                 std::vector<std::size_t>* died = nullptr);
+                 std::vector<std::size_t>* died = nullptr,
+                 const MovementSystem* movement = nullptr);
 
 // 0x5DB940, vt+0x30 of the person classes (the gang persons' 0x4633F0
 // only zeroes +0xA4 first): Die from life state 0 or 4. The fall direction: the
 // Walk goal's step (no draw), else rng(0x1CC/0x1CA)%3-1, rng(0x1CD/0x1CB)%3-1,
 // then the octant rotated by rng(0x1CE)%3-1, then the road shape clamp
 // (rng 0x1CF..0x1D6). vt+0x80 draws rng(0x296) and picks the row: rng(0x1C9)%8 ->
-// 23 24 25 26 28 29 30 31 (animSet 12: 23, no draw). Reductions: the stimulus
-// vt+0x88(5,2,21,0) has no person-side mailbox here (see witness.h); the row
-// strides are 0 in the capture so there is no slide. Returns false when the
+// 23 24 25 26 28 29 30 31 (animSet 12: 23, no draw). Reduction kept (the): the
+// stimulus vt+0x88(5,2,21,0) has no person-side mailbox here (see witness.h). The rows 38 / 39 /
+// 40 / 41 DO have non-zero rate bytes (-1 / -2), so a fall slides (tick_falling). Returns false when the
 // state guard refuses him. `walk_dx/dy`: the Walk goal's step, both 0 = no Walk.
+// `has_walk` = a Walk goal exists (0x5DB940): its step is taken as is, even
+// (0, 0), with no draw; a nonzero step implies it. The fall direction is kept in fall_dx / fall_dy
+//A (0, 0) result keeps the facing (0x5D7A50 case 4), and `actions` (when
+// loaded) gives the new anim row 0x48A750(set, action) (0x5D7110).
 bool person_die_drift(Entity& e, const CityGrid* grid, int walk_dx, int walk_dy,
-                      IRng& rng);
+                      IRng& rng, bool has_walk = false,
+                      const data::ActionsTable* actions = nullptr);
 
-// One heavy tick of the fall: frame += tickSpeed; at the row's end the body.
-// The fall rows are 10 frames (Actions rows 38..46, anim atlas).
+// One heavy tick of the fall (0x5D2740 / 0x6F22D0 case 4): frame += tickSpeed; at the
+// fall row's last frame (nFrames - 1) a normal man turns to the death row (action 13, a second
+// pass) and a burnt man (animSet 12) ends; at the death row's last frame the fall ends. The fall
+// rows are 10 frames and the death row 9 (Actions rows 38..48 / 55, anim atlas) when no
+// anim bank is loaded. A fall that ends is reported in `ended` (store order); `arm12` is the
+// animSet-12 arm (Msg_Dead, no death-book record).
 inline constexpr int kFallFrames = 10;
-// `ended` (optional) receives the indices of the falls that
-// end this pass, in store order - the fall's end (0x5D2740 case 4) is where retail books
-// the death (Msg_Dead, the death-book record).
+inline constexpr int kDeathRowFrames = 9;
+struct FallEnd {
+    std::size_t index = 0;
+    bool arm12 = false;
+};
+// And every update the SLIDE, before the end test: tickSpeed x the signed rate byte of
+// the anim bank at (row, facing, the new frame) steps the body along (fall_dx, fall_dy) (0x5D2740
+// case 4; the twins 0x6F22D0 / 0x516A70). A frame past the 10-byte rate block reads 0
+// (R1, 0x58D150 L30). A step into a cell that does not exist stores nothing.
 int tick_falling(std::vector<Entity>& all, int tick_scale,
-                 std::vector<std::size_t>* ended = nullptr);
-
-// The per-update stride of the burning run in sub-cell px (reduction: the
-// retail step is tickSpeed x the Actions anim step table entry of the
-// burning anim, which the recode does not load; 4 = the speed-class-4 run).
-inline constexpr int kBurnStride = 4;
+                 std::vector<FallEnd>* ended = nullptr,
+                 const MovementSystem* movement = nullptr, const CityGrid* grid = nullptr);
+// The burning run's step is tickSpeed x the signed rate byte of the anim bank at
+// (anim row, facing, frame) (0x5D2740 case 9), read from MovementSystem's
+// PeopleSprites.dat shapes. kBurnStrideStock is the stock row-14 value (every rate byte is 4),
+// used only when no bank is loaded (headless tests) or the frame is past the row.
+inline constexpr int kBurnStrideStock = 4;
+// The on-fire row's stock frame count (Actions row 12, column 1 = anim 14: 8 facings x 12 frames).
+inline constexpr int kBurnFramesStock = 12;
 
 // ---- the bullet-impact puff (0x6201F0) -------------------------------------
 // A miss (or a 0..2 wound) spawns one type-7 world object at the TARGET's

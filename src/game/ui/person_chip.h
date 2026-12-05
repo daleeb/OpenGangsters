@@ -1,20 +1,19 @@
-// Person chips — the street-view name label for player-gang
+// Person chips - the street-view name label for player-gang
 // members (register-B surface; ui_PersonNameLabel_Build 0x70E340 +
-// Person_activityGlyph 0x68EA80, RESOLVED).
+// 0x68EA80).
 //
-// Retail model: a two-line chip (fill palette 253, rule 213, ink 134 —
+// Retail model: a two-line chip (fill palette 253, rule 213, ink 134 -
 // the plan-view tooltip chip family) over the person's head; line 1 =
-// the forename (vt+0x70), line 2 = the surname (vt+0x74) with the ACTIVITY
-// GLYPH appended as "%s %c" for player-gang persons (tags 28/29/31, player
-// colour) when the glyph is not the space. The glyph codes are FONT
-// glyphs — TextFont.spr frames 23..29 are authored icon glyphs (the
-// U1 table): 0xA Vehicle->23, 3 Shoot->24, 1 Stop->25, 2 Walk->26,
-// 9 Fire->27, 4 Die->28, 0xB CloseCombat->29, default->32 (space).
-//
-// The recode's goal ladder is a reduction (movement core owns paths;
-// no per-person goal byte) — the glyph projects the OBSERVABLE state:
-// in a vehicle -> Vehicle, an active order -> Walk (working the order),
-// else Stop. Dead members draw no chip at all.
+// the forename (vt+0x70), line 2 = the surname (vt+0x74) with a glyph
+// appended as "%s %c" for player-gang persons (tags 28/29/31, player
+// colour) when the glyph is not the space. 0x68EA80 switches on
+// person byte +0xC4 (0068EA80: `mov al, [ecx+0C4h]` @0x68EA82), the
+// CARRIED WEAPON that Hood_SetWeapon 0x6F9970 stores (Entity::weapon), not
+// an order or goal byte: the chip shows his gun. The glyph codes are FONT
+// glyphs, TextFont.spr frames 23..29: 10 twin pistols -> 23, 3 tommy -> 24,
+// 1 rifle -> 25, 2 shotgun -> 26, 9 pistol -> 27, 4 -> 28 (club art), 11 ->
+// 29 (knife art), default (unarmed, 5-8, others) -> 32 (space, no glyph).
+// A dead man's +0xC4 is zeroed by the Die (0x6F84B0), so he has none.
 //
 // LIFE ("Street person labels"): a label is not a standing
 // overlay. The street view keeps a list of them (view +0x1D0, one 16-byte
@@ -42,6 +41,9 @@ struct PersonLabel {
     // The rect it was last painted at, framebuffer px (0x70E160 stores it
     // back for the press test of 0x708470); w == 0 = not painted.
     int x = 0, y = 0, w = 0, h = 0;
+    // The last draw painted this rect (an unpainted label - the zoom gate, off
+    // screen - takes no press).
+    bool painted = false;
 };
 
 // view +0x174: every trigger arms GetTickCount() + 4000.
@@ -57,37 +59,27 @@ inline constexpr int kLabelLift = 40;
 // (0x5C5400 step 3), i.e. (wy - wx) / 2 - 11 - scrollY + 1.
 inline constexpr int kPlotToMapPoint = 38;
 
-inline constexpr unsigned char kGlyphVehicle = 23;
-inline constexpr unsigned char kGlyphShoot = 24;
-inline constexpr unsigned char kGlyphStop = 25;
-inline constexpr unsigned char kGlyphWalk = 26;
-inline constexpr unsigned char kGlyphFire = 27;
-inline constexpr unsigned char kGlyphDie = 28;
-inline constexpr unsigned char kGlyphCloseCombat = 29;
+inline constexpr unsigned char kGlyphTwinPistols = 23;   // weapon 10
+inline constexpr unsigned char kGlyphTommy = 24;         // weapon 3
+inline constexpr unsigned char kGlyphRifle = 25;         // weapon 1
+inline constexpr unsigned char kGlyphShotgun = 26;       // weapon 2
+inline constexpr unsigned char kGlyphPistol = 27;        // weapon 9
+inline constexpr unsigned char kGlyphWeapon4 = 28;       // weapon 4 (club art)
+inline constexpr unsigned char kGlyphWeapon11 = 29;      // weapon 11 (knife art)
 inline constexpr unsigned char kGlyphNone = 32;
 
-// The retail 0x68EA80 switch over the goal-kind byte (kept for the day a
-// per-person goal lands; the exact table).
-inline constexpr unsigned char activity_glyph_for_goal(int goal_kind) {
-    switch (goal_kind) {
-        case 1: return kGlyphStop;
-        case 2: return kGlyphWalk;
-        case 3: return kGlyphShoot;
-        case 4: return kGlyphDie;
-        case 9: return kGlyphFire;
-        case 10: return kGlyphVehicle;
-        case 11: return kGlyphCloseCombat;
+// The retail 0x68EA80 switch over the carried-weapon byte (+0xC4).
+inline constexpr unsigned char weapon_glyph(int weapon_code) {
+    switch (weapon_code) {
+        case 1: return kGlyphRifle;
+        case 2: return kGlyphShotgun;
+        case 3: return kGlyphTommy;
+        case 4: return kGlyphWeapon4;
+        case 9: return kGlyphPistol;
+        case 10: return kGlyphTwinPistols;
+        case 11: return kGlyphWeapon11;
         default: return kGlyphNone;
     }
-}
-
-// The recode's observable projection.
-inline constexpr unsigned char activity_glyph(bool alive, bool in_vehicle,
-                                              bool has_order) {
-    if (!alive) return kGlyphDie;
-    if (in_vehicle) return kGlyphVehicle;
-    if (has_order) return kGlyphWalk;
-    return kGlyphStop;
 }
 
 // Chip metrics (0x70E340): w = max(line widths)+6, h = 2*lineH+6, text

@@ -3,7 +3,7 @@
 // P1 data->render path without a display. Usage:
 //   goc_render_scene <game_root> <SceneN> <out.png>
 //       [--focus C R] [--zoom Z] [--size W H] [--ticks N] [--cutaway]
-//       [--territory] [--flip] [--legacy-walk] [--remove-buildings]
+//       [--flip] [--legacy-walk] [--remove-buildings]
 // --remove-buildings flattens the cut-away (street strip 109, map+0x984 = 0;
 // implies --cutaway: retail gates it on the master, 0x5C7430 L285).
 // --flip renders the R7 flipped (180-degree rotated) map view about the
@@ -47,7 +47,6 @@ int main(int argc, char** argv) {
     float zoom = 1.0f;
     bool cutaway = false;
     bool remove_buildings = false;
-    bool territory = false;
     bool flip = false;
     bool legacy_walk = false;
     bool dump_mobiles = false;
@@ -71,8 +70,6 @@ int main(int argc, char** argv) {
         } else if (!std::strcmp(argv[i], "--remove-buildings")) {
             remove_buildings = true;
             cutaway = true;
-        } else if (!std::strcmp(argv[i], "--territory")) {
-            territory = true;
         } else if (!std::strcmp(argv[i], "--flip")) {
             flip = true;
         } else if (!std::strcmp(argv[i], "--legacy-walk")) {
@@ -230,7 +227,6 @@ int main(int argc, char** argv) {
     view.set_entities(&world.entities());
     view.set_cutaway(cutaway);
     view.set_buildings_removed(remove_buildings);
-    view.set_territory_overlay(territory);
     // debug_run_ticks does not advance the scheduler clock; the requested
     // tick count IS the animation time for this snapshot.
     view.set_anim_time(static_cast<std::uint64_t>(ticks) + world.sim_ticks());
@@ -260,7 +256,6 @@ int main(int argc, char** argv) {
     cam.set_flipped(flip);
 
     view.render(fb, cam);
-    view.render_entities(fb, cam, world.entities());
 
     std::vector<std::uint8_t> rgba(static_cast<std::size_t>(fb.w) * fb.h * 4);
     for (std::size_t i = 0; i < fb.px.size(); ++i) {

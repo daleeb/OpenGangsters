@@ -12,6 +12,7 @@
 // crime-type picker strip 743-753 (Bribe .. Torch) the Crimes report reads.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -22,6 +23,7 @@
 
 namespace goc::core {
 struct CrimeEvent;
+struct OrderResult;
 class World;
 }
 
@@ -74,10 +76,14 @@ class LawyerPage {
 public:
     explicit LawyerPage(const BookContext& bx) : bx_(bx) {}
 
-    // The Crimes report's records of strip type t (the human gang's open
-    // crimes of that kind) / the Legal Proceedings records.
-    std::vector<const core::CrimeEvent*> crimes_of_type(int t) const;
+    // The Crimes report's records of strip type t: the order-report nodes of the human gang
+    // (type 0) of that kind, in log order (0x43A580 over 0x6C6740's codes).
+    // The Legal Proceedings records follow.
+    std::vector<const core::OrderResult*> crimes_of_type(int t) const;
     std::vector<LegalCase> legal_cases() const;
+    // (lane PAY1): the six report tabs' states (0 live, 2 disabled), 0x600940
+    // in the strip order 719-724.
+    std::array<int, 6> report_states() const;
 
     // Click precedence: the chips, the Reports strip, the
     // pagers, the right-page crime-type strip.

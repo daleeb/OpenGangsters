@@ -87,17 +87,24 @@ public:
     // shell swallows that click.
     bool band_step(const PageSpace& ps, float press_x, float press_y, float mx,
                    float my, bool latched, bool released, bool lmb_down);
+    // Per frame: the map child's held-button service (0x4EC770,
+    // 0x754E30) for a press that began on the client through the plain path.
+    void plain_hold(const PageSpace& ps, float mx, float my, bool lmb_down, bool active);
 
 private:
     // (mx, my) = the draw-time pointer (window px): the Set Up hover
     // rect on the Rooftop level (setup_hover, 0x756790).
     void rebuild(const PageSpace& ps, float mx, float my) const;
+    // The book's City Plan child exists (0x414BA0 builds it on a
+    // map page with none; the refresh-all 0x4EB070 runs at that create).
+    mutable bool plan_child_live_ = false;
     bool armed_live(const PageSpace& ps, float mx, float my) const;
     void armed_click(const PageSpace& ps, float cx, float cy) const;
     // The unarmed, layer-off press - the City Plan child's block
     // label (0x4EC3D0) or the Rooftop child's name chip / business popup
     // (0x754420); nothing moves.
     void plain_press(const PageSpace& ps, float cx, float cy) const;
+    void plain_service(const PageSpace& ps, float cx, float cy) const;
     void area_toggle(int c0, int r0, int c1, int r1) const;
     // (person click): an armed person page's press at fine cell (fc, fr).
     void person_click(int fc, int fr, bool on_map) const;

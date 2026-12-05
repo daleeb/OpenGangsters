@@ -2,6 +2,8 @@
 #include "core/sim/person_identity.h"
 #include "game/ui/book/accountant_page.h"
 
+#include "game/ui/book/gang_page.h"   // FU1: the specialists' clip
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -103,7 +105,7 @@ namespace {
 // app.cpp "arrested (0x80)" selection rule), kidnap captive = 0x80000
 // (the bit's meaning is inference, recorded).
 bool acct_jailed(const core::Entity& e) {
-    return e.arrested || e.custody || e.jail_weeks > 0;
+    return e.arrested || e.custody;
 }
 bool acct_kidnapped(const core::World& w, std::size_t ei) {
     for (const auto& ab : w.orders().abductions())
@@ -141,15 +143,41 @@ std::array<int, kAcctReports> AccountantPage::report_states() const {
 }
 
 int AccountantPage::audit_order_state() const {
-    // VM +477: 0 when (+312 || 0x4034F4()==0), else 2; 2 without an
-    // accountant (and left stale-2 in the captive states). REDUCTION: the
-    // +312 / 0x4125F0 list gate is unread — the recode's once-a-week audit
-    // availability (World::audit_available) stands in.
+    // VM +477 (0x6004C0 L99 / L222, @0x60089A-@0x6008C5):
+    //   no accountant -> 2;
+    //   accountant held (+0x84 & 0x80 / 0x80000) -> not written: the last value stays;
+    //   else `+312 (the book's lieutenant count) || 0x4125F0(book+0x2F88) == 0` -> 0,
+    //   otherwise 2. book+0x2F88 is the page-24 plane (the human's held buildings,
+    //   types 1..10: SetupSites::held, +0x1DC), so 729 is live while the human holds
+    //   a man or a building. The once-a-week World::audit_available stamp is retired
+    //   here (it only gates the levy settle the press runs).
     const core::World& w = bx_.app.world;
+    BookState& st = bx_.st;
     const std::size_t ai = accountant();
     if (ai == SIZE_MAX) return 2;
-    if (acct_kidnapped(w, ai) || acct_jailed(w.entities().all()[ai])) return 2;
-    return w.audit_available(human_gang_slot(w)) ? 0 : 2;
+    if (acct_kidnapped(w, ai) || acct_jailed(w.entities().all()[ai])) return st.acct_audit_state;
+    const int hgi = human_gang_idx(w);
+    const bool lts = hgi >= 0 && ui::lieutenant_count(w.entities().all(), hgi) != 0;
+    st.strip_cover.refresh(w);
+    st.acct_audit_state = (lts || !st.strip_cover.sites.held.empty()) ? 0 : 2;
+    return st.acct_audit_state;
+}
+
+bool AccountantPage::orders_toggle_disabled() const {
+    // (0x601020, page entry): no accountant -> +5218 := 2; a held
+    // accountant -> 2; else with no map order armed and
+    // `0x4125F0(+0x2F88) && !+312` -> 2: the Orders toggle takes LL 40 and
+    // lays out no widget. Retail decides at the entry; the recode reads the same
+    // inputs live (nothing else raises +5218 back from 2).
+    const core::World& w = bx_.app.world;
+    const std::size_t ai = accountant();
+    if (ai == SIZE_MAX) return true;
+    if (acct_kidnapped(w, ai) || acct_jailed(w.entities().all()[ai])) return true;
+    if (bx_.st.order_pending >= 0) return false;
+    const int hgi = human_gang_idx(w);
+    const bool lts = hgi >= 0 && ui::lieutenant_count(w.entities().all(), hgi) != 0;
+    bx_.st.strip_cover.refresh(w);
+    return !lts && bx_.st.strip_cover.sites.held.empty();
 }
 
 void AccountantPage::close_report() const {
@@ -211,16 +239,14 @@ void AccountantPage::layout(const PageSpace& ps, WidgetList& wl) const {
                            };
                        bx_.cues.play(UiCue::Click);
                    });
-        // 'j' Accountant's Pay: retail opens / closes the MoneyClip
-        // (+5206). REDUCTION (the gang card's): +$5 per click on the
-        // effective wage (ui::pay_step).
-        wl.add(kAcctPayId, berth_widget(ps, ui::kBCardBtn[2], 26, 25),
-               [this, ai] {
-                   const core::Entity& e = bx_.app.world.entities().all()[ai];
-                   bx_.app.cmd.set_pay({static_cast<std::uint32_t>(ai),
-                                        ui::pay_step(e.wage, true)});
-                   bx_.cues.play(UiCue::Click);
-               });
+        // 'j' Accountant's Pay (0x5E84B0 case 'j'): +5206 == 1 shuts the money
+        // clip (0x406938 = 0x4172C0 -> 0x680250, the wage), else opens it on him
+        // (0x401807 = 0x418290). FU1: the recode's +$5 step is gone.
+        wl.add(kAcctPayId, berth_widget(ps, ui::kBCardBtn[2], 26, 25), [this] {
+            bx_.cues.play(UiCue::Click);   // 0x407798
+            spec_clip_toggle(bx_, 1);
+        });
+        spec_clip_layout(bx_, ps, wl);
     }
     // 'v' / 'w': the column toggles (the shared gang-page berths).
     wl.add(kAcctReportsTogId, page_widget(ps, ui::kTogReportsHit),
@@ -232,6 +258,7 @@ void AccountantPage::layout(const PageSpace& ps, WidgetList& wl) const {
                    st.acct_report = -1;
                }
            });
+    if (!orders_toggle_disabled())
     wl.add(kAcctOrdersTogId, page_widget(ps, ui::kTogOrdersHit),
            [this, &st, click] {
                click();
@@ -316,9 +343,15 @@ void AccountantPage::layout(const PageSpace& ps, WidgetList& wl) const {
                [this] {
                    const core::World& w = bx_.app.world;
                    const std::size_t hg = human_gang_slot(w);
+                   // 0x5E84B0 case 'g' acts on states 0 / 1 only; 2 (a captive
+                   // accountant's portrait) does nothing. The toggle is the accountant's own
+                   // +0xF8, flipped through 0x680530.
+                   const std::size_t ci = accountant();
+                   if (ci == SIZE_MAX) return;
+                   const core::Entity& ce = w.entities().all()[ci];
+                   if (acct_kidnapped(w, ci) || acct_jailed(ce)) return;
                    bx_.app.cmd.set_evade_tax(
-                       {static_cast<std::uint32_t>(hg),
-                        !w.politics().tax_evading[hg]});
+                       {static_cast<std::uint32_t>(hg), !ce.evade_tax});
                    bx_.cues.play(UiCue::Click);
                });
     // 'n' the Tax Evasion panel's close (+730, while +14558).
@@ -377,7 +410,9 @@ void AccountantPage::draw(const BookPaint& p, float mx, float my) const {
     }
     // The column toggles (+450 Reports LL 35/36/37 by +5217, +464 Orders
     // LL 38/39/40 by +5218) at the gang page's berths.
-    p.put_hotB(a.mg_ll, st.acct_strip == BookState::kAcctStripOrders ? 39 : 38,
+    p.put_hotB(a.mg_ll, orders_toggle_disabled()                          ? 40
+                        : st.acct_strip == BookState::kAcctStripOrders ? 39
+                                                                       : 38,
                ui::kBTogOrders);
     p.put_hotB(a.mg_ll, st.acct_strip == BookState::kAcctStripReports ? 36 : 35,
                ui::kBTogReports);
@@ -430,13 +465,16 @@ void AccountantPage::draw(const BookPaint& p, float mx, float my) const {
         p.textB(ui::kBCardDemand, "$" + std::to_string(wage), nink);
         // The four card buttons (piece3 normal faces; Evade Tax shows the
         // accountant's evade toggle — +469 = acct+0xF8, the recode's
-        // gang-level OrderSystem/politics tax_evading flag).
-        const bool evading =
-            world.politics().tax_evading[human_gang_slot(world)];
+        // gang-level OrderSystem/politics tax_evading flag). +14557 = (acct+0xF8 !=
+        // 0), set to 2 while the card shows a captivity portrait (0x6004C0 psL158-172,
+        // 0x5E8BA0). CHOICE: the byte is derived at every draw, where retail's keeps
+        // its 2 until the next fill.
+        const unsigned evade_face = kidnapped || jailed ? 16u : e.evade_tax ? 15u : 14u;
         p.putB(a.mg_ll, 6, ui::kBCardBtn[0]);
         p.putB(a.mg_ll, 9, ui::kBCardBtn[1]);
-        p.putB(a.mg_ll, 18, ui::kBCardBtn[2]);
-        p.putB(a.mg_al, evading ? 15u : 14u, ui::kBCardBtn[3]);
+        // FU1: 'j' lit (its second frame) while the clip is open (+5206 = 1).
+        p.putB(a.mg_ll, bx_.st.pay_clip_spec == 1 ? 19u : 18u, ui::kBCardBtn[2]);
+        p.putB(a.mg_al, evade_face, ui::kBCardBtn[3]);
         // The counter digit (+90/+94/+76, LL1 d0 fr43): person +0xAC != 0
         // — the personal-car pointer (0x4BFE00), the recode's bound
         // car (Entity::vehicle_index1).

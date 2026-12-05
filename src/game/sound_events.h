@@ -47,16 +47,16 @@ std::string bark_rel_path(int id, bool female);
 const char* refusal_name(int reason);
 std::string refusal_rel_path(int reason, bool female);
 
-// Gendered death voice (OnPersonDied 0x680810 family). The GOG install ships
-// Woman*.wav (the RE doc's "Women*" reading does not match the shipped rip).
+// Gendered death voice (OnPersonDied 0x680810 family). GU2: the exe requests Women*.wav; the install ships
+// Woman*.wav, so the female voice is silent, as in the original (the user's ruling of 2026-12-03).
 std::string death_rel_path(bool female);
 
 // Assault-resolution voices (OnAssaultResolved 0x682980,)
 // : the VICTIM's line at the end of an assault mission -
 // Man/WomanKillAssault when the target died (retail kill mask
 // desc[0x24] & 0x38000000), Man/WomanAssault when they survived; gender =
-// the victim's identity bit (desc[0x28] & 1). Shipped names are Woman*
-// (the same orig-quirk fix as the death voice).
+// the victim's identity bit (desc[0x28] & 1). The exe's Women* names (GU2): silent female lines on the
+// stock install, as in the original.
 std::string assault_rel_path(bool female, bool killed);
 
 // ---- person gender ----------------------------------------------------
@@ -97,19 +97,24 @@ struct OrderBarks {
 // remaining unobservable branches are flagged in the .cpp comments.
 const OrderBarks* order_barks(std::uint8_t kind);
 
-// Issue-acknowledgement grunts (GangAI_AssignTeamsToMissions 0x6DA6D0 /
-// GatherMissionPersons 0x6DA370): "Uh-Huh!" / "Ah-Ah!".
-inline constexpr BarkPick kBarkAck{8, 2};
+// The "Uh-Huh!" / "Ah-Ah!" ack is the street dispatch's (0x6DA6D0:
+// 8 with p 1/4, else 49..51), pushed by SimCommands::street_ack; there is no
+// per-order-kind issue ack, and bark 9 is only the Kill refusal (0x6DA370 L203).
 
 // ---- combat one-shots -> Sound.dat def indices (0x6ABCA0 et al.) ------------
 inline constexpr int kDefScreamMale = 48;      // category 1 (male)
 inline constexpr int kDefScreamFemale = 64;    // category 1 (female)
 inline constexpr int kDefBodyFallA = 67;       // category 2
 inline constexpr int kDefBodyFallB = 68;
-inline constexpr int kDefGunshotBase = 51;     // category 4: pistol spread 51..56
+inline constexpr int kDefGunshotBase = 51;     // category 4: 0x6ABCA0's die-in-place pick 51..56
 inline constexpr int kDefGunshotCount = 6;
-// Category 5 pair 57/58 - also the 0x6A89D0 person gunshot of a shooter
-// with the +0x28 GENDER bit (the old "tommy-gun" label misread it).
+// (0x6A89D0): Sound.dat 51..55 / 57..58 are the victim's dying cry, played
+// from his own event node while he is in life state 1 (the recode's `falling`): male
+// rand() % 5 + 51 (never 56), female (rand() & 1) + 57.
+inline constexpr int kDefDyingCryMale = 51;
+inline constexpr int kDefDyingCryFemale = 57;
+// Category 5 pair 57/58 (0x6ABCA0), the female die-in-place pick; the same defs are the
+// 0x6A89D0 female dying cry (kDefDyingCryFemale).
 inline constexpr int kDefTommyBase = 57;
 inline constexpr int kDefTommyCount = 2;
 inline constexpr int kDefRicochet = 45;        // category 6
@@ -128,7 +133,6 @@ inline constexpr int kDefTommyLoopA = 42;      // tail 43
 inline constexpr int kDefTommyLoopB = 60;      // tail 61
 inline constexpr int kDefTommyTailA = 43;
 inline constexpr int kDefTommyTailB = 61;
-inline constexpr double kTommyTailGapS = 1.0;  // recorded reduction (.cpp)
 int weapon_layer_def(int raw_tag, int weapon, std::uint32_t r);
 int tommy_tail_def(int loop_def);
 inline constexpr int kDefGunshotAltA = 39;     // Sound_PlayGunshotAt 0x6ABB70
@@ -256,7 +260,12 @@ struct AudioEvent {
     enum class Type : std::uint8_t {
         Clip,    // Sound.dat clip index in `sample`
         Bark,    // Samples\{Male,Female}\<bark_name(bark_id)>.wav
-        Voice,   // loose wav at `rel_path` (ManDie/WomanDie)
+        // The management book's voice (+0x33EC): a loose wav at `rel_path`
+        // (Samples\Man|Women Die / Assault / KillAssault), streamed FLAT (0x7301E0 flags 0),
+        // dropped while the book's voice handle is busy. Never positional.
+        BookVoice,
+        // 0x4017AD StopVoice for the keyed one-shot `voice_key`.
+        StopVoice,
         // Order-refused speech (PlayOrderRefusedSpeech 0x5BBEE0): `reason`
         // carries the -12..-1 code; streamed FLAT (retail plays it through
         // the object voice handle - no queue, no camera gate, no speed
@@ -271,6 +280,8 @@ struct AudioEvent {
     std::string rel_path;
     float left = 1.0f;
     float right = 1.0f;
+    // Non-zero = a stoppable slot-0 one-shot, ((owner + 1) << 2) | slot (ev+9).
+    std::uint32_t voice_key = 0;
     bool combat = false;         // a combat one-shot (label only:
                                  // retail music never follows combat)
     const char* what = "";       // debug-log label (GOC_SND_DEBUG)
@@ -283,7 +294,11 @@ struct SoundListener {
     int view_w = 640, view_h = 480;
     float zoom = 1.0f;
     int speed_mult = 1;          // Scheduler tick scale (speech gate <= 1)
+    // (0x709380): the street frame under the player's pause calls the
+    // stop-all 0x6ABA70 and no master update (StopAll); under the week-complete latch
+    // (+0x16E8) it calls neither (Hold).
     bool paused = false;
+    bool hold = false;
 };
 
 // A looping positional voice the service wants alive this frame (engine /
@@ -314,33 +329,40 @@ public:
     std::vector<AudioEvent> update(core::World& world, const SoundListener& lis,
                                    double dt);
 
-    // The app reports the started bark's length so the single speech channel
-    // stays busy for its duration (SoundMgr +0x2804 handle equivalent).
-    void on_bark_started(double seconds) { speech_busy_ = seconds; }
+    // The app reports the started bark's real length (no pad: 0x730F80 tells
+    // the pump the stream is done) so the speech stream stays busy for exactly
+    // that long (SoundMgr +0x2804 handle equivalent).
+    void on_bark_started(double seconds) { stream_left_ = seconds; }
 
-    // RE-findings C1: retail's
-    // player-ordered card-kill EXECUTION — 0x680730's local branch — is
-    // voice-only: ReportScreen_RemoveEntityFromArrays 0x50F510 →
-    // Gang_HandleMemberDeath 0x6D8360 → SoundStream_open(Man/WomanDie) →
-    // done flag; no Sound_PlayCombatOneShot in the body. The kill confirm
-    // marks the victim (index + 1); the next death flip for that entity
-    // skips the generic gunshot+scream approximation and keeps the voice.
-    // Transient presentation state — never serialized.
-    void note_card_kill(std::uint32_t index1) {
-        card_kills1_.push_back(index1);
+    // The management book's voice (+0x33EC; 0x680810 / 0x67C7B0 / 0x67CED0 / 0x682290 /
+    // 0x682BB0 / 0x682980). The player's book commands queue the loose wav here; update()
+    // hands it on as a BookVoice event under every gate (the stream device is not SoundMgr).
+    // The director drops it while the book's voice handle is busy (retail: not queued).
+    void play_book_voice(std::string rel) { book_voices_.push_back(std::move(rel)); }
+    // The person's +0x28 bit 0 (stand-in + the human leader override) for those callers.
+    bool voice_female(const core::Entity& e, std::size_t idx) const {
+        return female_of(e, idx);
     }
 
     // SoundMgr stop-all 0x6ABA70 - the event lists, the
-    // playing events and the speech queue (+0x2784 list, +16) go; the
-    // speech channel is free again. The observation snapshots stay (the
-    // next update only re-arms what is still happening).
+    // playing events and the +0x2784 list go. It never touches the
+    // speech slots / stream handle (+0x2804..+0x281E, no such operand in the
+    // disassembly), so a streaming bark and its pending slots survive it (the
+    // weekly rollover, every paused street frame). reset() still clears them.
+    // The observation snapshots stay (the next update only re-arms what is
+    // still happening).
+    // The node rebuild re-creates every event node with clear flags, so a
+    // dying cry latch, a busy slot and a bed's playing hum are gone (0x6ABA70).
     void stop_all() {
-        speech_q_.clear();
-        speech_busy_ = 0.0;
         loops_.clear();
         tommy_.clear();
         second_voices_.clear();
         train_loop_on_ = false;
+        for (Snap& s : snaps_) {
+            s.cry_latch = false;
+            s.slot_busy_s = 0.0;
+        }
+        for (AmbientBed& b : beds_) b.playing_until_s = 0.0;
     }
     // A session build (the shell's one session reset). The new
     // world shares nothing with the per-entity snapshots, which are keyed by
@@ -353,11 +375,16 @@ public:
         stop_all();
         snaps_.clear();
         prev_racket_.clear();
-        card_kills1_.clear();
+        book_voices_.clear();
         prev_loops_.clear();
         primed_ = false;
     }
-    std::size_t queued_speech() const { return speech_q_.size(); }
+    // Pending speech slots (SoundMgr +0x2810 / +0x2814 / +0x2818 named).
+    std::size_t queued_speech() const {
+        return static_cast<std::size_t>(slots_.used[0]) + slots_.used[1] + slots_.used[2];
+    }
+    // The speech stream (+0x2804 != -1) is busy: every new call is dropped.
+    bool speech_streaming() const { return stream_busy_; }
 
     const std::vector<LoopWant>& loops() const { return loops_; }
 
@@ -386,10 +413,17 @@ private:
         int prev_dist = -1;          // doppler memory (0x6AABD0)
         double horn_cd = 0.0;        // blocked-vehicle horn cadence
         bool was_moving = false;     // engine start edge detect
+        // The node's ev+10 bit 0x10 latch (one dying cry per fall) and the seconds the
+        // person's single voice slot (ev+10 bit 0) is still held by one of his own clips.
+        bool cry_latch = false;
+        double slot_busy_s = 0.0;
     };
-    struct QueuedBark {
-        int id = 0;
-        bool female = false;
+    // SoundMgr +0x2810..+0x281E: three sample slots with their gender bytes
+    // and the one position (x / y +0x2808 / +0x280C) the first call stored.
+    struct SpeechSlots {
+        int id[3] = {0, 0, 0};
+        bool female[3] = {false, false, false};
+        bool used[3] = {false, false, false};
         int x = 0, y = 0;
         const char* what = "";
     };
@@ -403,11 +437,17 @@ private:
     // presentation-only: wall-clock dt, a dedicated RNG, zero sim reads.
     struct AmbientBed {
         double next_fire_s = 0.0;   // bed-clock deadline (0 = fire at boot)
+        // The hum still plays until this bed-clock time (ev+10 bit 0, 0x6A89D0 L665).
+        double playing_until_s = 0.0;
     };
     void update_ambient_beds(std::vector<AudioEvent>& out,
                              const SoundListener& lis, double dt);
 
-    void queue_bark(int id, bool female, int x, int y, const char* what);
+    // 0x6ABEA0 accept: one call = up to two samples (id3 is 0 at every one of
+    // the 35 sites). Dropped while a bark streams, at fast speed, or when id1
+    // is unnamed; each slot fills only if empty.
+    void queue_bark(int id, bool female, int x, int y, const char* what,
+                    int id2 = 0, bool female2 = false);
     // Positional one-shot for a Sound.dat clip; culled beyond the def's max
     // distance (0x6A99B0 returns -1). Appends to `out` when audible.
     // `max_dist_override` > 0 replaces the def's max audible distance (the
@@ -415,14 +455,8 @@ private:
     void emit_clip(std::vector<AudioEvent>& out, int sample, int x, int y,
                    const SoundListener& lis, bool combat, const char* what,
                    int max_dist_override = 0);
-    // Positional loose-wav voice (the 068xxxx family: death + assault
-    // lines). Retail streams these FLAT through the owner's voice handle;
-    // the recode attenuates/pans them on the scream def's distances so
-    // off-screen violence stays quiet — the documented death-voice
-    // deviation, now shared by the assault voices.
-    void emit_voice(std::vector<AudioEvent>& out, const std::string& rel,
-                    bool female, int x, int y, const SoundListener& lis,
-                    const char* what);
+    // Length in seconds of a Sound.dat clip (0 without the file).
+    double clip_len_s(int def) const;
     void clip_def(int sample, int& base_vol, int& min_d, int& max_d,
                   int& doppler) const;
     void request_second_voice(std::vector<AudioEvent>& out, std::uint32_t owner, int def,
@@ -444,16 +478,22 @@ private:
     const assets::SoundDat* dat_ = nullptr;
     std::vector<Snap> snaps_;
     std::vector<std::int8_t> prev_racket_;
-    std::deque<QueuedBark> speech_q_;
-    double speech_busy_ = 0.0;
-    // C1: victims (index + 1) whose next death flip is a silent execution.
-    std::vector<std::uint32_t> card_kills1_;
+    SpeechSlots slots_;
+    bool stream_busy_ = false;   // +0x2804 handle != -1
+    double stream_left_ = 0.0;   // seconds until 0x730F80 reports done
+    std::vector<std::string> book_voices_;   // Queued book voices
     std::vector<LoopWant> loops_;
-    // Shooters inside a tommy burst (the +0x0A bit-0x20 latch).
+    // (0x6A89D0): a gang shooter's tommy node. `loop_live` = the
+    // looping voice 42 / 60 plays (ev+10 bits 0 | 8 | 0x20); the tail 43 / 61 is a one-shot that
+    // holds the node's voice (`voice_busy_s`) and a release during it waits (`pending`).
     struct TommyLatch {
         std::size_t shooter = 0;
-        int def = 0;
-        double idle_s = 0.0;
+        int loop_def = 0;
+        bool loop_live = false;
+        bool pending = false;
+        int pending_def = 0;
+        std::uint8_t pending_action = 0;
+        double voice_busy_s = 0.0;
     };
     std::vector<TommyLatch> tommy_;
     // The second voices now playing (ev+10 bit 0), and 0x6AB330's shared roll.

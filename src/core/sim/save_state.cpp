@@ -11,6 +11,7 @@
 #include <tuple>
 #include <vector>
 
+#include "core/sim/keeper_attitudes.h"
 #include "core/sim/sim_log.h"
 #include "core/sim/world.h"
 
@@ -719,7 +720,120 @@ constexpr char kMagic[4] = {'G', 'O', 'C', 'S'};
 //       City #<seed>" save regenerates the old department (regen_pre_v108 ->
 //       CityGenParams::generator_pre_v108); its runtime constables (the load-time top-up's)
 //       come back from the runtime records as before.
-constexpr std::uint32_t kVersion = 108;
+// v109 (lane KIT1): the gang vehicles are car entities on lists. Tail: {u32
+//       n, n x {u32 entity index, u8 kind, u16 type_index, u32 car_holder1, u32 car_seq}}
+//       over the vehicles whose list link is not {0, 0} or that are runtime entities (a
+//       bought car / van, World::mint_gang_car, which the runtime record rebuilds as a
+//       person) and the destroyed cars (a sold one: kind Unknown, kCarNoList).
+//       Entity::car_holder1: 0 the garage +0x19C, else the holder's index + 1, kCarNoList on
+//       no list. The armory's vehicle slots (3 sedan, 8 truck, 9
+//       speedster) and the v39 tail's Entity::lt_vehicles are retired: kept in the layout,
+//       written as the sim leaves them (0 / none). Pre-v109: every gang car is on its
+//       garage in store order; the vehicle slots are zeroed (they counted no car entity);
+//       a person's v39 counts are migrated, each onto a garage car of its class moved to his
+//       list, else a new car of the class parked at the HQ. The generator also changed
+//       (0x6CC190's revolvers and dynamite, VictoryInfo::starting_revolvers): a pre-v109
+//       "New City" save keeps its own saved armory, so its old (empty) start stays.
+// v110 (lane PAY1; the lane's allotted number, main renumbers at merge): the persons
+//       with a gang code and no employer (Entity::no_employer, retail +0x74 == 0: the
+//       city's mobile-list units). Tail: {u32 n, n x u32 entity index}. Pre-v110: derived
+//       from the old proxy, a list person of a gang with wage 0 (not the command person),
+//       so such a save plays on exactly as it did (a man it paid $0 stays off the lists).
+// v114 (v109-v113 are other lanes' numbers, main renumbers at
+//       merge): no new state. The week planners (the human turn 0x6D6860, the AI think
+//       0x6D6070, the supply flows, the ledger block's weekly zero) moved from the rollover
+//       to Begin (0x7669D0, after the planning window). A v114 save taken in the planning
+//       window therefore has them still to run; a pre-v114 one ran them at its rollover, so
+//       its Begin only commits the human's teams (World::week_planners_ran_).
+// v115 (the Graphs series; the lane's allotted number, main renumbers at merge):
+//       the gangs' +0x834 week counters (JusticeSystem::gang_crimes_week, 0x4DB700
+//       @0x4DB884), tail {4 x i32}; and the history samples' power / loyalty / crimes /
+//       suspicion / manpower now hold retail's ring fields (0x43B370 / 0x440390). Pre-v115:
+//       the counters load 0; the old samples' power is re-shared from their fields 0-2 and
+//       their loyalty put on the percent scale, the rest keep their old readings.
+// v116 (lane ACB1; numbered by main): the crime's investigation detail
+//       (CrimeEvent::investigator_index1, retail's +0x2C / the detail's +0xC0) and the court
+//       record's +8 AI-taken byte (CourtCase::ai_taken, task 34 / 40). Tail: {u32 n, n x
+//       (u32 crime position, u32 index1)} over the crimes with a detail, then {u32 n, n x u32
+//       record position} over the taken records. Pre-v116: no detail recorded (task 34 finds
+//       none until the former drafts one) and no record taken.
+// v118 (L61, week cycle and saves; v117 unused): the cell order-flag week (u32 in the v40 tail (b)) is a dead slot
+//       (written as the week; the mask is the rollover's, 0x663A00 step 34); a v40..v117 save
+//       whose flags week differs from its week is masked on load. The gangs' +0x834 week counters (v115 tail) are no
+//       longer saved; a load zeroes them. (More tails below as the lane's items land.)
+// v119 (L58; the lane's allotted number): no new tail. A driving journey may
+//       now hold person1 == 0 (a RIDERLESS trip: the weekly person reset 0x460300 deleted
+//       the driver's order, the car keeps its target and route and drives on alone). A
+//       pre-v119 save never holds 0, so no migration; the bump records the state because an
+//       older binary would drop such a journey as stale ids.
+// v120 (L09, law; the lane's allotted number): retires
+//       the recode-only favour words of the v9 justice tail (per-crime CrimeEvent::favor, the
+//       dept word, per-entity official_favor): the state is gone, the bytes stay in the layout
+//       (written 0, read and dropped) so the legacy ladders still parse
+//       adds the F.B.I. head's A / B / C / bribed (World::fbi_head_, 13 bytes, tail after v116;
+//       pre-v120: the rebuild's seed); writes 0 for the retired jail_weeks byte (layout
+//       kept). A pre-v120 AI chief bribe order (kind 41, auto-issued, class 0) is given class
+//       0x21 on load (get_order).
+// v121 (L01, combat; the lane's allotted number): the churn patch list does not
+//       carry Cell::civic_kind (the type-7 charity's +0x44 sub-kind, which the fire footprint
+//       mask reads); a tail after v120 holds {u32 n, n x (u32 index, u8 civic_kind)} over the
+//       churn log. Pre-v121: a churned cell keeps what the scenario / the replay left (0xFF for
+//       a Donate-built charity, as before).
+// v123 (L05, economy; the lane's allotted number, v121 / v122 are other lanes'): the Evade Tax
+//       toggle is the accountant's own +0xF8 (Entity::evade_tax), no longer a per-gang bool: section C's
+//       byte stays in the layout (written as the gang's current accountant's toggle, read into the
+//       migration scratch), and a tail after v120 lists the persons with the toggle ({u32 n; n x u32
+//       entity index}). Pre-v123: the gang byte moves onto the gang's accountant. The
+//       installs write the occupier's home bytes (0x525710 @); a pre-v123 save's cell
+//       runners are re-homed on their cells on load (a hire's home was the HQ office, a type-2 cell
+//       he does not run, which keeps his till forever under the 0x4C3AA0 gate). (D): the
+//       wealth rating's command lists are per-cell marks (Cell::list_host / list_pass, written
+//       sparsely after the toggles; pre-v123: rebuilt from the cells on load).
+// v125 (L11, law; the lane's allotted number): the kind-41 bribe's marks. Tail:
+//       {u32 n, n x {u32 entity index, u8 bribed_mask}} over the persons with a bribed bit (person
+//       +0x24 bits 16..19, 0x5A3B50), the mayor's crime channel +0x20[4] and tip byte, the police
+//       chief's tip byte. Pre-v125: no bribed bits and no tips (none could be recorded); the
+//       mayor's +0x20 is re-derived: a stock scene from section 5's mayor record, a generated
+//       city as u8(Constants[83] + hostility - counter) on the SAVED pair (an approximation of
+//       the creation-time value, which the play has since drifted from).
+// v130 (L15, orders; the lane's allotted number): the team's +0x19C (the Bomb count
+//       the last 0x4917D0 run left, Entity::lt_bombs_counted). Tail: {u32 n, n x {u32 entity
+//       index, i32 count}} over the nonzero. Pre-v130: 0. The keepers' +0x20 channel
+//       (Cell::occ_crime): after it {u32 n, n x {u32 cell index, u8[4]}} over the nonzero cells.
+//       Pre-v130: a live keeper master's four bytes are rebuilt as his baseline at his own block
+//       (migration CHOICE, old saves only).
+// v122 (L02) and v124 (L10) were allotted at merge 52 and not used: no tails.
+// v127 (L03, combat; the lane's allotted number): the fall direction (the goal 4
+//       bytes +8 / +9, 0x5DB940) the slide steps along. Tail: {u32 n, n x {u32 entity
+//       index, i8 dx, i8 dy}} over the falling persons. Pre-v127: (0, 0) (no slide; a fall in
+//       progress in an older save simply finishes in place).
+// v156 (L54, ui_menu_modes; the lane's allotted number): the el trams' +0x4A heading
+//       byte (0x621020 writes it at each end-of-line switch; the Rooftop / mini-map draw nudges the
+//       blip by it). Tail: {u32 n, n x u8 heading} parallel to the v26 tram list. Pre-v156: derived
+//       from the rail (the post-switch rule; a recode save-compat rule, not retail behaviour).
+// v134 (L36, render_audio; the lane's allotted number): the el-train's flicker
+//       bytes. Tail: u8 head +0x54 bits (bit 7 latch / bit 0 bob) + 4 x u8 the carriages' (0x725DB0
+//       steps them like the head's 0x52B8C0, 0x610060 L66 saves both) + u32 the flicker draws'
+//       private LCG (RailSystem::flicker_rng_; M53REDS). Pre-v134: all 0 (every stock
+//       s14 record carries 0); the rail cohort's art rows are rebuilt by spawn_stock at load.
+// v133 (L25, people_ai; the lane's allotted number): Entity::held_list, a man on his
+//       lieutenant's +0x1E0 list. Tail: {u32 n, n x u32 entity index}. Pre-v133: none (retail's
+//       list cannot be rebuilt from a save; the same state as a load right after an AI think).
+// v139 (L22, people_ai; the lane's allotted number): the local gang's +0x29C demote
+//       grudge list (0x67D3D0 @0x67D58D appends, 0x6D6860 @0x6D691A walks). Tail: 4 x {u32 n, n x u32
+//       entity index + 1}. Pre-v139: empty. The generator gate (regen_pre_v139) rides this stamp.
+// v151 (L42, ui_book; the lane's allotted number; v135-v150 belong to other lanes): the
+//       event book's type-1 log (OrderSystem::dead_log_, 0x438480 / 0x438580 nodes: the dead, the
+//       walk-outs, the Recruit's taken men) spans Begin to Begin. Tail: {u32 n, n x {u32 index1,
+//       i16 col, i16 row}}. Pre-v151: empty (the Deaths report starts empty until the next deaths).
+// v160 (L33, render_audio; the lane's allotted number): cell +0x38 bit 14
+//       (Cell::works_bit14, 0x529110 / 0x529120). Tail: {u32 n, n x u32 cell index} over the set
+//       cells. Pre-v160: all clear (every stock scenario cell carries 0; the bit only comes from play).
+// v161 (L24; the lane's allotted number): the cells' +0x3C gang tiers (sparse
+// {cell, byte}), the occupant-chain placement stamps (EntityStore::chain_stamps, the
+// counter and one u32 per entity). Pre-v161: the tiers keep the scene pack's byte 10; the stamps
+// are rebuilt in store order at the first sync (the load order's chains).
+constexpr std::uint32_t kVersion = 161;
 
 // FNV-1a-32 over the save body (everything after the header's
 // checksum field). Cheap (one pass over ~1 MB), byte-order independent,
@@ -822,6 +936,9 @@ void put_order(Writer& o, const Order& od) {
     o.put<std::uint8_t>(od.bkind);
 }
 
+// The version of the save being loaded, for get_order's fix-up below.
+thread_local std::uint32_t g_order_load_version = 0xFFFFu;
+
 Order get_order(BufReader& in) {
     Order od;
     od.kind = static_cast<OrderKind>(in.get<std::uint8_t>());
@@ -837,6 +954,13 @@ Order get_order(BufReader& in) {
     od.patrol_radius = in.get<std::uint8_t>();
     od.setup_mode = in.get<std::uint8_t>();
     od.bkind = in.get<std::uint8_t>();
+    // Before v120 the AI's planted chief order (task 36, 0x4B3970) carried bkind 0
+    // and the executor defaulted it to the chief; retail's order is a class-0x21 order
+    // (0x56CE80 f.35), and a classless kind-41 order now ends silently (0x75F940
+    // @0x75F9A8). A queued old chief order is given the class so it still runs.
+    if (g_order_load_version < 120 && od.kind == OrderKind::BribeOfficial && od.bkind == 0 &&
+        (od.flags & kOrderAutoIssued) != 0)
+        od.bkind = 0x21;
     return od;
 }
 
@@ -909,8 +1033,12 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
         std::array<std::uint8_t, 4> garage{};
         std::uint32_t seeded = 0;   // the garage cars met so far
         for (const Entity& e : w.entities_.all()) {
-            if (e.kind != EntityKind::Vehicle || e.raw_tag != 13 ||
-                e.source_section != DrivingSystem::kSeedSource)
+            // A car removed from the world (kind Unknown, on no list:
+            // an eliminated gang's, a sold one) is still a car the seeder built for its
+            // gang; the rebuild must seed it again for the store to line up.
+            if (!(e.kind == EntityKind::Vehicle ||
+                  (e.kind == EntityKind::Unknown && e.car_holder1 == Entity::kCarNoList)) ||
+                e.raw_tag != 13 || e.source_section != DrivingSystem::kSeedSource)
                 continue;
             const std::uint32_t low = e.id - 0xFDA00000u;
             int g = e.gang;   // an id off the seeder's pattern: as before
@@ -1023,7 +1151,7 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
         o.put<std::uint8_t>(static_cast<std::uint8_t>((e.wanted ? 1 : 0) |
                                                       (e.arrested ? 2 : 0) |
                                                       (e.custody ? 4 : 0)));
-        o.put<std::uint8_t>(e.jail_weeks);
+        o.put<std::uint8_t>(0);   // The retired jail_weeks byte (layout kept)
     }
 
     mk("entities");
@@ -1314,7 +1442,7 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
             o.put<std::uint32_t>(c.attorney_index1);
             o.put<std::uint32_t>(static_cast<std::uint32_t>(c.jurors.size()));
             for (std::uint32_t j : c.jurors) o.put<std::uint32_t>(j);
-            for (int g = 0; g < 4; ++g) o.put<std::int16_t>(c.favor[g]);
+            for (int g = 0; g < 4; ++g) o.put<std::int16_t>(0);   // The retired favor word
         }
         // Court-case records (city+0x6F20).
         const auto& cases9 = w.justice_.court_cases();
@@ -1326,8 +1454,9 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
             o.put<std::uint8_t>(cc.verdict);
             o.put<std::uint32_t>(cc.crime_serial);
         }
-        // Dept favor + FBI op/pressure tables + serial counter.
-        for (int g = 0; g < 4; ++g) o.put<std::int16_t>(w.justice_.dept_favor()[g]);
+        // The retired dept favor word (layout kept, zeros), then the FBI op/pressure
+        // tables + serial counter.
+        for (int g = 0; g < 4; ++g) o.put<std::int16_t>(0);
         for (int g = 0; g < 4; ++g) {
             o.put<std::uint8_t>(w.justice_.fbi().ops[g].kind);
             o.put<std::int32_t>(w.justice_.fbi().ops[g].value);
@@ -1340,7 +1469,7 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
             o.put<std::uint8_t>(static_cast<std::uint8_t>(
                 (e.convicted ? 1 : 0) | (e.arrest_on_sight ? 2 : 0)));
             o.put<std::uint8_t>(e.cop_kills);
-            for (int g = 0; g < 4; ++g) o.put<std::uint8_t>(e.official_favor[g]);
+            for (int g = 0; g < 4; ++g) o.put<std::uint8_t>(0);   // official_favor, retired
             o.put<std::uint8_t>(e.week_order_mode);
             o.put<std::uint32_t>(e.crew_leader_index1);
         }
@@ -1408,7 +1537,7 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
     for (int g = 0; g < 4; ++g) {
         o.put<std::int64_t>(w.politics_.tax_due[g]);
         o.put<std::int64_t>(w.politics_.tax_paid[g]);
-        o.put<std::uint8_t>(w.politics_.tax_evading[g] ? 1 : 0);
+        o.put<std::uint8_t>(w.gang_evading(static_cast<std::size_t>(g)) ? 1 : 0);   // v123: a derived byte
         o.put<std::uint8_t>(w.politics_.campaigning[g] ? 1 : 0);
         o.put<std::int64_t>(w.politics_.campaign_spend[g]);
         o.put<std::uint8_t>(w.politics_.straight[g] ? 1 : 0);
@@ -2391,8 +2520,10 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
             o.put<std::uint32_t>(k);
             put_area(w.meetings_.meetings_[mi].captured[k].order.area);
         }
-        // b4: u32 flags week + sparse {u32 cell index, u8 order_flags}.
-        o.put<std::uint32_t>(w.orders_.flags_week_);
+        // b4: u32 week (v118: no longer read as a clear marker - the mask is the
+        // rollover's, 0x663A00 step 34; the slot stays so every older-stamped ladder image
+        // keeps its layout) + sparse {u32 cell index, u8 order_flags}.
+        o.put<std::uint32_t>(w.week());
         std::vector<std::uint32_t> fc;
         if (w.grid_) {
             const auto& cells = w.grid_->cells();
@@ -3504,6 +3635,255 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
         }
     }
     mk("v107");
+    // ---- v109 tail (lane KIT1): the gang vehicles' lists, sparse: each vehicle whose link
+    // is not {0, 0} or that is a runtime entity (a bought car: the runtime record makes a
+    // person of it), and each destroyed car (a sold one: kind Unknown, on no list).
+    {
+        const auto& all = w.entities_.all();
+        std::vector<std::uint32_t> vl;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const Entity& e = all[i];
+            if ((e.kind == EntityKind::Vehicle &&
+                 (e.car_holder1 != 0 || e.car_seq != 0 || e.source_section >= 0xFE)) ||
+                (e.kind == EntityKind::Unknown && e.car_holder1 == Entity::kCarNoList))
+                vl.push_back(static_cast<std::uint32_t>(i));
+        }
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(vl.size()));
+        for (const std::uint32_t i : vl) {
+            o.put<std::uint32_t>(i);
+            o.put<std::uint8_t>(static_cast<std::uint8_t>(all[i].kind));
+            o.put<std::uint16_t>(all[i].type_index);
+            o.put<std::uint32_t>(all[i].car_holder1);
+            o.put<std::uint32_t>(all[i].car_seq);
+        }
+    }
+    mk("v109");
+    // ---- v110 tail (lane PAY1): the persons with no employer, sparse.
+    {
+        const auto& all = w.entities_.all();
+        std::uint32_t n = 0;
+        for (const Entity& e : all)
+            if (e.no_employer) ++n;
+        o.put<std::uint32_t>(n);
+        for (std::size_t i = 0; i < all.size(); ++i)
+            if (all[i].no_employer) o.put<std::uint32_t>(static_cast<std::uint32_t>(i));
+    }
+    mk("v110");
+    // (v115's +0x834 week counters are no longer written: v118, a retail load builds
+    // every gang fresh, so the counter is 0 after any load.)
+    mk("v115");
+    // ---- v116 tail (lane ACB1): the crimes' details and the court records' AI-taken byte.
+    {
+        const auto& cs = w.justice_.crimes();
+        std::uint32_t n = 0;
+        for (const CrimeEvent& c : cs)
+            if (c.investigator_index1 != 0) ++n;
+        o.put<std::uint32_t>(n);
+        for (std::size_t k = 0; k < cs.size(); ++k)
+            if (cs[k].investigator_index1 != 0) {
+                o.put<std::uint32_t>(static_cast<std::uint32_t>(k));
+                o.put<std::uint32_t>(cs[k].investigator_index1);
+            }
+        const auto& rs = w.justice_.court_cases();
+        std::uint32_t nr = 0;
+        for (const CourtCase& r : rs)
+            if (r.ai_taken != 0) ++nr;
+        o.put<std::uint32_t>(nr);
+        for (std::size_t k = 0; k < rs.size(); ++k)
+            if (rs[k].ai_taken != 0) o.put<std::uint32_t>(static_cast<std::uint32_t>(k));
+    }
+    mk("v116");
+    // ---- v118 tail (L61): the police backup squads' leg state. Retail saves
+    // the whole department, each squad with its goal list (0x571D90 -> 0x748740), so a loaded
+    // game resumes every squad mid-leg; the flag goes too (a save taken before the next pump
+    // must keep its pending rebuild).
+    {
+        o.put<std::uint8_t>(w.backup_dirty_ ? 1 : 0);
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(w.backup_squads_.size()));
+        for (const World::PoliceBackupSquad& sq : w.backup_squads_) {
+            o.put<std::uint32_t>(sq.head);
+            o.put<std::uint32_t>(sq.car1);
+            o.put<std::uint32_t>(static_cast<std::uint32_t>(sq.men.size()));
+            for (const std::uint32_t m : sq.men) o.put<std::uint32_t>(m);
+            o.put<std::uint8_t>(sq.phase);
+            o.put<std::uint8_t>(sq.retry);
+            o.put<std::uint16_t>(sq.dest_col);
+            o.put<std::uint16_t>(sq.dest_row);
+        }
+    }
+    mk("v118");
+    // ---- v120 tail (L09), the F.B.I. head's bytes (city+0x2A0 + 0x48).
+    {
+        const PoliceChief& c = w.fbi_head_;
+        for (const std::uint8_t v : c.a) o.put<std::uint8_t>(v);
+        for (const std::uint8_t v : c.b) o.put<std::uint8_t>(v);
+        for (const std::uint8_t v : c.c) o.put<std::uint8_t>(v);
+        o.put<std::uint8_t>(c.bribed);
+    }
+    mk("v120");
+    // ---- v121 tail (L01), the churned cells' +0x44 sub-kind (civic_kind),
+    // which the churn patch record does not carry: {u32 n, n x (u32 cell index, u8 civic_kind)}.
+    {
+        const auto& churn_v121 = w.grid_ ? w.grid_->churn_log() : std::vector<std::uint32_t>{};
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(churn_v121.size()));
+        for (const std::uint32_t idx : churn_v121) {
+            o.put<std::uint32_t>(idx);
+            o.put<std::uint8_t>(w.grid_->cells()[idx].civic_kind);
+        }
+    }
+    mk("v121");
+    // ---- v123 tail (L05), the accountants' Evade Tax toggles (person +0xF8).
+    {
+        const auto& pe = w.entities_.all();
+        std::uint32_t n = 0;
+        for (const Entity& e : pe) n += e.evade_tax ? 1u : 0u;
+        o.put<std::uint32_t>(n);
+        for (std::size_t i = 0; i < pe.size(); ++i)
+            if (pe[i].evade_tax) o.put<std::uint32_t>(static_cast<std::uint32_t>(i));
+    }
+    // (D): the command lists the wealth rating walks, per cell {u32 index, i8 host, i8 pass}.
+    {
+        std::uint32_t n = 0;
+        if (w.grid_)
+            for (const Cell& c : w.grid_->cells()) n += c.list_host >= 0 ? 1u : 0u;
+        o.put<std::uint32_t>(n);
+        if (w.grid_) {
+            const auto& cells = w.grid_->cells();
+            for (std::size_t i = 0; i < cells.size(); ++i)
+                if (cells[i].list_host >= 0) {
+                    o.put<std::uint32_t>(static_cast<std::uint32_t>(i));
+                    o.put<std::int8_t>(cells[i].list_host);
+                    o.put<std::int8_t>(cells[i].list_pass);
+                }
+        }
+    }
+    mk("v123");
+    // ---- v125 tail (L11), the kind-41 bribe's marks.
+    {
+        const auto& pall = w.entities_.all();
+        std::vector<std::uint32_t> bm;
+        for (std::size_t i = 0; i < pall.size(); ++i)
+            if (pall[i].bribed_mask != 0) bm.push_back(static_cast<std::uint32_t>(i));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(bm.size()));
+        for (const std::uint32_t i : bm) {
+            o.put<std::uint32_t>(i);
+            o.put<std::uint8_t>(pall[i].bribed_mask);
+        }
+        for (const std::uint8_t v : w.mayor_.crime) o.put<std::uint8_t>(v);
+        o.put<std::uint8_t>(w.mayor_.tip_marks);
+        o.put<std::uint8_t>(w.chief_.tip_marks);
+    }
+    mk("v125");
+    // ---- v127 tail (L03), the falling persons' direction.
+    {
+        const auto& pall = w.entities_.all();
+        std::vector<std::uint32_t> fl;
+        for (std::size_t i = 0; i < pall.size(); ++i)
+            if (pall[i].falling) fl.push_back(static_cast<std::uint32_t>(i));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(fl.size()));
+        for (const std::uint32_t i : fl) {
+            o.put<std::uint32_t>(i);
+            o.put<std::int8_t>(pall[i].fall_dx);
+            o.put<std::int8_t>(pall[i].fall_dy);
+        }
+    }
+    mk("v127");
+    // ---- v130 tail (L15), the team's +0x19C (sparse, lieutenants).
+    {
+        const auto& pall = w.entities_.all();
+        std::vector<std::uint32_t> bc;
+        for (std::size_t i = 0; i < pall.size(); ++i)
+            if (pall[i].lt_bombs_counted != 0) bc.push_back(static_cast<std::uint32_t>(i));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(bc.size()));
+        for (const std::uint32_t i : bc) {
+            o.put<std::uint32_t>(i);
+            o.put<std::int32_t>(pall[i].lt_bombs_counted);
+        }
+    }
+    // The keepers' +0x20 channel, sparse over the cells with a nonzero byte.
+    {
+        std::vector<std::uint32_t> cc;
+        if (const auto* g = w.grid_ ? &*w.grid_ : nullptr)
+            for (std::size_t i = 0; i < g->cells().size(); ++i) {
+                const auto& oc = g->cells()[i].occ_crime;
+                if ((oc[0] | oc[1] | oc[2] | oc[3]) != 0) cc.push_back(static_cast<std::uint32_t>(i));
+            }
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(cc.size()));
+        for (const std::uint32_t i : cc)
+            for (int k = -1; k < 4; ++k) {
+                if (k < 0) o.put<std::uint32_t>(i);
+                else o.put<std::uint8_t>(w.grid_->cells()[i].occ_crime[static_cast<std::size_t>(k)]);
+            }
+    }
+    mk("v130");
+    // ---- v133 tail (L25), the +0x1E0 members, sparse.
+    {
+        const auto& pall = w.entities_.all();
+        std::vector<std::uint32_t> hk;
+        for (std::size_t i = 0; i < pall.size(); ++i)
+            if (pall[i].held_list) hk.push_back(static_cast<std::uint32_t>(i));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(hk.size()));
+        for (const std::uint32_t i : hk) o.put<std::uint32_t>(i);
+    }
+    mk("v133");
+    // ---- v134 tail (L36), the el-train's +0x54 flicker bytes.
+    o.put<std::uint8_t>(w.rail_.train_.flags54);
+    for (const std::uint8_t v : w.rail_.train_.car_flags54) o.put<std::uint8_t>(v);
+    // The flicker draws' private LCG (RailSystem::flicker_rng_, the recode's stand-in for retail's
+    // shared stream 0x52B8C0 / 0x725DB0 draw from): unsaved, a loaded world's next flicker
+    // bytes diverged from the saving world's. Same v134 tail (the number is still unreleased).
+    o.put<std::uint32_t>(w.rail_.flicker_rng_);
+    mk("v134");
+    // ---- v139 tail (L22), the +0x29C demote grudge lists.
+    for (const auto& lst : w.demote_grudge_) {
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(lst.size()));
+        for (const std::uint32_t v : lst) o.put<std::uint32_t>(v);
+    }
+    mk("v139");
+    // ---- v151 tail (L42), the type-1 event log.
+    {
+        const auto& dl = w.orders_.dead_log();
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(dl.size()));
+        for (const DeadLogNode& n : dl) {
+            o.put<std::uint32_t>(n.index1);
+            o.put<std::int16_t>(n.col);
+            o.put<std::int16_t>(n.row);
+        }
+    }
+    mk("v151");
+    // ---- v156 tail (L54): A, the el trams' +0x4A heading byte.
+    o.put<std::uint32_t>(static_cast<std::uint32_t>(w.rail_.trams_.size()));
+    for (const auto& t : w.rail_.trams_) o.put<std::uint8_t>(t.heading);
+    mk("v156");
+    // ---- v160 tail (L33), cell +0x38 bit 14, sparse.
+    {
+        std::vector<std::uint32_t> b14;
+        if (w.grid_)
+            for (std::size_t i = 0; i < w.grid_->cells().size(); ++i)
+                if (w.grid_->cells()[i].works_bit14) b14.push_back(static_cast<std::uint32_t>(i));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(b14.size()));
+        for (const std::uint32_t i : b14) o.put<std::uint32_t>(i);
+    }
+    mk("v160");
+    // ---- v161 tail (L24): the +0x3C tiers (sparse), the chain stamps.
+    {
+        const CityGrid* g = w.grid_ ? &*w.grid_ : nullptr;
+        std::vector<std::uint32_t> tc;
+        if (g)
+            for (std::size_t i = 0; i < g->cells().size(); ++i)
+                if (g->cells()[i].gang_tiers != 0) tc.push_back(static_cast<std::uint32_t>(i));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(tc.size()));
+        for (const std::uint32_t i : tc) {
+            o.put<std::uint32_t>(i);
+            o.put<std::uint8_t>(g->cells()[i].gang_tiers);
+        }
+        w.entities_.sync_chains();
+        o.put<std::uint32_t>(w.entities_.chain_counter());
+        const auto& st = w.entities_.chain_stamps();
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(st.size()));
+        for (const std::uint32_t v : st) o.put<std::uint32_t>(v);
+    }
+    mk("v161");
     // Hash mode (debug_save_section_hashes): the marks are recorded off the
     // finished image; hand the bytes out and skip checksum + file IO.
     if (g_hash_mode) {
@@ -3616,6 +3996,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
     if (!in.ok || std::memcmp(magic, kMagic, 4) != 0) return false;
     const std::uint32_t version = in.get<std::uint32_t>();
     if (version < 1 || version > kVersion) return false;
+    g_order_load_version = version;
     if (version >= 14) {
         // Body checksum — hash everything after the checksum field
         // BEFORE parsing a byte of it. A mismatch (zeroed/flipped/spliced
@@ -4006,7 +4387,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             e.wanted = (jf & 1) != 0;
             e.arrested = (jf & 2) != 0;
             e.custody = (jf & 4) != 0;
-            e.jail_weeks = in.get<std::uint8_t>();
+            (void)in.get<std::uint8_t>();   // The retired jail_weeks byte
             e.escort_officer = 0;   // escorts do not survive a reload
         }
     }
@@ -4214,6 +4595,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 for (int g = 0; g < 4; ++g) {
                     c.occ_hostility[g] = 128;
                     c.occ_fear[g] = 128;
+                    c.occ_crime[g] = 0;
                 }
                 c.biz_backlog = 0;
             }
@@ -4374,7 +4756,8 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             t.jurors.clear();
             for (std::uint32_t k = 0; k < jn; ++k)
                 t.jurors.push_back(in.get<std::uint32_t>());
-            for (int g = 0; g < 4; ++g) t.favor[g] = in.get<std::int16_t>();
+            // The retired per-crime favor word (read and dropped, every version).
+            for (int g = 0; g < 4; ++g) (void)in.get<std::int16_t>();
         }
         auto& cases9 = w.justice_.court_cases_mutable();
         cases9.clear();
@@ -4389,8 +4772,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             cc.crime_serial = in.get<std::uint32_t>();
             cases9.push_back(cc);
         }
-        for (int g = 0; g < 4; ++g)
-            w.justice_.dept_favor_mutable()[g] = in.get<std::int16_t>();
+        for (int g = 0; g < 4; ++g) (void)in.get<std::int16_t>();   // Retired dept favor
         for (int g = 0; g < 4; ++g) {
             w.justice_.fbi().ops[g].kind = in.get<std::uint8_t>();
             w.justice_.fbi().ops[g].value = in.get<std::int32_t>();
@@ -4402,8 +4784,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             e.convicted = (jf & 1) != 0;
             e.arrest_on_sight = (jf & 2) != 0;
             e.cop_kills = in.get<std::uint8_t>();
-            for (int g = 0; g < 4; ++g)
-                e.official_favor[g] = in.get<std::uint8_t>();
+            for (int g = 0; g < 4; ++g) (void)in.get<std::uint8_t>();   // Retired official_favor
             e.week_order_mode = in.get<std::uint8_t>();
             e.crew_leader_index1 = in.get<std::uint32_t>();
         }
@@ -4423,6 +4804,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
     // Pre-v12 files describe a world saved mid-week: Working phase, no plans
     // (finalize_load already reset both).
     w.phase_ = GamePhase::Working;
+    w.week_planners_ran_ = false;
     w.week_plans_.assign(w.gangs_.size(), WeekPlan{});
     if (version >= 12) {
         const std::uint8_t phase = in.get<std::uint8_t>();
@@ -4453,6 +4835,8 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
         }
         if (!in.ok) return false;
         w.phase_ = phase == 1 ? GamePhase::Planning : GamePhase::Working;
+        // WK1 (v114): a pre-v114 planning save planned at its rollover.
+        w.week_planners_ran_ = phase == 1 && version < 114;
     }
 
     // ---- v13 tail: sim continuity ------------------------------------
@@ -4680,8 +5064,11 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 const std::uint32_t npend = in.get<std::uint32_t>();
                 if (!in.ok || npend > 100000 || s.entity_index >= ents.size())
                     return false;
+                // A queue with no current but pending orders is a state of the
+                // order book now (the F.B.I. custody walk deletes only the current): the
+                // pending list is restored in place, never promoted by assign().
                 for (std::uint32_t k = 0; k < npend; ++k)
-                    s.q.assign(get_order(in));
+                    s.q.pending_mutable().push_back(get_order(in));
                 v13_slots.push_back(std::move(s));
             }
             const std::uint32_t nab = in.get<std::uint32_t>();
@@ -5183,6 +5570,17 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                     s.gang_loyalty[g] = in.get<std::int32_t>();
                     s.gang_crimes[g] = in.get<std::int32_t>();
                     s.gang_suspicion[g] = in.get<std::int32_t>();
+                }
+                // FU1 (v115): a pre-v115 sample's power was the wealth rating and its
+                // loyalty the 0..255 mean over every gang person. Put both on retail's
+                // scales (0x440390: the share of fields 0-2; `(100 * v) >> 8`) so the
+                // graph does not mix units; crimes (the open docket), suspicion (the
+                // members' heat) and manpower (every live person) keep their old
+                // readings until they leave the eight-week window.
+                if (version < 115 && gn > 0) {
+                    for (std::uint32_t g = 0; g < gn; ++g)
+                        s.gang_loyalty[g] = (100 * s.gang_loyalty[g]) >> 8;
+                    stats_power_shares(s);
                 }
             }
         }
@@ -5803,7 +6201,6 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
     {
         if (w.grid_)
             for (Cell& c : w.grid_->cells_mutable()) c.order_flags = 0;
-        w.orders_.flags_week_ = week;
         if (version >= 40) {
             const auto get_area = [&](OrderArea& a) -> bool {
                 const std::uint16_t aw = in.get<std::uint16_t>();
@@ -5858,7 +6255,9 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 if (mi < v13_meetings.size() && e < v13_meetings[mi].captured.size())
                     v13_meetings[mi].captured[e].order.area = scratch;
             }
-            w.orders_.flags_week_ = in.get<std::uint32_t>();
+            // v40..v117 carry the week the old first-tick clear last ran.
+            const bool has_flags_week = version < 118;
+            const std::uint32_t saved_flags_week = in.get<std::uint32_t>();   // dead from v118
             const std::uint32_t nf = in.get<std::uint32_t>();
             if (!in.ok) return false;
             for (std::uint32_t k = 0; k < nf; ++k) {
@@ -5868,6 +6267,10 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 if (w.grid_ && ci < w.grid_->cells().size())
                     w.grid_->cells_mutable()[ci].order_flags = f;
             }
+            // A pre-v118 save taken in the planning window still holds last week's
+            // bits that the old first-tick clear would have masked; retail's rollover mask
+            // already ran (0x663A00 step 34), so mask them now.
+            if (has_flags_week && saved_flags_week != week) w.weekly_order_flag_mask();
         }
     }
     // ---- v41 tail: latches. Pre-v41: 0.
@@ -7148,6 +7551,9 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             if (!in.ok) return false;
         }
     }
+    // An older save's tail never listed the authored boss: refill from the scenario
+    // strings the load rebuilt (version-independent, only fills an all-empty command).
+    w.refill_authored_command_names();
     // ---- v89 tail: the vacant flag. Pre-v89: Lots and occupier-less masters.
     if (version < 89) {
         if (w.grid_)
@@ -7385,6 +7791,367 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
         for (Meeting& m : v13_meetings)
             for (CapturedOrder& c : m.captured) derive(c.order);
     }
+    // ---- v109 tail (lane KIT1): the gang vehicles' lists. Pre-v109: migrate (see kVersion).
+    if (version >= 109) {
+        auto& all = w.entities_.all_mutable();
+        const std::uint32_t nv = in.get<std::uint32_t>();
+        if (!in.ok || nv > all.size()) return false;
+        for (std::uint32_t k = 0; k < nv; ++k) {
+            const std::uint32_t i = in.get<std::uint32_t>();
+            const std::uint8_t kind = in.get<std::uint8_t>();
+            const std::uint16_t type = in.get<std::uint16_t>();
+            const std::uint32_t holder = in.get<std::uint32_t>();
+            const std::uint32_t seq = in.get<std::uint32_t>();
+            if (!in.ok || i >= all.size()) return false;
+            all[i].kind = static_cast<EntityKind>(kind);
+            all[i].type_index = type;
+            all[i].car_holder1 = holder;
+            all[i].car_seq = seq;
+        }
+        // The v39 counts stay as written (retired: the sim leaves them 0 and reads none).
+    } else {
+        w.migrate_pre_v109_vehicles();
+    }
+    // ---- v110 tail (lane PAY1): the persons with no employer (+0x74 == 0).
+    {
+        auto& all = w.entities_.all_mutable();
+        for (Entity& e : all) e.no_employer = false;
+        if (version >= 110) {
+            const std::uint32_t nn = in.get<std::uint32_t>();
+            if (!in.ok || nn > all.size()) return false;
+            for (std::uint32_t k = 0; k < nn; ++k) {
+                const std::uint32_t i = in.get<std::uint32_t>();
+                if (!in.ok || i >= all.size()) return false;
+                all[i].no_employer = true;
+            }
+        } else {
+            // Pre-v110: the old proxy (a wage over 0 = on the lists), so the save plays on
+            // as it did; only a list person of a gang whose wage is 0 is marked.
+            for (Entity& e : all)
+                e.no_employer = e.kind == EntityKind::Person && e.gang >= 0 && e.wage == 0 &&
+                                e.raw_tag != 31 &&
+                                ((e.raw_tag >= 26 && e.raw_tag <= 31) || e.source_section == 0xFF);
+        }
+    }
+    // ---- v115 tail: the gangs' +0x834 week counters. v118: not saved -
+    // the reader skips them for 115..117 and every load leaves all four at 0 (0x657D90 builds
+    // each gang fresh through 0x6CAB20, whose ctor zeroes +0x834 @0x6CB1A8).
+    for (int g = 0; g < 4; ++g) {
+        if (version >= 115 && version < 118) (void)in.get<std::int32_t>();
+        w.justice_.set_gang_crimes_week(g, 0);
+    }
+    if (!in.ok) return false;
+    // ---- v116 tail (lane ACB1): the crimes' details and the court records' AI-taken byte.
+    if (version >= 116) {
+        auto& cs = w.justice_.crimes_mutable();
+        const std::uint32_t n = in.get<std::uint32_t>();
+        if (!in.ok || n > cs.size()) return false;
+        for (std::uint32_t q = 0; q < n; ++q) {
+            const std::uint32_t k = in.get<std::uint32_t>();
+            const std::uint32_t i1 = in.get<std::uint32_t>();
+            if (!in.ok || k >= cs.size()) return false;
+            cs[k].investigator_index1 = i1;
+        }
+        auto& rs = w.justice_.court_cases_mutable();
+        const std::uint32_t nr = in.get<std::uint32_t>();
+        if (!in.ok || nr > rs.size()) return false;
+        for (std::uint32_t q = 0; q < nr; ++q) {
+            const std::uint32_t k = in.get<std::uint32_t>();
+            if (!in.ok || k >= rs.size()) return false;
+            rs[k].ai_taken = 1;
+        }
+    }
+    // ---- v118 tail (L61): the backup squads' leg state. Pre-v118: the squads
+    // are rebuilt from the Patrol orders (backup_dirty_ stays set by the police block above).
+    if (version >= 118) {
+        const std::size_t ne = w.entities_.all().size();
+        const bool dirty = in.get<std::uint8_t>() != 0;
+        const std::uint32_t nsq = in.get<std::uint32_t>();
+        if (!in.ok || nsq > ne) return false;
+        std::vector<World::PoliceBackupSquad> squads;
+        squads.reserve(nsq);
+        for (std::uint32_t q = 0; q < nsq; ++q) {
+            World::PoliceBackupSquad sq;
+            sq.head = in.get<std::uint32_t>();
+            sq.car1 = in.get<std::uint32_t>();
+            const std::uint32_t nm = in.get<std::uint32_t>();
+            if (!in.ok || sq.head >= ne || sq.car1 > ne || nm > ne) return false;
+            for (std::uint32_t k = 0; k < nm; ++k) {
+                const std::uint32_t m = in.get<std::uint32_t>();
+                if (!in.ok || m >= ne) return false;
+                sq.men.push_back(m);
+            }
+            sq.phase = in.get<std::uint8_t>();
+            sq.retry = in.get<std::uint8_t>();
+            sq.dest_col = in.get<std::uint16_t>();
+            sq.dest_row = in.get<std::uint16_t>();
+            if (!in.ok || sq.phase > 2) return false;
+            squads.push_back(std::move(sq));
+        }
+        w.backup_squads_ = std::move(squads);
+        w.backup_dirty_ = dirty;
+    }
+    // ---- v120 tail (L09): the F.B.I. head. Pre-v120: the rebuild's seed.
+    if (version >= 120) {
+        PoliceChief c;
+        for (std::uint8_t& v : c.a) v = in.get<std::uint8_t>();
+        for (std::uint8_t& v : c.b) v = in.get<std::uint8_t>();
+        for (std::uint8_t& v : c.c) v = in.get<std::uint8_t>();
+        c.bribed = in.get<std::uint8_t>();
+        if (!in.ok || c.bribed > 15) return false;
+        w.fbi_head_ = c;
+    }
+    // ---- v121 tail (L01): the churned cells' civic_kind. Pre-v121: kept as the scenario
+    // (or the churn replay) left it, as before.
+    if (version >= 121) {
+        const std::uint32_t n = in.get<std::uint32_t>();
+        if (!in.ok || !w.grid_ || n > w.grid_->cells().size()) return false;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const std::uint32_t idx = in.get<std::uint32_t>();
+            const std::uint8_t k = in.get<std::uint8_t>();
+            if (!in.ok || idx >= w.grid_->cells().size()) return false;
+            w.grid_->cells_mutable()[idx].civic_kind = k;
+        }
+    }
+    // ---- v123 tail (L05): the accountants' Evade Tax toggles. Pre-v123: the gang's byte
+    // (section C) moves onto the man who holds the post.
+    {
+        auto& pe = w.entities_.all_mutable();
+        if (version >= 123) {
+            const std::uint32_t n = in.get<std::uint32_t>();
+            if (!in.ok || n > pe.size()) return false;
+            for (std::uint32_t k = 0; k < n; ++k) {
+                const std::uint32_t ix = in.get<std::uint32_t>();
+                if (!in.ok || ix >= pe.size()) return false;
+                pe[ix].evade_tax = true;
+            }
+            const std::uint32_t nl = in.get<std::uint32_t>();
+            if (!in.ok) return false;
+            for (std::uint32_t k = 0; k < nl; ++k) {
+                const std::uint32_t ix = in.get<std::uint32_t>();
+                const std::int8_t host = in.get<std::int8_t>();
+                const std::int8_t pass = in.get<std::int8_t>();
+                if (!in.ok || !w.grid_ || ix >= w.grid_->cells().size()) return false;
+                Cell& c = w.grid_->cells_mutable()[ix];
+                c.list_host = host;
+                c.list_pass = pass;
+            }
+        } else {
+            for (std::size_t g = 0; g < 4 && g < w.gangs_.size(); ++g) {
+                const std::uint32_t a1 = w.gangs_[g].accountant_index1;
+                if (w.politics_.tax_evading[g] && w.specialist_live(g, a1)) pe[a1 - 1].evade_tax = true;
+            }
+            // (D): the lists are rebuilt from the cells once.
+            w.rebuild_gang_lists();
+            // A pre-v123 cell runner's home is the cell he runs (0x525710 install).
+            if (w.grid_)
+                for (const Cell& c : w.grid_->cells()) {
+                    if (c.runner_entity == 0 || c.runner_entity > pe.size()) continue;
+                    Entity& r = pe[c.runner_entity - 1];
+                    if (r.kind != EntityKind::Person) continue;
+                    r.home_col = static_cast<std::uint8_t>(c.fine_col);
+                    r.home_row = static_cast<std::uint8_t>(c.fine_row);
+                    r.has_home = true;
+                }
+        }
+    }
+    // ---- v125 tail (L11): the bribe marks. Pre-v125: none recorded; the mayor's +0x20 is
+    // re-derived (the header's note).
+    for (Entity& e : w.entities_.all_mutable()) e.bribed_mask = 0;
+    if (version >= 125) {
+        auto& pall = w.entities_.all_mutable();
+        const std::uint32_t nb = in.get<std::uint32_t>();
+        if (!in.ok || nb > pall.size()) return false;
+        for (std::uint32_t k = 0; k < nb; ++k) {
+            const std::uint32_t i = in.get<std::uint32_t>();
+            const std::uint8_t m = in.get<std::uint8_t>();
+            if (!in.ok || i >= pall.size() || m > 15) return false;
+            pall[i].bribed_mask = m;
+        }
+        for (std::uint8_t& v : w.mayor_.crime) v = in.get<std::uint8_t>();
+        w.mayor_.tip_marks = in.get<std::uint8_t>();
+        w.chief_.tip_marks = in.get<std::uint8_t>();
+        if (!in.ok) return false;
+    } else {
+        w.mayor_.tip_marks = 0;
+        w.chief_.tip_marks = 0;
+        for (std::size_t g = 0; g < 4; ++g)
+            w.mayor_.crime[g] =
+                (!w.synth_rail_fleet_ && w.extras_.mayor_person)
+                    ? w.extras_.mayor_person->crime[g]
+                    : static_cast<std::uint8_t>(
+                          (data::constant_or(w.constants_, data::GameConstants::kMayorSquealBase,
+                                             250) +
+                           w.mayor_.hostility[g] - w.mayor_.counter[g]) & 0xFF);
+    }
+    // ---- v127 tail (L03): the falling persons' direction. Pre-v127: (0, 0).
+    for (Entity& e : w.entities_.all_mutable()) e.fall_dx = e.fall_dy = 0;
+    if (version >= 127) {
+        auto& pall = w.entities_.all_mutable();
+        const std::uint32_t nf = in.get<std::uint32_t>();
+        if (!in.ok || nf > pall.size()) return false;
+        for (std::uint32_t k = 0; k < nf; ++k) {
+            const std::uint32_t i = in.get<std::uint32_t>();
+            const std::int8_t dx = in.get<std::int8_t>();
+            const std::int8_t dy = in.get<std::int8_t>();
+            if (!in.ok || i >= pall.size()) return false;
+            pall[i].fall_dx = dx;
+            pall[i].fall_dy = dy;
+        }
+    }
+    // ---- v130 tail (L15): the team's +0x19C. Pre-v130: 0 (the next 0x4917D0 run
+    // writes it).
+    for (Entity& e : w.entities_.all_mutable()) e.lt_bombs_counted = 0;
+    if (version >= 130) {
+        auto& pall = w.entities_.all_mutable();
+        const std::uint32_t nb = in.get<std::uint32_t>();
+        if (!in.ok || nb > pall.size()) return false;
+        for (std::uint32_t k = 0; k < nb; ++k) {
+            const std::uint32_t i = in.get<std::uint32_t>();
+            const std::int32_t v = in.get<std::int32_t>();
+            if (!in.ok || i >= pall.size()) return false;
+            pall[i].lt_bombs_counted = v;
+        }
+        // The keepers' +0x20 channel.
+        if (w.grid_) {
+            for (Cell& c : w.grid_->cells_mutable())
+                for (std::uint8_t& v : c.occ_crime) v = 0;
+            const std::uint32_t nc = in.get<std::uint32_t>();
+            if (!in.ok || nc > w.grid_->cells().size()) return false;
+            for (std::uint32_t k = 0; k < nc; ++k) {
+                const std::uint32_t i = in.get<std::uint32_t>();
+                if (!in.ok || i >= w.grid_->cells().size()) return false;
+                Cell& c = w.grid_->cells_mutable()[i];
+                for (std::uint8_t& v : c.occ_crime) v = in.get<std::uint8_t>();
+            }
+        }
+        if (!in.ok) return false;
+    } else if (w.grid_) {
+        // Pre-v130 migration CHOICE (old saves only): a live keeper's +0x20 channel is rebuilt as
+        // the baseline at his own block (the drift's fixed point); non-keeper cells stay 0.
+        w.sync_keeper_crime_base();
+        for (Cell& c : w.grid_->cells_mutable()) {
+            if (!c.is_business() || c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
+            if (!keeper_is_class15(c)) continue;
+            for (int g = 0; g < 4; ++g)
+                c.occ_crime[static_cast<std::size_t>(g)] = w.keeper_crime_baseline(
+                    c, g, c.fine_col / 5u, c.fine_row / 5u);
+        }
+    }
+    // ---- v133 tail (L25): the +0x1E0 members. Pre-v133: none.
+    for (Entity& e : w.entities_.all_mutable()) e.held_list = false;
+    if (version >= 133) {
+        auto& pall = w.entities_.all_mutable();
+        const std::uint32_t nh = in.get<std::uint32_t>();
+        if (!in.ok || nh > pall.size()) return false;
+        for (std::uint32_t k = 0; k < nh; ++k) {
+            const std::uint32_t i = in.get<std::uint32_t>();
+            if (!in.ok || i >= pall.size()) return false;
+            pall[i].held_list = true;
+        }
+    }
+    // ---- v134 tail (L36), the el-train's flicker bytes. Pre-v134: all 0.
+    {
+        std::uint8_t hf = 0;
+        std::array<std::uint8_t, 4> cf{};
+        if (version >= 134) {
+            hf = in.get<std::uint8_t>();
+            for (std::uint8_t& v : cf) v = in.get<std::uint8_t>();
+            w.rail_.flicker_rng_ = in.get<std::uint32_t>();
+            if (!in.ok) return false;
+        }
+        w.rail_.train_.flags54 = static_cast<std::uint8_t>(hf & 0x81u);
+        for (std::size_t k = 0; k < cf.size(); ++k)
+            w.rail_.train_.car_flags54[k] = static_cast<std::uint8_t>(cf[k] & 0x81u);
+        auto& em = w.entities_.all_mutable();
+        const std::uint32_t h1 = w.rail_.train_.entity_index1;
+        if (h1 != 0 && h1 <= em.size()) em[h1 - 1].bob = static_cast<std::uint8_t>(hf & 1u);
+        for (std::size_t k = 0; k < w.rail_.train_.carriages.size() && k < 4; ++k)
+            if (w.rail_.train_.carriages[k] < em.size())
+                em[w.rail_.train_.carriages[k]].bob =
+                    static_cast<std::uint8_t>(cf[k] & 1u);
+    }
+    // ---- v139 tail (L22), the +0x29C demote grudge lists. Pre-v139: empty.
+    for (auto& lst : w.demote_grudge_) {
+        lst.clear();
+        if (version >= 139) {
+            const std::uint32_t n = in.get<std::uint32_t>();
+            if (!in.ok || n > w.entities_.all().size()) return false;
+            for (std::uint32_t k = 0; k < n; ++k) lst.push_back(in.get<std::uint32_t>());
+            if (!in.ok) return false;
+        }
+    }
+    // ---- v151 tail (L42), the type-1 event log. Pre-v151: empty.
+    w.orders_.clear_dead_log();
+    if (version >= 151) {
+        const std::uint32_t nd = in.get<std::uint32_t>();
+        if (!in.ok || nd > 1000000u) return false;
+        for (std::uint32_t k = 0; k < nd; ++k) {
+            DeadLogNode n;
+            n.index1 = in.get<std::uint32_t>();
+            n.col = in.get<std::int16_t>();
+            n.row = in.get<std::int16_t>();
+            if (!in.ok) return false;
+            w.orders_.restore_dead_log_node(n);
+        }
+    }
+    // ---- v156 tail (L54): A, the el trams' heading byte. Stream-read here,
+    // applied with the v26 words after the rail rebind. Pre-v156: derived from the rail.
+    std::vector<std::uint8_t> v156_heading;
+    if (version >= 156) {
+        const std::uint32_t nh = in.get<std::uint32_t>();
+        if (!in.ok || nh != v26_trams.size()) return false;
+        v156_heading.resize(nh);
+        for (std::uint8_t& v : v156_heading) v = in.get<std::uint8_t>();
+        if (!in.ok) return false;
+    }
+    // ---- v160 tail (L33), cell +0x38 bit 14. Pre-v160: all clear.
+    if (version >= 160) {
+        CityGrid* g = w.grid_ ? &*w.grid_ : nullptr;
+        const std::uint32_t nb14 = in.get<std::uint32_t>();
+        if (!in.ok || (nb14 > 0 && (!g || nb14 > g->cells().size()))) return false;
+        for (std::uint32_t k = 0; k < nb14; ++k) {
+            const std::uint32_t i = in.get<std::uint32_t>();
+            if (!in.ok || i >= g->cells().size()) return false;
+            g->cells_mutable()[i].works_bit14 = true;
+        }
+    }
+    // ---- v161 tail (L24): the +0x3C tiers, the chain stamps.
+    // The stamps are applied at the very end of the load (restore_chains re-derives each key from
+    // on_map(), and the v13 overlay below still restores `aboard`, the drivers' tombstones and the
+    // corpse sweep still move men off the map; keys taken here made the next sync re-stamp them).
+    bool v161_chains = false;
+    std::uint32_t v161_counter = 0;
+    std::vector<std::uint32_t> v161_stamps;
+    if (version >= 161) {
+        CityGrid* g = w.grid_ ? &*w.grid_ : nullptr;
+        if (g)
+            for (Cell& c : g->cells_mutable()) c.gang_tiers = 0;
+        const std::uint32_t nt = in.get<std::uint32_t>();
+        if (!in.ok || (nt > 0 && (!g || nt > g->cells().size()))) return false;
+        for (std::uint32_t k = 0; k < nt; ++k) {
+            const std::uint32_t i = in.get<std::uint32_t>();
+            const std::uint8_t v = in.get<std::uint8_t>();
+            if (!in.ok || i >= g->cells().size()) return false;
+            g->cells_mutable()[i].gang_tiers = v;
+        }
+        const std::uint32_t counter = in.get<std::uint32_t>();
+        const std::uint32_t ns = in.get<std::uint32_t>();
+        if (!in.ok || ns > (1u << 24)) return false;
+        std::vector<std::uint32_t> stamps(ns);
+        for (std::uint32_t& v : stamps) v = in.get<std::uint32_t>();
+        if (!in.ok) return false;
+        v161_counter = counter;
+        v161_stamps = std::move(stamps);
+        v161_chains = true;
+    }
+    // A gang command has one +0x7C, the gang's word; an earlier file's personal word on
+    // the designated boss has no retail counterpart (no GOCS bump).
+    for (std::size_t g = 0; g < w.gang_boss_index1_.size(); ++g) {
+        const std::uint32_t b1 = w.gang_boss_index1_[g];
+        auto& all_b = w.entities_.all_mutable();
+        if (b1 != 0 && b1 <= all_b.size()) all_b[b1 - 1].suspicion = 0;
+    }
     // The v25 tail's booked disposals as the bookings' own writes (the
     // Shut Down 0x686610 `& 0xFEFF | 0xC0`, the Sell 0x686740 `& 0xFCBF | 0x240`), on a
     // word that does not carry the bit yet (a save written); a save's word
@@ -7434,6 +8201,18 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 }
         }
         if (v30_present) w.rail_.tram_seq_ = v30_tram_counter;
+        // A: the heading byte (pre-v156: the post-switch rule from the rail).
+        {
+            auto& emh = w.entities_.all_mutable();
+            for (auto& tr : w.rail_.trams_) {
+                tr.heading = tr.valid ? RailSystem::tram_heading_for(tr.vertical, tr.rail)
+                                      : std::uint8_t{0};
+                if (version >= 156)
+                    for (std::size_t k = 0; k < v26_trams.size(); ++k)
+                        if (v26_trams[k].idx == tr.entity_index) tr.heading = v156_heading[k];
+                if (tr.entity_index < emh.size()) emh[tr.entity_index].heading = tr.heading;
+            }
+        }
         if (v26_train_idx1 != 0 &&
             w.rail_.train_.entity_index1 == v26_train_idx1) {
             auto& tr = w.rail_.train_;
@@ -7595,6 +8374,8 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
     // The rebase reads the world as it stands; the save's snapshot
     // is the last rollover's, and what changed since is next week's news.
     if (version >= 62) w.news_digest_.restore_snapshot(w, v62_news);
+    w.sweep_corpses();   // GH-BATCH3 #2: corpse_swept is not saved (CHOICE: no bodies after a load)
+    if (v161_chains) w.entities_.restore_chains(v161_counter, std::move(v161_stamps));
     return true;
 }
 
@@ -7682,6 +8463,10 @@ bool regen_pre_v105(const SaveGenIdentity& gi) {
 
 bool regen_pre_v108(const SaveGenIdentity& gi) {
     return gi.version != 0 && gi.version < 108;
+}
+
+bool regen_pre_v139(const SaveGenIdentity& gi) {
+    return gi.version != 0 && gi.version < 139;
 }
 
 std::uint32_t current_save_version() { return kVersion; }

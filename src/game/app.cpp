@@ -39,14 +39,15 @@
 #include "core/fire/appearance_gen.h"   // Simworks ground mask
 #include "core/map/city_gen.h"
 #include "core/rng/rng.h"
+#include "core/sim/command_tabs.h"
 #include "core/sim/save_state.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
 #include "data/scenario/retail_save.h"
 #include "data/scenario/scenario_load.h"
 #include "data/xtx/combat_tables.h"
+#include "data/xtx/data_file.h"
 #include "data/xtx/scenario_manifest.h"
-#include "data/xtx/xtx.h"
 #include "data/xtx/xtx_tables.h"
 #include "game/app_assets.h"
 #include "game/app_dumps.h"
@@ -57,7 +58,9 @@
 #include "game/frame_context.h"
 #include "game/hof.h"
 #include "game/input_router.h"
+#include "game/manual.h"
 #include "game/menu_catalog.h"
+#include "game/run_log.h"
 #include "game/menu_flow.h"
 #include "game/modal_stack.h"
 #include "game/music_director.h"
@@ -72,6 +75,7 @@
 #include "game/settings.h"
 #include "game/sim_commands.h"
 #include "game/smk_player.h"
+#include "game/mixer_keys.h"
 #include "game/sound_events.h"
 #include "game/sound_director.h"
 #include "game/soundtrack.h"
@@ -110,11 +114,14 @@
 #include "game/ui/city_plan_window.h"
 #include "game/ui/rooftop_window.h"
 #include "game/ui/quit_dialog.h"
+#include "game/ui/status_plate.h"
 #include "game/ui/update_notice.h"
+#include "game/ui/view_words.h"
 #include "game/ui/world_strip.h"
 #include "game/ui/fast_forward_lock.h"
 #include "platform/audio/audio.h"
 #include "platform/sdl/sdl_platform.h"
+#include "platform/double_click.h"
 #include "platform/stall_watchdog.h"
 #include "platform/vfs/vfs.h"
 #include "present/camera/camera.h"
@@ -137,13 +144,6 @@ using ui::page_space;
 // game/ui/hud_style.h, shared with the extracted screen modules.
 
 enum class AppState { Menu, Playing };
-
-// The per-gang HUD colours (hud_gang_colour) live in game/ui/hud_style.h
-// Shared with the book's page modules.
-// Gang-coloured TEXT takes the retail byte_7AF9FC palette:
-// gang_text.h resolves gang -> game.pal entry through the established
-// row binding, so names/numbers print in retail's exact text tones.
-using goc::present::gang_text_colour;
 
 // The street selection (Selection) lives in game/frame_context.h.
 
@@ -403,16 +403,12 @@ int run(const AppConfig& cfg) {
     // MIXER_* keys applied to the mixer, seeded 200 / 100 / 0 / 0 when
     // missing) apply from boot; the Game Options Volume panel (book tab
     // 707) drives them live and the shutdown writes them back (0x4BB7A0).
-    audio.set_sfx_volume(static_cast<float>(std::clamp(
-                             settings.get_int("MIXER_SFX_VOLUME", 200), 0,
-                             255)) /
-                         255.0f);
-    audio.set_music_volume(static_cast<float>(std::clamp(
-                               settings.get_int("MIXER_CD_VOLUME", 100), 0,
-                               255)) /
-                           255.0f);
-    audio.set_sfx_muted(settings.get_int("MIXER_SFX_MUTE", 0) != 0);
-    audio.set_music_muted(settings.get_int("MIXER_CD_MUTE", 0) != 0);
+    // 0x4BB6C0 - seed, then the carried-value chain and the low byte (game/mixer_keys.h).
+    const MixerKeys mixer_boot = read_mixer_keys(settings);
+    audio.set_sfx_volume(static_cast<float>(mixer_boot.sfx_vol) / 255.0f);
+    audio.set_music_volume(static_cast<float>(mixer_boot.cd_vol) / 255.0f);
+    audio.set_sfx_muted(mixer_boot.sfx_mute);
+    audio.set_music_muted(mixer_boot.cd_mute);
     // /R6: the human leader's DEFAULT_GENDER identity bit routes their
     // barks/screams/death voice to the Female sample set.
     snd.service.set_human_leader_female(
@@ -446,6 +442,15 @@ int run(const AppConfig& cfg) {
         return session.reload_from_save(spath, sv, rebuilt);
     };
 
+    // The front end's scenario / save / tutorial browsing model
+    // (game/menu_catalog — the boot scan of the install's Scenarios / Saved
+    // Games / Tutorials + the local saves\, the row labels, the retail-slot
+    // peeks, the per-entry GOCS rescan). `manifest` keeps its name for the
+    // book's objectives page (the briefing tail).
+    MenuCatalog catalog(vfs, cfg.scene);
+    auto& manifest = catalog.manifest;
+    session.set_manifest(&manifest);   // The scenario description source
+    // The boot scene is described by the manifest too, so the boot runs after it.
     if (!session.boot())
         return fatal_boot(
             (cfg.new_game ? std::string("The starting city could not be "
@@ -454,14 +459,6 @@ int run(const AppConfig& cfg) {
                                 "\" could not be loaded (Scenarios "
                                 "folder of the install).") +
             "\n\nGame folder: " + game_dir);
-
-    // The front end's scenario / save / tutorial browsing model
-    // (game/menu_catalog — the boot scan of the install's Scenarios / Saved
-    // Games / Tutorials + the local saves\, the row labels, the retail-slot
-    // peeks, the per-entry GOCS rescan). `manifest` keeps its name for the
-    // book's objectives page (the briefing tail).
-    MenuCatalog catalog(vfs, cfg.scene);
-    auto& manifest = catalog.manifest;
 
     // ---- options-page Screen Resolution state (the retail F7 row, re-armed)
     // game/display_modes owns the selectable mode list, the window-
@@ -488,11 +485,14 @@ int run(const AppConfig& cfg) {
     // Data\DefaultHST.xtx (HallOfFame_resetFromDefaults 0x646FA0).
     const std::filesystem::path hof_local = "Hall Of Fame.local.dat";
     auto hof_defaults = [&]() -> std::vector<game::HofRecord> {
-        if (auto raw = vfs.read("Data/DefaultHST.xtx")) {
-            const auto dec = data::xtx_decode(*raw);
-            if (auto rows = game::hof_defaults_from_hst(
-                    std::string(dec.begin(), dec.end())))
-                return *rows;
+        // 0x646FA0 @0x64700A opens "Data\\DefaultHST.txt" through
+        // 0x701470 (plain .txt first, the decoded .xtx as the fallback).
+        const data::DataFile f = data::read_data_file(
+            vfs.root(), data::retail_name(0x7B7B84, "Data\\DefaultHST.txt"));
+        if (f.ok()) {
+            if (auto rows = game::hof_defaults_from_hst(f.text)) return *rows;
+        } else {
+            std::fprintf(stderr, "[app] %s\n", f.why().c_str());
         }
         return {};
     };
@@ -522,10 +522,21 @@ int run(const AppConfig& cfg) {
                 std::istreambuf_iterator<char>());
             if (raw.size() >= game::kHofRecordSize) return game::hof_parse(raw);
         }
-        if (auto raw = vfs.read("Data/Hall Of Fame.dat"))
-            return game::hof_parse(*raw);
+        // / 513: 0x634B20 @0x634CDA opens the literal aDataHallOfFame
+        // (0x7B7B54, shared with 0x63C090) through 0x403067: a miss re-spells it
+        // "...txt" for the rest of the run and reads that plain; the rebuild
+        // (0x646FA0) writes the file, then the second literal (0x7B7B6C) is read.
+        const auto open_hof = [&](std::uint32_t addr) -> std::optional<std::vector<game::HofRecord>> {
+            const data::DataFile f = data::read_data_bytes(
+                vfs.root(), data::retail_name(addr, "Data\\Hall Of Fame.dat"));
+            if (!f.ok()) return std::nullopt;
+            const std::vector<std::uint8_t> raw(f.text.begin(), f.text.end());
+            return game::hof_parse(raw);
+        };
+        if (auto h = open_hof(0x7B7B54)) return *h;
         auto d = hof_defaults();
         if (!d.empty()) hof_write(d);   // regen like 0x634B20 step 4
+        if (auto h = open_hof(0x7B7B6C)) return *h;
         return d;
     };
     std::vector<game::HofRecord> hof = hof_load();
@@ -555,14 +566,19 @@ int run(const AppConfig& cfg) {
     // page modules under game/ui/book/ read and write it); run() keeps the
     // historical `clip` name.
     ui::book::BookState clip;
+    // Lane MAN1: F9 = the player's own Manual.pdf (game/manual.h). Opens
+    // only in interactive play (or a GOC_MANUAL_STAGE=1 live check); a
+    // failure shows the menu's status plate (menu_state.status) on the menu
+    // and the same plate over the street / book (manual_plate below).
+    ManualOpener manual_opener(manual_open_allowed(cfg) || manual_open_staged());
+    std::string manual_plate;
+    double manual_plate_t = 0.0;
     // (0x703260 at book ctor time): the Volume panel's state reads
     // the mixer — the boot-applied MIXER_* values.
-    clip.opt.sfx_vol =
-        std::clamp(settings.get_int("MIXER_SFX_VOLUME", 200), 0, 255);
-    clip.opt.cd_vol =
-        std::clamp(settings.get_int("MIXER_CD_VOLUME", 100), 0, 255);
-    clip.opt.sfx_mute = settings.get_int("MIXER_SFX_MUTE", 0) != 0;
-    clip.opt.cd_mute = settings.get_int("MIXER_CD_MUTE", 0) != 0;
+    clip.opt.sfx_vol = mixer_boot.sfx_vol;
+    clip.opt.cd_vol = mixer_boot.cd_vol;
+    clip.opt.sfx_mute = mixer_boot.sfx_mute;
+    clip.opt.cd_mute = mixer_boot.cd_mute;
     // ---- gang-book drag-and-drop person management -------------
     // The shared payload slot + latch (game/ui/drag_payload.h, the
     // 0x62F800-family engine) and the book confirm dialog (the retail
@@ -635,7 +651,8 @@ int run(const AppConfig& cfg) {
     ui::book::BookScreen book_screen{
         ui::book::BookContext{app_ctx, wq, ui_cues, clip, book_confirm,
                               ui::book::book_inks(app_assets),
-                              [&](int reason) { snd.play_refusal(reason); }},
+                              [&](int reason) { snd.play_refusal(reason); },
+                              [&](int reason, bool female) { snd.play_refusal(reason, female); }},
         ui::book::BookShell{manifest, scene_name, session},
         ui::book::ChromeShell{help_mode, help_popup, spine_hover, drag},
         ui::book::GangShell{drag}};
@@ -718,6 +735,11 @@ int run(const AppConfig& cfg) {
     // registry the book's watch button and the session reset still touch.
     ui::WatchWindows watch_windows{world, app_assets, wq, view_ptr};
     auto& watch_wins = watch_windows.wins;
+    // The double-click time is the OS setting, read once (retail WM_CREATE ->
+    // 0x764A70). QA scripts / fixed-dt runs keep 500 ms (a harness setting, so
+    // scripted double-clicks are machine-independent).
+    if (cfg.qa_script.empty() && cfg.fixed_dt <= 0.0)
+        watch_windows.set_double_click_ms(platform::system_double_click_ms());
 
     // ---- clock window (0x74DD30 family) ----------
     // game/ui/clock_window.{h,cpp} (a Screen for the window stack):
@@ -1311,7 +1333,6 @@ int run(const AppConfig& cfg) {
                                     std::max(0, cfg.sim_ticks)) +
                                 world.sim_ticks());
         view_ptr->render(dfb, dcam);
-        view_ptr->render_entities(dfb, dcam, world.entities());
         // --no-hud (QA P2e): pure city render - skip the clock and the
         // pinned sample popup. (the interactive frame's chrome is the
         // retail set - the clock - so the dump draws no week strip, gang
@@ -1359,7 +1380,6 @@ int run(const AppConfig& cfg) {
                                                cfg.popup_row,
                                                world.economy());
                     if (info) {
-                        biz_popup.attach_owner(*info, cfg.popup_col, cfg.popup_row);
                         dsel.active = true;
                         dsel.fc = cfg.popup_col;
                         dsel.fr = cfg.popup_row;
@@ -1413,7 +1433,6 @@ int run(const AppConfig& cfg) {
                                                            cfr + dr,
                                                            world.economy());
                                 if (info && info->is_business) {
-                                    biz_popup.attach_owner(*info, cfc + dc, cfr + dr);
                                     dsel.active = true;
                                     dsel.fc = cfc + dc;
                                     dsel.fr = cfr + dr;
@@ -1536,7 +1555,7 @@ int run(const AppConfig& cfg) {
     // normal frames never trip it.
     platform::StallWatchdog stall_watchdog;
     if (ui_chrome) {
-        for (int fr : {8, 9, 10, 11, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+        for (int fr : {8, 9, 10, 11, 12, 13, 14, 15, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29,
                        30, 31, 32, 33, 34, 35, 36}) {
             if (ui_chrome->size() <= static_cast<std::size_t>(fr)) continue;
             const goc::assets::Sprite& ar = (*ui_chrome)[static_cast<std::size_t>(fr)];
@@ -1690,23 +1709,11 @@ int run(const AppConfig& cfg) {
     // where retail shows nothing - the cues and the [armed] / [rotate] /
     // [save] / [load] / [autosave] log lines stay. The second-
     // instance warning keeps its main.cpp log line.
-    // The weekly rotating autosave failed SILENTLY when the saves
-    // dir went unwritable mid-session (the rollover writer had no failure
-    // arm - the crash-recovery rotation just stopped). Streak latch: the
-    // invalid cue fires on the FIRST failed rollover only (state-change
-    // gating, so a permanently read-only dir doesn't re-cue every week);
-    // every failed week still logs, and any success resets the latch.
-    // (Retail Autosave_WeeklySave 0x7041E0 returns the writer's result
-    // and shows nothing - no notice is drawn.)
-    // (the streak latch is SessionTick::autosave_fail_streak.)
+    // The weekly rotating autosave is the management screen's exit save (Begin YES /
+    // the Ctrl+Q quit chord, below); a failed write raises retail's error box (0x7044B0) and
+    // keeps the planning screen. (The Invalid-cue-on-the-first-failed-rollover path is
+    // gone: the rollover writes no autosave.)
 
-    // The telegram arrival toast + the scout-reveal toast + the
-    // reader window — game/ui/msg_reader.{h,cpp} (Screens for the
-    // window stack over the one inbox model). run() keeps the historical
-    // names for the reveal state the flip drain writes.
-    ui::RevealToast reveal_toast{inbox, app_assets};
-    auto& reveal_toast_t = reveal_toast.t;
-    auto& reveal_toast_text = reveal_toast.text;
     // ---- week-ended interstitial (factory type 18, ctor 0x43DCE0 / update
     // 0x43DE20) — game/ui/street_overlays.{h,cpp}. Spawned at the
     // rollover; RETURN / the OK widget (408) / the autoplay auto-advance
@@ -1771,8 +1778,8 @@ int run(const AppConfig& cfg) {
                 break;
             }
         // The retail confirm dialog is owned by the spread that raised it —
-        // a book close tears any pending confirm down with it.
-        book_confirm = BookConfirm{};
+        // a book close tears any pending confirm down with it (as NO).
+        ui::book::confirm_decline(book_confirm);
     };
     // The auto paper's Esc dismisses to the city through it.
     book_screen.set_close_home(close_clipboard_home);
@@ -1797,9 +1804,35 @@ int run(const AppConfig& cfg) {
     // answers/coverage_06_10): the GO/exit commands request the week start
     // (state 4), the dialog waits (state 3), and ONLY the confirm callback
     // 0x5EE440 commits it (state 5 -> run the week). The dialog is a type-14
-    // two-option window — the recode's book_confirm IS that family (§1.4), so
-    // both begin-week controls raise it over the management book.
+    // two-option window — the recode's book_confirm IS that family (§1.4), so both begin-week
+    // controls raise it over the management book.
+    // The management screen's exit save (0x5E4500 states 4-6: 0x704420 "Saving game."
+    // then 0x7041E0). Bound once SessionTick exists (below); false = the write failed.
+    std::function<bool()> write_exit_autosave;
+    // 0x7044B0: the error box the failed save opens (0x5E4500 f.179-f.181, state 8); the screen
+    // stays up and the next GO / quit sets state 4 again, which retries.
+    auto raise_autosave_error = [&]() {
+        book_confirm = BookConfirm{};
+        book_confirm.active = true;
+        book_confirm.buttons = 9000;
+        book_confirm.text =
+            "There was an error saving the game. Please check that you have sufficient disk "
+            "space.";
+        ui_cues.play(ui::UiCue::Invalid);
+    };
+    // The exit save runs while the planning screen holds the world (Begin YES, the Ctrl+Q quit
+    // chord); returns true when the leave may go on.
+    auto exit_autosave_ok = [&]() {
+        if (!world.planning() || !write_exit_autosave) return true;
+        if (write_exit_autosave()) return true;
+        raise_autosave_error();
+        return false;
+    };
     auto begin_week_commit = [&]() {
+        // 0x5EE440 (the YES): "Saving game." (0x704420), then 0x7041E0 - written with
+        // the planning window's edits in it, ahead of the planners; a failure keeps the screen.
+        // (Reduction: the one-frame "Saving game." box is not drawn.)
+        if (!exit_autosave_ok()) return;
         cmd.begin_working_week();
         ui::book::drop_job_card(clip);
         clip.order_status.clear();
@@ -1870,9 +1903,14 @@ int run(const AppConfig& cfg) {
     ui::QuitDialogWindow quit_dialog{app_assets};
     int title_fc = -1, title_fr = -1;   // the cell the title was last asked for
     const present::IsoView* rooftop_owner = nullptr;   // the session's view
+    // The street window's carried layer word (+0x214, 0x70E7B0):
+    // never drawn by the street (0x7074E0 has no layer), only handed to the
+    // Rooftop / City Plan on open and taken back on close (0x754E30,
+    // 0x753FD0, 0x4EB730). A new session builds a new street
+    // window (0x706E30 zeroes it), so the word is keyed to the session's view.
+    ui::StreetWord street_layers;
     const auto street_word = [&]() -> unsigned {
-        return view_ptr->overlay_layers() |
-               (view_ptr->territory_overlay() ? 0x800u : 0u);
+        return street_layers.get(view_ptr.get());
     };
     const auto open_rooftop = [&]() {
         if (!world.grid() || !view_ptr) return;
@@ -1889,6 +1927,7 @@ int run(const AppConfig& cfg) {
         float fx = 0.0f, fy = 0.0f;
         ui::RooftopWindow::world_to_focus(wx, wy, fx, fy);
         cam.set_focus(fx, fy);
+        street_layers.set(view_ptr.get(), rooftop.layers);   // 0x754E30
         rooftop.close();
         rooftop_owner = nullptr;
         if (world_strip_ptr) world_strip_ptr->set_style(ui::StripStyle::Street);
@@ -1925,6 +1964,9 @@ int run(const AppConfig& cfg) {
     // 0x4EB730: the plan closes and the footprint's view opens on (wx, wy).
     const auto leave_city_plan = [&](bool to_rooftop, int wx, int wy) {
         const unsigned word = city_plan.layers;
+        if (!to_rooftop) {   // 0x4EB730: the street takes the word
+            street_layers.set(view_ptr.get(), word);
+        }
         city_plan.close();
         city_plan_owner = nullptr;
         float fx = 0.0f, fy = 0.0f;
@@ -1970,8 +2012,7 @@ int run(const AppConfig& cfg) {
                  }
          },
          // 108-117 -> 0x754960 on the view's layer word: the Rooftop's
-         // own word; bit 0x800 of the street word is the territory
-         // overlay.
+         // own word.
          [&](unsigned mask) {
              if (city_plan.active()) {   // 0x4EBF00 on the plan's word
                  city_plan.layers =
@@ -1983,10 +2024,8 @@ int run(const AppConfig& cfg) {
                      ui::WorldStripWindow::toggle_layers(rooftop.layers, mask);
                  return;
              }
-             const unsigned nw =
-                 ui::WorldStripWindow::toggle_layers(street_word(), mask);
-             view_ptr->set_territory_overlay((nw & 0x800u) != 0);
-             view_ptr->set_overlay_layers(nw & ~0x800u);
+             // The street arm is gone: 0x709380's press switch has no layer
+             // arm; the strip only sends Layer on the other two.
          },
          // 108 'l': toggle the rotate arm (the F key's chain);
          // a glide in flight is input-modal (dword_7B3B7C).
@@ -2050,8 +2089,8 @@ int run(const AppConfig& cfg) {
          [&] { watch_windows.close_all(); },
          // The message strip 0x482800 (faces) and its presses —
          // 408-411 open the reader on the category (0x482770), 412 toggles
-         // Override (0x482930). Reduction: the RMB-hold centring 0x482960
-         // stays on Ctrl+F5-F8.
+         // Override (0x482930). The RMB-hold centring 0x482960 is
+         // MsgReader::strip_rmb_centre (GH-BATCH3 #6) + Ctrl+F5-F8.
          [&](int slot) { return msg_reader.strip_face(slot); },
          [&](int id) {
              if (id == 412)
@@ -2064,11 +2103,20 @@ int run(const AppConfig& cfg) {
          // retail's press can't reach it while that's up.
          [&] {
              if (!week_end.active) quit_dialog.raise();
-         }},
+         },
+         // The grey faces (0x7074E0 @0x7077AD, 0x759B90 / 0x4F01D0)
+         // : 109 = the gang command's +0xFC list (+0x108) is empty, 106 = that and
+         // no accountant (+0x488) and no lawyer (+0x48C).
+         [&](int id) { return ui::strip_grey_face(world, human_gang_idx(world), id); }},
         &help_mode};
     world_strip_ptr = &world_strip;
     // The watch strip's 100 'd' (0x4A97F0) centres the main view on
     // the person (vt+0x74 at 96*cell + sub; the plan / Rooftop mode 2).
+    // The edge-resize cursor warps (0x62EB10 / 0x62EB30 / 0x62EB50, 0x7366F0): design px
+    // through the same letterbox mapping as the focus ring (window.warp_cursor).
+    watch_windows.warp_cursor = [&](int x, int y) {
+        window.warp_cursor(static_cast<float>(x * kWndScale), static_cast<float>(y * kWndScale));
+    };
     watch_windows.locate = [&](std::uint32_t id1) {
         const auto& all = world.entities().all();
         if (id1 == 0 || id1 > all.size() || !world.grid()) return;
@@ -2103,6 +2151,12 @@ int run(const AppConfig& cfg) {
             r.h = (*cb)[48].h * clock.scale;
             return r;
         };
+        // 0x752820 from the street press (a label press / the sprite's double
+        // click); no cue.
+        sh.open_watch = [&](std::size_t ent) {
+            watch_windows.open(static_cast<std::uint32_t>(ent) + 1, fb.w / kWndScale,
+                               fb.h / kWndScale, kWndScale);
+        };
         street.set_hooks(std::move(sh));
     }
     // The watch strip's 102..104 (0x4A97F0 'f' / 'g' / 'h' ->
@@ -2129,7 +2183,6 @@ int run(const AppConfig& cfg) {
     overlays.bind(ui::WindowId::Plaque, planning_plaque);
     overlays.bind(ui::WindowId::Watch, watch_windows);
     overlays.bind(ui::WindowId::Reader, msg_reader);
-    overlays.bind(ui::WindowId::RevealToast, reveal_toast);
     overlays.bind(ui::WindowId::BizPopup, biz_popup);
     overlays.bind(ui::WindowId::BizTooltip, biz_captions);
     overlays.bind(ui::WindowId::Chip, chip_window);
@@ -2265,6 +2318,8 @@ int run(const AppConfig& cfg) {
     // restart their UNDERLYING scene (not the save — retail restarts the
     // level, not the snapshot).
     std::string session_restart_pick;
+    int new_city_wait = 0;         // Frames until 0x7045F0's route runs (the plate shows first)
+    bool session_ending = false;   // The retail teardown 0x72C570 is entered once
     // The frame driver's sim step + its post-step feeds (game/
     // session_tick): the advance, the weekly rollover chain (stop-all, the
     // HoF re-score, the paper digest, the ledger bank, the rotating
@@ -2273,6 +2328,7 @@ int run(const AppConfig& cfg) {
     SessionTick session_tick{app_ctx, snd, clip, msg_reader,
                              ui_cues, week_end, scene_name, auto_present_news,
                              hof_score_write, clip_rebuild_roster};
+    write_exit_autosave = [&]() { return session_tick.write_weekly_autosave(cam, zoom); };
     // ---- ONE session-UI reset ---------------------------------------
     // Every session build replaces the timeline — a menu start (scenario /
     // generated city / native GOCS save), the cold menu Continue, F9 and the
@@ -2304,7 +2360,6 @@ int run(const AppConfig& cfg) {
         }
         sel.active = false;
         chip.active = false;
-        reveal_toast_t = 0.0;
         // The street window is rebuilt with the session.
         quit_dialog.close();
         world_strip.state.title.clear();
@@ -2343,9 +2398,10 @@ int run(const AppConfig& cfg) {
         world.rebase_news_digest();
         // The case trackers prime on the new timeline (existing cases are
         // not "fresh"); --shot-after counts this session's play time.
-        session_tick.prev_cases = world.justice().open_crimes_against(
-            static_cast<int>(human_gang_slot(world)));
-        session_tick.ui_prev_cases = -1;
+        // The planning-off flow writes the weekly autosave at the rollover's begin
+        // instant (the screen-less stand-in for the management exit).
+        sim_world.set_begin_instant_hook(
+            [&]() { (void)session_tick.write_weekly_autosave(cam, zoom); });
         play_seconds = 0.0;
         auto_shot_done = false;
         // The store was rebuilt: re-derive the book's cached roster rows
@@ -2381,12 +2437,14 @@ int run(const AppConfig& cfg) {
                 break;
             }
     };
-    auto start_scene = [&](const std::string& pick) {
+    // `restart` = an in-session restart / new city (0x7047D0 / 0x7045F0): the session start block
+    // is applied as it stands, never re-read from the menu.
+    auto start_scene = [&](const std::string& pick, bool restart = false) {
         // The world half (Session::start_pick — generated city /
         // native GOCS save / scenario dispatch + the F2 refusal detail).
         // G2B: the Change Details identity reaches a generated city's human
         // command whole (0x6CBE10's named arm), not only as the "F. Last" gang name.
-        {
+        if (!restart) {
             core::CityGenParams::LeaderIdentity blob;
             blob.first = menu_state.first;
             blob.nick = menu_state.nick;
@@ -2418,14 +2476,11 @@ int run(const AppConfig& cfg) {
             // AI) are settled by Session::start_pick for every pick. They
             // were set here from the menu after it, which gave a loaded save
             // the menu's current values instead of its own.
-            // / (retail-exact, 2026-11-04): the Change
-            // Details identity (names + colour) reaches ONLY a generated
-            // city — retail applies the player blob unk_902944 through
-            // 0x404C28 -> 0x6CBE10 solely from the new-city build 0x654C50
-            // (@0x656177) and the gang respawn 0x6D1410; the scenario
-            // loader 0x450F80 never calls it, so a scenario keeps its .dat
-            // gang names (GangCommand_Load 0x4474A0) and section-6 colour
-            // map. The recode's scenario-boot rename is gone.
+            // (MODES-2; reverses which read only 0x450F80): the
+            // Change Details identity reaches gang 0's command after every scenario and
+            // tutorial load and every restart - 0x72BA90 case 4 / 6 and 0x7047D0 L35 / L41 run
+            // 0x669190 -> 0x669210 (Session::start_pick applies it). The colour is never
+            // touched by 0x669210, so only a generated city takes the menu colour below.
             if (pick.rfind("new:", 0) == 0) {
                 cmd.set_human_gang_name({leader_name()});
                 // R8: the Change Details gang colour reaches the
@@ -2442,6 +2497,7 @@ int run(const AppConfig& cfg) {
             session_restart_pick = restart_pick;   // Play-again target
             state = AppState::Playing;
             session_live = true;
+            session_ending = false;
             cmd.set_paused({false});
             // R1 (Level_InitSession 0x72BA90): every fresh retail
             // session starts PARKED — the session build sets the
@@ -2510,6 +2566,11 @@ int run(const AppConfig& cfg) {
                     : "LOAD FAILED - " + (pick.rfind("gocsave:", 0) == 0
                                               ? pick.substr(8)
                                               : catalog.display_name(pick));
+            // A data table stopped it - the banner names the table
+            // (retail's own spelling, upper-cased like every banner) and, when
+            // log.txt is being written, points there for the reason.
+            if (load_fail_detail.empty() && !sr.data_fail_file.empty())
+                menu_state.status = data_fail_banner(sr.data_fail_file, run_log_active());
             menu_state.status_t = 4.0;
             ui_cues.play(ui::UiCue::Invalid);
         }
@@ -2529,6 +2590,7 @@ int run(const AppConfig& cfg) {
     platform::SoundBuffer test_wav;
     bool test_wav_tried = false;
     int test_handle = -1;
+    std::optional<MenuPage> session_end_page;   // The page the teardown lands on
     auto go_to_menu = [&](int fade_step = 5) {
         // The view's reset runs on the way out (0x703A20 stops the test
         // stream); the menu frame never services the vault.
@@ -2541,21 +2603,24 @@ int run(const AppConfig& cfg) {
         transitions.begin(fade_step, [&] {
             state = AppState::Menu;
             menu_state.page = MenuPage::Main;   // keep name/options
-            // A FINISHED tutorial session re-enters the menu on the
-            // Tutorials page — the retail outcome-1 subcode-6 menu re-entry
-            // (0x634B20 step 10 page 6 -> 0x639D00; every retail tutorial
-            // exit landed there via the city+11970 week-1/2 guard).
+            // A session ended by the retail teardown 0x72C570 (a tutorial's
+            // week-1/2 rollover, outcome 1 / sub-code 6; "Start a new City" inside a described
+            // session, 0x7045F0) re-enters the menu on the Tutorials (0x639D00) or the
+            // Scenarios (0x638550) page, no cutscene, no Hall of Fame write.
             // A mid-session Quit Game keeps the recode's warm menu -> Main.
-            if (world.outcome() != core::Outcome::None &&
-                scene_name.rfind("tutorial:", 0) == 0)
-                menu_state.page = MenuPage::Tutorials;
+            if (session_end_page) {
+                book_confirm = BookConfirm{};   // the please-wait plate stayed up until the fade
+                menu_state.page = *session_end_page;
+                session_end_page.reset();
+            }
             // (0x65FA00 @0x660794): a latched outcome sets
             // the shell page city+0x16D1 from the session's HoF slot -
             // 2 (Hall Of Fame1) for slots 0..2, 3 (Hall Of Fame2) for
             // 3+, untouched (0, the main menu) when the player never
             // ranked; 0x72C570 hands it to 0x634B20, whose pages 2/3
             // keep the red newest-row highlight.
-            else if (world.outcome() != core::Outcome::None) {
+            else if (world.outcome() != core::Outcome::None &&
+                     world.outcome() != core::Outcome::Aborted) {
                 const int sub =
                     game::outcome_menu_subcode(session_hof_rank);
                 if (sub == 2 || sub == 3) {
@@ -2569,6 +2634,20 @@ int run(const AppConfig& cfg) {
             cmd.set_paused({true});
             std::printf("[menu] paused -> menu\n");
         });
+    };
+    // The retail session end (0x72C570 with outcome 1: the step-5 fade, no
+    // reel, no Hall of Fame write) - the session is over (Continue offers nothing), and the menu
+    // opens on `page`. Runs once per session.
+    auto end_session_to_menu = [&](MenuPage page) {
+        if (session_ending) return;
+        session_ending = true;
+        session_live = false;
+        session_restart_pick.clear();
+        session_end_page = page;
+        std::printf("[session] ended -> menu page %d (outcome %d, tutorial %d)\n",
+                    static_cast<int>(page), static_cast<int>(world.outcome()),
+                    world.tutorial() ? 1 : 0);
+        go_to_menu(5);
     };
     // Yes (0x5A8D40: +0x16D0 and a step-10 fade). Continue resumes the
     // warm session, as every other way back to the menu does.
@@ -2636,8 +2715,15 @@ int run(const AppConfig& cfg) {
         // 107 Start a new City (0x704570 -> mode 9 -> 0x7045F0): a fresh
         // map on the current settings.
         [&]() {
-            std::printf("[options] new city -> fresh map\n");
-            transitions.begin(10, [&] { start_scene("new:"); });
+            // 0x704570 raises the style-9003 plate ("Generating new city. Please
+            // wait.....": text, no button) and sets mode 9; the route (0x7045F0, mode 10) runs on
+            // the NEXT frame - see new_city_wait below.
+            std::printf("[options] new city -> please-wait plate\n");
+            book_confirm = BookConfirm{};
+            book_confirm.active = true;
+            book_confirm.text = "Generating new city. Please wait.....";
+            book_confirm.buttons = 9003;
+            new_city_wait = 2;
         },
         // 108 Restart this City (0x704750 -> mode 7 -> 0x7047D0): the
         // session's own city again (the stored start snapshot: the same
@@ -2647,7 +2733,7 @@ int run(const AppConfig& cfg) {
             std::printf("[options] restart city -> %s\n",
                         session_restart_pick.c_str());
             transitions.begin(10,
-                              [&] { start_scene(session_restart_pick); });
+                              [&] { start_scene(session_restart_pick, true); });
         }});
 
     // ---- the menu's app-level actions (MenuHooks) ------------------
@@ -2726,8 +2812,8 @@ int run(const AppConfig& cfg) {
     menu.hooks.start = [&](const std::string& pick) { start_scene(pick); };
     // The outcome overlay's R / G restarts (StreetScreen).
     street.set_restart([&] {
-        transitions.begin(10, [&] { start_scene(session_restart_pick); });
-    }, [&] { transitions.begin(10, [&] { start_scene("new:"); }); });
+        transitions.begin(10, [&] { start_scene(session_restart_pick, true); });
+    }, [&] { transitions.begin(10, [&] { start_scene("new:", true); }); });
     // The quit-confirm Yes: the loop exits at black (retail 0x5A8D40 Yes).
     menu.hooks.quit = [&]() { running = false; };
     menu.hooks.play_video = [&](const std::string& rel) {
@@ -2837,6 +2923,11 @@ int run(const AppConfig& cfg) {
         platform::InputFrame in;
         running = window.pump(in);   // pump() stamps the stall watchdog
         if (!running) break;
+        // P1: WM_SIZE SIZE_MINIMIZED -> 0x72DD90 L25 -> 0x4BB7A0 writes the four MIXER_*
+        // keys from the live mixer (the only writer; a change never followed by a minimize is lost).
+        if (in.minimized)
+            persist_mixer_keys(settings, MixerKeys{clip.opt.sfx_vol, clip.opt.cd_vol,
+                                                   clip.opt.sfx_mute, clip.opt.cd_mute});
         // Busy watch: the watchdog swapped the OS cursor during
         // a stall; re-assert the app's slot once frames resume (the platform
         // select is change-only and would never repaint on its own).
@@ -2864,6 +2955,36 @@ int run(const AppConfig& cfg) {
         // the framebuffer re-sizes to the new client right below, so no
         // black frame can stick. Menu and game share this one site.
         if (in.fullscreen_toggle) apply_window_mode(!win_mode_fs);
+
+        // Lane MAN1: F9 opens the player's own Manual.pdf (game/manual.h).
+        // Window chrome like Alt+Enter / F12: every state (menu pages,
+        // briefings, street, book, through fades and dialogs), but never while
+        // an edit field has the keyboard (the menu name fields, the book's
+        // Clipboard search box, team-name line and save-name edit). The key is
+        // taken off the frame here, so no game consumer ever sees it: no sim,
+        // book or pause effect.
+        if (std::find(in.keys.begin(), in.keys.end(), platform::Key::F9) != in.keys.end()) {
+            const bool typing =
+                manual_edit_has_keyboard(state == AppState::Menu, menu_state.focus_id, clip);
+            if (manual_key_pressed(ActionFrame::route(in), typing)) {
+                const double t_now = std::chrono::duration<double>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count();
+                const ManualOpener::Result mr =
+                    manual_opener.press(vfs, t_now, run_log_active());
+                if (!mr.log.empty()) std::fprintf(stderr, "%s\n", mr.log.c_str());
+                if (!mr.banner.empty()) {
+                    if (state == AppState::Menu) {
+                        menu_state.status = mr.banner;
+                        menu_state.status_t = 4.0;
+                    } else {
+                        manual_plate = mr.banner;
+                        manual_plate_t = 4.0;
+                    }
+                }
+            }
+            std::erase(in.keys, platform::Key::F9);
+        }
 
         // Size the CPU framebuffer to the window (1:1 pixels; zoom lives in the
         // camera). Except the book and the menu in a window bigger than
@@ -3006,7 +3127,7 @@ int run(const AppConfig& cfg) {
             // (dword_80C9E0, 0x738AA0 / 0x738C50). Only in a session.
             const bool pointer_on =
                 state != AppState::Playing ||
-                !ui::fast_forward_pointer_hidden(world.scheduler(), clip.open);
+                ui::street_pointer_drawn(!gliding(pick), world.scheduler(), clip.open);
             if (pointer_on != pointer_shown) {
                 window.set_cursor_visible(pointer_on);
                 if (cursor_debug)
@@ -3024,6 +3145,7 @@ int run(const AppConfig& cfg) {
         // toast/banner/caret timers, glide, --shot-after), so a --qa-script
         // `wait N` always means the same sim tick. [perf] keeps wall_dt.
         const double dt = cfg.fixed_dt > 0.0 ? cfg.fixed_dt : wall_dt;
+        manual_plate_t = std::max(0.0, manual_plate_t - dt);   // lane MAN1
 
         // The ONE present + capture tail — fade apply, present, F12 /
         // --shot-after, the QA-script shot (+ the script-done exit) — shared
@@ -3142,7 +3264,7 @@ int run(const AppConfig& cfg) {
         // No music-pause key (the recode M toggle is gone —
         // retail binds none; the CD panel lives in Game Options).
         if (soundtrack.enabled() && menu_state.opt_cd)
-            soundtrack.tick(audio, settings, dt, false,
+            soundtrack.tick(audio, dt, false,
                             state == AppState::Playing && clip.open);
         if (state == AppState::Menu) {
             // Kill any lingering engine/footstep loop voices from a session.
@@ -3250,7 +3372,9 @@ int run(const AppConfig& cfg) {
             // raises Esc (the street's overlay); the book eats that one
             // (BookScreen::quit_chord: nothing while the Clipboard's search
             // box has the keyboard).
-            if (book_screen.quit_chord(act)) go_to_menu();
+            // State 4 on the quit chord saves first (0x5E4500 f.106-f.124: the quit latch
+            // takes the 0x704420 / 0x7041E0 arm), then leaves; a failed save keeps the screen.
+            if (book_screen.quit_chord(act) && exit_autosave_ok()) go_to_menu();
             // Cancel (Esc) closes the TOP of the explicit modal
             // stack (game/modal_stack.h; its layer order is the old ladder's
             // front-to-back order).
@@ -3283,7 +3407,8 @@ int run(const AppConfig& cfg) {
                 // A finished game still leaves on Esc (the Hall of Fame
                 // hand-off, 0x65FA00); a live one only deselects.
                 mc.session = [&] {
-                    if (world.outcome() != core::Outcome::None) {
+                    if (world.outcome() != core::Outcome::None &&
+                        world.outcome() != core::Outcome::Aborted) {
                         go_to_menu();
                     } else {
                         sel.active = false;
@@ -3315,11 +3440,7 @@ int run(const AppConfig& cfg) {
             book_screen.key_input(frame, act, in, menu_state.opt_mouse_rev);
             // ---- the street's arm keys, camera input and
             // the rotate glide (game/ui/street_screen) -----------
-            // The armed verbs' "current selection" = the roster-selected
-            // unit (StreetScreen::selected_unit; SIZE_MAX = none).
-            auto armed_sel_unit = [&]() -> std::size_t {
-                return street.selected_unit(clip.roster, clip.roster_sel);
-            };
+            // The armed verbs go to the street selection list only (no roster fallback).
             // A right press on a watch window is the window's
             // (its skills panel, its raise); the street's right paths - the
             // disarm, the views' drags, the drag pan - do not see it, nor the
@@ -3327,7 +3448,7 @@ int run(const AppConfig& cfg) {
             if (!clip.open && watch_windows.route_right(frame, in))
                 act.consume(Action::Disarm);
             if (!clip.open)
-                street.arm_keys(act, pick, armed_sel_unit(), cmd, ui_cues);
+                street.arm_keys(act, pick, cmd, ui_cues);
             if (!clip.open)
                 ui::StreetScreen::camera_input(frame, in, zoom,
                                                menu_state.opt_mouse_rev);
@@ -3364,7 +3485,6 @@ int run(const AppConfig& cfg) {
                 clip.biz_open_fc = clip.biz_open_fr = -1;
                 if (auto info = make_cell_info(*world.grid(), *econ, bfc, bfr,
                                                world.economy())) {
-                    biz_popup.attach_owner(*info, bfc, bfr);
                     sel.active = true;
                     sel.fc = bfc;
                     sel.fr = bfr;
@@ -3400,6 +3520,15 @@ int run(const AppConfig& cfg) {
             // The retail F5-F8 street keys (MsgReader::
             // street_keys).
             if (!clip.open) msg_reader.street_keys(act, in, cam);
+            // GH-BATCH3 #6: the street's RMB hover on a message icon centres
+            // on that category's newest message (0x709380; street
+            // view only - the plan 0x4EC770 / rooftop 0x754E30 lack it).
+            if (!clip.open && !city_plan.active() && !rooftop.active())
+                msg_reader.strip_rmb_centre(
+                    ui::WorldStripWindow::hit_code(
+                        world_strip.style(), kWndScale, fb.w, fb.h,
+                        in.mouse_x, in.mouse_y),
+                    in.rmb_down, gliding(pick), cam);
 
             // Retail's fast-forward input lock (8X / 10X unpaused;
             // game/ui/fast_forward_lock.h): the three views' mouse blocks are
@@ -3444,22 +3573,29 @@ int run(const AppConfig& cfg) {
             // their own click paths (checked above) - the armed consumption
             // owns only the open-city client, like the retail hit-9 gate.
             bool armed_click = false;
+            // / (0x708470 C2/C3): a fresh press on a painted
+            // person label opens his watch window (an armed mode 0-2 issues on a non-rank
+            // man's label), before the armed machines and the cell.
+            const bool dbl_press = in.clicked && watch_windows.double_click();
+            if (!clip.open && in.clicked && !popup_hit && !clock_hit &&
+                street.order_box().hit(in.click_x, in.click_y, frame.wnd_scale) == 0 &&
+                street.label_press(frame, in, pick, cmd, ui_cues))
+                armed_click = true;
             // The Order Box's buttons answer before the client
             // (0x70BC00 returns 413..418, not hit 9).
             if (!clip.open && in.clicked && !popup_hit && !clock_hit &&
-                street.box_press(frame, in, pick, armed_sel_unit(), cmd,
-                                 ui_cues))
+                street.box_press(frame, in, pick, cmd, ui_cues))
                 armed_click = true;
             if (!armed_click && !clip.open && in.clicked && !popup_hit &&
                 !clock_hit && pick_armed(pick)) {
                 armed_click = true;
-                street.armed_click(frame, in, pick, armed_sel_unit(), zoom,
-                                   cmd, ui_cues);
+                street.armed_click(frame, in, pick, zoom,
+                                   cmd, ui_cues, dbl_press);
             }
             if (!clip.open && in.clicked && !popup_hit && !clock_hit &&
                 !armed_click) {
                 street.world_click(frame, in, chip, biz_popup,
-                                   !cfg.qa_script.empty());
+                                   !cfg.qa_script.empty(), dbl_press);
             }
             // The person labels' deadline, Esc and their other
             // triggers (0x709380; StreetScreen::label_input).
@@ -3476,35 +3612,11 @@ int run(const AppConfig& cfg) {
             // clock, so --fixed-dt QA keeps the paced step.
             const std::uint32_t week_before =
                 session_tick.step(dt, perf_sim, cfg.fixed_dt <= 0.0);
-            session_tick.rollover(week_before, cam, zoom);
+            session_tick.rollover(week_before);
             session_tick.sound_feed(cam, fb, dt);
-            session_tick.telegram_feed(week_before);
+            session_tick.telegram_feed();
             // Toast + chip timers.
             msg_reader.tick(dt);   // The strip's blink clock
-            // Drain the sim's reveal-flip feed — the newest
-            // HUMAN-gang flip becomes (or refreshes) the reveal toast;
-            // AI flips are dropped silently. The feed is cleared every
-            // frame so headless runs never accumulate it.
-            {
-                const int human = human_gang_idx(world);
-                const auto flips = cmd.take_reveal_flips();
-                for (const auto& f : flips) {
-                    if (human < 0 || f.gang != human) continue;
-                    std::string label;
-                    if (econ) {
-                        if (auto ci = make_cell_info(*world.grid(), *econ,
-                                                     f.fine_col, f.fine_row,
-                                                     world.economy())) {
-                            label = !ci->kind_name.empty() ? ci->kind_name
-                                                           : ci->type_text;
-                        }
-                    }
-                    if (label.empty()) label = "New location";
-                    reveal_toast_text = std::move(label);
-                    reveal_toast_t = 4.0;
-                }
-            }
-            if (reveal_toast_t > 0.0) reveal_toast_t -= dt;
             if (chip.active) {
                 chip.expire -= dt;
                 if (chip.expire <= 0.0) chip.active = false;
@@ -3535,7 +3647,8 @@ int run(const AppConfig& cfg) {
             // counter at 30 ms/tick = 9 s) — opens the book on the paper.
             // Parity/07 row 2.17: interactive play waits for OK/RETURN;
             // only autoplay soaks keep the timed auto-advance.
-            if (week_end.active && world.outcome() != core::Outcome::None) {
+            if (week_end.active && world.outcome() != core::Outcome::None &&
+                world.outcome() != core::Outcome::Aborted) {
                 week_end.active = false;   // the outcome overlay owns the screen
                 week_end.ok = false;
             }
@@ -3586,7 +3699,6 @@ int run(const AppConfig& cfg) {
             if (sel.active && econ) {
                 if (auto info = make_cell_info(*world.grid(), *econ, sel.fc, sel.fr,
                                                world.economy())) {
-                    biz_popup.attach_owner(*info, sel.fc, sel.fr);
                     sel.info = *info;
                 }
             }
@@ -3604,6 +3716,9 @@ int run(const AppConfig& cfg) {
                 book_screen.draw(frame);
                 if (biz_over_book) biz_popup.draw(frame);   // Over the book (0x62D850)
                 ui::draw_focus_ring(fb, focus_ring, kAccent);
+                // Lane MAN1: the F9 manual's failure plate over the book.
+                if (manual_plate_t > 0.0 && ui_font)
+                    ui::draw_status_plate(fb, *ui_font, manual_plate);
                 // The book presents early + continues: the shared tail's
                 // present/capture runs here (the book flavour — no [perf]
                 // frame accounting, no play_seconds / --shot-after).
@@ -3649,7 +3764,24 @@ int run(const AppConfig& cfg) {
             overlays.draw(frame);
             // Game over: freeze the sim, roll the outcome cutscene once
             // (sub_72C570 end reels), then show the banner (spec §2/§4).
-            if (world.outcome() != core::Outcome::None) {
+            // Outcome 1 (a tutorial's week-1/2 rollover, 0x65FA00) is not a
+            // verdict: the main loop goes straight to the teardown, no banner / HoF / reel.
+            // 0x7045F0, the frame after the plate was raised.
+            if (new_city_wait > 0 && --new_city_wait == 0) {
+                switch (new_city_route(world.description().has_value(), world.tutorial())) {
+                    case NewCityRoute::EndToScenarios: end_session_to_menu(MenuPage::Scenarios); break;
+                    case NewCityRoute::EndToTutorials: end_session_to_menu(MenuPage::Tutorials); break;
+                    case NewCityRoute::Regenerate:
+                        book_confirm = BookConfirm{};
+                        transitions.begin(10, [&] { start_scene("new:", true); });
+                        break;
+                }
+            }
+            if (world.outcome() == core::Outcome::Aborted) {
+                cmd.set_paused({true});
+                end_session_to_menu(world.tutorial() ? MenuPage::Tutorials
+                                                     : MenuPage::Scenarios);
+            } else if (world.outcome() != core::Outcome::None) {
                 cmd.set_paused({true});
                 if (!hof_scored) {
                     // observability: prove the game-over block ran
@@ -3706,6 +3838,10 @@ int run(const AppConfig& cfg) {
                         .count());
         }
 
+        // Lane MAN1: the F9 manual's failure plate over the street (the menu
+        // draws its own status plate).
+        if (state == AppState::Playing && manual_plate_t > 0.0 && ui_font)
+            ui::draw_status_plate(fb, *ui_font, manual_plate);
         present_and_capture(false);
         ++frames;
         // Frame telemetry: fps + where the time goes (sim vs city draw).
@@ -3748,12 +3884,8 @@ int run(const AppConfig& cfg) {
     }
     audio.stop_music();
     soundtrack.stop();
-    // The mixer's volumes + mutes are written back
-    // at shutdown (0x4BB7A0 from 0x72DD90) — never on a click.
-    settings.set_int("MIXER_SFX_VOLUME", clip.opt.sfx_vol);
-    settings.set_int("MIXER_CD_VOLUME", clip.opt.cd_vol);
-    settings.set_int("MIXER_SFX_MUTE", clip.opt.sfx_mute ? 1 : 0);
-    settings.set_int("MIXER_CD_MUTE", clip.opt.cd_mute ? 1 : 0);
+    // Exit writes no MIXER_* key (WM_DESTROY 0x72CBD0 L336 only restores the user's OS
+    // levels); the keys are written at minimize (0x4BB7A0, the in.minimized branch).
     if (!cmd_log_path.empty()) {
         const std::vector<std::uint8_t> bytes = serialize(cmd_log);
         std::ofstream lf(cmd_log_path, std::ios::binary);

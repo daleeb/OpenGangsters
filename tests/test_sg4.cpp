@@ -135,7 +135,7 @@ std::optional<goc::core::World> boot_generated(std::uint32_t seed,
     wire_app_crime_table(w);
     if (!w.load_generated(std::move(r->grid), std::move(r->econ),
                           std::move(r->gangs), std::move(r->entities),
-                          r->victory))
+                          r->victory, nullptr, nullptr, &r->fbi_zeal))
         return std::nullopt;
     static const int kEcoPct[3] = {80, 100, 120};
     w.set_economy_strength(kEcoPct[std::clamp(difficulty, 0, 2)]);
@@ -387,10 +387,13 @@ GOC_TEST(citygen_front_host_earns_and_hires_home_at_hq) {
     for (std::size_t g = 0; g < w->gangs().size(); ++g) {
         const auto& gd = w->gangs()[g];
         std::uint32_t host1 = 0;
+        const goc::core::Cell* front = nullptr;
         for (const auto& c : w->grid()->cells())
             if (c.runner_gang == static_cast<int>(g) && c.is_business() &&
-                c.master_col == 0xFFFF && c.master_row == 0xFFFF)
+                c.master_col == 0xFFFF && c.master_row == 0xFFFF) {
                 host1 = c.runner_entity;
+                front = &c;
+            }
         EXPECT(host1 > 0 && host1 <= all.size());
         if (host1 == 0 || host1 > all.size()) continue;
         const auto& host = all[host1 - 1];
@@ -398,7 +401,13 @@ GOC_TEST(citygen_front_host_earns_and_hires_home_at_hq) {
         EXPECT_EQ(host.gang, static_cast<int>(g));
         EXPECT_EQ(static_cast<int>(host.business), 40);
         EXPECT_EQ(static_cast<int>(host.organisation), 40);
-        EXPECT(!host.has_home);
+        // Re-pin (was !has_home): 0x6566A0 L588 installs him through vt+0xAC, so 0x525710
+        // @ sets his home to the front (the register's HQ home is overwritten).
+        EXPECT(host.has_home);
+        if (front) {
+            EXPECT_EQ(static_cast<int>(host.home_col), static_cast<int>(front->fine_col & 0xFF));
+            EXPECT_EQ(static_cast<int>(host.home_row), static_cast<int>(front->fine_row & 0xFF));
+        }
         for (std::size_t i = 0; i < all.size(); ++i) {
             if (all[i].kind != goc::core::EntityKind::Person ||
                 all[i].gang != static_cast<int>(g) || i + 1 == host1)

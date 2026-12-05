@@ -151,6 +151,9 @@ GOC_TEST(bizops_buy_run_and_setup) {
         run.dest_col = target->fine_col;
         run.dest_row = target->fine_row;
         run_order(*w, other, run);
+        // (lane ORD7): 0x4CC070 / 0x4CCEF0 never settle; the man stands posted at phase 2
+        // until the rollover report (0x4C7DE0 case 2 / case 9) settles him.
+        w->debug_settle_week_buys();
         EXPECT_EQ(target->runner_entity, static_cast<std::uint32_t>(other) + 1);
     }
 
@@ -186,6 +189,9 @@ GOC_TEST(bizops_buy_run_and_setup) {
         setup.bkind = 7;
         setup.money = lsh.setup_cost;
         run_order(*w, thug, setup);
+        // (lane ORD7): 0x4CC070 / 0x4CCEF0 never settle; the man stands posted at phase 2
+        // until the rollover report (0x4C7DE0 case 2 / case 9) settles him.
+        w->debug_settle_week_buys();
         EXPECT(centre->premises.has_value());
         if (centre->premises) {
             EXPECT_EQ(static_cast<int>(centre->premises->ill_type), 7);
@@ -203,6 +209,27 @@ GOC_TEST(bizops_buy_run_and_setup) {
     }
     EXPECT(lot != nullptr);
     if (lot) {
+        auto* lgrid = const_cast<goc::core::CityGrid*>(w->grid());
+        // (lane ORD7): the exec 0x4CCEF0 runs 0x609F40 at phase 1 (@0x4CCFFF): this Lot is
+        // vacant with no door of its own, so its block needs an inner-ring cell with its own door
+        // that the gang runs or protects (vt+0x58 / vt+0x60); the Set Up card offers only such
+        // sites. The gang protects its block's inner ring (block slots 6, 7, 8, 11, 13, 16, 17, 18).
+        {
+            int ring = 0;
+            const int bx = lot->fine_col / 5, by = lot->fine_row / 5;
+            for (int cx = 1; cx <= 3; ++cx)
+                for (int cy = 1; cy <= 3; ++cy) {
+                    if (cx == 2 && cy == 2) continue;
+                    goc::core::Cell* r = lgrid->at_mutable(static_cast<std::uint32_t>(bx * 5 + cx),
+                                                         static_cast<std::uint32_t>(by * 5 + cy));
+                    if (r && (r->master_col != 0xFFFF || r->master_row != 0xFFFF))
+                        r = lgrid->at_mutable(r->master_col, r->master_row);
+                    if (!r || r->kind_code < 1 || r->kind_code > 10 || r == lot) continue;
+                    r->racket_gang = static_cast<std::int8_t>(g);
+                    ++ring;
+                }
+            EXPECT(ring > 0);
+        }
         EXPECT(park_near(*w, thug, lot->fine_col, lot->fine_row));
         goc::core::Order b3;
         b3.kind = goc::core::OrderKind::SetUpBusiness;
@@ -214,6 +241,9 @@ GOC_TEST(bizops_buy_run_and_setup) {
         const std::int32_t np_legal =
             w->econ_state()->records[16].number_present;
         run_order(*w, thug, b3);
+        // (lane ORD7): 0x4CC070 / 0x4CCEF0 never settle; the man stands posted at phase 2
+        // until the rollover report (0x4C7DE0 case 2 / case 9) settles him.
+        w->debug_settle_week_buys();
         EXPECT_EQ(static_cast<int>(lot->type), 3);
         EXPECT_EQ(static_cast<int>(lot->biz_kind), 16);
         EXPECT_EQ(static_cast<int>(lot->runner_gang), g);
@@ -311,14 +341,16 @@ GOC_TEST(bizops_buy_settles_or_messages) {
     if (res) {
         EXPECT(goc::core::buy_target_class(*grid, res->fine_col,
                                            res->fine_row) ==
-               goc::core::BuyTarget::No);
+               goc::core::BuyTarget::Inert);   // 0x4CC8F0 default arm
         EXPECT(park_near(*w, thug, res->fine_col, res->fine_row));
         goc::core::Order buy;
         buy.kind = goc::core::OrderKind::BuyPremises;
         buy.dest_col = res->fine_col;
         buy.dest_row = res->fine_row;
         buy.money = 500;
-        EXPECT(run_order_watch_fail(*w, thug, buy));   // messaged, not silent
+        // 0x4CC8F0 returns 1 on the default arm: a success report, nothing stored.
+        EXPECT(!run_order_watch_fail(*w, thug, buy));
+        w->debug_settle_week_buys();
         EXPECT(res->runner_gang < 0);                  // and no transfer
     }
 
@@ -763,11 +795,18 @@ GOC_TEST(bizops_racket_attitude_drift_ladder) {
         if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
         if (!c.occupied || c.works_weeks > 0) continue;
         if (!harsh) { harsh = &c; continue; }
+        // The drift reads the BLOCK byte (0x6272B0), so the two keepers
+        // must stand in different blocks to stage the tiers 4 and 1.
+        if (c.fine_col / 5u == harsh->fine_col / 5u && c.fine_row / 5u == harsh->fine_row / 5u)
+            continue;
         light = &c;
         break;
     }
     EXPECT(harsh != nullptr && light != nullptr);
     if (!harsh || !light) return;
+    auto* grid_mut = const_cast<goc::core::CityGrid*>(w->grid());
+    (*grid_mut->block_prot_levels_mutable(harsh->fine_col / 5u, harsh->fine_row / 5u))[0] = 4;
+    (*grid_mut->block_prot_levels_mutable(light->fine_col / 5u, light->fine_row / 5u))[0] = 1;
     harsh->racket_gang = 0;
     harsh->racket_level = 4;
     harsh->occ_hostility[0] = 100;

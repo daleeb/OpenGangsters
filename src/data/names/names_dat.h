@@ -33,6 +33,8 @@ public:
     static std::optional<NamesDat> parse(const Bytes& decompressed);
     // Load + decompress Data\Names\Names.dat.
     static std::optional<NamesDat> load(const std::string& path);
+    // The compressed file's bytes (read through the 0x701470 route).
+    static std::optional<NamesDat> from_file_bytes(const Bytes& raw);
 
     const std::vector<NameGroup>& groups() const { return groups_; }
     const std::vector<std::string>& nicknames() const { return nicks_; }

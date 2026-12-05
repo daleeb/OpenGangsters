@@ -302,6 +302,7 @@ bool parse_victory(const std::vector<Section>& secs, goc::core::VictoryInfo& v) 
     // Optional briefing string: u8 has; [u32 len; char[len]].
     std::size_t c = 40;
     if (c < s->data.size() && d[c] != 0) {
+        v.has_briefing = true;
         ++c;
         if (c + 4 <= s->data.size()) {
             std::uint32_t len;
@@ -598,7 +599,10 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
                 // (10 / 8 / 11 / 15 people). The authored word
                 // stays on baked_wage, which paid_wage(), the underpaid test
                 // and the book read; the live wage the bill sums is 0.
+                // (lane PAY1): and no employer (+0x74 unset), which is what
+                // keeps it off the lists, the reset's block and the hits.
                 e.wage = 0;
+                e.no_employer = true;
             }
             out.mobiles.push_back(e);
         }

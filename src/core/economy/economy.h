@@ -136,6 +136,12 @@ public:
     int quote_income_estimate(int type, int kind, int land_value) const;
     int quote_cost_estimate(int type, int kind, int land_value) const;
 
+    // 0x529480 (vt+0x108 of the Lot / type-10 / municipal vtables) is
+    // -RC[LV >> 4][7]; this is the positive cost.
+    int held_cell_cost(int land_value) const {
+        return table_at(st_.running_costs, band_of(land_value), 7);
+    }
+
     // (16b): the owned-charity weekly cost — the pure
     // running-cost sink an owned soup kitchen books "through the model"
     // (charity weekly 0x55F270; all income columns authored 0). The C

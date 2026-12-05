@@ -23,6 +23,16 @@ enum class MenuPage { Main, Scenarios, LoadGame, HallOfFame, NewGame,
                       ChangeDetails, GameOptions, ShortGame,
                       AdvancedOptions, Tutorials, Briefing };
 
+// (MODES-4): where "Start a new City" (button 107, 0x704570 -> mode 10 = 0x7045F0)
+// goes. A session with a description (city[8630]: a menu scenario, a tutorial, a loaded
+// save of either) ends to the Scenarios / Tutorials page (sub-code 6 with the tutorial
+// byte, else 1); only a description-less session (a New City) regenerates.
+enum class NewCityRoute { Regenerate, EndToScenarios, EndToTutorials };
+constexpr NewCityRoute new_city_route(bool has_description, bool tutorial) {
+    if (!has_description) return NewCityRoute::Regenerate;
+    return tutorial ? NewCityRoute::EndToTutorials : NewCityRoute::EndToScenarios;
+}
+
 // The pick token start_scene() dispatches as menu mode 2 (generate a fresh
 // random city with the New Game page's settings applied).
 inline constexpr const char* kGeneratedCityPick = "new:random";

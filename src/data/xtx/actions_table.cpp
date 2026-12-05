@@ -2,10 +2,9 @@
 
 #include <cctype>
 #include <cstdlib>
-#include <fstream>
-#include <iterator>
+#include <filesystem>
 
-#include "data/xtx/xtx.h"
+#include "data/xtx/data_file.h"
 
 namespace goc::data {
 
@@ -36,13 +35,11 @@ std::optional<ActionsTable> ActionsTable::parse(const std::string& text) {
 }
 
 std::optional<ActionsTable> ActionsTable::load(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::vector<std::uint8_t> raw{std::istreambuf_iterator<char>(f),
-                                  std::istreambuf_iterator<char>()};
-    if (raw.empty()) return std::nullopt;
-    std::vector<std::uint8_t> dec = xtx_decode(raw);
-    return parse(std::string(dec.begin(), dec.end()));
+    // 0x701470's rule (0x48A6B0 is handed "graphics\\actions.txt",
+    // 0x650EE0 @0x65261D): plain .txt first, the decoded .xtx as the fallback.
+    const DataFile f = read_data_file(std::filesystem::path(path));
+    if (!f.ok() || f.text.empty()) return std::nullopt;
+    return parse(f.text);
 }
 
 std::uint8_t ActionsTable::anim_for(int anim_set, int action) const {

@@ -225,12 +225,13 @@ void BizPopupWindow::draw(FrameContext& fc) {
     // §8.3 step 3): full stars = BuildingWindow fr10 at (client+70+16i,
     // +35), half star fr11 appended. The value +0x1A8 is in half-star units
     // from the populate table [1,2,2,3,3,4,4,5,6,7,8,8,8,9,10,10]
-    // [avg(fire,drive)>>2] for the person sub-kinds 28/29/31 (0x6B10A0).
-    // Skill bytes are authored 0..63 (the 0x627A20 runner
-    // formula divides the two-skill sum by 126), so >>2 is the retail
-    // banding; the recode's citygen/hire rolls run hotter and clamp at the
-    // top band. Driving is not modelled — stealth (its skill-list
-    // neighbour) stands in. Occupier = the cell's runner person.
+    // [((+0xB5 Organisation + +0xAF Business) >> 1) >> 2] for the person
+    // sub-kinds 28/29/31 (0x6B10A0 L218, @0x6B1663-@0x6B167B; SKL1: the old
+    // "avg(fire, drive)" read with stealth for driving was wrong on both
+    // bytes). Skill bytes are authored 0..63 (the 0x627A20 runner formula
+    // divides the same two-skill sum by 126), so >>2 is the retail banding;
+    // a band past the 16-entry table (retail reads past its stack copy)
+    // clamps at the top. Occupier = the cell's runner person.
     if (L.photo && intel && cell && cell->runner_entity != 0 && bizwin_bank &&
         bizwin_bank->size() > 11) {
         const auto& all_e = app_.world.entities().all();
@@ -251,7 +252,7 @@ void BizPopupWindow::draw(FrameContext& fc) {
                 static const int kHalfStars[16] = {1, 2, 2, 3, 3, 4, 4, 5,
                                                    6, 7, 8, 8, 8, 9, 10, 10};
                 const int band = std::clamp(
-                    ((re.firearms + re.stealth) / 2) >> 2, 0, 15);
+                    ((re.organisation + re.business) / 2) >> 2, 0, 15);
                 const int hs = kHalfStars[band];
                 const goc::assets::Sprite& fst = (*bizwin_bank)[10];
                 const goc::assets::Sprite& hst = (*bizwin_bank)[11];
@@ -298,17 +299,25 @@ void BizPopupWindow::draw(FrameContext& fc) {
         }
     }
     if (ui_font) {
-        // Header (owner line) right of the photo, wrapped, max 2 rows —
-        // clear of the button row at content y 49. The owner name is
-        // intel — the chip/name gate applies.
-        if (!s.info.owner_text.empty() && intel) {
+        // 1a (GH#1 player report, 2026-12-03): the header 0x6B4BC0. The occupier's name:
+        // a class 26..31 person whose home cell (+0x3E / +0x3F, 0x664D50) is known to the
+        // player (vt+0x90) as '%s "%s" %s', else '%s %s'; ink 176 when his wage +20 <
+        // his demand, else 21 (@0x6B4CCF-@0x6B4CE3); a civilian keeper '%s %s' ink 21.
+        // No occupier: "You don't have anyone running this business." when the player owns it
+        //Else "Don't know who's running this place, boss.", ink 0. No
+        // "Owner:" text and no gang / City / mood suffix exist in the exe (the recode's
+        // "Owner: ... (cowed)" line is retired with CellInfo::owner_text / attach_owner).
+        {
+            const auto& pal = A.pal;
+            int ink_index = 0;
+            const std::string hdr = header_text(s, ink_index);
+            const Rgba hink = pal ? (*pal)[static_cast<std::uint8_t>(ink_index)] : ink;
             const int hw = kBizW - L.header_x - 6;
-            std::vector<std::string> hl = wrap_text(
-                font_ptr(A), "Owner: " + s.info.owner_text, hw);
+            std::vector<std::string> hl = wrap_text(font_ptr(A), hdr, hw);
             if (hl.size() > 2) hl.resize(2);
-            int hy = cyc + 2 * S;
-            for (const std::string& l : hl) {
-                ui_font->draw(out, cx0 + L.header_x * S, hy, l, ink, S);
+            int hy = cyc + 4 * S;   // cursor (0, 4)
+            for (const std::string& hline : hl) {
+                ui_font->draw(out, cx0 + L.header_x * S, hy, hline, hink, S);
                 hy += kBizRowH * S;
             }
         }
@@ -541,29 +550,47 @@ void BizPopupWindow::commit_wage(const Selection& s) {
                    format_money(static_cast<long long>(r.amount)) + "/wk";
 }
 
-void BizPopupWindow::attach_owner(CellInfo& info, int fc, int fr) const {
-    const std::size_t hg = human_gang_slot(app_.world);
-    const core::World::OwnerInfo oi =
-        app_.world.owner_at(fc, fr, static_cast<int>(hg));
-    using Kind = core::World::OwnerInfo::Kind;
-    switch (oi.kind) {
-        case Kind::Gang:
-            info.owner_text = oi.name + " (gang)";
-            break;
-        case Kind::City:
-            info.owner_text = oi.name;
-            break;
-        case Kind::Civilian: {
-            // Extortion-resistance mood ((hostility-fear+256)>>1).
-            const char* mood = oi.resistance >= 160  ? " (defiant)"
-                               : oi.resistance <= 96 ? " (cowed)"
-                                                     : "";
-            info.owner_text = oi.name + mood;
-            break;
-        }
-        default:
-            break;
+std::string BizPopupWindow::header_text(const Selection& s, int& ink_index) const {
+    std::string hdr;
+    ink_index = 0;
+    const core::World& w = app_.world;
+    const core::Cell* m = wq_.biz_cell(s.fc, s.fr);
+    if (m && (m->master_col != 0xFFFF || m->master_row != 0xFFFF))
+        m = wq_.biz_cell(m->master_col, m->master_row);
+    const int hg = static_cast<int>(human_gang_slot(w));
+    const auto& all = w.entities().all();
+    const core::Entity* occ = nullptr;
+    if (m && m->runner_entity > 0 && m->runner_entity <= all.size() &&
+        all[m->runner_entity - 1].alive)
+        occ = &all[m->runner_entity - 1];
+    int run_gang = m ? m->runner_gang : -1;
+    if (m && run_gang < 0 && m->premises && m->premises->ill_type <= 14)
+        run_gang = m->premises->owner_gang;
+    if (!occ && run_gang >= 0) {   // a runner-less gang cell: its command (class 30)
+        const std::uint32_t b1 = w.designated_boss_index1(static_cast<std::size_t>(run_gang));
+        if (b1 > 0 && b1 <= all.size() && all[b1 - 1].alive) occ = &all[b1 - 1];
     }
+    if (occ && occ->raw_tag >= 26 && occ->raw_tag <= 31) {
+        std::string f, n, l;
+        (void)wq_.person_triple(*occ, f, n, l);
+        const core::Cell* home = wq_.biz_cell(occ->home_col, occ->home_row);
+        const bool known = home && wq_.biz_known(home);
+        hdr = known && !n.empty() ? f + " \"" + n + "\" " + l : f + " " + l;
+        ink_index = occ->paid_wage() + 20 < static_cast<std::int16_t>(occ->wage_demand) ? 176 : 21;
+    } else if (m && m->occupied) {
+        const core::World::OwnerInfo oi = w.owner_at(s.fc, s.fr, hg);
+        if (oi.kind == core::World::OwnerInfo::Kind::Civilian) {
+            hdr = oi.name;   // first + last (owns the keeper's record)
+            ink_index = 21;
+        }
+    }
+    if (hdr.empty()) {
+        const bool owned = run_gang == hg && hg >= 0;
+        hdr = owned ? "You don't have anyone running this business."
+                    : "Don't know who's running this place, boss.";
+        ink_index = 0;
+    }
+    return hdr;
 }
 
 void BizPopupWindow::follow_drag(const platform::InputFrame& in) {
@@ -825,11 +852,12 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
                     state.confirm_text =
                         "Do you really want to shut down this business?";
                 } else {
+                    // Panel +0x168 = vt+0xE0 (0x626CA0), @0x6B1BFC.
                     char q[64];
                     std::snprintf(q, sizeof(q),
                                   "Do you really want to sell for $%d?",
-                                  app_.world.sale_value_at(cell->fine_col,
-                                                           cell->fine_row));
+                                  app_.world.cell_quote_value(cell->fine_col,
+                                                              cell->fine_row));
                     state.mode = 3;
                     state.confirm_text = q;
                 }

@@ -33,6 +33,8 @@ public:
 
     // Decode locations.tyl: 1028-byte records (32x32 px + u16 id + u16 field2).
     static std::optional<TileBank> load_locations(const std::string& path, const Palette& pal);
+    // The same from bytes already read through the 0x701470 route.
+    static TileBank decode_locations(const std::vector<std::uint8_t>& data, const Palette& pal);
 
     std::size_t size() const { return tiles_.size(); }
     const Tile& operator[](std::size_t i) const { return tiles_[i]; }

@@ -82,8 +82,9 @@ GOC_TEST(b25_scene1_authors_the_mayor_and_the_fbi_head) {
     EXPECT_EQ(w->official_post(World::kOfficialFbiHead).row, 62);
 }
 
-// 0x75F940: the price is paid and the person's +0x24 bit is set; class 0x22 has no
-// favour arm, so the F.B.I. head gets the mark and nothing else.
+// LAW2: 0x75F940's phase-0 switch (@0x75F991-@0x75F997) has no arm for class 0x22, so the
+// F.B.I. head's kind-41 order ends with nothing paid or marked; the mayor (0x20) answers and,
+// accepting, is marked by vt+0x34 and paid.
 GOC_TEST(b25_bribing_an_embedded_person_marks_him) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = scene1();
@@ -93,15 +94,27 @@ GOC_TEST(b25_bribing_an_embedded_person_marks_him) {
     w->debug_set_gang_cash(human, 1000000);
     const auto cash0 = w->gangs()[human].cash;
     const int q = w->bribe_official_quote(human, World::BribeTarget::FbiHead);
-    EXPECT_EQ(q, 300 + 300 * 128 / 255);   // PEOPLE, 0x5DD7C0
+    // Re-pin (was res 128): 0x5DD7C0's non-witness arm is C[108] + C[109] * res / 255 on
+    // the F.B.I. head's own 0x5A4400 res (World::fbi_head, Scene1's section-10 head bytes).
+    EXPECT_EQ(q, 300 + 300 * w->fbi_head().res(static_cast<int>(human)) / 255);
     const auto zeal0 = w->justice().fbi().zeal;
-    EXPECT(w->bribe_official(human, World::BribeTarget::FbiHead));
-    EXPECT_EQ(static_cast<long long>(w->gangs()[human].cash), static_cast<long long>(cash0 - q));
-    EXPECT((w->official_person(World::kOfficialFbiHead).bribed & (1u << human)) != 0);
+    EXPECT(w->bribe_official(human, World::BribeTarget::FbiHead));   // booked
+    EXPECT_EQ(static_cast<long long>(w->gangs()[human].cash), static_cast<long long>(cash0));
+    EXPECT((w->official_person(World::kOfficialFbiHead).bribed & (1u << human)) == 0);
     EXPECT_EQ(static_cast<int>(w->justice().fbi().zeal), static_cast<int>(zeal0));
     EXPECT_EQ(static_cast<int>(w->official_person(World::kOfficialMayor).bribed), 0);
     EXPECT(w->bribe_official(human, World::BribeTarget::Mayor));
+    goc::core::Order bo;
+    bo.kind = goc::core::OrderKind::BribeOfficial;
+    bo.bkind = 0x20;
+    w->mayor_sentiment().hostility[human] = 0;
+    w->mayor_sentiment().counter[human] = 255;   // res 0: accepted
+    const std::uint32_t law1 = w->gangs()[human].attorney_index1;
+    EXPECT(law1 != 0);
+    if (law1 != 0) EXPECT(w->official_bribe_answer(law1 - 1, bo));
     EXPECT((w->official_person(World::kOfficialMayor).bribed & (1u << human)) != 0);
+    EXPECT(w->gangs()[human].cash < cash0);
+    (void)q;
 }
 
 // 0x4A6C60: age >> 3 persons and age >> 4 buildings, none the captor knows, no repeats; the

@@ -215,7 +215,10 @@ GOC_TEST(e4_struck_burning_head_dies_and_hands_his_order_and_team_on) {
     EXPECT(all[c.head].burn_timer < 100);
     EXPECT(!all[c.head].burning);
     EXPECT(!all[c.head].alive);
-    EXPECT_EQ(static_cast<unsigned>(all[c.head].action), 13u);   // the body
+    // (0x496FF0 / 0x4C7700 -> 0x5DB940 push goal 4, vt+0x80 case 4: animSet 12 -> action 23):
+    // the strike's Die starts the fall, the body (action 13) comes only for a normal fall's second pass.
+    EXPECT(all[c.head].falling);
+    EXPECT_EQ(static_cast<unsigned>(all[c.head].action), 23u);
     // The team arm: the heir runs a copy of the head's order, the other two are his.
     EXPECT(all[heir].alive);
     EXPECT(ho != nullptr && ho->kind == kind && ho->target_index1 == c.target + 1);
@@ -274,7 +277,8 @@ GOC_TEST(e4_struck_burning_hood_dies) {
                 so ? static_cast<int>(so->kind) : -1);
     EXPECT(!all[victim].burning);
     EXPECT(!all[victim].alive);
-    EXPECT_EQ(static_cast<unsigned>(all[victim].action), 13u);
+    EXPECT(all[victim].falling);   // The Die is the fall (animSet 12: row 23), not an instant body
+    EXPECT_EQ(static_cast<unsigned>(all[victim].action), 23u);
     EXPECT(so == nullptr || so->kind != OrderKind::KillPerson);   // the Kill is over
 }
 
@@ -317,7 +321,8 @@ GOC_TEST(e4_kill_on_a_burning_target_fails) {
     k.target_id = all[victim].id;
     w.orders().clear(hunter);
     w.orders().assign(hunter, k);
-    w.debug_tick_orders();
+    w.debug_tick_orders();   // Phase 0 arms first (0x4D6E40, no state test)
+    w.debug_tick_orders();   // phase 1 judges the target
     bool failed = false;
     for (const auto& f : w.orders().feedback())
         if (f.entity_index == hunter && f.kind == OrderKind::KillPerson &&

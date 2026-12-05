@@ -20,9 +20,6 @@ struct CellInfo {
     int type = 0;               // cell kind code (panel +0x1B0 semantics)
     std::string type_text;      // one-liner for non-business types
     std::string security_text;  // None/Low/Medium/High/Very High
-    // Universal ownership (World::owner_at): "<name>" or "<name> (defiant)".
-    // Filled by the app after make_cell_info; empty = no owner to show.
-    std::string owner_text;
     bool is_business = false;
     bool bankrupt = false;
     bool empty = false;
@@ -31,6 +28,8 @@ struct CellInfo {
 // Follow a secondary cell's master link within its 5x5 block (sub_5C4610 types 3/9).
 const goc::core::Cell* resolve_master(const goc::core::CityGrid& grid,
                                       const goc::core::Cell& cell);
+// The illegal-business display name by CellPremises::ill_type (0..14), "Business" past it.
+const char* illegal_name(int t);
 
 // nullopt when (fine_col,fine_row) is outside the grid ("outside the city limit").
 // `eco` (optional) enables the real business-value formula (sub_627DE0) evaluated at

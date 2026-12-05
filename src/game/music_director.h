@@ -46,7 +46,7 @@ public:
     bool random = false;
     bool cont_play = true;
     bool repeat_one = false;
-    int fixed_track = 2;              // jukebox +0xC RepeatTrack (2..8)
+    int fixed_track = 2;              // jukebox +0xC RepeatTrack (raw: 0 is the stock seed)
     bool game_ambient = false;        // +3 GameAmbient (street / menu)
     bool interface_ambient = false;   // +4 InterfaceAmbient (the book)
 

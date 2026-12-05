@@ -199,6 +199,9 @@ GOC_TEST(rev2_d1_stop_on_the_leader_mid_ride_sets_the_squad_down) {
     const std::size_t mem = spawn(*w, gang, 29, cc, cr);
     EXPECT(lead != SIZE_MAX && mem != SIZE_MAX);
     if (lead == SIZE_MAX || mem == SIZE_MAX) return;
+    // KIT1 (GOCS v109): the squad rides its leader's car (0x4C5810 boards his +0x154, dealt by
+    // 0x49C530 from his +0x220; the garage +0x19C is nobody's): the test car is the leader's.
+    store_of(*w).all_mutable()[car].car_holder1 = static_cast<std::uint32_t>(lead) + 1;
     Order o;
     o.kind = OrderKind::GoTo;
     o.crew = 2;

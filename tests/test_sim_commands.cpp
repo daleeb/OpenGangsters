@@ -503,7 +503,6 @@ GOC_TEST(sim_commands_clock_knobs_and_drains) {
     const auto tg = sc.take_telegrams();
     EXPECT_EQ(tg.size(), static_cast<std::size_t>(1));
     EXPECT(w->telegram_feed().composed().empty());
-    EXPECT(sc.take_reveal_flips().empty());
     EXPECT_EQ(log.ids.size(), hooks);
 }
 

@@ -282,6 +282,10 @@ bool regen_pre_v93(const SaveGenIdentity& gi);
 // row 3, no 0x666CC0 look or pose roll; PT3), which the regeneration must rebuild
 // (CityGenParams::generator_pre_v105).
 bool regen_pre_v105(const SaveGenIdentity& gi);
+// W51L22 (GOCS v139): true when the save was written by the pre-v139 generator (CharGen fill
+// draw order and labelled column mapping), which the regeneration must rebuild
+// (CityGenParams::generator_pre_v139).
+bool regen_pre_v139(const SaveGenIdentity& gi);
 // PT12 (GOCS v108): true when the save was written by the pre-v108 generator (a department of
 // max(24, Constants[8] / 2) men with two tag-18 sergeants; PT12), which the
 // regeneration must rebuild (CityGenParams::generator_pre_v108).

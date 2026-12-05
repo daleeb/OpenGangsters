@@ -53,6 +53,12 @@ public:
         bool covers(int block_col, int block_row) const;
     };
 
+    // 0x660B70: an org stays on city+0x44 only while its own cell (+0x3E / +0x3F,
+    // through the master) is a type-3 kind-0x8B master. The weekly cull applies it; the
+    // Donate settle (0x4CE3A0, after the cull inside 0x65FA00) applies it too, ahead of the
+    // cull, so no Donate reaches an org this rollover removes.
+    static bool org_survives(const Org& o, const CityGrid& grid);
+
     void clear();
     void add_org(const Org& o) { orgs_.push_back(o); }
     void add_walker(const Walker& w) { walkers_.push_back(w); }

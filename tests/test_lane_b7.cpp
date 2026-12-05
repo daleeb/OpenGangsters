@@ -122,9 +122,17 @@ GOC_TEST(regrade40_burning_run_ends_in_death) {
     EXPECT_EQ(goc::core::tick_burning(all, nullptr, 1), 0);   // 98 -> 99
     EXPECT_EQ(goc::core::tick_burning(all, nullptr, 1), 0);   // 99 -> 100
     EXPECT(all[0].burning);
-    EXPECT_EQ(goc::core::tick_burning(all, nullptr, 1), 1);   // >= 100: Die
+    EXPECT_EQ(goc::core::tick_burning(all, nullptr, 1), 1);   // >= 100: the Die is asked for
+    // (0x5D2740 -> vt+0x30; the Die is 0x5DB940's fall, not an instant body):
+    // tick_burning leaves the man burning for the caller's Die (OrderSystem::die), which for a man on
+    // animSet 12 starts the fall on row 23.
+    EXPECT(all[0].burning);
+    all[0].anim_set = 12;
+    goc::core::DefaultRng die_rng(1u);
+    EXPECT(goc::core::person_die_drift(all[0], nullptr, 0, 0, die_rng));
     EXPECT(!all[0].burning);
-    EXPECT_EQ(static_cast<int>(all[0].action), 13);
+    EXPECT(all[0].falling);
+    EXPECT_EQ(static_cast<int>(all[0].action), 23);
     // A crossing with no grid cell beyond is a wall: Die in place.
     std::vector<Entity> run{person(10, 10)};
     run[0].alive = false;
@@ -286,10 +294,10 @@ GOC_TEST(regrade39_pick_detective_minimises_comparator) {
     all[2].attitude_hostility[1] = 168;   // ... + |128 - (168-128+256)/2 = 148| = 20 -> 38
     all[3].police_stats[0] = 106;   // 22 (ties officer 1; officer 1 is first)
     const std::vector<std::size_t> pool{0, 1, 2, 3};
-    EXPECT_EQ(goc::core::pick_detective(pool, 0, all, 1), 1u);
-    EXPECT_EQ(goc::core::pick_detective(pool, 2, all, 1), 3u);   // searched from 2
-    EXPECT_EQ(goc::core::pick_detective(pool, 0, all, -1), 2u);  // no gang: res = 128
-    EXPECT_EQ(goc::core::pick_detective(pool, 4, all, 1), 4u);   // exhausted
+    EXPECT_EQ(goc::core::pick_detective(pool, 0, all, 1, 128), 1u);
+    EXPECT_EQ(goc::core::pick_detective(pool, 2, all, 1, 128), 3u);   // searched from 2
+    EXPECT_EQ(goc::core::pick_detective(pool, 0, all, -1, 128), 2u);  // no gang: res = 128
+    EXPECT_EQ(goc::core::pick_detective(pool, 4, all, 1, 128), 4u);   // exhausted
 }
 
 // The Ambush exec 0x4D2840 — an empty area ends
@@ -429,16 +437,17 @@ GOC_TEST(regrade38_prisoner_pass_drops_vehicle_lists) {
     }
     EXPECT(lw != SIZE_MAX && hd != SIZE_MAX);
     if (lw == SIZE_MAX || hd == SIZE_MAX) return;
+    // KIT1 (GOCS v109): the held cars are car entities on the person's list.
+    std::vector<std::size_t> cars;
     for (std::size_t i : {lw, hd}) {
         all[i].custody = true;
         all[i].arrested = true;
-        all[i].lt_vehicles = {1, 2, 0};
+        cars.push_back(w->mint_gang_car(0, 0, static_cast<std::uint32_t>(i) + 1));
     }
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
     goc::core::DefaultRng rng;
     w->justice().weekly_tick(ents, &gangs, rng);
-    EXPECT_EQ(all[lw].lt_vehicles[0], 0);
-    EXPECT_EQ(all[lw].lt_vehicles[1], 0);
-    EXPECT_EQ(all[hd].lt_vehicles[0], 1);   // a lieutenant's +0x220 list stays
+    EXPECT_EQ(all[cars[0]].car_holder1, goc::core::Entity::kCarNoList);   // the list head zeroed
+    EXPECT_EQ(all[cars[1]].car_holder1, static_cast<std::uint32_t>(hd) + 1);   // +0x220 stays
 }

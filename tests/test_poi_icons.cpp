@@ -6,7 +6,7 @@
 //      probe, contact sheets qa6art_probe);
 //   3. the type-8 municipal sub-kind byte parse (CellType8 +0x44, deser
 //      0x6FD790 "Lot + 1 byte") — Scene1/Scene2 block-centre census matches
-//   4. the overview-band POI pass: band gate at kTerritoryTintZoom, icon art
+//   4. the overview-band POI pass: band gate at the 0.5 zoom band, icon art
 //      drawn upright + position-mirrored in flip mode, frame pick per cell
 //      class (civic / HQ circle / gang star).
 #include <cstdio>
@@ -59,15 +59,13 @@ std::optional<goc::core::CityGrid> load_scene_grid(const char* scene) {
 }  // namespace
 
 GOC_TEST(poi_frame_semantics) {
-    // Colour rows: bank order red/green/blue/orange; recode binding
-    // red/blue/green/yellow -> rows {0, 2, 1, 3} (poi_icons.h header note).
-    EXPECT_EQ(poi::gang_colour_row(0), 0);
-    EXPECT_EQ(poi::gang_colour_row(1), 2);
-    EXPECT_EQ(poi::gang_colour_row(2), 1);
-    EXPECT_EQ(poi::gang_colour_row(3), 3);
+    // Colour rows: bank order red/green/blue/orange; the gang -> row binding
+    // is game+0x214[gang] (0x666AB0), carried as GangRows.
+    EXPECT_EQ(poi::row_of(poi::kIdentityRows, 2), 2);
+    EXPECT_EQ(poi::row_of(poi::kIdentityRows, 6), 2);
     // Dots.spr: rings 0-3 = gang rows; police 4, unknown 5, FBI 6; crowd
     // dots 7 + (id & 15) (0x4A9F60).
-    EXPECT_EQ(poi::dots_ring_gang(1), 2);
+    EXPECT_EQ(poi::dots_ring_row(2), 2);
     EXPECT_EQ(poi::kDotsRingPolice, 4);
     EXPECT_EQ(poi::kDotsRingUnknown, 5);
     EXPECT_EQ(poi::kDotsRingFbi, 6);
@@ -75,11 +73,11 @@ GOC_TEST(poi_frame_semantics) {
     EXPECT_EQ(poi::dots_crowd(0x1234567Fu), 22);
     // Headquarters.spr: HQ circles 9+row (strategic twin 13+row), stars
     // 34+row (twin 17+row) — the kind-10 switch of 0x756FE0 @0x757E00.
-    EXPECT_EQ(poi::hq_circle(0), 9);
-    EXPECT_EQ(poi::hq_circle(1), 11);
-    EXPECT_EQ(poi::hq_circle(1, true), 15);
-    EXPECT_EQ(poi::gang_star(2), 35);
-    EXPECT_EQ(poi::gang_star(3, true), 20);
+    EXPECT_EQ(poi::hq_circle_row(0), 9);
+    EXPECT_EQ(poi::hq_circle_row(2), 11);
+    EXPECT_EQ(poi::hq_circle_row(2, true), 15);
+    EXPECT_EQ(poi::gang_star_row(1), 35);
+    EXPECT_EQ(poi::gang_star_row(3, true), 20);
     // Civic icon switch (0x756FE0/0x4A9F60 cases 0..0xC): Railroad Terminal
     // (10) and Water Plant (13) draw NOTHING in the original.
     const int want[14] = {21, 28, 24, 31, 25, 22, 27, 23, 33, 29, -1, 32, 26, -1};
@@ -99,8 +97,9 @@ GOC_TEST(gang_text_lut_bake_equivalence) {
     namespace gp = goc::present;
     // (c) indirection — same rows as the Dots/Headquarters art picks.
     for (int g = 0; g < 4; ++g) {
-        const auto want = gp::kGangTextRowRgba[poi::gang_colour_row(g)];
-        const auto got = gp::gang_text_colour(static_cast<std::size_t>(g));
+        const int row = poi::row_of(poi::kIdentityRows, g);
+        const auto want = gp::kGangTextRowRgba[row];
+        const auto got = gp::gang_text_colour_row(row);
         EXPECT_EQ(got.r, want.r);
         EXPECT_EQ(got.g, want.g);
         EXPECT_EQ(got.b, want.b);

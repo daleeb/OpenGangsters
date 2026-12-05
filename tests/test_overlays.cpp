@@ -5,6 +5,7 @@
 // clock_window) and the watch windows (game/ui/watch_windows). The inline
 // behaviour each module carries over is pinned here with a recording cue
 // sink; the pixels are pinned by the golden harness + the lane's A/B legs.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -28,6 +29,7 @@
 #include "platform/sdl/sdl_platform.h"
 #include "platform/vfs/vfs.h"
 #include "present/camera/camera.h"
+#include "present/views/iso_view.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -351,6 +353,57 @@ GOC_TEST(overlays_reader_clear_next_else_prev_ui26) {
     EXPECT_EQ(in.msgs.size(), std::size_t{2});
 }
 
+// FIXES4 (player report "the Waiting/Priority reader shows two blank bars"; investigated, NOT
+// reproducible on the stock install: WindowIcons.spr has 88 frames, MessageButtons.spr 14, both
+// load, and the live exe's F8 reader draws them): the strip (0x736FA0, WindowIcons fr 81 + the
+// category / generation faces) and the nav bar (0x69B070, MessageButtons fr 1 / fr 0) paint art,
+// not bare fills, on category 3 (Waiting/Priority) - empty inbox or with a record, at every chrome
+// scale, muted or not.
+GOC_TEST(overlays_reader_waiting_priority_strip_and_bar_paint_art_fixes4) {
+    using namespace goc::game::ui;
+    Rig& r = asset_rig();
+    if (!r.assets_ok || !r.assets.winicons_bank || !r.assets.msg_buttons) {
+        std::printf("  (skipped: install absent)\n");
+        return;
+    }
+    EXPECT(r.assets.winicons_bank->size() > 87);   // 0x736FA0's slots reach fr 87
+    EXPECT(r.assets.msg_buttons->size() > 13);
+    for (int S = 1; S <= 3; ++S)
+        for (int variant = 0; variant < 3; ++variant) {   // empty / one record / categories muted
+            MsgReader reader(*r.ctx, r.cues);
+            FrameContext fc = r.frame(S);
+            reader.inbox.mute_all = true;   // no cue / slam
+            if (variant != 0)
+                reader.enqueue(9, "Waiting", "I'm waiting to do the Kill order.", 3, 3, true);
+            if (variant == 2)
+                for (int c = 0; c < 4; ++c) reader.inbox.filter[c] = true;
+            reader.open_on_category(3);
+            reader.inbox.x = 100.0f;
+            reader.inbox.y = 50.0f;
+            r.fb.px.assign(static_cast<std::size_t>(r.fb.w) * r.fb.h,
+                           goc::assets::Rgba{0, 0, 0, 255});
+            reader.layout(fc);
+            reader.draw(fc);
+            const WidgetRect strip = reader_control_rect(kRdFilterId0, S);
+            const WidgetRect bar = reader_control_rect(kRdNavId0, S);
+            // Art, not a flat fill: a band of the strip / bar carries many distinct colours.
+            const int ox = static_cast<int>(reader.inbox.x), oy = static_cast<int>(reader.inbox.y);
+            const auto colours = [&](const WidgetRect& wr, int w) {
+                std::vector<std::uint32_t> seen;
+                for (int y = wr.y; y < wr.y + wr.h; ++y)
+                    for (int x = wr.x; x < wr.x + w; ++x) {
+                        const auto c = r.fb.px[static_cast<std::size_t>(oy + y) * r.fb.w +
+                                               static_cast<std::size_t>(ox + x)];
+                        const std::uint32_t k = (c.r << 16) | (c.g << 8) | c.b;
+                        if (std::find(seen.begin(), seen.end(), k) == seen.end()) seen.push_back(k);
+                    }
+                return seen.size();
+            };
+            EXPECT(colours(strip, 24 * 4 * S) > 12);   // the four category faces
+            EXPECT(colours(bar, 24 * 4 * S) > 12);     // the |< < > >| plate
+        }
+}
+
 // (0x482800): the message strip faces — a category
 // blinks lit (fr 49+i) on the 1 s phase while its 5 s deadline runs (even
 // when muted, which otherwise shows the red cross 57+i); slot 4 = the
@@ -620,8 +673,9 @@ GOC_TEST(overlays_watch_windows_registry_and_routing) {
            ww.wins[0].y == 47.0f && ww.wins[0].cw == 124 &&
            ww.wins[0].ch == 263);
     EXPECT(ww.open(9, 640, 480, 1));
-    // The outer right of window 1 is 4+132 = 136: L 137, R 257 (w 120).
-    EXPECT(ww.wins.size() == 2 && ww.wins[1].x == 137.0f &&
+    // The outer right of window 1 is 4+132 = 136: L 137, R 257 (w 120); re-pin: the
+    // base layout 0x736B90 quantises x (&~3) at the ctor tail, so it sits at x 136.
+    EXPECT(ww.wins.size() == 2 && ww.wins[1].x == 136.0f &&
            ww.wins[1].y == 47.0f && ww.wins[1].cw == 120);
     // Each window carries its own +0x13C flag, unflipped at open
     // (0x706E30) even when another window is flipped.
@@ -631,15 +685,17 @@ GOC_TEST(overlays_watch_windows_registry_and_routing) {
     EXPECT(!ww.open(5, 640, 480, 1));   // refused: already watched
     EXPECT(ww.wins.size() == 2 && ww.wins.back().ent_index1 == 9);
     // Front window (9): its title arms the drag.
-    EXPECT(ww.click(fc, 137.0f + 90.0f, 47.0f + 10.0f));
+    EXPECT(ww.click(fc, 136.0f + 90.0f, 47.0f + 10.0f));
     EXPECT(ww.wins.back().ent_index1 == 9 && ww.wins.back().dragging);
     goc::platform::InputFrame in;
     in.lmb_down = true;
     in.mouse_x = 300.0f;
     in.mouse_y = 140.0f;
     ww.track(in, fc);
-    EXPECT(ww.wins.back().x ==
-           static_cast<float>(static_cast<int>(300.0f - 90.0f) & ~3));
+    // Re-pin (0x736110): the move is delta-based, x = x - (last_x & ~3) + mx
+    // with last the press point (226, 57), then layout x &= ~3; y = y - last_y + my.
+    EXPECT(ww.wins.back().x == static_cast<float>((136 - (226 & ~3) + 300) & ~3));
+    EXPECT(ww.wins.back().y == static_cast<float>(47 - 57 + 140));
     in.lmb_down = false;
     ww.track(in, fc);
     EXPECT(!ww.wins.back().dragging);
@@ -693,4 +749,34 @@ GOC_TEST(aud2_ui_raw_volume_is_log_dat_entry_2000) {
     EXPECT_EQ(static_cast<int>(syn.at(2000)), -1432);
     const float g = goc::game::ui::ui_raw_gain(syn);
     EXPECT(g > 0.1923f && g < 0.1925f);   // 10^(-1432/2000)
+}
+
+// GH-BATCH3 #6 (player report): retail 0x709380 with the RIGHT
+// button held (dword_7B3B74), the first hit code latches (dword_9008B8); a
+// latch of a message icon 408-411 centres the street view once on that
+// category's newest message (0x482960); release / a glide clears the latch.
+GOC_TEST(gh3_rmb_on_message_icon_centres_newest) {
+    Rig r(false);
+    goc::game::ui::MsgReader reader(*r.ctx, r.cues);
+    reader.inbox.mute_all = true;
+    reader.enqueue(0, "old", "b", 3, 4);
+    reader.enqueue(0, "spotted", "b", 7, 9);   // newest violence message
+    goc::present::Camera cam;
+    cam.set_focus(1.0f, 2.0f);
+    float ex = 0.0f, ey = 0.0f;
+    goc::present::IsoView::cell_centre_view(7, 9, ex, ey);
+    EXPECT(!reader.strip_rmb_centre(408, false, false, cam));   // RMB up
+    EXPECT(cam.x() == 1.0f && cam.y() == 2.0f);
+    EXPECT(reader.strip_rmb_centre(408, true, false, cam));     // held on icon
+    EXPECT(cam.x() == ex && cam.y() == ey);
+    cam.set_focus(1.0f, 2.0f);
+    EXPECT(!reader.strip_rmb_centre(408, true, false, cam));    // latched: once
+    EXPECT(!reader.strip_rmb_centre(409, true, false, cam));    // hover forced
+    EXPECT(cam.x() == 1.0f);
+    EXPECT(!reader.strip_rmb_centre(408, false, false, cam));   // release
+    EXPECT(!reader.strip_rmb_centre(9, true, false, cam));      // client latches
+    EXPECT(!reader.strip_rmb_centre(408, true, false, cam));
+    EXPECT(!reader.strip_rmb_centre(408, true, true, cam));     // glide clears
+    EXPECT(!reader.strip_rmb_centre(411, true, false, cam));    // civic: no anchor
+    EXPECT(cam.x() == 1.0f);
 }

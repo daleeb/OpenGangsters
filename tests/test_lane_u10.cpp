@@ -153,13 +153,13 @@ struct StreetRig {
         press(px, py);
         return street.street_selection() == who;
     }
-    int box_press(float x, float y, PickMode& pick, std::size_t actor) {
+    int box_press(float x, float y, PickMode& pick) {
         goc::platform::InputFrame in;
         in.clicked = true;
         in.click_x = in.mouse_x = x;
         in.click_y = in.mouse_y = y;
         auto fc = frame();
-        return street.box_press(fc, in, pick, actor, book.cmd, book.cues) ? 1 : 0;
+        return street.box_press(fc, in, pick, book.cmd, book.cues) ? 1 : 0;
     }
     // The centre of box button `id` (413..418) in framebuffer px.
     void button_point(int id, float& x, float& y) const {
@@ -331,12 +331,12 @@ GOC_TEST(u10_box_buttons_arm_the_hotkey_modes) {
         PickMode by_box;
         float bx = 0.0f, by = 0.0f;
         r.button_point(413 + m, bx, by);
-        EXPECT_EQ(r.box_press(bx, by, by_box, hood), 1);
+        EXPECT_EQ(r.box_press(bx, by, by_box), 1);
         PickMode by_key;
         goc::platform::InputFrame in;
         in.keys.push_back(keys[m]);
         const goc::game::ActionFrame act = goc::game::ActionFrame::route(in);
-        r.street.arm_keys(act, by_key, hood, r.book.cmd, r.book.cues);
+        r.street.arm_keys(act, by_key, r.book.cmd, r.book.cues);
         EXPECT_EQ(goc::game::armed_mode_of(by_box), m);
         EXPECT_EQ(goc::game::armed_mode_of(by_key), m);
         // A mode press leaves the box up (only 0x70DA90(0) closes it).
@@ -345,8 +345,7 @@ GOC_TEST(u10_box_buttons_arm_the_hotkey_modes) {
     // A press beside the column (x + 27) is not the box's.
     PickMode p;
     EXPECT_EQ(r.box_press(static_cast<float>(r.street.order_box().x() + 27),
-                          static_cast<float>(r.street.order_box().y() + 10), p,
-                          hood),
+                          static_cast<float>(r.street.order_box().y() + 10), p),
               0);
 }
 
@@ -369,7 +368,7 @@ GOC_TEST(u10_box_flee_is_the_end_key_stop) {
     PickMode pick = PickArmed{1};
     float bx = 0.0f, by = 0.0f;
     r.button_point(417, bx, by);
-    EXPECT_EQ(r.box_press(bx, by, pick, hood), 1);
+    EXPECT_EQ(r.box_press(bx, by, pick), 1);
     EXPECT(std::holds_alternative<PickIdle>(pick));
     EXPECT(!r.street.order_box().open());
     const goc::core::OrderQueue* q = r.book.world.orders().queue(hood);
@@ -387,7 +386,7 @@ GOC_TEST(u10_box_cancel_closes_disarms_and_deselects) {
     PickMode pick = PickArmed{2};
     float bx = 0.0f, by = 0.0f;
     r.button_point(418, bx, by);
-    EXPECT_EQ(r.box_press(bx, by, pick, hood), 1);
+    EXPECT_EQ(r.box_press(bx, by, pick), 1);
     EXPECT(std::holds_alternative<PickIdle>(pick));
     EXPECT(!r.street.order_box().open());
     EXPECT_EQ(r.street.street_selection(), SIZE_MAX);
@@ -400,46 +399,55 @@ GOC_TEST(u10_box_cancel_closes_disarms_and_deselects) {
 }
 
 // 0x70C6D0 ends in 0x70DA90(0): a valid armed issue disarms and closes the
-// box; the civilian deny beep (0x408C01) returns first and stays armed.
+// box; a press on nothing is silent (0x708470) and stays armed.
 GOC_TEST(u10_armed_issue_disarms_and_closes_box_deny_stays) {
     StreetRig r("u10_issue");
     if (skip(r)) return;
-    const std::size_t actor = r.member(29), target = r.member(29, 1);
+    const std::size_t actor = r.member(29);
+    // Your own men are selected by the press, never targeted: the target is a rival.
+    std::size_t target = SIZE_MAX;
+    for (std::size_t i = 0; i < r.all().size(); ++i) {
+        const Entity& e = r.all()[i];
+        if (e.kind == EntityKind::Person && e.alive && e.raw_tag == 29 && e.gang >= 0 &&
+            e.gang != r.book.human()) {
+            target = i;
+            break;
+        }
+    }
     if (actor == SIZE_MAX || target == SIZE_MAX) return;
     float px = 0.0f, py = 0.0f;
     EXPECT(r.select(actor, 0, px, py));
     PickMode pick;
     float bx = 0.0f, by = 0.0f;
     r.button_point(413, bx, by);   // Kill
-    EXPECT_EQ(r.box_press(bx, by, pick, actor), 1);
+    EXPECT_EQ(r.box_press(bx, by, pick), 1);
     EXPECT_EQ(goc::game::armed_mode_of(pick), 0);
-    // A deny: nothing under the press -> Invalid, still armed, box up.
+    // Nothing under the press -> silent (no cue), still armed, box up.
     goc::platform::InputFrame in;
     in.clicked = true;
     in.click_x = 6.0f;
     in.click_y = 700.0f;
     auto fc = r.frame();
     r.book.cues.rows.clear();
-    r.street.armed_click(fc, in, pick, actor, 1.0f, r.book.cmd, r.book.cues);
-    EXPECT(!r.book.cues.rows.empty() &&
-           r.book.cues.rows[0] == rev3::UiCue::Invalid);
+    r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues);
+    EXPECT(r.book.cues.rows.empty());
     EXPECT_EQ(goc::game::armed_mode_of(pick), 0);
     EXPECT(r.street.order_box().open());
-    // A valid issue on his mate: Click, then disarmed and closed.
+    // A valid issue on a rival hood: Click, then disarmed and closed.
     r.stand_outdoors(target, 2);
     float tx = 0.0f, ty = 0.0f;
     r.map_point(target, tx, ty);
     in.click_x = tx;
     in.click_y = ty - 20.0f;
     r.book.cues.rows.clear();
-    r.street.armed_click(fc, in, pick, actor, 1.0f, r.book.cmd, r.book.cues);
+    r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues, true);   // The double click issues
     EXPECT(!r.book.cues.rows.empty() &&
            r.book.cues.rows[0] == rev3::UiCue::Click);
     EXPECT(std::holds_alternative<PickIdle>(pick));
     EXPECT(!r.street.order_box().open());
     // An Idle pick is a no-op (the guard).
     r.book.cues.rows.clear();
-    r.street.armed_click(fc, in, pick, actor, 1.0f, r.book.cmd, r.book.cues);
+    r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues);
     EXPECT(r.book.cues.rows.empty());
 }
 
@@ -774,4 +782,49 @@ GOC_TEST(u10_watch_strip_states) {
         EXPECT_EQ(s.man,
                   lead1 == 0 ? SIZE_MAX : static_cast<std::size_t>(lead1 - 1));
     }
+}
+
+// (STAND-9): the street selection list is the local command's +0x2DC, written only by the
+// street toggle 0x70C0D0; every issue walk gates on its count (0x70C780 L128, 0x70CF00 L150,
+// 0x70D2F0 L121, 0x70D680 L118), so a click with nobody on the list issues nothing - but the click
+// still ends in 0x70DA90(0): the pick goes idle and the Order Box closes. No cue, no roster fallback.
+GOC_TEST(w51_350_armed_click_with_empty_street_list_issues_nothing_and_disarms) {
+    StreetRig r("w51_350");
+    if (skip(r)) return;
+    const std::size_t actor = r.member(29);
+    // Re-stage (0x708470: your own live rank man is selected by the press, whatever the
+    // armed mode; 0x70C6D0 issues on classes 0x10..0x24 only): the valid target is a rival's hood.
+    std::size_t target = SIZE_MAX;
+    for (std::size_t i = 0; i < r.all().size() && target == SIZE_MAX; ++i) {
+        const Entity& e = r.all()[i];
+        if (e.kind == EntityKind::Person && e.alive && e.raw_tag == 29 && e.gang >= 0 &&
+            e.gang != r.book.human())
+            target = i;
+    }
+    if (actor == SIZE_MAX || target == SIZE_MAX) return;
+    // The book's roster selects `actor`; nobody is on the street list.
+    EXPECT_EQ(r.street.street_selection(), SIZE_MAX);
+    PickMode pick = PickArmed{0};   // F1 Kill, armed by key with nobody on the street list
+    r.stand_outdoors(target, 2);
+    float tx = 0.0f, ty = 0.0f;
+    r.map_point(target, tx, ty);
+    goc::platform::InputFrame in;
+    in.clicked = true;
+    in.click_x = tx;
+    in.click_y = ty - 20.0f;
+    auto fc = r.frame();
+    r.book.cues.rows.clear();
+    r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues, true);   // The double click issues
+    EXPECT(r.book.cues.rows.empty());                 // no Click, no deny beep
+    EXPECT(std::holds_alternative<PickIdle>(pick));   // 0x70DA90(0)
+    EXPECT_EQ(r.street.street_selection(), SIZE_MAX);
+    // Mode 4 (End / 417) with the list empty: nothing stopped, disarmed.
+    PickMode stop;
+    goc::platform::InputFrame ek;
+    ek.keys.push_back(goc::platform::Key::End);
+    const goc::game::ActionFrame act = goc::game::ActionFrame::route(ek);
+    r.book.cues.rows.clear();
+    r.street.arm_keys(act, stop, r.book.cmd, r.book.cues);
+    EXPECT(std::holds_alternative<PickIdle>(stop));
+    EXPECT(r.book.cues.rows.empty());
 }

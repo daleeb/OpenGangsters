@@ -348,7 +348,8 @@ GOC_TEST(s31_sim10_no_lead_moves_on_to_the_next_bar) {
     s31_kill(*w, a.hunter, a.t1);
     int picked = 0;
     const Order* o = nullptr;
-    for (int t = 0; t < 120 && picked < 2; ++t) {
+    // A Stop(0, 80) sits under each search walk (0x5DF4C0): the window holds it.
+    for (int t = 0; t < 600 && picked < 2; ++t) {
         w->advance(w->scheduler().tick_seconds());
         o = s31_live_kill(*w, a.hunter);
         if (!o) break;

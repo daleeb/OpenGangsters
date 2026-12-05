@@ -43,9 +43,10 @@
 //       restyles to style 2 while it is up.
 //  (s4) the type-8 list and the type-6 watch windows live in
 //       game/ui/watch_windows.h (no type-7 class exists). The 106
-//       grey face (0x737CD0 fr 78, drawn by 0x7074E0 L124 while gang
+//       grey face (0x737CD0 fr 78, drawn by 0x7074E0 while gang
 //       +0x108 roster A, the +0x488 accountant and the +0x48C lawyer are
-//       all empty) is not drawn: the recode does not model roster A.
+//       all empty) is Actions::greyed: the app reads
+//       core::command_tabs (the +0xFC list) and the specialist slots.
 //  (s5) through IsoView::set_buildings_removed; like retail it acts only
 //       while the cut-away master option is on (0x5C7430 L285 map+0x2534,
 //       the recode's V / B cut-away).
@@ -107,6 +108,8 @@
 #include <string>
 #include <vector>
 
+#include "core/sim/command_tabs.h"
+#include "core/sim/world.h"
 #include "game/ui/chrome.h"
 #include "game/ui/hud_style.h"
 #include "game/ui/scaled_blit.h"
@@ -316,6 +319,25 @@ void WorldStripWindow::draw_face(present::Framebuffer& out, int S,
                            kTitleH * S, ov.w * S, ov.h * S);
 }
 
+bool strip_grey_face(const core::World& w, int hg, int id) {
+    if (hg < 0 || hg > 3) return false;
+    const bool no_lt = core::command_tabs(w, hg, 1).empty();
+    if (id == 109) return no_lt;
+    if (id != 106) return false;
+    const auto& gd = w.gangs()[static_cast<std::size_t>(hg)];
+    return no_lt && gd.accountant_index1 == 0 && gd.attorney_index1 == 0;
+}
+
+// 0x737CD0 - the grey face, bank frame 78 at the id's slot (the 0x737990 position).
+void WorldStripWindow::draw_grey(present::Framebuffer& out, int S, int id) const {
+    const auto& bank = assets_.winicons_bank;
+    if (!bank || static_cast<std::size_t>(kGreyFrame) >= bank->size()) return;
+    const assets::Sprite& ov = (*bank)[static_cast<std::size_t>(kGreyFrame)];
+    if (ov.w > 0)
+        draw_sprite_scaled(out, ov, (kBorder + (id - kFirstId) * kSlot) * S,
+                           kTitleH * S, ov.w * S, ov.h * S);
+}
+
 void WorldStripWindow::draw(FrameContext& fc) {
     if (!state.visible) return;
     const auto& bank = assets_.winicons_bank;
@@ -349,6 +371,8 @@ void WorldStripWindow::draw(FrameContext& fc) {
         if (help_armed()) draw_face(out, S, 101);
         if (acts_.latched && acts_.latched(109)) draw_face(out, S, 109);
         if (acts_.latched && acts_.latched(100)) draw_face(out, S, 100);
+        // 0x7074E0 (@0x7077AD): no +0xFC entry, no accountant, no lawyer.
+        if (acts_.greyed && acts_.greyed(106)) draw_grey(out, S, 106);
     } else {
         // The set filter bits show their faces (the latched face in
         // the palette-exact ui19_rooftop_filter_*.png frames; the writer
@@ -364,6 +388,11 @@ void WorldStripWindow::draw(FrameContext& fc) {
             draw_face(out, S, 103);
         if (acts_.latched && acts_.latched(104)) draw_face(out, S, 104);
         if (acts_.latched && acts_.latched(100)) draw_face(out, S, 100);
+        // 0x759B90 / 0x4F01D0: no +0xFC entry -> 109, and with no specialists 106.
+        if (acts_.greyed && acts_.greyed(109)) {
+            draw_grey(out, S, 109);
+            if (acts_.greyed(106)) draw_grey(out, S, 106);
+        }
     }
     // The message strip 0x482800 — fr5 (the four category
     // icons) at the berth, each slot's face over it (lit 49+i on the 1 s

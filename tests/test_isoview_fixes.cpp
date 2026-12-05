@@ -184,7 +184,9 @@ GOC_TEST(isoview_cutaway_band_zoom_independent) {
 
     goc::present::IsoView view(*grid, *banks.atlas, *banks.tpl);
     view.set_furniture(&*banks.furn);
-    constexpr int kW = 512, kH = 384;
+    // No 600 px floor (0x72BA90 / 0x5C5400 have no unset-window case); the frame is the street
+    // window, so a 1024 x 768 frame keeps the band over the followed point (was 512 x 384 floored to 600).
+    constexpr int kW = 1024, kH = 768;
     for (float z : {1.0f, 2.0f, 4.0f}) {
         view.set_cutaway(false);
         const auto normal = render_view(view, 66, 64, z, kW, kH);

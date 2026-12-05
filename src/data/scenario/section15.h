@@ -20,6 +20,7 @@ struct MobileRecord {
     std::uint8_t tag = 0;        // section tag (== class type byte)
     std::uint8_t kind = 0;       // tag-13: typeIdx (0/1/2 = cars); else == tag
     std::uint8_t line = 0;       // tag-8 el-train: line index (trailing u8)
+    std::uint8_t heading = 0;    // tag-8 el-train: the +0x4A heading byte (A)
     bool city_reserve = false;   // S26: section 5 L6, the city+0x124 reserve (0x453BC8)
     std::uint16_t fine_col = 0;
     std::uint16_t fine_row = 0;
@@ -51,6 +52,9 @@ struct MobileRecord {
     // the stop to the ambient cars it binds. False for every non-PCORE record.
     bool suppressed = false;
     bool mounted = false;
+    // The PCORE +0x54 flicker bits (0 and 7) from the +84 packed
+    // byte (0x610430). Only the train head / carriages read them.
+    std::uint8_t flags54 = 0;
     // Tag-15 occupier extras: per-gang attitude bytes
     // (stream +14/+18) and the racket-owner bits (stream byte 40; 0 = none,
     // 1..4 = gang+1).
@@ -93,6 +97,9 @@ struct MobileRecord {
     std::uint16_t wage = 0, wage_demand = 0;
     std::uint8_t weapon = 0;
     bool has_ao2 = false;
+    // The accountant record's +0xF8 byte (the Evade Tax toggle; the last byte of the
+    // 70-byte tail). 0 on every other record; every stock accountant authors 0.
+    std::uint8_t evade_tax = 0;
     // HOODREC +0xAC Arson / +0xAD Fists / +0xAE
     // Driving / +0xB1 Explosives / +0xB4 Knives (has_skills = walked).
     std::array<std::uint8_t, 5> skills_aux{128, 128, 128, 128, 128};
@@ -140,6 +147,7 @@ inline void apply_person_bytes(core::Entity& e, const MobileRecord& m) {
     if (m.has_skills) e.skills_aux = m.skills_aux;
     if (m.has_skills) e.order_ended = m.order_ended; // +0xB8 bit 1, as the file has it
     e.lt_armory = m.lt_armory;
+    e.evade_tax = m.evade_tax != 0;                  // The accountant's +0xF8
     e.team_name = m.team_name;                       // (+352)
     e.ethnic = m.ethnic;
     // The stream's +0x24 face word. A record without the M base

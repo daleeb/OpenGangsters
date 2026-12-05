@@ -370,7 +370,10 @@ GOC_TEST(x6_raid_takes_one_captive) {
     }
     std::printf("  escorts %d\n", escorts);
     EXPECT_EQ(escorts, 1);
-    EXPECT_EQ(target1, static_cast<std::uint32_t>(heads[0]) + 1);
+    // 0x585CB0 walks the cell's occupant chain head first (@0x585CF9 via 0x61EF40), the
+    // newest placement first: both heads are set down each tick in store order, so the later one
+    // (heads[1]) is the chain's head and the captive (was heads[0] with the store-order walk).
+    EXPECT_EQ(target1, static_cast<std::uint32_t>(heads[1]) + 1);
 }
 
 // (X6.1): an armed head facing a larger detail scores 64 +

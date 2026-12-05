@@ -480,7 +480,14 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
                      std::vector<GroupTimePlacement>* placed) {
     if (placed) placed->assign(team.orders.size(), GroupTimePlacement{});
     long long money = team.others_money;
+    // Team +0x19C is the count this run leaves (0x4917D0 L157 zeroes it, case 0x19
+    // ++ and, on the -6 refusal, -- before the return), kept on every return path.
     int bombs_used = 0;
+    struct BombCountStamp {
+        const GroupTimeTeam& t;
+        const int& n;
+        ~BombCountStamp() { t.bombs_counted = n; }
+    } bomb_count_stamp{team, bombs_used};
     int whole_week_crew = 0;
     // The team list sorted by +0x68 (L193: the newest booking first).
     std::vector<Binned> recs(team.orders.size());
@@ -494,6 +501,12 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
     retail_list_sort(sorted, cmp_seq, env.rng);
     // The four bin lists (@0x491B41, packed in this order).
     std::vector<Binned*> bins[4];
+    // Pass 2's groups, by +0x58 assignee (ascending entity index).
+    std::vector<std::pair<std::uint32_t, std::vector<const Order*>>> groups;
+    const auto assignee_of = [&](const Binned* b) -> std::uint32_t {
+        const auto i = static_cast<std::size_t>(b->seq);
+        return i < team.assignees.size() ? team.assignees[i] : 0u;
+    };
     for (Binned* b : sorted) {
         const Order& o = *b->o;
         if (o.crew == 0) return kRefusalNotEnoughPeople;   // @0x491CF1
@@ -509,12 +522,25 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
                 break;
             case OrderKind::BombBusiness:
                 ++bombs_used;   // team +0x19C
-                if (team.bombs < bombs_used) return kRefusalNotEnoughBombs;   // -6
+                if (team.bombs < bombs_used) {
+                    --bombs_used;   // L325: --(+0x19C) before LABEL_110 -> -6
+                    return kRefusalNotEnoughBombs;   // -6
+                }
                 break;
             default:
                 break;
         }
         if (o.kind == OrderKind::AdjustProtection) continue;
+        if (const std::uint32_t who = assignee_of(b); who != 0) {   // LABEL_33
+            auto it = std::find_if(groups.begin(), groups.end(),
+                                   [who](const auto& gr) { return gr.first == who; });
+            if (it == groups.end()) {
+                groups.push_back({who, {}});
+                it = groups.end() - 1;
+            }
+            it->second.push_back(&o);
+            continue;
+        }
         const int t = order_time_cost(o, team.from_col, team.from_row, team.car, env);
         if (t < 0) return t;
         if (t > kGroupTimeBudget) return kRefusalNotEnoughTime;   // @0x492160
@@ -526,8 +552,28 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
         const bool b8 = (o.flags & kOrderNoDistract) != 0;    // +0x0C bit 8
         bins[b2 ? (b8 ? 1 : 0) : (b8 ? 3 : 2)].push_back(b);
     }
+    // Pass 2. First every group's person on the team (0x407054, -4)
+    // and its largest crew (v113); then each group's time sum against the week (-1).
+    std::sort(groups.begin(), groups.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    int group_crew = 0;
+    for (const auto& gr : groups) {
+        if (std::find(team.members.begin(), team.members.end(), gr.first) ==
+            team.members.end())
+            return kRefusalNotOnTeam;   // @0x4924AE
+        int most = 0;
+        for (const Order* o : gr.second) most = std::max<int>(most, o->crew);
+        group_crew += most;
+    }
+    for (const auto& gr : groups) {
+        int sum = 0;
+        for (const Order* o : gr.second) {
+            sum += order_time_cost(*o, team.from_col, team.from_row, team.car, env);
+            if (sum > kGroupTimeBudget) return kRefusalNotEnoughTime;   // @0x4926EE
+        }
+    }
     // pass 3 (@0x4925B6): team+0x1AC - Σwhole-week crew - Σgroup crew + 1.
-    const int free = team.people - whole_week_crew + 1;
+    const int free = team.people - whole_week_crew - group_crew + 1;
     if (free < 0) return kRefusalNotEnoughPeople;
     Packer pk{team, env};
     pk.placement = placed;
@@ -544,7 +590,7 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
         if (r < 0) return r;
     }
     // the used share of the team's person-time.
-    long long used = static_cast<long long>(kGroupTimeSlots) * whole_week_crew;
+    long long used = static_cast<long long>(kGroupTimeSlots) * (whole_week_crew + group_crew);
     for (const auto& row : pk.cell)
         for (const Binned* c : row)
             if (c) ++used;

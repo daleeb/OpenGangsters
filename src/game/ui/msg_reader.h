@@ -6,8 +6,8 @@
 // (screenW-300, 70) (0x482770, 240x115 with the strip).
 //
 // The message inbox (Inbox 0x47FF60, enqueue 0x481C20,
-// reader panel 21 0x69A8E0) and its three street surfaces — the reader
-// window, the arrival toast and the scout-reveal toast — moved out of
+// reader panel 21 0x69A8E0) and its street surface — the reader
+// window (retail has no scout-reveal toast) — moved out of
 // app.cpp's run() as Screens for the window stack. Types 0-11 map onto 4
 // categories (0-2 -> 0 violence, 3-7 -> 1 business, 8 -> 2 police, 9-11 ->
 // 3 civic); arrivals set the category's 5 s blink deadline,
@@ -30,7 +30,17 @@
 #include "game/ui/widget.h"
 #include "game/ui/world_strip.h"
 
+namespace goc::game {
+class SprFont;
+}
+
 namespace goc::game::ui {
+
+// The reader's tab codes (0x6A31E0 / 0x6A29A0): 0x09 advances to the
+// next 16k + 15 stop, 0x01 (a per-run counter c += 16) to column 16c.
+int reader_tab_advance(int x);
+// A run's design-px width with the tab codes applied (scale 1).
+int reader_run_width1(const SprFont& font, const std::string& text);
 
 struct Msg {
     int id = 0;
@@ -40,8 +50,8 @@ struct Msg {
     std::uint32_t week = 0;
     bool read = false;
     // The core feed record's id (core::Telegram::id) — the key the
-    // feed's retired() drain and the reader's delete use; 0 = an
-    // app-originated message (weekly report / police case / new mayor).
+    // feed's retired() drain and the reader's delete use; 0 never
+    // occurs (every reader record is a core feed record).
     std::uint32_t feed_id = 0;
 };
 struct Inbox {
@@ -176,6 +186,15 @@ public:
     // centre `cam` on latest_anchor); the caller gates on the closed book.
     void street_keys(const ActionFrame& act, const platform::InputFrame& in,
                      present::Camera& cam);
+    // GH-BATCH3 #6: the street's right-button hover centring (0x709380)
+    // : with the RIGHT button held (dword_7B3B74) and no glide in
+    // flight (dword_7B3B7C), the first nonzero hit code under the pointer
+    // latches (dword_9008B8 forces the hover to it while held); a latch of
+    // a message icon 408-411 centres `cam` once on that category's newest
+    // message (0x482960 = latest_anchor, vtable+116 mode 1). Releasing the
+    // button (or a glide) clears the latch. Returns true when it centred.
+    bool strip_rmb_centre(int hit, bool rmb_held, bool glide,
+                          present::Camera& cam);
     // Advance the real-time blink clock by dt seconds.
     void tick(double dt);
     // The Esc ladder's Reader verb — ESC closes the front window.
@@ -209,29 +228,10 @@ public:
                                            std::vector<int>* inks = nullptr) const;
 
 private:
+    int rmb_latch_ = 0;   // dword_9008B8 (GH-BATCH3 #6)
 
     const AppContext& app_;
     UiCues& cues_;
-};
-
-// Reveal toast: the sim's / flip feed surfaces as a subtle
-// plaque when a HUMAN-gang scout/arrival flips a venue known (the loop's
-// reward moment used to land silently). One plaque, newest flip wins
-// (rate-limited by construction); stacks under the telegram toast when both
-// are live; not clickable.
-class RevealToast final : public Screen {
-public:
-    RevealToast(const Inbox& inbox, const AppAssets& assets)
-        : inbox_(inbox), assets_(assets) {}
-
-    double t = 0.0;     // seconds left
-    std::string text;   // the revealed venue
-
-    void draw(FrameContext& fc) override;
-
-private:
-    const Inbox& inbox_;
-    const AppAssets& assets_;
 };
 
 }  // namespace goc::game::ui

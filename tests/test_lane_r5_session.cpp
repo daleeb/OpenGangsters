@@ -218,21 +218,21 @@ GOC_TEST(rev2_f4_a_scenario_save_brings_its_own_economy_and_opponents_ai) {
     goc::game::Session::StartResult a = s.start_pick("Scene1", /*economy=*/2, /*opponents=*/3,
                                                      "L. T");
     EXPECT(a.started && a.scenario_start);
-    // A scenario start: the menu's economy band, the opponents byte at 0.
-    EXPECT_EQ(r.world.economy_strength(), goc::game::ui::kEconomyPct[2]);
+    // A scenario start: its own section-1 economy byte (100: 0x450F80), the opponents byte at 0.
+    EXPECT_EQ(r.world.economy_strength(), 100);
     EXPECT_EQ(r.world.opponents_ai(), 0);
     SaveSlot slot("goc_r5_f4_scenario");
     EXPECT(goc::core::save_world_state(r.world, s.scene_name, slot.file));
     goc::core::SaveGenIdentity gi;
     EXPECT(goc::core::peek_generation_identity(slot.file, &gi));
     EXPECT(gi.present && gi.has_session);
-    EXPECT_EQ(gi.economy_pct, goc::game::ui::kEconomyPct[2]);
+    EXPECT_EQ(gi.economy_pct, 100);
     EXPECT_EQ(gi.opponents_ai, 0);
 
     // The menu has moved to Low / Aggressive since.
     a = s.start_pick(slot.pick(), /*economy=*/0, /*opponents=*/2, "L. T");
     EXPECT(a.started && a.gsv_loaded && !a.scenario_start);
-    EXPECT_EQ(r.world.economy_strength(), goc::game::ui::kEconomyPct[2]);
+    EXPECT_EQ(r.world.economy_strength(), 100);
     EXPECT_EQ(r.world.opponents_ai(), 0);
 
     // The in-session reload takes the file's too (a quicksave of another run
@@ -241,7 +241,7 @@ GOC_TEST(rev2_f4_a_scenario_save_brings_its_own_economy_and_opponents_ai) {
     r.cmd->set_opponents_ai({1});
     goc::core::SaveView sv;
     EXPECT(s.reload_from_save(slot.file, sv));
-    EXPECT_EQ(r.world.economy_strength(), goc::game::ui::kEconomyPct[2]);
+    EXPECT_EQ(r.world.economy_strength(), 100);
     EXPECT_EQ(r.world.opponents_ai(), 0);
 
     // The ladder: the same image as v61 (the header block excised) carries no
@@ -251,7 +251,7 @@ GOC_TEST(rev2_f4_a_scenario_save_brings_its_own_economy_and_opponents_ai) {
     EXPECT(gi.present && !gi.has_session);
     a = s.start_pick(slot.pick(), /*economy=*/0, /*opponents=*/2, "L. T");
     EXPECT(a.started && a.gsv_loaded);
-    EXPECT_EQ(r.world.economy_strength(), goc::game::ui::kEconomyPct[0]);
+    EXPECT_EQ(r.world.economy_strength(), 100);
     EXPECT_EQ(r.world.opponents_ai(), 2);
 }
 
@@ -319,7 +319,7 @@ GOC_TEST(rev2_f4_cold_continue_takes_the_saves_knobs) {
     EXPECT(a.started && a.gsv_loaded);
     EXPECT(s.scene_name == "Scene1");
     EXPECT_EQ(r.world.week(), 4u);
-    EXPECT_EQ(r.world.economy_strength(), goc::game::ui::kEconomyPct[2]);
+    EXPECT_EQ(r.world.economy_strength(), 100);
     EXPECT_EQ(r.world.opponents_ai(), 0);
     EXPECT(a.restart_pick == "Scene1");
 }

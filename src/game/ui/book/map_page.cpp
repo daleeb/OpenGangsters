@@ -1,4 +1,5 @@
 #include "game/ui/book/map_page.h"
+#include "game/ui/book/strip_hit.h"
 
 #include <algorithm>
 #include <climits>
@@ -15,10 +16,14 @@
 #include "game/sim_commands.h"
 #include "game/target_gate.h"
 #include "game/ui/area_band.h"
+#include "game/ui/plan_overlays.h"
 #include "game/ui/book_map.h"
 #include "game/cell_info.h"
 #include "game/ui/book_tables.h"
+#include "game/ui/book/book_paint.h"
+#include "game/ui/verb_picker.h"
 #include "game/ui/hud_style.h"
+#include "game/ui/press_label.h"
 #include "game/world_queries.h"
 #include "game/ui/world_strip.h"
 #include "present/views/city_plan_view.h"
@@ -48,9 +53,7 @@ WidgetRect strip_item(const PageSpace& ps, const ui::B& base, int i) {
 // stages a cell of the planning phase's +0xFC mask - a type 1..10 master the
 // human does not hold, of vt+0x40 category 0 / 1 / 2 / 7 / 9 (a Lot among
 // them), within 0x5B05E0's reach of the human's blocks (game/setup_cover.h).
-// CHOICE (named): the settle contract (core::buy_target_class) stays a
-// conjunct, so the card never books a buy the settle refuses (retail's mask
-// also holds rival-held premises the settle then fails). Every other
+// No settle-contract conjunct (the old CHOICE is gone). Every other
 // building verb keeps stage_cell_ok.
 // S37: Collect Protection's page (4) passes +0xBC to
 // 0x5AB150 (0x5B1D70 case 4), the 0x5AB8A5-0x5ABAFB arm: Adjust's predicate
@@ -61,8 +64,10 @@ WidgetRect strip_item(const PageSpace& ps, const ui::B& base, int i) {
 bool building_stage_ok(const BookState& st, const core::CityGrid& g, int c, int r,
                        int human, core::OrderKind k) {
     if (k == core::OrderKind::BuyPremises)
-        return st.strip_cover.sites.buy.test(c, r) &&
-               core::buy_target_class(g, c, r) != core::BuyTarget::No;
+        // The +0xFC mask alone (0x5B1D70 case 1 L144 hands it to 0x5AB150).
+        // A lit rival-run shop books, walks and fails at the settle (0x4CC8F0 ->
+        // 0x49B700: the failure report).
+        return st.strip_cover.sites.buy.test(c, r);
     if (k == core::OrderKind::CollectProtection) return st.strip_cover.sites.collect.test(c, r);
     // S40: Run Business (page 3, +0x19C) and Guard Business (page 8, +0x1AC)
     // hand their planes to 0x5AB150 the same way (0x5B1D70 cases 3 / 8).
@@ -206,11 +211,20 @@ void MapPage::layout(const PageSpace& ps, WidgetList& wl, float px,
     // plate at (324,43) 55x413 covers the map's left edge; its non-slot
     // paper is dead -> deny and no click, its live slots ride the gang
     // page's verb strip ahead of this list).
-    if (!(clip.map_scale > 0) ||
-        (clip.book_open && clip.left_mode == BookLeft::Gang &&
-         page_hit(ps, px, py, ui::kVerbBandHit.x, ui::kVerbBandHit.y,
-                  ui::kVerbBandHit.w, ui::kVerbBandHit.h)))
+    // GL1 (1:1): the band is the plate itself. The book's hit chain 0x58F100
+    // asks the right-page-common records (0x58FE00) before the map: the verb
+    // strip (0x40569B -> 0x62ACA0) answers 10 - swallowed - on the plate's
+    // opaque pixels (0x408FC6 -> 0x6A1420: the frame at record + hotspot
+    // through its 1-bit mask) and 0 off them, where the map takes the click.
+    // The plate is drawn while the orders book is open over a roster.
+    if (!(clip.map_scale > 0))
         return;
+    if (clip.book_open && clip.left_mode == BookLeft::Gang && !clip.roster.empty()) {
+        const ui::VerbCat& vc = ui::kVerbCats[clip.book_cat];
+        const StripHit plate{ps, book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_lr),
+                             ui::kBVerbStrip, vc.base_fr, vc.lit_fr};
+        if (plate.on_plate(px, py)) return;
+    }
     // An armed order: the click GRADES / STAGES (the original holds the
     // pick in the 0x4C record until confirm 736). with
     // nothing armed and the layer off, the press moves nothing. Retail's map
@@ -375,7 +389,7 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
         // else the single pick 0x7564E0 (modes 1 / 5): the picked cell, and
         // a building cell (type 1..10) paints its footprint (vt+0x70) - the
         // cells sharing its master.
-        if (clip.order_pending >= 0 && clip.target_staged) {
+        if (clip.order_pending >= 0 && clip.target_staged && !clip.sel_cleared) {
             const std::size_t n = static_cast<std::size_t>(fw) * fh;
             if (!clip.area_sel.empty() && clip.area_sel.size() == n) {
                 sel = clip.area_sel;
@@ -402,7 +416,12 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
                         }
                     // (person click): a person's compound of type 6..10 is read as
                     // 0x528C00 reads it - every cell of its type in the block.
+                    // 0x528660: type 7 only for a size-9 charity.
+                    const core::Economy* sec = world.economy();
                     if (pc->type >= 6 &&
+                        (pc->type != 7 ||
+                         (sec && game::size_class(*grid, sec->state(), clip.target_fc,
+                                                  clip.target_fr) == 9)) &&
                         game::stage_target_class(static_cast<core::OrderKind>(
                             clip.order_pending)) == game::StageTargetClass::Person) {
                         const int bx = clip.target_fc - clip.target_fc % 5;
@@ -448,6 +467,9 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
             f.cam_y = pj.cam_y;
             f.layers = clip.map_layers;
             f.local_gang = human_g;
+            f.gangs = &world.gangs();
+            plan_child_live_ = false;         // the Rooftop child replaces the plan
+            f.mobiles = !world.planning();   // B: city+0x16E8 (0x756FE0 L828 / L1137)
             f.gang_rows = gang_rows(world);   // map+0x214
             f.econ = as.econ ? &*as.econ : nullptr;
             if (!clip.roster.empty() && (clip.map_layers & 8u))
@@ -507,7 +529,19 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
                                    static_cast<int>(clip.roster.size()) - 1))]) +
                     1);
             install(f);
+            // Refresh-all when the plan child is created, then the
+            // rotating row of every draw (0x4EE5B0).
+            ui::WorldPlanHook hook(*grid, human_g, &world.entities().all(),
+                                   &world.gangs());
+            if (!plan_child_live_) {
+                plan_child_live_ = true;
+                core::refresh_all_block_overlays(*grid, human_g, &world.entities().all(),
+                                                 &world.gangs());
+            }
+            f.hook = &hook;
+            f.refresh_row = ui::PlanRowClock::row();
             present::CityPlanView(*grid, art).render(d, 0, 0, d.w, d.h, f);
+            ui::PlanRowClock::advance(static_cast<int>(grid->height()));
         }
         for (int y = 0; y < mh; ++y) {
             const int sy = std::min(static_cast<int>(static_cast<float>(y) / pj.s),
@@ -578,29 +612,17 @@ void MapPage::draw(const BookPaint& p, float mx, float my) const {
             plot(x1, y);
         }
     }
-    // The press label of this level's child (0x4EC3D0 / 0x754570
-    // plate: fill 253, rule 213, text 134 at (3, 3)), scrolling with the map.
-    // Recorded reduction: the plate is clipped to the map client; the text is
-    // drawn only while the whole label is inside it.
+    // The press label of this level's child (0x4EC3D0 / 0x754570), as
+    // retail draws it (0x4EE5B0 0x756FE0): one opaque w x h surface
+    // - plate 253, 2-px rule 213, TextFont text 134 at (3, 3) - blitted by 0x5CF7C0 cut PER
+    // PIXEL at the client rect, scrolling with the map.
     if (clip.map_label.active && clip.map_label.level == clip.map_zoom && a.pal) {
         const BookState::MapLabel& lb = clip.map_label;
         const ui::BookMapProj pj = book_map_proj(clip, ps, bx_.app.world.grid());
         const int lx = mx0 + static_cast<int>(pj.px_x(lb.wx));
         const int ly = my0 + static_cast<int>(pj.px_y(lb.wy));
-        const auto& pal = *a.pal;
-        const int x0 = std::max({lx, mx0, 0}), y0 = std::max({ly, my0, 0});
-        const int x1 = std::min({lx + lb.w, mx0 + clip.map.w, out.w});
-        const int y1 = std::min({ly + lb.h, my0 + clip.map.h, out.h});
-        for (int y = y0; y < y1; ++y)
-            for (int x = x0; x < x1; ++x) {
-                const bool edge = x == lx || y == ly || x == lx + lb.w - 1 || y == ly + lb.h - 1;
-                out.px[static_cast<std::size_t>(y) * out.w + x] = pal[edge ? 213 : 253];
-            }
-        if (lx >= mx0 && ly >= my0 && lx + lb.w <= mx0 + clip.map.w &&
-            ly + lb.h <= my0 + clip.map.h) {
-            const SprFont* f = a.tip_font ? &*a.tip_font : a.ui_font ? &*a.ui_font : nullptr;
-            hud_text(out, f, lx + 3, ly + 3, 1, pal[134], lb.text);
-        }
+        ui::draw_press_label(out, a.ui_font ? &*a.ui_font : nullptr, lb.text, lx, ly, lb.w, lb.h,
+                             mx0, my0, clip.map.w, clip.map.h, *a.pal);
     }
     // The control strips (0x472AD0 / 0x472B90): edge plate, zoom strip with the
     // live view lit (hover previews the others), filter strip with each set
@@ -869,6 +891,7 @@ void MapPage::area_toggle(int c0, int r0, int c1, int r1) const {
     const std::vector<std::uint8_t> eligible = pick_mask(clip, world, g, human, kind);
     clip.area_sel.resize(eligible.size(), 0);
     clip.area_sel_kind = kind;
+    clip.recruit_plain_prompt = false;   // 0x5B7AD0 ran (page 11 -> "/ hood")
     ui::band_apply(ui::area_pick_mode(kind), eligible, clip.area_sel, fw, fh, c0,
                    r0, c1, r1);
     // The first selected cell anchors the order record (0x5B8DC0's dest).
@@ -943,6 +966,10 @@ void MapPage::person_click(int fc, int fr, bool on_map) const {
         if (a->type == 3 || a->type == 5 || a->type == 9)
             return (b->type == 3 || b->type == 5 || b->type == 9) &&
                    master_of_xy(ax, ay) == master_of_xy(x, y);
+        if (a->type == 7) {   // 0x528C00: only when 0x528500 == 9
+            const core::Economy* ec = world.economy();
+            return ec && b->type == 7 && game::size_class(g, ec->state(), ax, ay) == 9;
+        }
         if (a->type >= 6 && a->type <= 10) return b->type == a->type;
         return false;
     };
@@ -960,43 +987,61 @@ void MapPage::person_click(int fc, int fr, bool on_map) const {
             pick_r = fr;
         }
     } else {
-        // The City Plan's press 0x4ED9B0 (modes 1 / 5) walks the block's 25 cells row by
-        // row: a lit selected cell clears; the lit unselected ones are counted (v32) and
-        // the first is noted with its building's size (0x401249 -> 0x528500, v28). None
-        // lit and unselected: the pick clears (message 12). A count that is not that one
-        // building's size (two buildings, or a part): message 22 centres the map on the
-        // block, here the Rooftop rung (the recode's City-Plan navigation). Otherwise the
-        // first cell and its footprint are the selection (message 12).
+        // The City Plan's press 0x4ED9B0 (modes 1 / 5) walks the block's 25
+        // cells y outer, x inner. For a lit cell: a selected one clears its bit (L130);
+        // otherwise the FIRST such cell clears the whole selection, so every
+        // later selected lit cell counts as unselected. The first counted cell with no
+        // size yet is noted with 0x528500's size class (a church 3; type 0 /
+        // >= 11 give 0, so the next counted cell is noted instead) and v32 counts them
+        // all. v32 != 0 && v32 != size: message 22 (the selection stays emptied, the
+        // card's target is NOT refreshed, the map centres on the block, here the Rooftop
+        // rung, 0x5E5050). v32 == size: that cell + footprint is the selection.
+        // v32 == 0, even with nothing lit: message 12 on the selection as left.
         const int bx = fc - fc % 5, by = fr - fr % 5;
-        int lit = 0, count = 0;
+        const core::Economy* econ = world.economy();
+        const auto cell_size = [&](int c, int r) {
+            const core::Cell* cp =
+                g.at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+            if (!cp || !econ) return 0;
+            if (cp->type == 7 && g.charity_subkind(static_cast<std::uint32_t>(c),
+                                                   static_cast<std::uint32_t>(r)) == 1)
+                return 3;
+            return game::size_class(g, econ->state(), c, r);
+        };
+        int lit = 0, count = 0, size = 0;
+        bool cleared = false;
         for (int r = by; r < by + 5; ++r)
             for (int c = bx; c < bx + 5; ++c) {
                 if (!plane->test(c, r)) continue;
                 ++lit;
-                if (selected(c, r)) continue;
-                if (pick_c < 0) {
+                if (!cleared && selected(c, r)) continue;
+                cleared = true;
+                if (size == 0) {
                     pick_c = c;
                     pick_r = r;
+                    size = cell_size(c, r);
                 }
                 ++count;
             }
-        if (lit == 0) return;   // nothing lit in the block: nothing happens
-        if (count > 0) {
-            // The first building's size class (0x528500: the economics row's +64), read
-            // as its cell count in the block (REDUCTION: the recode's footprints).
-            int size = 0;
-            for (int r = by; r < by + 5; ++r)
-                for (int c = bx; c < bx + 5; ++c) size += same_building(pick_c, pick_r, c, r);
-            if (count != size) {
-                clip.map_zoom = ui::kBookMapRoofLevel;
-                clip.map_cx = ui::book_cell_world(bx + 2);
-                clip.map_cy = ui::book_cell_world(by + 2);
-                clip.map_dirty = true;
-                bx_.cues.play(UiCue::Click);
-                return;
-            }
+        if (lit == 0) {   // 0x4ED9B0: message 12 anyway
+            clip.sel_cleared = false;
+            person_pick_refresh();
+            bx_.cues.play(UiCue::Click);
+            return;
         }
+        if (count != 0 && count != size) {
+            clip.area_sel.clear();
+            clip.sel_cleared = true;   // the selection plane is empty; target_* stay
+            clip.map_zoom = ui::kBookMapRoofLevel;
+            clip.map_cx = ui::book_cell_world(bx + 2);
+            clip.map_cy = ui::book_cell_world(by + 2);
+            clip.map_dirty = true;
+            bx_.cues.play(UiCue::Click);
+            return;
+        }
+        if (count == 0) pick_c = pick_r = -1;
     }
+    clip.sel_cleared = false;
     clip.area_sel.clear();
     clip.target_fc = pick_c;
     clip.target_fr = pick_r;
@@ -1009,6 +1054,7 @@ void MapPage::person_pick_refresh() const {
     const core::World& world = bx_.app.world;
     clip.map_dirty = true;
     clip.target_victim = SIZE_MAX;
+    clip.recruit_plain_prompt = false;   // 0x5B7AD0 ran
     const auto clear = [&] {
         // 0x5B85F0(0): no selection, no target, "Select person".
         clip.area_sel.clear();
@@ -1055,7 +1101,9 @@ void MapPage::person_pick_refresh() const {
     if (fc < 0 || fr < 0) return clear();
     clip.strip_cover.refresh(world);
     const std::size_t p = game::page_row_person(clip.strip_cover.sites, clip.order_pending, g,
-                                                world.entities().all(), fc, fr);
+                                                world.entities().all(), fc, fr,
+                                                world.economy() ? &world.economy()->state()
+                                                                : nullptr);
     if (p == SIZE_MAX) return clear();
     // 0x5B85F0(person): his own cell and its footprint (vt+0x70) are the selection.
     const core::Entity& e = world.entities().all()[p];
@@ -1318,46 +1366,78 @@ void MapPage::lt_area_click(const PageSpace& cps, float click_x,
     if (cue) bx_.cues.play(UiCue::Click);
 }
 
-// The unarmed, layer-off press on the book map. The map
-// stands for the City Plan child at the City Plan level and the Rooftop child
-// at the Rooftop level; neither scrolls on a client press.
-//  * City Plan (0x4EC770): the block under the press, when on the
-//    map, gets the 0x4EC3D0 label for 4 s: its zone's text (block +0x64),
-//    w = text + 6, h = font + 6, above the pointer ((x - w / 2, y - h - 5)),
-//    pushed back inside the client (right / bottom edge, then x < 0 -> 4,
-//    y < 0 -> 0); the plate fill 253, rule 213, text 134 at (3, 3).
-//  * Rooftop (0x754420): a press inside the live chip opens the business
-//    popup 0x752BD0 on the chip's cell; else the cell under ((x + scroll) /
-//    20, (y + scroll + 2) / 20): none -> nothing; one -> the chip goes; a
-//    typed cell (vt+0x20 > 0) pressed again while the double-click latch
-//    dword_7B3B78 holds and it is the chip's cell dword_902C6C opens the
-//    popup, else gets the 0x754570 chip (same geometry and plate) for 4 s.
-//    Recorded reductions, as the street's own 0x754420 port: the latch is
-//    "the chip still live on that cell", a typed cell is one make_cell_info
-//    answers, the chip's text is the street chip's (kind / type text,
-//    "Unknown" until the business is known).
+// The unarmed, layer-off press on the book map. The
+// map stands for the City Plan child at the City Plan level and the Rooftop child at the
+// Rooftop level; neither scrolls on a client press.
+//  * City Plan (0x4EC770): WHILE THE LEFT BUTTON IS HELD on the client, every frame
+//    the block under the pointer, when on the map, gets the 0x4EC3D0 label for 4 s: its
+//    zone's text (block +0x64), w = text + 6, h = font + 6, above the pointer
+//    ((x - w / 2, y - h - 5)), pushed back inside the client (right / bottom edge, then
+//    x < 0 -> 4, y < 0 -> 0). TextFont, plate 253, 2-px rule 213, text 134 (press_label).
+//  * Rooftop (0x754E30 -> 0x754420, every frame the button is held on the client):
+//    the press edge this[99] is armed while the button is up; a press inside the live chip
+//    while it is armed opens the business popup 0x752BD0 on the chip's cell and swallows the
+//    press (0x7659E0); else the cell under ((x + scroll) / 20, (y + scroll + 2) / 20, C++
+//    truncation: idiv): none -> nothing; one -> the edge drops (the chip is not touched), then
+//    a typed cell (vt+0x20 > 0) pressed while the double-click pulse dword_7B3B78 holds and
+//    it is the cell the last chip was made for (dword_902C6C) opens the popup (+ swallow,
+//    chip off), else gets the 0x754570 chip for 4 s and becomes dword_902C6C. A cell of type
+//    0 / a negative type changes nothing: the old chip stays.
 // The popup itself is the shell's (biz_open_fc / _fr): retail's factory makes
 // it on top of the z-list (0x62CC00 afterSlot -1) and the book's window never
 // raises itself over it (MgmtPanel ctor 0x5FC220: this[14] = 0, so the
 // click raise 0x7357E0 does nothing).
+// The widget's press: latch the press for the per-frame service and run its first frame.
 void MapPage::plain_press(const PageSpace& cps, float click_x,
                           float click_y) const {
+    BookState& clip = bx_.st;
+    if (!bx_.app.world.grid()) return;
+    const int level = clip.map_zoom;
+    if (level != ui::kBookMapPlanLevel && level < ui::kBookMapRoofLevel) return;
+    clip.plain_held = true;
+    plain_service(cps, click_x, click_y);
+}
+
+// Per frame (BookScreen::input, after band_step): the held-button service 0x4EC770 / 0x754E30
+// run every tick. `active` = the book's map is the thing under the keyboard (open, no
+// news / save page / confirm). The press edge is armed on every frame the button is up.
+void MapPage::plain_hold(const PageSpace& ps, float mx, float my, bool lmb_down, bool active) {
+    BookState& clip = bx_.st;
+    if (!lmb_down) {
+        clip.plain_held = false;
+        clip.press_edge = true;   // 0x754E30: if (!dword_7B3B70) this[99] = 1
+        return;
+    }
+    if (!clip.plain_held) return;
+    const core::World& world = bx_.app.world;
+    const int level = clip.map_zoom;
+    if (!active || !up() || !world.grid() || !session_.view || clip.order_pending >= 0 ||
+        (level != ui::kBookMapPlanLevel && level < ui::kBookMapRoofLevel)) {
+        clip.plain_held = false;
+        return;
+    }
+    const WidgetRect wr = book_map_wrect(clip, ps);
+    if (!point_in_rect(mx, my, wr.x, wr.y, wr.w, wr.h)) return;   // this[37] == 9: the client
+    plain_service(ps, mx, my);
+}
+
+void MapPage::plain_service(const PageSpace& cps, float click_x, float click_y) const {
     BookState& clip = bx_.st;
     const core::World& world = bx_.app.world;
     if (!world.grid()) return;
     const core::CityGrid& g = *world.grid();
     const int level = clip.map_zoom;
-    if (level != ui::kBookMapPlanLevel && level < ui::kBookMapRoofLevel) return;
     const WidgetRect wr = book_map_wrect(clip, cps);
     const ui::BookMapProj pj = book_map_proj(clip, cps, world.grid());
     const float rx = click_x - static_cast<float>(wr.x);
     const float ry = click_y - static_cast<float>(wr.y);
     BookState::MapLabel& lb = clip.map_label;
     const AppAssets& as = bx_.app.assets;
-    const SprFont* f = as.tip_font ? &*as.tip_font : as.ui_font ? &*as.ui_font : nullptr;
+    // 0x4EC3D0 / 0x754570: TextFont (dword_80C3CC, 0x62C6D0).
+    const SprFont* f = as.ui_font ? &*as.ui_font : nullptr;
     const auto place = [&](std::string text, int fc, int fr) {
-        const int w = (f ? f->text_width(text) : static_cast<int>(text.size()) * 6) + 6;
-        const int h = (f ? f->line_height() : 8) + 6;
+        const int w = ui::press_label_w(f, text);
+        const int h = ui::press_label_h(f);
         int x = static_cast<int>(rx) - (w >> 1);
         int y = static_cast<int>(ry) - h - 5;
         if (x + w > wr.w) x = wr.w - w;
@@ -1381,42 +1461,90 @@ void MapPage::plain_press(const PageSpace& cps, float click_x,
         if (fc < 0 || fr < 0 || fc >= fw || fr >= fh) return;
         const std::size_t blk = static_cast<std::size_t>(fr / 5) * g.width() +
                                 static_cast<std::size_t>(fc / 5);
+        // GUARD: zone_label's "" default stands for retail's null-text crash (0x4EC3D0
+        // reads *a2 when the zone value is outside the switch).
         place(present::CityPlanView::zone_label(g.block_zone(blk)), fc, fr);
         return;
     }
-    // The Rooftop child: a press on the live chip is its button.
-    if (lb.active && lb.level == level) {
+    // The Rooftop child. A press inside the live chip while the edge is armed is its button.
+    if (clip.press_edge && lb.active && lb.level == level) {
         const float lx = pj.px_x(lb.wx), ly = pj.px_y(lb.wy);
         if (rx >= lx && rx <= lx + static_cast<float>(lb.w) && ry >= ly &&
             ry <= ly + static_cast<float>(lb.h)) {
             clip.biz_open_fc = lb.fc;
             clip.biz_open_fr = lb.fr;
             lb.active = false;
+            clip.plain_held = false;   // 0x7659E0: swallowed until the release
             return;
         }
     }
-    const int fc = pj.cell_x(rx), fr = pj.cell_y(ry + 2.0f * pj.s);
-    if (fc < 0 || fr < 0 || fc >= fw || fr >= fh) return;
-    const bool again = lb.active && lb.level == level && lb.fc == fc && lb.fr == fr;
-    lb.active = false;   // this[99] = 0
-    if (!as.econ) return;
-    const auto info = make_cell_info(g, *as.econ, fc, fr, world.economy());
-    if (!info) return;
-    if (again) {
-        clip.biz_open_fc = fc;
-        clip.biz_open_fr = fr;
+    // 0x75444E / 0x754463: idiv, truncation toward zero (the content point, design px).
+    const int tx = static_cast<int>((static_cast<float>(pj.cam_x) + rx / pj.s) / 20.0f);
+    const int ty = static_cast<int>((static_cast<float>(pj.cam_y) + ry / pj.s + 2.0f) / 20.0f);
+    if (tx < 0 || ty < 0 || tx >= fw || ty >= fh) return;   // 0x664D50: 0 off the grid
+    const core::Cell* cell = g.at(static_cast<std::uint32_t>(tx), static_cast<std::uint32_t>(ty));
+    if (!cell) return;
+    const core::Cell* kc = game::resolve_master(g, *cell);   // a part forwards (0x6B79A0)
+    clip.press_edge = false;                                  // this[99] = 0; the chip stays
+    if (!kc || static_cast<std::int8_t>(kc->kind_code) <= 0) return;   // (char)vt+0x20 > 0
+    if (clip.dbl.pulse() && clip.last_chip_fc == tx && clip.last_chip_fr == ty) {
+        clip.biz_open_fc = tx;
+        clip.biz_open_fr = ty;
+        lb.active = false;
+        clip.plain_held = false;   // 0x7659E0
         return;
     }
-    std::string text = !info->kind_name.empty()   ? info->kind_name
-                       : !info->type_text.empty() ? info->type_text
-                                                  : "Unknown";
-    if (const core::Cell* kc = g.at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr))) {
-        kc = game::resolve_master(g, *kc);
-        if (kc && (kc->is_business() || kc->type == 2 || kc->type == 4) &&
-            !bx_.wq.biz_known(kc))
-            text = "Unknown";
+    place(bx_.wq.rooftop_chip_text(*kc), tx, ty);
+    clip.last_chip_fc = tx;   // dword_902C6C
+    clip.last_chip_fr = ty;
+}
+
+// 0x5B7800 (@0x5B780D-@0x5B7841) + 0x5B0E10 (the inner 3x3 of every
+// block set in +0x164) AND 0x412320 with the page plane (+11784); the map op follows.
+void preselect_lieutenant_area(BookState& st, const core::World& w, std::size_t lieut) {
+    st.area_sel.clear();
+    st.target_staged = false;
+    st.target_victim = SIZE_MAX;
+    const core::CityGrid* g = w.grid();
+    if (!g || lieut == SIZE_MAX) return;
+    const std::vector<std::uint8_t>* area =
+        w.lieutenant_area(static_cast<std::uint32_t>(lieut) + 1);
+    const int kind = st.order_pending;
+    if (!area || kind < 0) return;
+    const int fw = static_cast<int>(g->fine_width());
+    const int fh = static_cast<int>(g->fine_height());
+    const int bw = static_cast<int>(g->width());
+    const std::vector<std::uint8_t> plane =
+        pick_mask(st, w, *g, static_cast<int>(human_gang_slot(w)), kind);
+    std::vector<std::uint8_t> sel(static_cast<std::size_t>(fw) * fh, 0);
+    bool any = false;
+    int fc0 = -1, fr0 = -1;
+    for (std::size_t b = 0; b < area->size(); ++b) {
+        if (!(*area)[b]) continue;
+        const int bc = static_cast<int>(b % static_cast<std::size_t>(bw));
+        const int br = static_cast<int>(b / static_cast<std::size_t>(bw));
+        for (int r = br * 5 + 1; r <= br * 5 + 3 && r < fh; ++r)
+            for (int c = bc * 5 + 1; c <= bc * 5 + 3 && c < fw; ++c) {
+                const std::size_t i = static_cast<std::size_t>(r) * fw + c;
+                if (i < plane.size() && plane[i]) sel[i] = 1;
+            }
     }
-    place(std::move(text), fc, fr);
+    for (int r = 0; r < fh && !any; ++r)
+        for (int c = 0; c < fw; ++c)
+            if (sel[static_cast<std::size_t>(r) * fw + c]) {
+                any = true;
+                fc0 = c;
+                fr0 = r;
+                break;
+            }
+    if (!any) return;
+    st.area_sel = std::move(sel);
+    st.area_sel_kind = kind;
+    st.target_fc = fc0;
+    st.target_fr = fr0;
+    st.target_staged = true;
+    st.map_dirty = true;
+    clamp_staged_crew(st);
 }
 
 }  // namespace goc::game::ui::book

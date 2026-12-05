@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "data/xtx/data_file.h"
+
 namespace goc::data {
 
 class GameConstants {
@@ -43,8 +45,20 @@ public:
         kCivilianHostilityBase = 39,   // (20)
         kHoodHostilityRange = 42,      // dword_902830 (256)
         kHoodHostilityBase = 43,       // dword_902B44 (0)
+        kJudgeFearRange = 28,          // dword_902AB4 (128): 0x4870E0
+        kJudgeFearBase = 29,           // dword_902ABC (0)
+        kJudgeHostilityRange = 54,     // dword_9028C0 (128): 0x4870E0
+        kJudgeHostilityBase = 55,      // dword_902868 (128)
+        kJudgeSquealBase = 81,         // dword_90280C: the judge's +0x20 channel base (0x4871C0)
         kMayorHostilityRange = 56,     // dword_9027A0 (128)
         kMayorHostilityBase = 57,      // dword_902844 (128)
+        kOwnerSquealBase = 63,         // byte_90277C (125): the keeper's +0x20 baseline term (0x5A4520 L11)
+        kIllegalSquealBase = 67,       // ILLEGALPERSON_SQUEAL_BASE (100): 0x462A80
+        kHoodSquealBase = 69,          // HOOD_SQUEAL_BASE (100): 0x6F9720
+        kPoliceSquealBase = 71,        // POLICE_SQUEAL_BASE (200): the constable vt+0x78
+        kFbiSquealBase = 75,           // FBI_SQUEAL_BASE (250): the agent vt+0x78
+        kReligiousSquealBase = 87,     // RELIGIOUS_LEADER_SQUEAL_BASE (200): 0x4692D0 f.24
+        kMayorSquealBase = 83,         // dword_902A98: the mayor's +0x20 crime channel base (0x4C31F0)
         kLoyaltyRange = 88,        // (192)
         kLoyaltyBase = 89,         // (64)
         kOwnerCaseBribeBase = 90,  // (500)
@@ -88,8 +102,10 @@ public:
 
     // Parse decoded Constants text: 138 sequential int tokens (comments skip).
     static std::optional<GameConstants> parse(const std::string& text);
-    // Load + XTX-decode Data\Constants.xtx (falls back to Constants.txt).
-    static std::optional<GameConstants> load_from_dir(const std::string& data_dir);
+    // Load Data\Constants.txt through read_data_file (0x72AED0 @0x72AEF3; plain
+    // .txt first, the .xtx decoded as the fallback - 0x701470, no content sniff).
+    static std::optional<GameConstants> load_from_dir(const std::string& data_dir,
+                                                      DataLoadError* err = nullptr);
 
     std::size_t size() const { return values_.size(); }
     // Value at file-order index i; `fallback` when the file was short (the

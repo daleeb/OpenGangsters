@@ -238,6 +238,11 @@ GOC_TEST(driving_board_alight_round_trip) {
     }
     EXPECT(person != static_cast<std::size_t>(-1));
     if (person == static_cast<std::size_t>(-1)) return;
+    // KIT1 (GOCS v109, 0x4C5810 / 0x49C530): a crew drives only the cars on its lieutenant's
+    // list; give the chosen man's gang cars to him (the old "any garage car" set-up).
+    for (auto& v : w->entities_mutable().all_mutable())
+        if (v.kind == goc::core::EntityKind::Vehicle && v.gang == gang)
+            v.car_holder1 = static_cast<std::uint32_t>(person) + 1;
 
     // Confirm the staged garage exists (>= 2 gang cars seeded at the HQ).
     std::size_t garage = 0;
@@ -489,6 +494,11 @@ GOC_TEST(driving_parked_cars_hold_kerb_pose) {
             }
         }
         if (unit == static_cast<std::size_t>(-1)) continue;
+        // KIT1 (GOCS v109, 0x4C5810 / 0x49C530): a crew drives only the cars on its lieutenant's
+        // list; give the chosen man's gang cars to him (the old "any garage car" set-up).
+        for (auto& v : w->entities_mutable().all_mutable())
+            if (v.kind == goc::core::EntityKind::Vehicle && v.gang == g)
+                v.car_holder1 = static_cast<std::uint32_t>(unit) + 1;
         int dc = -1, dr = -1;
         for (std::size_t o = 0; o < w->gangs().size(); ++o) {
             const auto& gd = w->gangs()[o];
@@ -548,6 +558,11 @@ GOC_TEST(driving_aborted_journey_parks_legal) {
     }
     EXPECT(person != static_cast<std::size_t>(-1));
     if (person == static_cast<std::size_t>(-1)) return;
+    // KIT1 (GOCS v109, 0x4C5810 / 0x49C530): a crew drives only the cars on its lieutenant's
+    // list; give the chosen man's gang cars to him (the old "any garage car" set-up).
+    for (auto& v : all)
+        if (v.kind == goc::core::EntityKind::Vehicle && v.gang == gang)
+            v.car_holder1 = static_cast<std::uint32_t>(person) + 1;
     int dest_c = -1, dest_r = -1;
     for (std::size_t g = 0; g < w->gangs().size(); ++g) {
         const auto& gd = w->gangs()[g];
@@ -756,6 +771,8 @@ GOC_TEST(driving_city14_cross_river_and_built_target_gate) {
     }
     EXPECT(car != static_cast<std::size_t>(-1));
     if (car == static_cast<std::size_t>(-1)) return;
+    // KIT1 (GOCS v109, 0x4C5810 / 0x49C530): the test car is on the walker's own list.
+    all[car].car_holder1 = static_cast<std::uint32_t>(person) + 1;
 
     // A bridge column (straight, an avenue bridge) gives both banks a walk
     // and drive link: scan for a straight lane cell pair either side.

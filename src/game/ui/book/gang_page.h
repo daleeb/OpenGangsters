@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "game/ui/book/book_page.h"
 #include "game/ui/book/edit_line.h"
@@ -25,6 +26,10 @@ namespace goc::core {
 class World;
 struct Order;
 }
+
+namespace goc::game {
+struct CmdResult;
+}  // namespace goc::game
 
 namespace goc::game::ui {
 struct DragPayload;
@@ -97,9 +102,12 @@ bool same_booked_order(const core::Order& a, const core::Order& b);
 bool card_order_is_duplicate(const core::World& w, std::size_t gang, std::size_t leader,
                              const core::Order& o);
 // (item 4): a booked card's second line - the Recruit's class caption
-// (0x5B3440 case 0xF: record +32 -> 0x404C96; the recode reads the class off
-// the man it is for), else the order's name.
+// (0x5B3440 case 0xF: record +32 -> 0x404C96: the record's own byte, never
+// the man), else the order's name.
 std::string booked_card_order_line(const core::World& w, const core::Order& o);
+// The Deaths report's node indices into OrderSystem::dead_log for a colour tab (0x4AD030
+// through the 0x43A8F0 filter).
+std::vector<std::size_t> deaths_report_nodes(const core::World& w, int gang_tab);
 // A booked card's third line: the person it is on (0x5B8920), else an area
 // kind's 0x5B7AD0 area arm ("Territory selected" / "Select territory"), else
 // the place. Empty when it names nothing.
@@ -197,11 +205,32 @@ void pay_clip_close(const BookContext& bx);
 // (0x416A70(1) / 0x416B20(1)'s callers: the roster-tab select 0x5EE200, the sheet's
 // back 0x417780(1), the other pages' handlers, the drags).
 void pay_clip_sync(const BookContext& bx);
+// A spinner press latches its id (0x5E6C20 step on the press frame);
+// book_spin_tick then repeats it once per frame from 300 ms on while LMB stays down
+// (0x5E4500, +9800), silent, the pointer ignored (+148 is latched).
+void spin_press(const BookContext& bx, int id, bool hp_clip);
+void book_spin_tick(const BookContext& bx, bool lmb_down);
 // A new store (a load, a restore): the clip lets go without a commit.
 inline void pay_clip_drop(BookState& st) {
     st.pay_clip_ent = SIZE_MAX;
     st.pay_clip_hood = false;
+    st.pay_clip_spec = 0;
 }
+// FU1: the accountant's (spec 1, left page 7) and the lawyer's (spec 2, left page 8)
+// card clips. The card's man while his page is up, else SIZE_MAX.
+std::size_t spec_clip_subject(const BookState& st, const core::World& w, int spec);
+// 'j' (106) on the specialist card (0x5E84B0 / 0x5E8D70): +5206 == 1 shuts it (the
+// accountant's 0x406938 = 0x4172C0, the lawyer's 0x4023D3 = 0x417300: commit through
+// 0x680250 / 0x6803C0 = 0x40355D, the wage); else it opens (0x401807 = 0x418290 /
+// 0x403AA3 = 0x4182C0) on the card's man with +16696 := his +0x7E.
+void spec_clip_toggle(const BookContext& bx, int spec);
+// The clip's spinners 158 / 159 (the pages' held handlers 0x5E8BA0 / 0x5E9640: +16696
+// +1 below 999 / -1 above 0; the recode steps once per press, as the card clip).
+void spec_clip_layout(const BookContext& bx, const PageSpace& ps, WidgetList& wl);
+// The right pass's draw (0x471280: the accountant's from table +5100
+// +50 / +56 / +70 / +84 / +182 / +188, the lawyer's from +5108 +6 / +12 /
+// +26 / +40 / +138 / +144).
+void spec_clip_draw(const BookContext& bx, const BookPaint& p, float mx, float my);
 
 class GangPage {
 public:
@@ -235,11 +264,22 @@ private:
     void confirm_fire(std::size_t ent, bool kill) const;
     // The hood whose sheet is up (SIZE_MAX none).
     std::size_t hood_sheet() const;
+    // (lane PAY1): the hood sheet's Promote is state 2 (0x5FF5E0, the
+    // roster count +312 at 8; the recode's count is ui::lieutenant_count, the gate the
+    // drag promote and the Hoods page's 157 use).
+    bool promote_full() const;
     // Book the job card's order for `unit` of gang `hg` through the
     // booking gate (0x5B9C00 from the GroupTime check on). Kept: the card
     // closes. Refused: the reason is voiced, a -10 trim goes back into the
     // card's selection and the card stays up.
     void book_card(std::size_t hg, std::size_t unit, const core::Order& o) const;
+    // The duplicate-order box's three exits and the shared tails. `card_refused` is
+    // book_card's refusal tail (voice, the -10 trim, status); `card_booked` its success tail
+    // (the planes, the browse to the new record, the card closes).
+    void card_refused(const core::Order& o, const CmdResult& r) const;
+    void card_booked(std::size_t hg, const core::Order& o, bool planned) const;
+    void gate_booked_card(std::size_t hg, std::size_t entry, const core::Order& o) const;
+    void unbook_card(std::size_t hg, std::size_t entry, const core::Order& o) const;
 
     const BookContext& bx_;
     GangShell sh_;

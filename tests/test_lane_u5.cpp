@@ -243,71 +243,7 @@ goc::core::CityGrid u5_flat_grid(std::uint32_t bw, std::uint32_t bh) {
     return goc::core::CityGrid::from_generated(bw, bh, std::move(cells), {}, {});
 }
 
-struct U5Box {
-    int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
-    bool empty() const { return x1 < 0; }
-};
-U5Box u5_diff_box(const Framebuffer& a, const Framebuffer& b) {
-    U5Box m;
-    for (int y = 0; y < a.h; ++y)
-        for (int x = 0; x < a.w; ++x) {
-            const std::size_t i = static_cast<std::size_t>(y) * a.w + x;
-            if (a.px[i].r == b.px[i].r && a.px[i].g == b.px[i].g && a.px[i].b == b.px[i].b)
-                continue;
-            m.x0 = std::min(m.x0, x);
-            m.y0 = std::min(m.y0, y);
-            m.x1 = std::max(m.x1, x);
-            m.y1 = std::max(m.y1, y);
-        }
-    return m;
-}
-
 }  // namespace
-
-// The street-tier borders (a recode stand-in: retail draws no territory in
-// the street view) and the medium-tier wash lie on the claimed block's
-// diamond as retail's transform places it (0x7380D0): block
-// (3, 3) spans map (1440..1920)^2, its diamond W corner at view
-// (2880, -49), N (3360, -289), E (3840, -49), S (3360, 191), centre
-// (3360, -49). The old projection left out the - 49 (borders and wash 49 px
-// below the blocks).
-GOC_TEST(u5_territory_overlay_on_the_block_diamond) {
-    auto grid = u5_flat_grid(8, 8);
-    (*grid.block_claims_mutable(3, 3))[0] = 200;   // gang 0 alone
-    goc::assets::TileBank empty;
-    goc::assets::LocationsDat notpl;
-    IsoView view(grid, empty, notpl);
-    const goc::assets::Rgba bg{10, 12, 18, 255};
-    for (float z : {1.0f, 0.5f}) {   // border tier, wash tier
-        for (int flip = 0; flip < 2; ++flip) {
-            Camera cam;
-            cam.set_focus(3360.0f, -49.0f);   // the block's centre
-            cam.set_zoom(z);
-            cam.set_flipped(flip != 0);
-            const auto frame = [&](bool on) {
-                view.set_territory_overlay(on);
-                Framebuffer fb;
-                fb.w = 1024;
-                fb.h = 768;
-                fb.px.assign(static_cast<std::size_t>(fb.w) * fb.h, bg);
-                view.render(fb, cam);
-                return fb;
-            };
-            const U5Box b = u5_diff_box(frame(true), frame(false));
-            std::printf("  zoom %.1f %s: overlay box [%d,%d]..[%d,%d], mid (%d,%d)\n", z,
-                        flip ? "flipped" : "plain  ", b.x0, b.y0, b.x1, b.y1,
-                        (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
-            EXPECT(!b.empty());
-            if (b.empty()) continue;
-            // Centred on the block's centre, which the camera puts on the
-            // screen centre (512, 384) in both modes; the diamond is
-            // 960 x 480 map-view px (times the zoom).
-            EXPECT(std::abs((b.x0 + b.x1) / 2 - 512) <= 3);
-            EXPECT(std::abs((b.y0 + b.y1) / 2 - 384) <= 3);
-            EXPECT(std::abs((b.y1 - b.y0) - static_cast<int>(480.0f * z)) <= 6);
-        }
-    }
-}
 
 // ---- item 3: the watch window's own flip --------------------------------------
 
@@ -599,8 +535,11 @@ GOC_TEST(u5_pointer_just_off_the_top_left_edge_is_the_edge_cell) {
     in.click_x = px;
     in.click_y = py;
     goc::game::PickMode pick = goc::game::PickArmed{3};
+    // Re-pin: the issue goes to the street selection list only (0x70C780 L128 /
+    // 0x70D2F0 L121), no roster fallback - put the man on the list first (0x70C0D0).
+    street.debug_select(actor);
     rig.cues.rows.clear();
-    street.armed_click(fc, in, pick, actor, 1.0f, rig.cmd, rig.cues);
+    street.armed_click(fc, in, pick, 1.0f, rig.cmd, rig.cues);
     const bool clicked = !rig.cues.rows.empty() &&
                          rig.cues.rows.back() == goc::game::ui::UiCue::Click;
     std::printf("  mode 3 on the strip: %s\n", clicked ? "issued" : "denied");
@@ -608,7 +547,7 @@ GOC_TEST(u5_pointer_just_off_the_top_left_edge_is_the_edge_cell) {
     // The rotate pivot on the strip glides (block of cell (30, 0): centre
     // cell (32, 2)).
     goc::game::PickMode rot = goc::game::PickRotate{};
-    street.armed_click(fc, in, rot, SIZE_MAX, 1.0f, rig.cmd, rig.cues);
+    street.armed_click(fc, in, rot, 1.0f, rig.cmd, rig.cues);
     EXPECT(std::holds_alternative<goc::game::PickGlide>(rot));
     if (const auto* gl = std::get_if<goc::game::PickGlide>(&rot)) {
         float bx = 0.0f, by = 0.0f;

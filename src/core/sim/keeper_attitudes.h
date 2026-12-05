@@ -13,6 +13,14 @@ namespace goc::core {
 // classification: a gang-held premises slot hosts its owner gang).
 bool keeper_is_class15(const Cell& m);
 
+// 0x5A4520 (vt+0x78 of the M base): a keeper's +0x20[g] baseline, 8-bit and
+// wrapping: hostility[g] + base (byte_90277C = Constants[63]) + (0x6096B0(g) ? 0 : 0x14) -
+// fear[g]. 0x6096B0 = gang g exists and its turf holds block (bx, by); gang_exists false
+// when the caller knows it does not (the grid alone only sees the turf bit). 0x5A2CD0
+// seeds a new keeper with this at block (0, 0) (his Pos is still (-1, -1)).
+std::uint8_t keeper_crime_baseline(const CityGrid& grid, const Cell& c, int g, std::uint32_t bx,
+                                   std::uint32_t by, bool gang_exists = true);
+
 // 0x4692D0 (vt+0x50 of the class-24 priests, the 0x660B70 walk @0x660BD1, rollover step
 // 22): for x = +0x70 - 50 .. +0x70 + 50 (outer) and y = +0x72 - 50 .. +0x72 + 50 (inner),
 // the cell 0x664D50(x, y) (none off the map) of type 1..10 (signed vt+0x20) that is its own
@@ -33,8 +41,8 @@ void keeper_fear_decay(CityGrid& grid);
 // 0x6272B0 is the business master's vt+0x18, reached only from the rollover's 0x557A40 block
 // walk): a keeper whose cell has a racket owner takes vt+0x6C(owner +0xF8, d) with d by the
 // block's protection tier toward the owner (block +0x79 + owner): 0 -> -16, 1 -> -8, 3 -> +2,
-// 4 -> +10, any other -> nothing. The recode reads the tier off the cell's racket_level, the
-// copy Adjust Protection (0x4C9820) and the racket install stamp from the block byte.
+// 4 -> +10, any other -> nothing. The recode reads that block byte live
+// (CityGrid::block_prot_levels), as 0x6272B0 does, not the cell's racket_level copy.
 void keeper_racket_tier_drift(CityGrid& grid);
 
 }  // namespace goc::core

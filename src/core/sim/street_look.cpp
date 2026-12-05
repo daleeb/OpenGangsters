@@ -287,10 +287,18 @@ void World::street_look_index() {
     const std::size_t h = grid_->height() * 5u;
     look_cell_head_.assign(w * h, 0);
     look_cell_next_.assign(all.size(), 0);
-    for (std::size_t i = all.size(); i-- > 0;) {   // head-insert: index order
+    // 0x6F69A0 walks each cell's occupant chain head first (0x61EF40 / 0x61EF60,
+    // @0x6F69F1 / @0x6F6A9C), newest placement first: head-insert in ascending placement
+    // order (EntityStore::chain_sort gives newest first, so walk it backwards).
+    std::vector<std::size_t> order;
+    order.reserve(all.size());
+    for (std::size_t i = 0; i < all.size(); ++i)
+        if (all[i].kind == EntityKind::Person && all[i].raw_tag >= 0x10 && !all[i].custody)
+            order.push_back(i);
+    entities_.chain_sort(order);
+    for (std::size_t oi = order.size(); oi-- > 0;) {   // head-insert: oldest first
+        const std::size_t i = order[oi];
         const Entity& e = all[i];
-        if (e.kind != EntityKind::Person || e.raw_tag < 0x10) continue;
-        if (e.custody) continue;
         std::uint16_t col = e.fine_col, row = e.fine_row;
         if (e.aboard) {
             if (e.vehicle_index1 == 0 || e.vehicle_index1 > all.size()) continue;

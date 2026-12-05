@@ -64,19 +64,10 @@ constexpr int gang_star_row(int row, bool hot66 = false) {
     return (hot66 ? 17 : 34) + (row & 3);
 }
 
-// LEGACY (pre-PT2 slot binding, gang -> rows {0, 2, 1, 3}): no draw site
-// reads these; they stay only for the pins that encode
-// them (test_poi_icons, test_ngang_ui) until main retires those pins.
-constexpr int gang_colour_row(int gang) {
-    constexpr int kRow[4] = {0, 2, 1, 3};
-    return kRow[gang & 3];
-}
-
 // --- Dots.spr ------------------------------------------------------------
 constexpr int kDotsRingPolice = 4;    // light-blue ring (kinds 0x11/0x12/0x21)
 constexpr int kDotsRingUnknown = 5;   // grey ring (seen, gang unidentified)
 constexpr int kDotsRingFbi = 6;       // white ring (kinds 0x13/0x14/0x22)
-constexpr int dots_ring_gang(int gang) { return gang_colour_row(gang); }   // LEGACY
 // Anonymous-person crowd dot: 7 + (entity id & 15).
 constexpr int dots_crowd(std::uint32_t entity_id) {
     return 7 + static_cast<int>(entity_id & 15u);
@@ -85,15 +76,7 @@ constexpr int dots_crowd(std::uint32_t entity_id) {
 // --- Headquarters.spr ----------------------------------------------------
 // Gang HQ circle. hot66 selects the strategic-panel twin set (fr 13-16,
 // hotspot (6,6)); default = the rooftop/squad-watch set (fr 9-12, hot(0,0)).
-// LEGACY slot binding (hq_circle_row is the draw sites' pick).
-constexpr int hq_circle(int gang, bool hot66 = false) {
-    return (hot66 ? 13 : 9) + gang_colour_row(gang);
-}
 // Other gang-owned site star (fr 34-37 hot(0,0) / strategic twin 17-20).
-// LEGACY slot binding (gang_star_row is the draw sites' pick).
-constexpr int gang_star(int gang, bool hot66 = false) {
-    return (hot66 ? 17 : 34) + gang_colour_row(gang);
-}
 // Municipal POI icon by grp6 sub-kind (CellType8 +0x44; file
 // order). Exact switch from 0x756FE0 @0x7581xx / 0x4A9F60 (cases 0..0xC):
 //   0 City Hall->21 flag   1 Courthouse->28 scales  2 Empl. Exchange->24

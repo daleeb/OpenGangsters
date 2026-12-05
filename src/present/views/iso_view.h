@@ -43,21 +43,6 @@ struct Framebuffer {
     // span is [floor(sx), floor(sx + w*z)) ), so scaled composites stay
     // seam-free at any zoom. z == 1 falls through to the fast integer blit.
     void blit_scaled(const goc::assets::Tile& t, float sx, float sy, float z);
-    // While set, blit/blit_scaled write every opaque texel through
-    // the overlay-layer wash — retail's tinted roof path (0x756FE0: a
-    // DDBLT_COLORFILL of the tint, then the punched mediumroofs variant
-    // with SRCCOLORKEY), the territory pass's truecolor constant-ratio
-    // model: out = art * 218/255 * (255-90)/255 + tint * 90/255. Null =
-    // the plain blit (byte-identical).
-    const goc::assets::Rgba* wash = nullptr;
-    goc::assets::Rgba washed(goc::assets::Rgba s) const {
-        constexpr unsigned kTintNum = 90, kArtDim = 218;
-        const auto mix = [&](unsigned a, unsigned t) {
-            return static_cast<std::uint8_t>(
-                (a * kArtDim * (255 - kTintNum) / 255 + t * kTintNum) / 255);
-        };
-        return {mix(s.r, wash->r), mix(s.g, wash->g), mix(s.b, wash->b), s.a};
-    }
 };
 
 class IsoView {
@@ -97,6 +82,14 @@ public:
     // 5x5 feather of sub-cell (col%5, row%5) on `ring`, the Remove Buildings
     // core override, clamped to `levels`-2. Returns the levels to draw
     // (the top one swaps to the interior cap).
+    // Inside the cut, level 0 drawn with its own record (retail v114 == 1, v155 set):
+    // no masked-level cap and no bit-14 post-pass (0x5C7430 L448 / L743). cut_levels returns it
+    // for a special or non-core single-level cell; the stub swap (1) is the same state.
+    static constexpr int kCutKeepOwn = -2;
+    static bool cut_single_keep(int cut) { return cut == 1 || cut == kCutKeepOwn; }
+    // The count <= 1 arm of 0x5C7430 for a SINGLE-level cell: 1 = level 0 swapped to
+    // the ground stub, kCutKeepOwn = kept (special / non-core). Byte +6 is a signed test.
+    static int cut_single(const goc::core::Cell& c, int ring, bool removed, bool flip);
     static int cut_keep(int sx, int sy, bool flip, int ring,
                         bool buildings_removed, std::size_t levels);
     // The 0x5C7430 5x5 feather alone: the keep for `ring` and whether the
@@ -159,51 +152,9 @@ public:
         return facing;
     }
 
-    // Gang-territory overlay (T23): two zoom tiers on the T toggle.
-    //   * Street tier (zoom > kTerritoryTintZoom): block-border diamonds in
-    //     the dominant gang's colour where the neighbour differs (recode
-    //     stand-in for the missing rooftop view, unchanged from v0.13.20).
-    //   * Medium/rooftop tier (zoom <= kTerritoryTintZoom = the zoom band
-    //     where the recode's free zoom-out substitutes for the original's
-    //     20px-per-cell medium map): the retail AREA-TINT model of
-    //     RooftopView_Render 0x756FE0 (IDA-adjudicated 2026-07-15) — each
-    //     covered cell is drawn as a solid palette-colour fill with the
-    //     punched "tint variant" art over it (mediumroofs.tyl pair banks
-    //     map[500]/map[501]; Blt DDBLT_COLORFILL {dwFillColor=tint} +
-    //     BltFast SRCCOLORKEY, 0x757BF0..0x757C56). In truecolor that
-    //     composites as a constant-ratio wash: out = mix(art, tint, punch
-    //     duty ~40% measured off the real bank). Retail tint indices
-    //     (game.pal): territory layer 0xB7 orange; 0xBC / 0xD6 / 0xE3 /
-    //     0xFF for the sibling layers. Retail shows ONE gang mask at a
-    //     time (BitGrid at view+0x1F4, single tint); the recode keeps its
-    //     committed all-gangs-at-once extension, colouring each block's
-    //     wash by the dominant claimant (documented deviation; the border
-    //     tier already established the per-gang palette).
-    //   view_ptr->set_territory_overlay(!view_ptr->territory_overlay());
-    void set_territory_overlay(bool on) { territory_ = on; }
-    bool territory_overlay() const { return territory_; }
-    // Zoom at/below which the territory overlay switches from block borders
-    // to the medium-tier area tint. 96px/cell street art at z0.5 = 48px/cell,
-    // the recode band closest to the original's 20px/cell medium map.
-    static constexpr float kTerritoryTintZoom = 0.5f;
-
-    // The rooftop view's overlay-layer word (retail view+0x200,
-    // toggled by RooftopView_ToggleOverlayLayer 0x754960 from strip ids
-    // 108..117). Territory (0x800) is the territory_ flag above; the recode
-    // draws one more bit:
-    //   * 0x10 Land Value — 0x756FE0: every content cell (cell
-    //     type vt+0x20 != 0) tints by its block's land value,
-    //     kLandValueTint[block+0x68 >> 5] (the 8-step table the draw
-    //     builds at 0x756FF9-0x757041), drawn through the same fill +
-    //     punched-variant path as the territory wash (one constant-ratio
-    //     wash in truecolor). Needs set_palette (game.pal).
-    static constexpr std::uint32_t kLayerLandValue = 0x10;
-    static constexpr std::uint8_t kLandValueTint[8] = {0x7C, 0x7C, 0x08,
-                                                       0x04, 0x07, 0xF7,
-                                                       0x03, 0x03};
-    void set_overlay_layers(std::uint32_t bits) { layers_ = bits; }
-    std::uint32_t overlay_layers() const { return layers_; }
-    void set_palette(const goc::assets::Palette* pal) { pal_ = pal; }
+    // Retail's street view (0x7074E0) draws no territory /
+    // Land Value layer; the layer word is carried by the app (street window
+    // +0x214, app.cpp), the Rooftop and City Plan draw it.
 
     // Sprite-detail option (high draws the full detail
     // level + tag-4 ground slices; low forces details[0] and no slices).
@@ -250,9 +201,7 @@ public:
     // Optional person sprite bank (PeopleSprites.dat); when set, Person-kind
     // entities render as layered paper-doll sprites instead of markers.
     void set_people(const goc::assets::PeopleBank* bank) { people_ = bank; }
-    // Optional gang-id diamond bank (6id.spr, 30 frames = 5 colours x 6): drawn
-    // over gang persons' heads by the person overlay drawer.
-    void set_gang_flags(const goc::assets::SpriteBank* bank) { gang_flags_ = bank; }
+    // 6id.spr is never drawn in retail (checksum read only, 0x5946E0).
     // Optional person shadow blob (shadow.spr, 1 frame 29x16), drawn under the
     // paper-doll layers (people bank full reader 0x71F0B0 loads it alongside).
     void set_shadow(const goc::assets::SpriteBank* bank) { shadow_ = bank; }
@@ -308,10 +257,6 @@ public:
 
     // Render into fb using the camera (world = iso pixel space). fb must be sized.
     void render(Framebuffer& fb, const Camera& cam) const;
-
-    // Overlay entity markers (gang-coloured squares) at their fine positions.
-    void render_entities(Framebuffer& fb, const Camera& cam,
-                         const goc::core::EntityStore& entities) const;
 
     // Fine cell -> iso pixel of the cell's 96px anchor (pre-camera, patch
     // top-left). NOT a point on the cell's diamond: anchor + (48, 16) lies 48 px
@@ -378,6 +323,13 @@ public:
     // or -1 if that LUT entry hasn't been recovered yet.
     static int overlay_template(std::uint8_t byte6);
 
+    // The vehicle kinds' y anchor bias (0x5C8F80, @0x5C9199-
+    // @0x5C922D): kind 9 (head) 0x32 + bob unflipped, flipped -(0x4B + bob)
+    // (here the retail negative variant + the 128 re-seat = 53 - bob);
+    // kind 10 (carriage) 0x38 + bob / flipped 56 - bob; both then -0x7B.
+    // `bob` = the object's +0x54 bit 0. Other kinds as before.
+    static int vehicle_y_bias(std::uint8_t raw_tag, bool flip, int bob);
+
 private:
     // view: 0 normal / 1 flipped / 2 and 3 the record's two extra grids
     // (retail takes them for a cell the fire's block notify flagged;
@@ -405,14 +357,6 @@ private:
     void draw_fire_decal(Framebuffer& fb, const Camera& cam,
                          const goc::core::Cell& cell, int a3, int a4,
                          bool flip) const;
-    // Territory overlay pass (drawn over the composed frame): street-tier
-    // block borders, or the medium-tier area tint at/below
-    // kTerritoryTintZoom. Projects through the APP camera (flip-aware
-    // world_to_screen), so it needs no mirrored inputs.
-    void draw_territory(Framebuffer& fb, const Camera& cam) const;
-    // The overlay-layer tint (game.pal index) a content cell's art
-    // draws through (Framebuffer::wash), -1 = plain.
-    int layer_tint(const goc::core::Cell& cell) const;
     void draw_prop_sprite(Framebuffer& fb, const Camera& cam, std::size_t sprite_idx,
                           int anchor_x, int anchor_y) const;
     // Cut-away level cap for a cell: -1 = draw all levels; otherwise the count of
@@ -457,7 +401,6 @@ private:
     const goc::assets::FurnitureBank* furniture_ = nullptr;
     const goc::assets::DamageBank* damage_ = nullptr;
     const goc::assets::PeopleBank* people_ = nullptr;
-    const goc::assets::SpriteBank* gang_flags_ = nullptr;
     const goc::assets::SpriteBank* shadow_ = nullptr;
     const std::uint8_t* quad_rows_ = nullptr;   // 94 per-shape quadrant masks
     const goc::core::EntityStore* entities_ = nullptr;
@@ -465,9 +408,6 @@ private:
     bool cutaway_ = false;
     bool buildings_removed_ = false;   // map+0x984 == 0 (109)
     bool sprite_detail_ = true;
-    bool territory_ = false;
-    std::uint32_t layers_ = 0;   // Retail view+0x200 (bits != 0x800)
-    const goc::assets::Palette* pal_ = nullptr;
     // §5.5 marker state: local player's gang (rings), selected entity ids
     // (sorted; pulse), per-id pulse word (bits 12..17, view-local animation
     // state — the original stores it in the entity status dword and the DRAW

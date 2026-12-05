@@ -141,19 +141,19 @@ ReelEnd ReelPlayer::play(std::unique_ptr<PreparedReel> r) {
             : a(s), was(s.music_paused()) { a.set_music_paused(true); }
         ~MusicDuck() { a.set_music_paused(was); }
     } duck(audio_);
-    // The reel's soundtrack rides the one STOPPABLE voice (a fire-and-
+    // The reel's soundtrack rides its own STOPPABLE stream (a fire-and-
     // forget one-shot kept playing under the menu after a skip - user
     // report 2026-11-03); a skip or quit cuts it with the picture.
-    if (r->track.valid()) audio_.voice_start(r->track);
+    // SMACKW32 owns the reel's buffer, so the suspend (set_suspended) never
+    // touches this stream.
+    if (r->track.valid()) audio_.reel_start(r->track);
     // ... and so does the reel's end, on every way out of this
-    // function. The picture runs on the wall clock while a focus loss
-    // suspends the device, so a reel that finished naturally left its
-    // soundtrack's tail queued on the voice - it played over the menu once
-    // the window had the focus again (retail's SmackClose takes the reel's
-    // sound down with the reel).
+    // function (retail's SmackClose takes the reel's sound down with the
+    // reel). Removed F9's source: a focus loss no longer freezes the
+    // soundtrack while the picture runs on.
     struct VoiceCut {
         platform::AudioSystem& a;
-        ~VoiceCut() { a.voice_stop(); }
+        ~VoiceCut() { a.reel_stop(); }
     } cut{audio_};
     present::Framebuffer vfb;
     std::vector<std::uint8_t> vrgba;
@@ -167,7 +167,7 @@ ReelEnd ReelPlayer::play(std::unique_ptr<PreparedReel> r) {
         platform::InputFrame vin;
         const auto t_pump = std::chrono::steady_clock::now();
         if (!window_.pump(vin) || vin.quit) {
-            audio_.voice_stop();
+            audio_.reel_stop();
             return ReelEnd::Quit;
         }
         // Alt+Enter works during a reel (the mode toggle is window
@@ -187,7 +187,7 @@ ReelEnd ReelPlayer::play(std::unique_ptr<PreparedReel> r) {
                             r->name.c_str(), ms_since(t_play, t_pump),
                             frame_idx, autoskip ? "autoskip" : "input");
             shot(r->name, "at_skip", vfb);
-            audio_.voice_stop();
+            audio_.reel_stop();
             return ReelEnd::Skipped;
         }
         if (vfb.w > 0 && vfb.h > 0) {

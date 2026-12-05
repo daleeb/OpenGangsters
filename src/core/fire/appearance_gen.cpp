@@ -72,7 +72,10 @@ std::optional<AppearanceRegistry> AppearanceRegistry::parse_locations(
 
     const std::int32_t nA = r.i32();          // leading dword bank
     if (!r.ok || nA < 0 || nA > 4096) return std::nullopt;
-    r.skip(4ull * static_cast<std::size_t>(nA));
+    // Keep the bank (0x727660: dword count +0x78, array +0x7C
+    // = the category starts at city+0x834); it used to be skipped.
+    reg.type_starts.assign(static_cast<std::size_t>(nA), 0);
+    for (std::int32_t i = 0; i < nA; ++i) reg.type_starts[static_cast<std::size_t>(i)] = r.i32();
 
     const std::uint16_t nT = r.u16();         // 52-byte TileGroup templates
     for (std::uint16_t i = 0; i < nT && r.ok; ++i) {
@@ -213,7 +216,10 @@ AppearanceRegistry AppearanceRegistry::derive_from_grid(const CityGrid& grid) {
     // over the baked masters — stock data resolves to 95.
     std::vector<std::pair<int, int>> votes;   // (start, count)
     for (const Cell& c : grid.cells()) {
-        if (!c.is_business() || c.biz_kind == 0x80) continue;
+        // Row 128 (the Engineers, an industrial row) is a real kind: 0x726C40 builds its
+        // template as categoryBase[3] + kind with no 128 test. Only the 0x80 DEFAULT of a type-5 /
+        // type-9 cell built on the ctor 0x626520 (L13) without a kind is "no kind".
+        if (!c.is_business() || (c.biz_kind == 0x80 && c.type != 3)) continue;
         if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
         const std::uint16_t t = tpl_of(c);
         if (t == 0xFFFF) continue;
@@ -289,10 +295,13 @@ bool generate_level_stack(Cell& c, int structural_type, int kind, int middles,
                           const AppearanceRegistry& reg, IRng& rng) {
     if (!reg.valid()) return false;
     if (attic == 2) attic = static_cast<int>(rng.next_u32() & 1u);   // 0x16A coin
-    if (structural_type < 0 ||
-        structural_type >= static_cast<int>(reg.type_starts.size()))
-        return false;
-    const std::int64_t tpl64 = reg.type_starts[structural_type] + kind;
+    // 0x726C40: category start = this[31][a3] when the bank exists and
+    // this[30] > a3, else 0 (no refusal for a category past the bank).
+    const std::int32_t start =
+        (structural_type >= 0 && structural_type < static_cast<int>(reg.type_starts.size()))
+            ? reg.type_starts[static_cast<std::size_t>(structural_type)]
+            : 0;
+    const std::int64_t tpl64 = static_cast<std::int64_t>(start) + kind;
     if (tpl64 < 0 || tpl64 >= static_cast<std::int64_t>(reg.templates.size()))
         return false;
     const auto tpl_idx = static_cast<std::uint16_t>(tpl64);

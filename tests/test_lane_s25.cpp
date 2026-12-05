@@ -152,7 +152,7 @@ GOC_TEST(s25_task30_exchange_anchor_0x5C4A60) {
     w->debug_run_ticks(1);   // the door test reads through the bound grids
     std::vector<std::pair<int, int>> sites;
     for (const auto& c : w->grid()->cells())
-        if (c.type == 8 && c.civic_kind == 2 && w->debug_ai_recruit_site(c))
+        if (c.type == 8 && c.civic_kind == 2 && w->debug_ai_recruit_site(c, 1))
             sites.emplace_back(c.fine_col, c.fine_row);
     for (const auto& s : sites) std::printf("  Exchange site (%d,%d)\n", s.first, s.second);
     EXPECT(std::find(sites.begin(), sites.end(), std::make_pair(111, 107)) != sites.end());

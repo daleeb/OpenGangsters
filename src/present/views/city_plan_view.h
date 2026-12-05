@@ -50,6 +50,7 @@
 //      footprint rect (1 px, colour 188).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -73,8 +74,21 @@ struct CityPlanArt {
     const goc::assets::Palette* pal = nullptr;        // game.pal
 };
 
+// The City Plan draw's refresh of the block bytes (0x4EE5B0:
+// 0x555F30 -> block+0x73, 0x555C10 -> block+0x72, on the rotating row). The
+// view only calls it; the game layer owns the world data the rules read.
+struct PlanOverlayHook {
+    virtual ~PlanOverlayHook() = default;
+    virtual void refresh_security(std::size_t blk) = 0;
+    virtual void refresh_hostility(std::size_t blk) = 0;
+};
+
 // The per-frame window state the draw reads (the type-0 object's fields).
 struct CityPlanFrame {
+    // dword_7C4778, the rotating row: the draw refreshes the block
+    // bytes of the blocks on this screen row (-1 / no hook = none).
+    int refresh_row = -1;
+    PlanOverlayHook* hook = nullptr;
     int cam_x = 0, cam_y = 0;    // this[70]/[71], map px
     std::uint32_t layers = 0;    // +456, the 108-117 filter bits
     int local_gang = -1;         // map+0x505
@@ -115,6 +129,9 @@ public:
     static constexpr int kBlock = 32;   // px per 5x5 block
     static constexpr std::uint32_t kLayerLandValue = 0x10;
     static constexpr std::uint32_t kLayerTerritory = 0x800;
+    static constexpr std::uint32_t kLayerEvents = 0x40;   // (116)
+    // 0x4EE5B0 @0x4EFC8C / @0x4EFC6A hard-code the stock ring.
+    static constexpr int kRingCols = 40, kRingRows = 32;
     // The job-card grid bits (the Rooftop's, RooftopView::kLayer*).
     static constexpr std::uint32_t kLayerEligible = 0x1;
     static constexpr std::uint32_t kLayerSites = 0x2;
@@ -143,10 +160,7 @@ public:
     static int footprint_w(int client_w, bool street);
     static int footprint_h(int client_h, bool street);
     // The lowborders frame of an off-map block (-1 = black fill).
-    static int border_frame(int col, int row, int bw, int bh);
-    // The 0x5C3C80 inner-corner bits of gang g's plane at block (bc, br):
-    // 0x10 TL, 0x20 BL, 0x40 TR, 0x80 BR (0 when g does not hold the block).
-    int corner_bits(int g, int bc, int br, int local) const;
+    static int border_frame(int col, int row);
     // 0x4EC3D0: the click label of a block zone (block+0x64); "" = none.
     static const char* zone_label(std::uint32_t zone);
     // The HQ-marker frame of block (bc, br) for the local gang (-1 = none),
@@ -160,7 +174,6 @@ public:
                 const CityPlanFrame& f) const;
 
 private:
-    bool holds(int g, int bc, int br, int local) const;
 
     const goc::core::CityGrid& grid_;
     CityPlanArt art_;

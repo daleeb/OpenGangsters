@@ -72,6 +72,10 @@ void run_order(goc::core::World& w, std::size_t ent, const goc::core::Order& o,
     w.orders().assign(ent, o);
     for (int t = 0; t < max_ticks && w.orders().queue(ent)->has_current(); ++t)
         w.debug_run_ticks(1);
+    // (lane ORD7): 0x4CC070 / 0x4CCEF0 / 0x4CE040 never call their settles; the posted man
+    // (or the head's +0x258 book, for a Donate) is settled by the rollover report (0x4C7DE0 cases
+    // 2 / 9, 0x49B700 case 8).
+    w.debug_settle_week_buys();
 }
 
 // A block whose inner 3x3 is made nine fresh Lots held by gang g (the rig).
@@ -105,6 +109,10 @@ std::size_t lot_block(goc::core::World& w, int g) {
                     c.closed_weeks = 0;
                     c.works_weeks = 0;
                     c.works_state = 0;
+                    // (lane ORD7): a Lot is always vacant (vt+0xD8 = 0x5274F0 forces +0x28
+                    // bit 4 on a type-1 cell), and the Set Up exec's 0x609F40 (0x4CCEF0 phase 1)
+                    // reads it: a vacant Lot with no door takes its block's held ring cell.
+                    c.vacant = true;
                     c.runner_gang = static_cast<std::int8_t>(g);
                 }
             return blk;
@@ -181,6 +189,15 @@ GOC_TEST(s43_illegal_settle_runs_the_premises_weekly_once) {
     EXPECT(lot != nullptr);
     if (!lot) return;
     lot->runner_gang = static_cast<std::int8_t>(g);
+    // (lane ORD7): the exec 0x4CCEF0 runs 0x609F40 at phase 1 (@0x4CCFFF, ecx = the
+    // order's +0x14): a vacant Lot with no door of its own needs an inner-ring cell of its block
+    // with its own door that the gang runs or protects (vt+0x58 / vt+0x60). The front the
+    // order names is that cell: the gang protects it (as 0x69DAB0 picks a front among its own).
+    Cell* front = grid.at_mutable(lot->fine_col - 1u, lot->fine_row);
+    if (front && (front->master_col != 0xFFFF || front->master_row != 0xFFFF))
+        front = grid.at_mutable(front->master_col, front->master_row);
+    EXPECT(front != nullptr);
+    if (front) front->racket_gang = static_cast<std::int8_t>(g);
     const int weeks = recs[static_cast<std::size_t>(kind)].setup_weeks;
     const_cast<goc::core::GangDef&>(w->gangs()[static_cast<std::size_t>(g)]).cash = 100000;
     const std::int64_t paid0 = ledger(*w, g).setup_paid;
@@ -356,7 +373,7 @@ GOC_TEST(s43_charity_weekly_charges_its_cost_only_with_no_works_count) {
     ch->works_state = 0;
     w->debug_run_charity_weekly(*ch);
     EXPECT_EQ(w->gangs()[static_cast<std::size_t>(g)].cash, 50000 - cost);
-    EXPECT_EQ(ledger(*w, g).legal_income, legal0 - cost);
+    EXPECT_EQ(ledger(*w, g).legal_income, legal0);   // 0x55F270 writes no +0x4F0 (was legal0 - cost)
 }
 
 // ---- 0x6EC740 / 0x6EC640: one production step per weekly call ---------------------------
@@ -453,7 +470,8 @@ GOC_TEST(s43_flag_word_loads_from_the_cell_pack) {
 }
 
 // 0x663A00 (rollover L760) keeps `flags & 0x1C0` on every type 1..10 cell. Red at the base:
-// the recode cleared the whole word.
+// the recode cleared the whole word. The mask is the rollover's own step 34
+// (World::weekly_order_flag_mask), no longer the order system's first tick of the new week.
 GOC_TEST(s43_flag_rollover_keeps_the_0x1C0_bits) {
     std::optional<goc::core::World> w = scene1();
     if (!w) {
@@ -465,8 +483,7 @@ GOC_TEST(s43_flag_rollover_keeps_the_0x1C0_bits) {
     if (!c) return;
     w->debug_run_ticks(1);
     c->order_flags = fw(0x7FF);
-    w->debug_set_week(w->week() + 1);
-    w->debug_run_ticks(1);
+    w->debug_weekly_order_flag_mask();
     EXPECT_EQ(fl(*c), 0x1C0u);
 }
 

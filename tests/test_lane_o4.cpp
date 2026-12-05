@@ -257,9 +257,11 @@ GOC_TEST(o4_raid_holds_the_boss_standing) {
     EXPECT(told);
 }
 
-// 0x462F30: with his holder dead, the held command clears bit 0x80 and +0xA4, his goals go and
-// a walk to his HQ is installed. He stays on the F.B.I.'s list (the slot does not unlink him).
-GOC_TEST(o4_held_boss_walks_home_when_his_holder_dies) {
+// A (re-pin of o4_held_boss_walks_home_when_his_holder_dies): 0x462F30 is never run for a
+// command (a bare retn; no caller reaches vt+0x138 with no argument but the hood's tick), so a
+// held command stays held when his holder dies - only the F.B.I. weekly or a dropped crime's
+// delete frees him.
+GOC_TEST(o4_held_boss_stays_held_when_his_holder_dies) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");
     EXPECT(w.has_value());
@@ -272,13 +274,11 @@ GOC_TEST(o4_held_boss_walks_home_when_his_holder_dies) {
     EXPECT(h->leader1 != 0 && h->leader1 <= all.size());
     if (h->leader1 == 0 || h->leader1 > all.size()) return;
     all[h->leader1 - 1].alive = false;
-    w->debug_run_held_release();
-    const goc::core::GangDef& gd = w->gangs()[static_cast<std::size_t>(human_gang(*w))];
+    w->debug_run_ticks(5);
     const Entity& b = all[h->boss];
-    EXPECT(!b.arrested);
-    EXPECT(!b.held_standing);
-    EXPECT_EQ(b.held_by1, 0u);
-    EXPECT(current_goto(*w, h->boss, gd.hq_col, gd.hq_row));
+    EXPECT(b.arrested);
+    EXPECT(b.held_standing);
+    EXPECT_EQ(b.held_by1, h->leader1);
     EXPECT(on_fbi_list(*w, h->boss));
 }
 
@@ -332,11 +332,16 @@ GOC_TEST(o4_fbi_weekly_holds_the_boss_named_on_its_docket) {
     w->justice().crimes_mutable().push_back(c);
     w->debug_run_justice_weekly();
     const Entity& b = w->entities().all()[h->boss];
+    // B / C.5 (re-pin): a named command is set down ON THE MAP at the F.B.I. post
+    // (0x5D1E50 at +0x110 = city+9206): no custody, held_standing stays.
+    const auto& post = w->justice().chief_post(1);
     EXPECT(b.arrested);
-    EXPECT(b.custody);
-    EXPECT(!b.held_standing);
+    EXPECT(!b.custody);
+    EXPECT(b.held_standing);
     EXPECT(b.wanted);
     EXPECT(on_fbi_list(*w, h->boss));
+    EXPECT_EQ(static_cast<int>(b.fine_col), post.col);
+    EXPECT_EQ(static_cast<int>(b.fine_row), post.row);
 }
 
 // 0x585CB0: a police-docket crime names him at the raid: the press record on that
@@ -368,8 +373,10 @@ GOC_TEST(o4_raid_moves_a_named_boss_to_the_station) {
                 i1(h->boss), b.arrested ? 1 : 0, b.custody ? 1 : 0, b.held_standing ? 1 : 0,
                 on_fbi_list(*w, h->boss) ? 1 : 0, pressed ? 1 : 0, pending ? 1 : 0,
                 escort_target(*w));
+    // B (re-pin): the station set-down is on the map (no custody; his goals kept).
     EXPECT(b.arrested);
-    EXPECT(b.custody);
+    EXPECT(!b.custody);
+    EXPECT(b.held_standing);
     EXPECT(on_fbi_list(*w, h->boss));
     EXPECT(pressed);
     EXPECT(pending);

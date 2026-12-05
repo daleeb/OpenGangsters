@@ -128,10 +128,14 @@ GOC_TEST(z4_extort_area_search_skips_a_doorless_shop) {
         w.orders().assign(me, o);
         w.debug_tick_orders();
         const auto* q = w.orders().queue(me);
-        const bool took = q && q->has_current() && q->current()->dest_col == c.fine_col &&
+        // (0x4D0B10 @0x4D0BFD): "no candidate" sets phase 4 and the order ends two
+        // updates later (ph4 sets the done bit, the next call ends it), so the order is still
+        // current in phase 4 on the first update.
+        const bool none = !q || !q->has_current() || q->current()->phase() == 4;
+        const bool took = !none && q->current()->dest_col == c.fine_col &&
                           q->current()->dest_row == c.fine_row;
         std::printf("  (%u,%u): %s\n", c.fine_col, c.fine_row,
-                    took ? "taken" : (q && q->has_current() ? "other" : "no candidate, ended"));
+                    took ? "taken" : (!none ? "other" : "no candidate, ended"));
         return took;
     };
     EXPECT(picks(*p));    // the control: a shop cell with a door is a candidate

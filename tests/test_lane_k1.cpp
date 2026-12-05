@@ -295,7 +295,7 @@ GOC_TEST(k1_strike_and_captive_kill_book_no_gang_book) {
     std::size_t near_cap = SIZE_MAX;
     for (std::size_t i = 0; i < all.size() && near_cap == SIZE_MAX; ++i)
         if (i != cap && all[i].kind == EntityKind::Person && all[i].alive && all[i].gang == tg &&
-            all[i].wage > 0)
+            goc::core::on_gang_lists(all[i], tg))
             near_cap = i;
     EXPECT(near_cap != SIZE_MAX);
     if (near_cap == SIZE_MAX) return;
@@ -318,8 +318,7 @@ GOC_TEST(k1_strike_and_captive_kill_book_no_gang_book) {
         const int d = static_cast<int>(e.attitude_hostility[static_cast<std::size_t>(sg)]) -
                       static_cast<int>(before[i]);
         const bool listed = i != cap && e.kind == EntityKind::Person && e.alive && e.gang == tg &&
-                            e.wage > 0 &&
-                            ((e.raw_tag >= 26 && e.raw_tag <= 31) || e.source_section == 0xFF);
+                            goc::core::on_gang_lists(e, tg);
         const int want = listed ? std::min(255, before[i] + 64) - before[i] : 0;
         if (listed && d > 0) ++raised;
         if (d != want) ++wrong;

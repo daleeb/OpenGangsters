@@ -161,7 +161,10 @@ std::int32_t setup_quote(const core::World& w, const SetupPicker& p, int fc, int
     if (c && (c->master_col != 0xFFFF || c->master_row != 0xFFFF))
         c = w.grid()->at(c->master_col, c->master_row);
     if (!c) return 0;
-    const int q = w.economy()->quote_order_money(p.mode, p.kind, c->land_value);
+    // 0x5271C0 modes 2 (kinds other than 2 / 8), 3 and 9 take max(formula,
+    // vt+0xE0(15)); on the Lot that is 0x408E1D -> 0x527530 = 6 * ELC[LV >> 4] / 5.
+    const int q = w.economy()->quote_order_money(
+        p.mode, p.kind, c->land_value, w.economy()->quote_empty_land(c->land_value));
     return q > 0 ? q : 0;
 }
 

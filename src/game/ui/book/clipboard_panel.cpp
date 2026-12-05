@@ -1,13 +1,17 @@
 #include "game/ui/book/clipboard_panel.h"
+#include "game/ui/book/lawyer_page.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <set>
 #include <string_view>
 
+#include "core/sim/command_tabs.h"
 #include "core/sim/world.h"
 #include "game/app_context.h"
 #include "game/cell_info.h"
+#include "game/setup_cover.h"
 #include "game/target_gate.h"
 #include "game/ui/book_layout.h"
 #include "game/ui/book_map.h"
@@ -140,10 +144,10 @@ int own_colour(const BookContext& bx) {
     return h >= 0 ? bx.app.world.gangs()[static_cast<std::size_t>(h)].colour_index : 0;
 }
 
-std::string row_text(const BookContext& bx, const core::Entity& e) {
-    std::string first, sur;
-    if (!bx.wq.person_ident(e, first, sur)) return {};
-    return sur.empty() ? first : sur + ", " + first;   // 0x503880 "%s, %s"
+// 0x503880: always "%s, %s" (surname, forename), even with an empty surname
+// (6).
+std::string row_text(const std::string& first, const std::string& sur) {
+    return sur + ", " + first;
 }
 
 // 0x503880: a known gangster's row wears his gang's colour (byte_7AF9FC).
@@ -171,10 +175,11 @@ void add_person(const BookContext& bx, std::vector<ClipRow>& out, std::size_t i,
     const core::Entity& e = bx.app.world.entities().all()[i];
     ClipRow r;
     r.ent = i;
-    r.text = row_text(bx, e);
+    if (!bx.wq.person_ident(e, r.first, r.sur)) return;
+    r.text = row_text(r.first, r.sur);
     r.ink = row_ink(bx, e);
     r.tick = bribed_by(e, h);
-    if (!r.text.empty()) out.push_back(std::move(r));
+    out.push_back(std::move(r));
 }
 
 // Tiles of every master with a business proprietor (tile.vt+168). Filled once
@@ -188,26 +193,23 @@ void each_master(const core::World& w, F&& fn) {
     }
 }
 
-// Building class (retail vt+64 -> strip index). Reduction: Economics Type plus
-// the cell dispatch; the per-class vt+64 was not traced. -1 = not a building.
+// Building class: 0x506A90 files every fine cell whose GetType (vt+0x20) is 1..10
+// by vt+0x40 = 0x61F870 (game::cell_category) into the list groups: class 0 -> strip
+// category 0, 1 -> 1, 3 and 7 -> 2, 6 -> 3, 5 -> 4, 9 -> 5, 2 -> 6; 8 (and 4) are on no list
+// (0x506A90 L527 `continue`). -1 = not listed. (was the Economics Type plus the
+// cell dispatch.)
 int building_cat(const BookContext& bx, const core::Cell& c) {
-    switch (c.type) {
-        case 8: return 3;   // Municipal
-        case 7: return 4;   // Charity and Religion
-        case 6: return 1;   // the warehouse compound
-        case 10: case 12: case 13: return -1;
-        case 2: case 4:
-            if (c.premises && c.premises->ill_type <= 14)
-                return c.premises->ill_type == 10 ? -1 : 5;   // Illegal, HQ apart
-            return -1;
-        default: break;
+    if (c.kind_code < 1 || c.kind_code > 10) return -1;
+    switch (game::cell_category(c, human_of(bx))) {
+        case 0: return 0;
+        case 1: return 1;
+        case 3: case 7: return 2;
+        case 6: return 3;
+        case 5: return 4;
+        case 9: return 5;
+        case 2: return 6;
+        default: return -1;
     }
-    if (c.cls == core::CellClass::Lot) return 6;   // Empty Land
-    if (!c.is_business()) return -1;
-    const auto* econ = bx.wq.economics();
-    if (!econ || c.biz_kind == 0x80 || c.biz_kind >= econ->size()) return 0;
-    const int t = (*econ)[c.biz_kind].type;
-    return t == 1 ? 1 : t == 2 ? 2 : t == 7 ? 4 : 0;
 }
 
 // The four-gang territory slots: does `gang` hold this block (0x505C60's
@@ -274,12 +276,50 @@ ClipMask active_mask(const BookContext& bx) {
     return clipboard_verb_mask(clipboard_ui_id(st.order_pending), own_colour(bx));
 }
 
-// An armed person verb narrows the rows the way retail's +11828 whitelist does;
-// the recode's whitelist is its own stage gate.
+// The armed job-card page's data, the page list (0x5AB500's per-arm person list,
+// copied to +13076.. and stored by 0x50B600 to clip+1876) and the page plane (the page
+// bitmap +11784 the map reads). Retail filters the Clipboard by them while the card composes
+// (+11828): the person rows by 0x50B9A0 (a binary search of the page list), the building rows
+// by 0x50BBE0 (the cell set in the plane), and the categories by 0x50BD30. PARTIAL: the recode
+// builds the page list for Bribe / Intimidate / Kidnap / Assault / Kill only (SetupSites
+// *_men); the other pages' occupier lists are not built, so those pages keep the old stage
+// gate on person rows and no narrowing of the person categories.
+struct ClipPage {
+    const std::vector<std::size_t>* list = nullptr;
+    const game::SiteMask* plane = nullptr;
+};
+
+ClipPage clip_page(const BookContext& bx) {
+    ClipPage d;
+    const BookState& st = bx.st;
+    if (st.order_pending < 0) return d;
+    bx.st.strip_cover.refresh(bx.app.world);
+    const game::SetupSites& sites = bx.st.strip_cover.sites;
+    const int k = st.order_pending;
+    d.list = game::target_page_list(sites, k);
+    d.plane = game::target_page_plane(sites, k);
+    if (!d.plane) d.plane = game::ground_page_plane(sites, k);
+    if (!d.plane && k == static_cast<int>(core::OrderKind::BuyPremises)) d.plane = &sites.buy;
+    return d;
+}
+
+// 0x50B9A0 (modes 0, 2, 3): while the card composes, a person row stays only if the page list
+// holds it. A page without a built list keeps the recode's stage gate on its person verbs.
 void apply_verb_filter(const BookContext& bx, std::vector<ClipRow>& rows) {
     const BookState& st = bx.st;
     if (st.order_pending < 0) return;
+    const ClipPage pg = clip_page(bx);
     const auto k = static_cast<core::OrderKind>(st.order_pending);
+    if (pg.list) {
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [&](const ClipRow& r) {
+                                      return r.ent == SIZE_MAX ||
+                                             std::find(pg.list->begin(), pg.list->end(), r.ent) ==
+                                                 pg.list->end();
+                                  }),
+                   rows.end());
+        return;
+    }
     if (stage_target_class(k) != StageTargetClass::Person) return;
     const int h = human_of(bx);
     const auto& all = bx.app.world.entities().all();
@@ -303,7 +343,7 @@ void rebuild_states(const BookContext& bx) {
         const int li = list_index(cb.mode, cat, sub);
         if (li < 0) return false;
         auto rows = clipboard_people(bx, li);
-        if (cb.mode == 0) apply_verb_filter(bx, rows);
+        apply_verb_filter(bx, rows);
         return !rows.empty();
     };
     if (cb.mode == 0 || cb.mode == 3) {
@@ -376,21 +416,47 @@ void rebuild_rows(const BookContext& bx) {
     } else if (cb.cat >= 0) {
         const int li = list_index(cb.mode, cb.cat, cb.mode == 2 ? 0 : cb.sub);
         if (li >= 0) cb.rows = clipboard_people(bx, li);
-        if (cb.mode == 0) apply_verb_filter(bx, cb.rows);
+        apply_verb_filter(bx, cb.rows);
     }
     cb.scroll = std::clamp(cb.scroll, 0, std::max(0, static_cast<int>(cb.rows.size()) - kClipRows));
     if (cb.sel >= static_cast<int>(cb.rows.size())) cb.sel = -1;
 }
 
 void rebuild(const BookContext& bx) {
+    // Every list rebuild empties the search box (0x5083A0, 0x508FD0,
+    // 0x50AA60 L22, 0x50AB60 L77: 0x5FB5F0(box, "") and +1788 := 0).
+    bx.st.cb.search.clear();
+    bx.st.cb.scroll = 0;
     rebuild_states(bx);
     rebuild_rows(bx);
+}
+
+// 0x50BD30: for a page with a built list, byte 0 is rebuilt from the surviving
+// bytes (bit 0 iff any person category survives, bit 1 iff any building category does; bits
+// 2 / 3 are dropped); an empty page list turns every person category off.
+ClipMask page_mask(const BookContext& bx) {
+    ClipMask m = active_mask(bx);
+    const ClipPage pg = clip_page(bx);
+    if (!pg.list) return m;
+    bool people = false, bld = false;
+    for (int c = 0; c < 8 && !people; ++c)
+        for (int sb = 0; sb < kClipCatSubs[static_cast<std::size_t>(c)] && !people; ++sb)
+            if ((m[static_cast<std::size_t>(c + 1)] & (1 << sb)) &&
+                !clipboard_people(bx, list_index(0, c, sb)).empty())
+                people = true;
+    for (int c = 0; c < 7 && !bld; ++c)
+        for (int sb = 0; sb < clipboard_building_subs(c) && !bld; ++sb)
+            if ((m[static_cast<std::size_t>(c + 9)] & (1 << clipboard_building_bit(sb))) &&
+                !clipboard_buildings(bx, c, sb).empty())
+                bld = true;
+    m[0] = static_cast<std::uint8_t>((people ? 1 : 0) | (bld ? 2 : 0));
+    return m;
 }
 
 // Tray bytes from the mask: bit0 People, bit1 Buildings (0x50B600).
 void rebuild_tray(const BookContext& bx) {
     ClipboardState& cb = bx.st.cb;
-    const ClipMask m = active_mask(bx);
+    const ClipMask m = page_mask(bx);
     cb.tray[0] = (m[0] & 1) ? 0 : 2;
     cb.tray[1] = (m[0] & 2) ? 0 : 2;
     if (cb.mode == 0 && cb.tray[0] != 2) cb.tray[0] = 1;
@@ -424,9 +490,32 @@ void highlight_cells(const BookContext& bx, const std::vector<std::pair<int, int
         if (!ms.count({mc, mr}) || c.fine_col >= fw || c.fine_row >= fh) continue;
         st.cb.highlight[static_cast<std::size_t>(c.fine_row) * fw + c.fine_col] = 1;
     }
-    if (masters.size() == 1) {
-        st.map_cx = book_cell_world(masters[0].first);
-        st.map_cy = book_cell_world(masters[0].second);
+    // 0x50F050 centre only when the first lit cell's size class
+    // (0x528500) equals the lit cell count (> 0), on the lit cells' centroid: the Rooftop
+    // rung at the cell (96 * sx/n), the City Plan rung rounded to the block (480 * (sx/n/5)).
+    long sx = 0, sy = 0;
+    int n = 0, first_c = -1, first_r = -1;
+    for (int r = 0; r < fh; ++r)
+        for (int c = 0; c < fw; ++c)
+            if (st.cb.highlight[static_cast<std::size_t>(r) * fw + c]) {
+                if (n == 0) {
+                    first_c = c;
+                    first_r = r;
+                }
+                sx += c;
+                sy += r;
+                ++n;
+            }
+    if (n > 0 && w.economy() &&
+        game::size_class(*w.grid(), w.economy()->state(), first_c, first_r) == n) {
+        const int cx = static_cast<int>(sx / n), cy = static_cast<int>(sy / n);
+        if (st.map_zoom >= kBookMapRoofLevel) {
+            st.map_cx = book_cell_world(cx);
+            st.map_cy = book_cell_world(cy);
+        } else {
+            st.map_cx = book_cell_world(5 * (cx / 5) + 2);
+            st.map_cy = book_cell_world(5 * (cy / 5) + 2);
+        }
     }
     st.map_dirty = true;
 }
@@ -442,7 +531,7 @@ void pick_row(const BookContext& bx, int idx) {
         std::vector<std::pair<int, int>> ms;
         each_master(w, [&](const core::Cell& c) {
             if (building_in_slot(bx, c, cb.cat, cb.sub) &&
-                bx.wq.cell_place_name(c.fine_col, c.fine_row) == r.text)
+                bx.wq.cell_get_name(c) == r.text)   // 0x50F050
                 ms.emplace_back(c.fine_col, c.fine_row);
         });
         highlight_cells(bx, ms);
@@ -475,7 +564,9 @@ void pick_row(const BookContext& bx, int idx) {
     if (st.order_pending >= 0 &&
         stage_target_class(static_cast<core::OrderKind>(st.order_pending)) ==
             StageTargetClass::Person &&
-        stage_person_ok(e, human_of(bx))) {
+        // 0x5B85F0 has no target test: the rows shown are already the page list
+        // (1f); a page without a built list keeps the recode's stage gate.
+        (clip_page(bx).list != nullptr || stage_person_ok(e, human_of(bx)))) {
         st.target_fc = e.fine_col;
         st.target_fr = e.fine_row;
         st.target_victim = r.ent;
@@ -600,10 +691,18 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
         if (src < 0) return out;
         for (ClipRow& r : clipboard_people(bx, src))
             if (r.tick) {
-                // 0x50E000, mode 3: a class-16 person this gang's witness mark
-                // shows fr252 (the class-23 arm has no recode class).
+                // 0x50E000, mode 3 (no tick, is the other modes'): the
+                // mark byte is 1 when the class byte is 16 and 0x5DDC60 (the witness
+                // mark), or 23 and 0x5A47E0 (the juror mark). No retail object
+                // carries class 23 (no ctor writes it), so that arm is dead on both
+                // sides; it is kept literal. Any other class shows no mark.
                 r.tick = false;
-                r.mark = r.ent != SIZE_MAX && all[r.ent].case_witness_mark == h + 1;
+                r.mark = false;
+                if (r.ent != SIZE_MAX) {
+                    const core::Entity& pe = all[r.ent];
+                    if (pe.raw_tag == 16) r.mark = pe.case_witness_mark == h + 1;
+                    else if (pe.raw_tag == 23) r.mark = pe.case_juror_mark == h + 1;
+                }
                 out.push_back(std::move(r));
             }
         return out;
@@ -615,7 +714,9 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
         if (!w.official_name(world_which, first, sur)) return;
         ClipRow r;
         r.official = row_official;
-        r.text = sur + ", " + first;
+        r.first = first;
+        r.sur = sur;
+        r.text = row_text(first, sur);
         r.tick = (w.official_person(world_which).bribed & (1u << static_cast<unsigned>(h))) != 0;
         out.push_back(std::move(r));
     };
@@ -756,9 +857,25 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
         case 28:   // 0x501970: the D.A. bribe's witness mark (0x5DDC60)
             each_person([&](const core::Entity& e) { return e.case_witness_mark == h + 1; });
             break;
-        case 30:
-            each_person([&](const core::Entity& e) { return e.gang == h && e.raw_tag == 28; });
+        case 30: {
+            // 0x501C80: list 30 holds only the +0xFC and +0x11C men whose
+            // employer is the local command. The +0x1BC owners and the promoted meeting host
+            // (class byte 28 on type_index, command_tabs.h) are on no such list (2).
+            const std::vector<std::size_t> tabs = core::command_tabs(w, h, SIZE_MAX);
+            std::vector<std::uint32_t> second;
+            if (h >= 0 && h < 4 && w.scenario_extras().gang_detail.ok) {
+                const auto& gd = w.scenario_extras().gang_detail.gangs[static_cast<std::size_t>(h)];
+                for (std::size_t k = gd.lieutenants_first; k < gd.lieutenants.size(); ++k)
+                    second.push_back(gd.lieutenants[k].id);
+            }
+            each_person([&](const core::Entity& e) {
+                if (e.gang != h || e.raw_tag != 28) return false;
+                const std::size_t i = static_cast<std::size_t>(&e - all.data());
+                return std::find(tabs.begin(), tabs.end(), i) != tabs.end() || e.second_list ||
+                       std::find(second.begin(), second.end(), e.id) != second.end();
+            });
             break;
+        }
         case 31:
             each_master(w, [&](const core::Cell& c) {
                 if (!((c.premises && c.premises->owner_gang == h) || c.runner_gang == h)) return;
@@ -766,21 +883,53 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
                 if (m != SIZE_MAX) add_person(bx, out, m, h);
             });
             break;
-        default:   // 20, 21 (dead in retail), 24, 26, 29 (no store): empty.
+        case 26:
+            // 0x502C40 0x5A4720: the Squealers' business people - the
+            // occupier of every cell of type 1..6 or 9 (a part cell of 3 / 9 skipped; the
+            // master walk) whose tip mark (0x5A4720: +0x24 bit 0x100000 << g) carries the
+            // viewer. A tag-28 front is an entity. NOT DONE: the tag-15 keeper
+            // (Cell::occ_tip_marks) has no entity or name to list; none is invented.
+            each_master(w, [&](const core::Cell& c) {
+                if ((c.type < 1 || c.type > 6) && c.type != 9) return;
+                const std::size_t i = static_cast<std::size_t>(c.runner_entity);
+                if (i == 0 || i > all.size()) return;
+                const core::Entity& f = all[i - 1];
+                if (f.kind == core::EntityKind::Person && f.alive &&
+                    ((f.tip_marks >> h) & 1u) != 0)
+                    add_person(bx, out, i - 1, h);
+            });
+            break;
+        case 29:   // 0x501970: the civilians carrying the viewer's tip mark
+            each_person([&](const core::Entity& e) {
+                return e.raw_tag == 16 && ((e.tip_marks >> h) & 1u) != 0;
+            });
+            break;
+        default:   // 20, 21 (dead in retail), 24: empty.
             break;
     }
+    // 0x4FE990 sorts with 0x6FE000 over the comparator 0x503760: strcmp of the
+    // surnames (vt+0x74), then of the forenames (vt+0x70), unsigned bytes (2).
+    // std::string's compare is unsigned-lexicographic. REDUCTION (tie order only): retail's
+    // qsort is unstable; equal full names keep the fill order here.
     if (list > 2)
-        std::stable_sort(out.begin(), out.end(),
-                         [](const ClipRow& a, const ClipRow& b) { return a.text < b.text; });
+        std::stable_sort(out.begin(), out.end(), [](const ClipRow& a, const ClipRow& b) {
+            const int c = a.sur.compare(b.sur);
+            return c != 0 ? c < 0 : a.first.compare(b.first) < 0;
+        });
     return out;
 }
 
 std::vector<ClipRow> clipboard_buildings(const BookContext& bx, int cat, int sub) {
     std::vector<ClipRow> out;
     std::set<std::string> names;
+    const ClipPage pg = clip_page(bx);
     each_master(bx.app.world, [&](const core::Cell& c) {
         if (!building_in_slot(bx, c, cat, sub)) return;
-        std::string nm = bx.wq.cell_place_name(c.fine_col, c.fine_row);
+        // 0x50BBE0: while the card composes a row is kept only if its cell is set in
+        // the page plane (before the name de-duplication 0x5074F0).
+        if (pg.plane && !pg.plane->test(c.fine_col, c.fine_row)) return;
+        // 0x5074F0 names the rows by vt+0xF8 = 0x5268E0, no knowledge gate.
+        std::string nm = bx.wq.cell_get_name(c);
         if (!nm.empty()) names.insert(std::move(nm));
     });
     for (const std::string& nm : names) {   // 0x5074F0: one row per type name
@@ -794,7 +943,7 @@ std::vector<ClipRow> clipboard_buildings(const BookContext& bx, int cat, int sub
 void clipboard_open(const BookContext& bx) {
     ClipboardState& cb = bx.st.cb;
     if (cb.open) return;
-    const ClipMask m = active_mask(bx);
+    const ClipMask m = page_mask(bx);
     cb.open = true;
     cb.search.clear();
     cb.highlight.clear();
@@ -818,6 +967,11 @@ void clipboard_close(const BookContext& bx) {
     cb.highlight.clear();
     cb.rows.clear();
     st.map_dirty = true;
+    // 0x50ED00: closing it on left page 8 ends the Lawyer report it served (the
+    // Squealers 720 / Employed Police 724; 0x6C7A90 cases 1 / 5 reset the rest).
+    if (st.left_mode == BookLeft::Lawyer &&
+        (st.law_report == kLawRepSquealers || st.law_report == kLawRepPolice))
+        st.law_report = kLawRepNone;
     // 0x50ED00(0) on page 7: closing it ends the Accountant report it served.
     if (st.left_mode == BookLeft::Accountant && (st.acct_report == 1 || st.acct_report == 2))
         st.acct_report = -1;
@@ -847,6 +1001,29 @@ bool clipboard_open_payroll(const BookContext& bx) {
     cb.report_mask.fill(0);
     cb.report_mask[0] = 1;   // People
     cb.report_mask[2] = 2;   // Police: sub 1, On Payroll
+    set_mode(bx, 0);
+    if (cb.cat >= 0 && cb.sub >= 0) return true;
+    cb.open = false;
+    cb.focus = false;
+    cb.has_report_mask = false;
+    return false;
+}
+
+bool clipboard_open_squealers(const BookContext& bx) {
+    // 0x6C97D0 / 0x6C9640 psL28-44: the mask {3, 0 x6, 8, 4, 0xFF, 0xFF, 0xFF, 0, 0xFF, 0, 0}
+    // (byte 7 = category 6 sub bit 3 = list 26, byte 8 = category 7 sub bit 2 = list 29).
+    // CHOICE (named): the building bytes 9-11 / 13 are left 0 - their rows are the custom
+    // list's whitelist 0x50BD30 (not ported), which the recode cannot honour.
+    ClipboardState& cb = bx.st.cb;
+    cb.open = true;
+    cb.focus = true;
+    cb.search.clear();
+    cb.highlight.clear();
+    cb.has_report_mask = true;
+    cb.report_mask.fill(0);
+    cb.report_mask[0] = 1;
+    cb.report_mask[7] = 8;
+    cb.report_mask[8] = 4;
     set_mode(bx, 0);
     if (cb.cat >= 0 && cb.sub >= 0) return true;
     cb.open = false;
@@ -909,27 +1086,44 @@ void clipboard_step(const BookContext& bx, int delta) {
 }
 
 namespace {
-// 0x50B720 (the edit box's change notice, op 9): trailing spaces off, then the
-// FIRST row the text is a prefix of (0x5076E0 / 0x507830: a strncmp binary
-// search walked back to the first match). No such row, or an empty box:
-// nothing moves. Reduction: case-blind (retail compares the case as typed).
+// 0x50B720 (the edit box's change notice, op 9): trailing spaces off down to
+// index 1 (index 0 is never trimmed), then 0x5076E0 (people, modes 0 / 2 / 3) or
+// 0x507830 (buildings, mode 1): a binary search over the rows in their current
+// order with the CRT _strncmp(typed, row, strlen(typed)) - case sensitive, unsigned
+// bytes - walked back from the hit while the row above also matches. The walk's floor
+// is `j > 0`, so row 0 is only ever answered by a binary-search hit on row 0
+// itself (1b / 1d). The person row's compared string is wsprintfA("%s %s",
+// surname, forename) @0x507714-@0x50773A (no comma). No such row, or an empty box:
+// nothing moves.
 void search_rows(const BookContext& bx) {
     ClipboardState& cb = bx.st.cb;
-    const auto lower = [](std::string s) {
-        for (char& c : s)
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        return s;
+    std::string key = cb.search;
+    while (key.size() > 1 && key.back() == ' ') key.pop_back();   // i > 0: index 0 stays
+    if (key.empty() || cb.rows.empty()) return;
+    const auto row_key = [&](const ClipRow& r) {
+        return cb.mode == 1 ? r.text : r.sur + " " + r.first;
     };
-    std::string key = lower(cb.search);
-    while (key.size() > 1 && key.back() == ' ') key.pop_back();
-    if (key.empty()) return;
-    for (std::size_t i = 0; i < cb.rows.size(); ++i)
-        if (lower(cb.rows[i].text).compare(0, key.size(), key) == 0) {
-            cb.scroll = std::clamp(static_cast<int>(i), 0,
-                                   std::max(0, static_cast<int>(cb.rows.size()) - kClipRows));
-            cb.sel = static_cast<int>(i);
-            return;
-        }
+    const auto cmp = [&](int i) {
+        const std::string rk = row_key(cb.rows[static_cast<std::size_t>(i)]);
+        return std::strncmp(key.c_str(), rk.c_str(), key.size());
+    };
+    int lo = 0, hi = static_cast<int>(cb.rows.size()) - 1, hit = -1;
+    while (hi >= lo) {
+        const int mid = lo + ((hi - lo) >> 1);
+        const int c = cmp(mid);
+        if (c < 0) hi = mid - 1;
+        else if (c > 0) lo = mid + 1;
+        else { hit = mid; break; }
+    }
+    if (hit < 0) return;
+    int best = hit;
+    for (int j = hit - 1; j > 0 && cmp(j) == 0; --j) best = j;
+    const int n = static_cast<int>(cb.rows.size());
+    int top = best;
+    if (best + kClipRows > n) top = n - kClipRows;
+    if (top < 0) top = 0;
+    cb.scroll = top;
+    cb.sel = best;
 }
 // The characters the box takes. 0x5FAAF0 hands every byte
 // above 0x1F to the filter 0x5FB7A0; for the Clipboard's box (mode 0: its

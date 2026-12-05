@@ -155,7 +155,6 @@ GOC_TEST(s15_officials_chief_bribe_chain_plants_extort_through_gainmoney) {
     w->set_opponents_ai(0);
     w->advance(0.0);   // the opening plan
     const std::size_t g = 2;
-    w->justice().dept_favor_mutable()[g] = 200;   // the gate fires for g2 alone
     w->debug_set_gang_budget(g, -545);            // retail's g2 funds at counter 1
     w->debug_run_gang_ai();
     const goc::core::GangTask& root = *w->debug_strategy(g).root;

@@ -242,8 +242,10 @@ GOC_TEST(target_gate_buy_settlement_contract) {
     Cell& civic = at(3, 6);
     civic.type = 8;
     civic.known_mask = 0x1;
+    // 0x4CC8F0 reads the vacant flag first (L76); a generated Lot carries it (0x524660).
+    res.vacant = true;
     EXPECT(buy_target_class(grid, 1, 6) == BuyTarget::Lot);   // The AI's centre lots
-    EXPECT(buy_target_class(grid, 3, 6) == BuyTarget::No);
+    EXPECT(buy_target_class(grid, 3, 6) == BuyTarget::Inert);   // default arm
     EXPECT(stage_cell_ok(grid, 1, 6, 0));   // generic gate: stages
     EXPECT(stage_cell_ok(grid, 1, 6, 0, OrderKind::Raid));
     EXPECT(!stage_cell_ok(grid, 1, 6, 0, OrderKind::BuyPremises));
@@ -257,7 +259,7 @@ GOC_TEST(target_gate_buy_settlement_contract) {
     wing.type = 7;
     wing.master_col = 6;
     wing.master_row = 6;
-    EXPECT(buy_target_class(grid, 6, 6) == BuyTarget::No);
+    EXPECT(buy_target_class(grid, 6, 6) == BuyTarget::Inert);   // church: nothing done
     EXPECT(!stage_cell_ok(grid, 6, 6, 0, OrderKind::BuyPremises));
     // A gang-run business (vt+0x68 != 15): refuses stage AND settle.
     biz.runner_gang = 1;
@@ -329,7 +331,6 @@ GOC_TEST(target_gate_extort_needs_no_knownness) {
 
 // --- the person arms: stage (book) vs armed -------------------------
 GOC_TEST(target_gate_person_arms) {
-    using goc::game::armed_person_ok;
     using goc::game::stage_person_ok;
     const int human = 0;
     Entity t;
@@ -341,15 +342,16 @@ GOC_TEST(target_gate_person_arms) {
     t.gang = 1;
     t.identity_known_mask = 0;
     EXPECT(!stage_person_ok(t, human));
-    EXPECT(!armed_person_ok(t, human));
-    // Identity known to the human: valid target on both arms.
+    // The armed arm (0x70C6D0) reads only the class byte - a class 29 rival hood is a
+    // target whatever the human knows of him (the old identity gate is gone; the picker owns
+    // what can be pressed).
+    EXPECT(goc::game::armed_target_gate(t, 29, human) == goc::game::ArmedGate::Issue);
+    // Identity known to the human: valid target on the book arm.
     t.identity_known_mask = 0x1;
     EXPECT(stage_person_ok(t, human));
-    EXPECT(armed_person_ok(t, human));
-    // ... but not visible (aboard/custody/dead): refuses.
+    // ... but not visible (aboard/custody/dead): refuses the book pick.
     t.aboard = true;
     EXPECT(!stage_person_ok(t, human));
-    EXPECT(!armed_person_ok(t, human));
     t.aboard = false;
     t.custody = true;
     EXPECT(!stage_person_ok(t, human));
@@ -357,23 +359,24 @@ GOC_TEST(target_gate_person_arms) {
     t.alive = false;
     EXPECT(!stage_person_ok(t, human));
     t.alive = true;
-    // A true neutral (civilian): the 0x70C6F1 gate refuses both.
+    // A true neutral (civilian): the book refuses; the street gate (0x70C6D0) denies a
+    // class-16 civilian that carries neither the witness nor the tip mark for the gang.
     t.gang = -1;
     t.identity_known_mask = 0;
     EXPECT(!stage_person_ok(t, human));
-    EXPECT(!armed_person_ok(t, human));
+    EXPECT(goc::game::armed_target_gate(t, 16, human) == goc::game::ArmedGate::Deny);
     // Law (tags 17-20): the uniform IS the identity — valid on both.
     t.raw_tag = 17;
     EXPECT(stage_person_ok(t, human));
-    EXPECT(armed_person_ok(t, human));
+    EXPECT(goc::game::armed_target_gate(t, 17, human) == goc::game::ArmedGate::Issue);
     t.raw_tag = 20;
     EXPECT(stage_person_ok(t, human));
     t.raw_tag = 29;
     // The human's own member: excluded from BOOK picks (the standing
-    // exclusion), but the armed verbs keep the works-for-issuer allowance.
+    // exclusion). On the street 0x708470 never hands him to 0x70C6D0 (it selects him,),
+    // so there is no own-gang arm in the gate.
     t.gang = 0;
     EXPECT(!stage_person_ok(t, human));
-    EXPECT(armed_person_ok(t, human));
     // Own-gang knowledge is implied — no bit needed (identity_known_to).
     EXPECT(t.identity_known_to(0));
     EXPECT(!t.identity_known_to(1));

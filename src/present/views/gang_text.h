@@ -16,8 +16,7 @@
 //
 // The row is the gang's own colour row
 // (GangDef::colour_index = game+0x214[gang]) — gang_text_colour_row is
-// every caller's lookup. gang_text_colour (gang slot through the old fixed
-// binding {0,2,1,3}) is LEGACY, kept only for the pins that encode it.
+// every caller's lookup (0x666AB0: game+0x214[gang]; no fixed slot binding).
 #pragma once
 
 #include <cstdint>
@@ -41,11 +40,6 @@ constexpr goc::assets::Rgba kGangTextRowRgba[4] = {
 // Colour row (GangDef::colour_index) -> retail text colour.
 constexpr goc::assets::Rgba gang_text_colour_row(int row) {
     return kGangTextRowRgba[static_cast<std::size_t>(row & 3)];
-}
-
-// LEGACY: gang slot -> text colour through the pre-PT2 slot binding.
-constexpr goc::assets::Rgba gang_text_colour(std::size_t gang) {
-    return kGangTextRowRgba[poi::gang_colour_row(static_cast<int>(gang & 3))];
 }
 
 }  // namespace goc::present

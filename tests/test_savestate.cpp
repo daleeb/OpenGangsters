@@ -1463,7 +1463,59 @@ GOC_TEST(savestate_v17_expansion_window_replays_continuous) {
     // Ride into mid-week 2: two muster rollovers behind us, collect crews
     // and fetch journeys in flight (the robustness lane's wk-2 rollover
     // +5 s save moment, headless).
-    pump(*w, save_ticks);
+    // KIT1 (GOCS v109): a crew drives only the cars on its lieutenant's list (0x4C5810 boards
+    // the man's +0x154, dealt by 0x49C530 from the team's +0x220); the human's garage +0x19C is
+    // nobody's until the player gives a car (0x683F10), and the AI's teams hold the few cars
+    // the binding popped (0x6D4690). So the player gives his first lieutenant the
+    // gang's cars and sends him to a rival's HQ 50 ticks before the save moment: the save
+    // carries his fetch / ride and the v109 list links.
+    pump(*w, save_ticks > 50 ? save_ticks - 50 : 0);
+    {
+        auto& ents_a = w->entities_mutable().all_mutable();
+        std::size_t lt = SIZE_MAX;
+        int hg = -1;
+        for (std::size_t g = 0; g < w->gangs().size() && hg < 0; ++g)
+            if (w->gangs()[g].human) hg = static_cast<int>(g);
+        int best = 1 << 30;   // the human lieutenant nearest a car of his gang
+        for (std::size_t i = 0; i < ents_a.size(); ++i) {
+            const auto& e = ents_a[i];
+            if (e.kind != goc::core::EntityKind::Person || !e.alive || !e.on_map() ||
+                e.gang != hg || e.raw_tag != 28 || w->driving().riding(i))
+                continue;
+            for (const auto& v : ents_a) {
+                if (v.kind != goc::core::EntityKind::Vehicle || v.gang != hg || !v.alive ||
+                    v.driver_index1 != 0)
+                    continue;
+                const int d = std::max(std::abs(v.fine_col - e.fine_col),
+                                       std::abs(v.fine_row - e.fine_row));
+                if (d < best) { best = d; lt = i; }
+            }
+        }
+        std::printf("  given cars: lieutenant #%zu, nearest car %d cells\n", lt, best);
+        EXPECT(lt != SIZE_MAX);
+        if (lt != SIZE_MAX) {
+            for (auto& v : ents_a)
+                if (v.kind == goc::core::EntityKind::Vehicle && v.gang == hg)
+                    v.car_holder1 = static_cast<std::uint32_t>(lt) + 1;
+            int dc = -1, dr = -1;
+            for (std::size_t g = 0; g < w->gangs().size() && dc < 0; ++g) {
+                const auto& gd = w->gangs()[g];
+                if (static_cast<int>(g) == hg || gd.hq_col < 0) continue;
+                const int d = std::max(std::abs(gd.hq_col - ents_a[lt].fine_col),
+                                       std::abs(gd.hq_row - ents_a[lt].fine_row));
+                if (d >= 40 && d <= 120) { dc = gd.hq_col; dr = gd.hq_row; }
+            }
+            EXPECT(dc >= 0);
+            if (dc >= 0) {
+                goc::core::Order go;
+                go.kind = goc::core::OrderKind::GoTo;
+                go.dest_col = static_cast<std::uint16_t>(dc);
+                go.dest_row = static_cast<std::uint16_t>(dr);
+                w->orders().assign(lt, go);
+            }
+        }
+    }
+    pump(*w, save_ticks > 50 ? 50 : save_ticks);
     if (save_ticks == 750 && tpw == 3000) EXPECT_EQ(w->week(), 2u);
     std::printf("  save moment: week %u, %zu active journeys, %zu live "
                 "meetings\n",
@@ -1648,8 +1700,10 @@ GOC_TEST(savestate_planning_moment_replay_fidelity) {
     w->set_ticks_per_week(3000);
     w->scheduler().set_speed_level(4);   // 10X, the pinned baseline speed
     w->set_planning_enabled(true);
-    // Ride to the week-1 rollover: the planner halts the sim inside the
-    // muster window (AI weekly turns already run, meetings live).
+    // Ride to the week-1 rollover: the planner halts the sim at the planning
+    // window. WK1: the week planners (the human turn 0x6D6860, the AI
+    // think 0x6D6070) run from 0x7669D0 at its END, after Begin, so the halt
+    // holds no AI muster yet; Begin makes it, on every leg below.
     {
         int budget = 4000;
         const double ts = w->scheduler().tick_seconds();
@@ -1661,8 +1715,9 @@ GOC_TEST(savestate_planning_moment_replay_fidelity) {
                 "%zu journeys\n",
                 w->week(), w->meetings().meetings().size(),
                 w->driving().active_journeys());
-    // The moment must carry a live muster or the pin pins nothing.
-    EXPECT(!w->meetings().meetings().empty());
+    // The moment holds the AI plans still to run (c10_wars_front_run2_log.txt:
+    // 0x6D6070 runs ~1 s after the Begin click), so no live muster.
+    EXPECT(w->meetings().meetings().empty());
 
     const std::string tmp = goctest::temp_fixture("goc_savestate_planmoment");
     EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
@@ -1731,6 +1786,8 @@ GOC_TEST(savestate_planning_moment_replay_fidelity) {
         // leg's batching. Every leg re-raises 10X at week-2 tick 0 (the
         // halt slammed speed to 1X, the 0x65FA00 step-4 reset).
         wl->begin_working_week();
+        // The week planners ran at Begin: the AI muster is live (the pin's subject).
+        EXPECT(!wl->meetings().meetings().empty());
         wl->scheduler().set_speed_level(4);
         int budget = 6000, cyc = 0;
         while (!wl->planning() && budget-- > 0) {
@@ -2378,7 +2435,7 @@ GOC_TEST(savestate_v29_fbi_suspicion_ladder) {
         f.read(hdr, 8);
         std::uint32_t stamp = 0;
         std::memcpy(&stamp, hdr + 4, 4);
-        EXPECT_EQ(stamp, 108u);   // ... B13 v48, B14 v50, B17 v51, B18 v53, RT2 v54, B19 v55, B20 v56, B21 v57, B24 v58, B25 v59, S9 v60, S10 v61, R5 v62, S16 v63 (chief), S23 v64 (+0x27C), S24 v65 (section-5 free men), S26 v66 (city+0x124 reserve), R10 v67 (12 +0x84 bits), R10 v68 (class byte), R10 v69 (+0x9D live), U8 v70 (352), T1 v75 (+0x70 nickname; v71-v74), S36 v76 (class-24 anchors), S37 v77 (order fronts), S38 v78 (city+0x64 mints), S40 v79 (tip marks), G2 v80 (generated roster replay), M1 v81-v83 (watch scatter, lane chain, GoTo door), S42 v84 (+0x15C parked), S43 v86 (v85 unused), v87 (far lane goals), G2B v88 (New Game identity, cars), v89 (vacant flag), V3 v91 (generated roster draws; v90 unused), Y3 v92 (+0x40 nibbles), Y4 v93 (starting car spiral), Z1 v95 (AI buy book; v94 unused), M2 v96 (driverless traffic), M5a v97 (crew head), N1 v98 (raid +0x11C mark), O4 v100 (raid held command + F.B.I. list; v99 unused), T3 v102 (raid squad case +0xBC; v101 unused), E1 v103 (HQ + hideaway), PT2 v104 (gang colour rows), PT3 v105 (sprite words / long-gun pose), PT4 v106 (delisted dead), PT11 v107 (order +32 recruit class), PT12 v108 (generated department of 400)
+        EXPECT_EQ(stamp, 161u);   // ... B13 v48, B14 v50, B17 v51, B18 v53, RT2 v54, B19 v55, B20 v56, B21 v57, B24 v58, B25 v59, S9 v60, S10 v61, R5 v62, S16 v63 (chief), S23 v64 (+0x27C), S24 v65 (section-5 free men), S26 v66 (city+0x124 reserve), R10 v67 (12 +0x84 bits), R10 v68 (class byte), R10 v69 (+0x9D live), U8 v70 (352), T1 v75 (+0x70 nickname; v71-v74), S36 v76 (class-24 anchors), S37 v77 (order fronts), S38 v78 (city+0x64 mints), S40 v79 (tip marks), G2 v80 (generated roster replay), M1 v81-v83 (watch scatter, lane chain, GoTo door), S42 v84 (+0x15C parked), S43 v86 (v85 unused), v87 (far lane goals), G2B v88 (New Game identity, cars), v89 (vacant flag), V3 v91 (generated roster draws; v90 unused), Y3 v92 (+0x40 nibbles), Y4 v93 (starting car spiral), Z1 v95 (AI buy book; v94 unused), M2 v96 (driverless traffic), M5a v97 (crew head), N1 v98 (raid +0x11C mark), O4 v100 (raid held command + F.B.I. list; v99 unused), T3 v102 (raid squad case +0xBC; v101 unused), E1 v103 (HQ + hideaway), PT2 v104 (gang colour rows), PT3 v105 (sprite words / long-gun pose), PT4 v106 (delisted dead), PT11 v107 (order +32 recruit class), PT12 v108 (generated department of 400), KIT1 v109 (gang cars on lists, New City kit), PAY1 v110 (no-employer flags), WK1 v114 (week planners at Begin; v111-v113 unused), FU1 v115 (gang +0x834 week crimes, retail Graphs ring), ACB1 v116 (crime investigation detail, court record AI-taken byte) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161
         std::size_t img_n = 0, e28 = 0, e29 = 0, e30 = 0, e31 = 0, e32 = 0,
                     e33 = 0, e34 = 0, e35 = 0, e36 = 0, e37 = 0, e38 = 0,
                     e39 = 0, e40 = 0, e41 = 0, e42 = 0, e43 = 0, e44 = 0, e45 = 0,
@@ -3081,7 +3138,10 @@ GOC_TEST(regrade19_result_log_fed_cleared_and_saved) {
         EXPECT(goc::core::load_world_state(*w3, "Scene1", tmp));
         EXPECT(w3->orders().result_log().empty());
     }
-    // The week end empties the log.
+    // With no planning halt Begin is the rollover, and Begin's teardown
+    // empties the log (0x5FDDB0 -> 0x602E80 -> 0x437D70, as
+    // corrected by LW1). With planning on it stays through the planning
+    // screen until begin_working_week() (tests/test_lane_lw1.cpp).
     const std::uint32_t wk = w->week();
     run_ticks(*w, 600);
     EXPECT(w->week() > wk);

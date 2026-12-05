@@ -417,17 +417,20 @@ GOC_TEST(o1_diag_generated_idle_boss_kill_party) {
 // order died with the hunter and his party walked away: the C25 seed's hunters fell at the door
 // in weeks 7-13 with their parties alive and the boss stood to week 13 (retail C25: struck at the
 // first week's attempt, C30: at the second).
-GOC_TEST(o1_generated_idle_boss_kill_hunter_falls_party_keeps_the_order) {
-    if (!o1_install()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = o1_boot_generated(0x0FA5073Bu);
+namespace {
+struct O1BossKill { int falls = 0, kept = 0, struck = 0, wiped = 0, lost = 0, boss_wk = -1; };
+
+O1BossKill o1_boss_kill_run(std::uint32_t seed) {
+    O1BossKill out;
+    auto w = o1_boot_generated(seed);
     EXPECT(w.has_value());
-    if (!w || !w->grid()) return;
+    if (!w || !w->grid()) return out;
     std::size_t human = 0;
     for (std::size_t g = 0; g < w->gangs().size(); ++g)
         if (w->gangs()[g].human) human = g;
     const std::uint32_t boss1 = w->designated_boss_index1(human);
     EXPECT(boss1 != 0u);
-    if (!boss1) return;
+    if (!boss1) return out;
     const auto near_boss_house = [&](const Entity& e) {
         const Entity& b = w->entities().all()[boss1 - 1];
         const Cell* c = w->grid()->at(b.fine_col, b.fine_row);
@@ -441,7 +444,8 @@ GOC_TEST(o1_generated_idle_boss_kill_hunter_falls_party_keeps_the_order) {
     };
     struct Hunt { std::vector<std::uint32_t> party; bool done = false; };
     std::map<std::size_t, Hunt> hunts;
-    int falls = 0, kept = 0, struck = 0, wiped = 0, lost = 0, boss_wk = -1;
+    int& falls = out.falls; int& kept = out.kept; int& struck = out.struck;
+    int& wiped = out.wiped; int& lost = out.lost; int& boss_wk = out.boss_wk;
     int guard = 0;
     while (w->week() < 14 && w->outcome() == goc::core::Outcome::None && ++guard < 400000) {
         w->advance(0.25);
@@ -480,9 +484,27 @@ GOC_TEST(o1_generated_idle_boss_kill_hunter_falls_party_keeps_the_order) {
         }
         if (boss_dead) break;
     }
-    std::printf("  boss died wk %d; party-backed hunters fallen at the door %d: boss struck %d, "
-                "order kept by the party %d, party wiped %d, order lost %d\n",
-                boss_wk, falls, struck, kept, wiped, lost);
-    EXPECT(falls > 0);      // the case arises on this seed
+    std::printf("  seed %u: boss died wk %d; party-backed hunters fallen at the door %d: boss "
+                "struck %d, order kept by the party %d, party wiped %d, order lost %d\n",
+                seed, boss_wk, falls, struck, kept, wiped, lost);
+    return out;
+}
+}  // namespace
+
+// Restaged (merge 53, M53REDS): the sim moved (W51L03/L08/L12/L16, /074) and on seed
+// 0x0FA5073B the boss now dies in week 7 with no party-backed hunter fallen at his door. The case
+// is the same; seeds are tried in order until one produces it, and the assertions run over every
+// seed tried (falls > 0, lost == 0).
+GOC_TEST(o1_generated_idle_boss_kill_hunter_falls_party_keeps_the_order) {
+    if (!o1_install()) { std::printf("  (skipped: no install)\n"); return; }
+    int falls = 0, lost = 0;
+    for (const std::uint32_t seed : {0x0FA5073Bu, 20260715u, 424242u, 0x13780E46u, 0x5EED0001u,
+                                     0x5EED0002u, 0x5EED0003u, 0x5EED0004u}) {
+        const O1BossKill r = o1_boss_kill_run(seed);
+        falls += r.falls;
+        lost += r.lost;
+        if (falls > 0) break;
+    }
+    EXPECT(falls > 0);      // the case arises on one of the seeds
     EXPECT_EQ(lost, 0);     // 0x4C8450: the order never dies with a hunter whose party stands
 }

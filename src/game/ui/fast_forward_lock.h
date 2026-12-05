@@ -27,4 +27,13 @@ inline bool fast_forward_pointer_hidden(const core::Scheduler& s, bool book_open
     return fast_forward_input_lock(s) && !book_open;
 }
 
+// 0x62D850 draws the pointer only inside `if (dword_80C3D8)`, the cursor
+// enable 0x62E510 sets: the rotate pivot press clears it (0x709380 @0x70A17F-0x70A19A,
+// `xor ecx, ecx` / call) and the glide's arrival 0x707EB0 @0x707F8F (or the numpad-5 abort
+// @0x707ECA) sets it again. So the pointer is hidden for the whole glide; the speed rule
+// above sits inside the same block. `cursor_enabled` = !gliding(pick).
+inline bool street_pointer_drawn(bool cursor_enabled, const core::Scheduler& s, bool book_open) {
+    return cursor_enabled && !fast_forward_pointer_hidden(s, book_open);
+}
+
 }  // namespace goc::game::ui

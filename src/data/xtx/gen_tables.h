@@ -91,7 +91,8 @@ public:
     // subtracting weights until v < rec.weight.
     std::size_t pick_archetype(std::uint32_t rand_val) const;
 
-    // File skill-column indexes for the recode's modeled channels.
+    // File skill-column indexes for the recode's modeled channels (the pre-v139 generator's labelled
+    // mapping only: retail stores file column i unpermuted in +0xAC + i).
     static constexpr int kOrganisation = 0;   // (+0xB5)
     static constexpr int kBusiness = 1;       // (+0xAF)
     static constexpr int kFirearms = 2;

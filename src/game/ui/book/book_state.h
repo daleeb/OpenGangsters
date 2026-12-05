@@ -23,6 +23,7 @@
 #include "game/music_director.h"
 #include "game/ui/book/setup_picker.h"
 #include "game/ui/book_tables.h"
+#include "game/ui/double_click.h"
 #include "game/ui/tip_clock.h"
 #include "present/views/iso_view.h"
 
@@ -57,6 +58,10 @@ struct OptionsState {
     int sfx_off = 0, cd_off = 0;
     int off_rung = -1;
     int drag = 0;
+    // The press-latched panel button (+16932 = &lit; 100, 101, 103, 104, 105,
+    // 124, 127, 140): its id while the press is down and still over it, 0 none. Its action
+    // runs at the release over the same id (0x5EC440).
+    int latch = 0;
     // The CD-player panel (+17016..+17029; game/music_director.h).
     CdPanel cd;
     // +17030: the Test SFX button lit (the Sound\Test.wav loop is live).
@@ -70,6 +75,9 @@ struct ClipRow {
     std::size_t ent = SIZE_MAX;
     int official = -1;
     std::string text;
+    // The person's name parts (the search and the sort read these:
+    // 0x5076E0 "%s %s" and 0x503760 order on surname then forename).
+    std::string first, sur;
     int ink = 0;        // game.pal index, 0 = the record's 87 (0x503880)
     bool tick = false;  // +11561, fr253
     bool mark = false;  // +11550, fr252: mode 3, a witness marked for this gang
@@ -174,7 +182,14 @@ struct BookState {
     // tab (the bulk of the market) is the recode's documented default.
     int pers_tab = 2;
     int pers_sel = -1;
+    // RECRUIT-SORT (recode extra; the user's request of 2026-12-03 - retail's PERSONNEL hire list has no
+    // attribute sort, only the three type tabs): the skill the list is sorted by (0..10 = kHpSkillNames, best
+    // first; the specialist tabs take only 0, Intelligence, their one row), -1 = retail's list order (the
+    // default). Picked by clicking a skill row on the selected man's card; the active row again or Close Page
+    // clears it. Not saved.
+    int pers_sort_key = -1;
     bool hp_clip = false;
+    int hp_latch = 0;   // The latched hire-page id (+15216), 0 = none
     int hp_clip_val = 0;
     // save&load: the picked slot row 0..11 (16820, -1 = none;
     // the 0x703A20 reset and Reject 104 clear it).
@@ -249,9 +264,21 @@ struct BookState {
     // 1, +16696 := his +0x7E); 162 / 163 step it; 0x416B20(1) -> 0x67FE60 commits.
     // The two clips share +16696, and each one's open closes the other first.
     bool pay_clip_hood = false;
+    // FU1: the specialists' card clips share the same records (+16696, +5206): 1 the
+    // accountant's (0x418290 open: +14553 := 1; 0x4172C0 shut -> 0x680250), 2 the
+    // lawyer's (0x4182C0 open: +14605 := 1; 0x417300 shut -> 0x6803C0); 0 neither.
+    int pay_clip_spec = 0;
     // U13: the book's clock (ms, advanced by the frame step) and the verb
     // caption's tooltip clock (Tooltip_Update 0x42B600, ui/tip_clock.h).
     std::uint32_t clock_ms = 0;
+    // (0x5E4500, +9800): the money-clip spinner held. `spin_id` is
+    // the id latched at the press (retail +148 is frozen while LMB is down), `spin_hp`
+    // marks the HOODS page's clip (hp_clip_val) against the gang / specialist clip
+    // (pay_clip_value), `spin_t0` the press on clock_ms, `spin_hot` "past 300 ms".
+    int spin_id = 0;
+    bool spin_hp = false;
+    bool spin_hot = false;
+    std::uint32_t spin_t0 = 0;
     ui::TipClock verb_tip;
     // U15: verb_tip is the book's ONE Tooltip object (0x58EFD0 hands it the
     // hovered widget whatever it is). The other hint surfaces post their
@@ -277,6 +304,9 @@ struct BookState {
     bool lmb = false;            // LMB held this frame (pressed faces)
     int order_pending = -1;      // OrderKind awaiting a map target (-1 none)
     bool target_staged = false;  // a map target has been picked
+    // The City Plan press's message 22 (0x4ED9B0) empties the selection
+    // plane but keeps the card's target; UI-only, never saved.
+    bool sel_cleared = false;
     // (8): the area pick (panel+0x2DF8, fine cells row-major), its kind,
     // and the live drag's cell span. `lt_area_on` = the 783 strip slot (mask 8):
     // a drag then toggles the card lieutenant's blocks (0x755FF0 arm). Arming
@@ -317,6 +347,18 @@ struct BookState {
         double left = 0.0;   // seconds
     };
     MapLabel map_label;
+    // The map child's per-frame press service (0x4EC770,
+    // 0x754E30). `plain_held` = the left press began on the client through the
+    // plain path and is still down: the service re-runs every frame it stays down (the
+    // City Plan label follows the pointer; the Rooftop 0x754420 re-chips) until a swallow
+    // (0x7659E0) or the release. `press_edge` = the Rooftop's this[99] (armed every frame the
+    // button is up, dropped by a press on a cell). `last_chip_fc/fr` = dword_902C6C, the fine
+    // cell the last chip was made for: written only when a chip is made, never cleared (it
+    // survives the chip's timeout). `dbl` = the one-frame double-click pulse dword_7B3B78.
+    bool plain_held = false;
+    bool press_edge = true;
+    int last_chip_fc = -1, last_chip_fr = -1;
+    ui::DoubleClick dbl;
     int biz_open_fc = -1, biz_open_fr = -1;
     int target_fc = 0, target_fr = 0;
     std::size_t target_victim = SIZE_MAX;   // person-target entity index
@@ -349,6 +391,11 @@ struct BookState {
     // it (0x5B10E0). Card state only: 0x4CF0A0 never reads the
     // record's +32 copy.
     int recruit_class = 29;
+    // The Recruit card's prompt latch. 0x5B10E0: a press on
+    // 754 / 755 (class 26 / 27) runs 0x5B6DA0 with +12648 clear -> "Select
+    // territory"; 756 (class 29), the open (0x5B1D70) and every map
+    // pick refresh (0x5B7AD0, page 11) -> "Select territory / hood".
+    bool recruit_plain_prompt = false;
     // U9.1: Set Up Business (page 2): the type picker over the lower-left page
     // and the type it staged (setup_picker.h). Opened by the card (0x5B1D70
     // case 2), shut with it (drop_job_card; 0x5424B0(0)).
@@ -383,6 +430,9 @@ struct BookState {
     // card up the preferred person (0x5B6900). Entity index, or SIZE_MAX.
     std::size_t team_sel = SIZE_MAX;
     std::size_t order_pref = SIZE_MAX;
+    // The plan entry the duplicate-order box is asking about (0x5B9C00 +11844); the
+    // dial leaves it out while the box is up (0x4917D0's return is dropped at the press).
+    std::size_t dup_entry = SIZE_MAX;
     // The LEFT accountant page (left 7). The column
     // strip (retail +5217 Reports / +5218 Orders, the page's own copy —
     // the gang page keeps book_open), the selected report 0..4 (+5324,
@@ -401,6 +451,9 @@ struct BookState {
     // walk), so nothing in play writes this yet — the Audit panel is
     // drawn over it when set (the --menu-page acctaudit view).
     std::size_t acct_audit_l = SIZE_MAX;
+    // VM +477, the 729 item state as the last accountant-tab refresh left it
+    // (0x6004C0 does not write it while the accountant is held).
+    int acct_audit_state = 2;
     // The Resources section a spine bookmark opened
     // (retail +15071 Weapon Pool via 0x531030 / +15121 Vehicle Pool via
     // 0x5312D0) and its target (+15184: 0 the selected lieutenant, 1 the
@@ -421,6 +474,9 @@ struct BookConfirm {
     bool active = false;
     std::string text;
     std::function<void()> on_yes;
+    // The NO option's callback (0x5BC040 -> 0x5BA550 -> 0x5BA630: the duplicate box
+    // unbooks the record it appended). Run exactly once by every dismissal short of YES.
+    std::function<void()> on_no;
     // The MsgBoxWindow_Build (0x4A5830) button-set code the dialog
     // was raised with — 4 = the YES / NO pair (the 0x406F32(text, 0, 4,
     // book) confirms), 0 = one OK button (Buttons.spr fr 10: "Game loaded
@@ -428,6 +484,8 @@ struct BookConfirm {
     // variant). A one-button dialog's button dismisses (on_yes if set).
     int buttons = 4;
 };
+// The 0x4A5800 style-9003 plate ("Generating new city. Please wait....."): text only.
+inline constexpr int kConfirmNoButtons = 9003;
 
 // The setMode port (0x414BA0): Restore (1) = the restore-previous token;
 // the +284/+288 stash only updates from non-map modes; the lawyer page
@@ -455,12 +513,26 @@ void drop_job_card(BookState& st);
 // only when the layer is switched on over the card.
 void arm_job_card(BookState& st, int kind);
 
+// 0x5B7800 (the Collect / Adjust / Patrol card open, 0x5B1D70 L212 /
+// L246 / L321): the selection := every block of the lieutenant's allocated
+// area (+0x164) as its inner 3x3 fine cells, AND the page plane (0x412320).
+// Non-empty -> staged, anchored on the first set cell; empty -> not staged.
+void preselect_lieutenant_area(BookState& st, const core::World& w, std::size_t lieut);
+
 // A target staged on the job card (0x5B5340): the spinner is held
 // to the cap + 1 (`+11706 > +11824 -> +11706 = +11824`, so crew <= cap + 1;
 // the press steps keep it at or under the cap, so only a cap lowered under a
 // raised spinner is caught here, one over).
 inline void clamp_staged_crew(BookState& st) {
     if (st.opt_crew - 1 > st.opt_crew_cap) st.opt_crew = st.opt_crew_cap + 1;
+}
+
+// Every way the box goes away short of YES is the NO option (Esc, the NO button, a
+// page switch, the book closing): the callback runs once, after the dialog is torn down.
+inline void confirm_decline(BookConfirm& c) {
+    auto fn = std::move(c.on_no);
+    c = BookConfirm{};
+    if (fn) fn();
 }
 
 // The Game Options reset 0x703A20 — every sub-panel closed, the

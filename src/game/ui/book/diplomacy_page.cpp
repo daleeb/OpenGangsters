@@ -2,6 +2,7 @@
 #include "core/sim/person_identity.h"
 #include "game/ui/book/hire_page.h"
 #include "game/ui/book/diplomacy_page.h"
+#include "game/ui/book/strip_hit.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -262,10 +263,7 @@ constexpr B kCardUp{584, 188, 723, 163};     // +2354 id 231, SP_Res fr7 / 8
 constexpr B kCardDown{584, 244, 723, 232};   // +2368 id 232, fr10 / 11
 constexpr B kCardDesel{401, 436, 401, 436};  // +2128 id 164, 23x21 on both rungs
 constexpr int kCardUpId = 231, kCardDownId = 232, kCardDeselId = 164;
-B card_sort_item(int i) {
-    return {static_cast<short>(324 + 26), static_cast<short>(43 + 6 + 34 * i),
-            static_cast<short>(410 + 27), static_cast<short>(51 + 9 + 43 * i)};
-}
+B card_sort_item(int i) { return ui::verb_slot_b(kBHpStrip, i); }   // GL1
 }  // namespace
 
 void DiplomacyPage::layout_cards(const PageSpace& ps, WidgetList& wl) const {
@@ -300,9 +298,11 @@ void DiplomacyPage::layout_cards(const PageSpace& ps, WidgetList& wl) const {
             bx_.st.dip_card = -1;
             bx_.cues.play(UiCue::Click);
         });
+    // GL1: retail's strip hit (book/strip_hit.h): the fr66 plate, fr67's size.
+    const StripHit sort_hit{ps, book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_lr),
+                            kBHpStrip, 66, 67};
     for (int i = 0; i < 11; ++i) {
-        const B b = card_sort_item(i);
-        wl.add(kHpStripId0 + i, WidgetRect{ps.BX(b), ps.BY(b), ps.W(34), ps.W(34)}, [this, i] {
+        wl.add(kHpStripId0 + i, sort_hit.item(card_sort_item(i)), [this, i] {
             BookState& c = bx_.st;
             if (c.dip_sort != i) {
                 c.dip_sort = i;

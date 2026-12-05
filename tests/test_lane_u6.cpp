@@ -409,7 +409,13 @@ GOC_TEST(u6_book_map_plain_press_labels_and_popup) {
     EXPECT(lb.fc == bc && lb.fr == br);
     EXPECT(!lb.text.empty());
     EXPECT_EQ(r.st.biz_open_fc, -1);
-    // The second press on the chip's cell asks for the popup; the chip goes.
+    // The second press on the chip's cell asks for the popup; the chip goes. Re-pin:
+    // retail's latch is the double-click pulse dword_7B3B78 on the cell dword_902C6C, not "the
+    // chip is still live" (0x754420): release, then press again inside the window.
+    r.st.dbl.step(true, 1.0);
+    r.st.dbl.step(false, 1.05);
+    r.st.dbl.step(true, 1.2);
+    EXPECT(r.st.dbl.pulse());
     EXPECT(r.screen->click(fc, x, y));
     EXPECT_EQ(r.st.biz_open_fc, bc);
     EXPECT_EQ(r.st.biz_open_fr, br);

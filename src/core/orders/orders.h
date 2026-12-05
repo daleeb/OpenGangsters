@@ -91,6 +91,9 @@ enum OrderRefusal : int {
     kRefusalNotEnoughTime = -1,
     kRefusalNotEnoughPeople = -2,
     kRefusalNotEnoughCarsAlt = -3,   // second "NotEnoughCars" string copy
+    // (lane ORD7): 0x4917D0 pass 2's preferred person not on the team (@0x4924AE);
+    // 0x5BBEE0 has no case for it (silent).
+    kRefusalNotOnTeam = -4,
     kRefusalNotEnoughCars = -5,
     kRefusalNotEnoughBombs = -6,
     kRefusalNotEnoughMoney = -7,
@@ -222,6 +225,14 @@ struct Order {
     }
 };
 
+// A booked (week) order carries +0x0C bit 0x20: the book's post 0x48F860 L83 and the
+// specialist post 0x4C0390 L41 set it; the commit hands the record on (0x4C8BB0). The week's
+// release stamps it; live, reactive and auto orders never have it.
+inline Order booked_order(Order o) {
+    o.flags = static_cast<std::uint16_t>(o.flags | kOrderReport);
+    return o;
+}
+
 // Per-person order queue (current + pending; pop-front on completion).
 class OrderQueue {
 public:
@@ -247,7 +258,38 @@ public:
     // slot outright (0x4C8940 abandons the old one); the booked pending
     // list is not touched.
     void replace_current(const Order& o) {
+        suspend_current();
         current_ = o;
+        ++generation_;
+    }
+    // Person_SetOrder's abort 0x4C8940 (L21 @0x4C8954). It acts only on a BOOKED
+    // current order (+0x0C bit 0x20, kOrderReport): the phase bits are cleared by the kind
+    // table byte_4C8A4C (kind 1: the done bit is set first; kinds 10, 11, 22 and a Kidnap past
+    // phase 6, a Bomb past its two-phase rule keep their phase), then the order's goals are
+    // cleared and it is pushed to the FRONT of the pending queue (0x568F20 on +0x88, @0x4C89F4)
+    // and +0x54 := 0. An unbooked current order (a live or reactive one) stays and the caller's
+    // overwrite drops it. The pending queue is never cleared.
+    // Kidnap phase 6's held captive (Stop(0, 12000) on the target, @0x4C8992-@0x4C89C2) needs
+    // the OrderSystem and is not made here.
+    void suspend_current() {
+        if (!current_ || !(current_->flags & kOrderReport)) return;
+        Order o = *current_;
+        const auto kind = static_cast<unsigned>(o.kind);
+        const unsigned ph = o.phase();
+        bool clear_phase = true;
+        if (kind == 1) {
+            o.flags = static_cast<std::uint16_t>(o.flags | kOrderDone);
+        } else if (kind == 10 || kind == 11 || kind == 22) {
+            clear_phase = false;
+        } else if (kind == 20) {
+            clear_phase = ph < 6;
+        } else if (kind == 25) {
+            const bool two = (o.flags & kOrderAreaSmall) != 0;   // +0x0C bit 4
+            clear_phase = two ? ph < 4 : ph < 2;
+        }
+        if (clear_phase) o.set_phase(0);
+        pending_.push_front(o);
+        current_.reset();
         ++generation_;
     }
     // Completion pops the next pending order into current (spec 0x4C5D70).
@@ -261,6 +303,11 @@ public:
         ++generation_;
     }
     void clear() { current_.reset(); pending_.clear(); ++generation_; }
+    // The goal +0x54 deleted outright (0x4F4340 -> the order's slot-0 dtor
+    // 0x56BBA0, which frees only): the current order goes, the pending queue +0x88 stays and
+    // nothing is popped. A later assign() on the empty current starts that order with the old
+    // pending behind it (0x4C8A70; 0x4C5D70 pops them when it ends).
+    void delete_current() { current_.reset(); ++generation_; }
     std::size_t pending_count() const { return pending_.size(); }
     // Read-only pending walk (GOCS v13 order-book serialization; replay via
     // assign() reconstructs current+pending exactly).

@@ -45,12 +45,15 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "game/app_assets.h"
+#include "game/ui/double_click.h"
 #include "game/ui/screen.h"
+#include "present/camera/camera.h"
 #include "present/views/iso_view.h"
 
 namespace goc::core {
@@ -76,9 +79,17 @@ struct WatchWin {
     std::uint32_t ent_index1 = 0;
     float x = 0.0f, y = 0.0f;     // outer top-left (screen px)
     int cw = 124, ch = 263;       // client size (design px)
+    // The base window's drag / resize state (0x7360C0 / 0x736110 / 0x7361B0 and
+    // 0x7361E0 / 0x736230 / 0x7366F0). `dragging` = this[34]; `resize_code` = the press's hit
+    // 1..8 (this[36] set), `edge_*` = this[30..33] (L, R, T, B) as the press left them and
+    // the corner acquisition grows them; `last_x / last_y` = the previous frame's mouse
+    // (design px; the move keeps the raw press point, the resize the quantised one);
+    // `cursor_code` = dword_80CA10, the hit the cursor shows while the button is held.
     bool dragging = false;
     int resize_code = 0;          // 0 none; else WSS 1..8
-    float drag_dx = 0.0f, drag_dy = 0.0f;
+    bool edge_l = false, edge_r = false, edge_t = false, edge_b = false;
+    int last_x = 0, last_y = 0;
+    int cursor_code = 0;
     present::Framebuffer wfb;     // client render target
     // ((e)): the per-window rotate flag +0x13C
     // (this[79]) — the ctor 0x706E30 zeroes it, so every window opens
@@ -108,6 +119,17 @@ struct WatchWin {
     // `skills_rows` holds the label / star text pairs built then.
     bool skills = false;
     std::vector<std::pair<std::string, std::string>> skills_rows;
+    // The order band as retail keeps it - four fields the window holds between
+    // events (0x4A89E0 zeroes them): this[91] `band` (the bitmap), this[93] `band_h`,
+    // this[94] `band_line` (a heap copy of the RAW 0x68E120 line the band was built from, with
+    // any leading tab; nullopt = NULL) and the drawn text (the line less its tab). SetTarget
+    // 0x4A91C0 builds / clears it, the update 0x4A97F0 rebuilds it when the line changes (class
+    // 0x1B..0x1F of the local gang only), the relayout 0x4A9C20 rebuilds it while it is set;
+    // nothing else clears it, so a man who leaves the gang keeps his last band.
+    bool band = false;
+    int band_h = 0;
+    std::optional<std::string> band_line;
+    std::string band_text;
 };
 
 // 106: the TAGGED CHARACTERS list - retail factory TYPE 8 (class
@@ -187,11 +209,18 @@ public:
     struct Rect { int l, t, r, b; };
     static bool find_slot(const std::vector<Rect>& outers, int scr_w,
                           int scr_h, Rect& out);
-    // The follow view's camera focus for person `e` (0x4A9380; test-pinned):
-    // his map point lands 48 view px below the client centre, plain or
-    // flipped.
-    static void follow_focus(const core::Entity& e, bool flipped, float& wx,
-                             float& wy);
+    // The follow step's integer scroll (0x4A9380; test-pinned) for
+    // person `e` in a view of vw x vh (vt+0x6C: client width, client less the strip):
+    // wx = 96 * int16(col) + sub_x, wy = 96 * int16(row) + sub_y; plain sx = wx + wy -
+    // vw / 2, sy = (wy - wx) / 2 - vh / 2 - 96; flipped sx = wx + wy + vw / 2, sy =
+    // (wy - wx) / 2 + vh / 2 + 192 (C truncation); then sx &= ~1. Through 0x7380D0 his
+    // map point lands at x vw/2 + ((X - vw/2) & 1) and 48 px below the client centre.
+    static void follow_scroll(const core::Entity& e, bool flipped, int vw, int vh,
+                              int& sx, int& sy);
+    // The camera for that scroll: the scroll itself (Camera::set_scroll) and the float
+    // focus that makes world_to_screen reproduce 0x7380D0 at every chrome scale.
+    static void follow_camera(const core::Entity& e, bool flipped, int vw, int vh,
+                              present::Camera& cam);
     // The window's own flip for a man at (col, row) (0x4A9380;
     // test-pinned): a built cell at col - 1 / row + 1 flips, at col + 1 /
     // row - 1 unflips (the last hit wins), distance 2 only when distance 1
@@ -214,6 +243,18 @@ public:
     // The 0x7368C0 colour cycle of every window (seconds).
     // Also the clock of the double-click latch (see track).
     void tick(double dt);
+    // 0x4A97F0 for every window (run by tick): for a local-gang 0x1B..0x1F
+    // target, 0x68E120's line is compared with the stored raw line (retail has no NULL test and
+    // faults on a window that never built one; the recode builds it instead: CHOICE, a necessary
+    // deviation) and the band rebuilt when they differ. The band is never cleared here.
+    void update_bands();
+    // 0x4AB250: build the band of window `w` (class 0x1A..0x1F gate).
+    void build_band(WatchWin& w);
+    // 0x4A91C0: the band after SetTarget: built for a local 0x1B..0x1F man, else cleared
+    // (this[91] freed, this[93] = 0) with this[94] kept.
+    void set_target_band(WatchWin& w);
+    // 0x4A9C20: the layout's band rebuild (a drag / resize frame, the ctor tail).
+    void relayout_band(WatchWin& w) { if (w.band) build_band(w); }
 
     // The order band this[91] / this[93]. SetTarget 0x4A91C0 keeps
     // it only for a 27..31 person (tag > 0x1A, <= 0x1F) of the local gang;
@@ -256,8 +297,17 @@ public:
     // The double-click latch dword_7B3B78 of this frame (0x765550,
     // set by track): a left press before the deadline the previous release
     // armed (GetDoubleClickTime).
-    bool double_click() const { return dbl_; }
+    bool double_click() const { return dbl_latch_.pulse(); }
+    // The input object's this[663] = GetDoubleClickTime() (read once at
+    // WM_CREATE, 0x764A70) and this[664] = 4 * it (the lock), integer ms
+    // as retail. Default 500 ms (the Windows default; QA / fixed-dt runs keep it).
     static constexpr double kDoubleClickS = 0.5;
+    void set_double_click_ms(unsigned ms) {
+        dbl_time_s_ = ms / 1000.0;
+        dbl_lock_s_ = (4u * ms) / 1000.0;
+    }
+    double double_click_time_s() const { return dbl_time_s_; }
+    double double_click_lock_s() const { return dbl_lock_s_; }
     // Destroy window idx.
     void close(std::size_t idx);
     // 107 (0x753150): close every watch window.
@@ -279,24 +329,44 @@ public:
     // a strip slot fires its action, a double click on the client centres
     // Any hit raises.
     bool click(FrameContext& fc, float x, float y) override;
+    // The cursor frame 0x735F80 maps the hit to (402 -> 11, 1/4 -> 14, 2/3 -> 15, 5/6 ->
+    // 12, 7/8 -> 13, 9 -> 10, 11 -> 9, 100..131 / 400 / 401 -> 8); while a move / resize is held
+    // the latched code. -1 = the point misses every window.
+    int hit(const FrameContext& fc, float x, float y) const override;
+    // dword_7B3B7C: a move / resize holds the input lock (no raise, press or tooltip elsewhere).
+    bool locked() const {
+        for (const WatchWin& w : wins)
+            if (w.dragging || w.resize_code != 0) return true;
+        return false;
+    }
+    // 0x62EB10 / 0x62EB30 / 0x62EB50 (the mouse globals + the DirectInput cursor): the resize's
+    // cursor warps, in design px. The frame driver maps them through the letterbox.
+    std::function<void(int x, int y)> warp_cursor;
+    // 0x4A90F0 on 0x735820: the window's hit code for a screen point (0 outside); the strip slots
+    // 102..104 answer 11 while their state byte is 2. Test-pinned.
+    int hit_code(const WatchWin& w, int S, float mx, float my) const;
+    // 0x736B90 + 0x4A9C20: x &= ~3, w &= ~3 (themed borders), then the band rebuild.
+    using Screen::layout;   // the Screen hook stays visible beside the window's own layout
+    void layout(WatchWin& w, int S);
 
 private:
     void draw_mini_map(present::Framebuffer& fbr, int S, WatchWin& w,
                        const core::Entity& at, const core::Entity& watched,
                        int cx0, int my0, int clip_b);
     void draw_tags(FrameContext& fc);
+    void move_step(WatchWin& w, int mx, int my, int sw, int sh, int S);
+    void resize_step(WatchWin& w, int mx, int my, int sw, int sh, int S);
     bool click_tags(FrameContext& fc, float x, float y);
-    void draw_band(present::Framebuffer& fbr, int S, const WatchWin& w,
-                   std::size_t watched, int cx0, int y0, int band_h) const;
+    void draw_band(present::Framebuffer& fbr, int S, const WatchWin& w, int cx0, int y0) const;
     void draw_skills(present::Framebuffer& fbr, int S, const WatchWin& w,
                      int cx0, int y0, int clip_b) const;
 
     // The 0x765550 double-click state (seconds on clock_).
     double clock_ = 0.0;
-    bool held_ = false;          // dword_902C80
-    double dbl_until_ = -1.0;    // dword_902C7C
-    double dbl_lock_ = -1.0;     // dword_902C78
-    bool dbl_ = false;           // dword_7B3B78, this frame
+    int last_fb_w_ = 0, last_fb_h_ = 0;   // Item 9: bounds re-applied on a size change
+    double dbl_time_s_ = kDoubleClickS;
+    double dbl_lock_s_ = 4.0 * kDoubleClickS;
+    DoubleClick dbl_latch_;      // dword_902C7C / 902C78 / 7B3B78 (ui/double_click.h)
     // The right button held since a press on a watch window
     // (route_right).
     bool right_held_ = false;

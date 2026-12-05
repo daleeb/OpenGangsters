@@ -27,9 +27,16 @@ struct GangSpecials {
 // 0x5C52E0: rank one person (index1) into the table; true when inserted.
 bool top_six_submit(TopSix& t, const std::vector<Entity>& people,
                     std::uint32_t index1);
-// 0x5C4C20: the full weekly rebuild over the four gangs.
+// 0x5C4C20: the full weekly rebuild over the four gangs: the named three, each lieutenant
+// with his team, heads and crews, then the city hood list `hood_list` (entity index + 1,
+// city+0x64). `posted` (index = entity index) marks the posted managers, who left their
+// lieutenant's +0x1C0 for the command's +0x1BC.
 TopSix top_six_rebuild(const std::vector<Entity>& people,
-                       const std::array<GangSpecials, 4>& gangs);
+                       const std::array<GangSpecials, 4>& gangs,
+                       const std::vector<char>* posted = nullptr,
+                       const std::vector<std::uint32_t>* hood_list = nullptr);
+// 0x5C4C20: every slot's person is made known to all four gangs (OR only).
+void top_six_mark_known(const TopSix& t, std::vector<Entity>& people);
 // The table as the readers see it after the 0x6635D0 tick purge (dead
 // slots compacted out, order kept).
 std::vector<std::uint32_t> top_six_live(const TopSix& t,

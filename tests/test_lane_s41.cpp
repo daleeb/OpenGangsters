@@ -284,8 +284,12 @@ GOC_TEST(s41_torch_reads_the_perps_fists_byte) {
     w.fire().cell_violence_event(fc, shops[2]->fine_col, shops[2]->fine_row, 3, perp1, rng);
     std::printf("  torch keepers: +0xAD 96 -> occupied %u, 95 -> %u, civilian perp -> %u\n",
                 shops[0]->occupied, shops[1]->occupied, shops[2]->occupied);
-    EXPECT_EQ(static_cast<int>(shops[0]->occupied), 0);
-    EXPECT_EQ(static_cast<int>(shops[0]->closed_weeks), 4);
+    // Re-pin (main's ruling 2026-12-03, merge 53): the S41 reading is retired. 0x524820 reads the
+    // perp's +0xAD for a kind-3 event (L139) but sets its power to -63 (L134), and every occupier arm,
+    // the shop-emptying test (L576 / L584) included, sits inside `if (power > 0)` (L143): the retail
+    // no-op - the fists byte never empties a shop on this event.
+    EXPECT_EQ(static_cast<int>(shops[0]->occupied), 1);
+    EXPECT_EQ(static_cast<int>(shops[0]->closed_weeks), 0);
     EXPECT_EQ(static_cast<int>(shops[1]->occupied), 1);
     EXPECT_EQ(static_cast<int>(shops[2]->occupied), 1);
 }

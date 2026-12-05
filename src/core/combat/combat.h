@@ -88,6 +88,7 @@ inline bool shoot_anim_shape(int anim_id, int& facings, int& frames) {
     switch (anim_id) {
         case 56: case 57: case 61: case 62: facings = 8; frames = 10; return true;
         case 67: case 69: case 70: case 72: facings = 8; frames = 2; return true;
+        case 81: facings = 8; frames = 13; return true;   // The throw row (action 11)
         case 63: case 64: case 65: case 66: facings = 16; frames = 1; return true;
         case 58: facings = 16; frames = 2; return true;
         case 59: case 60: facings = 16; frames = 8; return true;

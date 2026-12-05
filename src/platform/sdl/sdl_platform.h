@@ -83,6 +83,10 @@ enum class Key : std::uint8_t {
     // The edit control's 0x89 Delete
     // (0x5FAAF0 -> 0x5FB400, the character at the caret).
     Delete,
+    // Lane MAN1 (user request 2026-12-01; no retail counterpart): F9 opens
+    // the player's own Manual.pdf from the game folder (game/manual.h).
+    // Retail binds nothing to F9. Repeats are dropped at the source.
+    F9,
 };
 
 // Gamepad buttons (SDL3 SDL_GamepadButton, positional names —
@@ -98,6 +102,8 @@ enum class PadButton : std::uint8_t {
 struct InputFrame {
     bool quit = false;      // window close (pump also returns false)
     bool escape = false;    // Esc pressed this frame (app decides: menu/quit)
+    // The window was minimized this frame (retail WM_SIZE SIZE_MINIMIZED, 0x69F1E0).
+    bool minimized = false;
     // Space pressed this frame: the book map's City Plan <-> Rooftop key
     // (retail ReadMe; dropped the recode Space pause — retail's
     // street Space is the street/rooftop view swap, the view).

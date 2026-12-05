@@ -122,10 +122,9 @@ public:
     // Commit the staged manager wage onto the occupier person — the retail
     // widget-410 commit (SimCommands::set_manager_wage).
     void commit_wage(const Selection& s);
-    // Universal ownership: the cell's owner (gang / the City / the civilian
-    // occupier) stamped onto a fresh CellInfo — the popup's first line
-    // ("Owner: <name>", attitude toward the player).
-    void attach_owner(CellInfo& info, int fc, int fr) const;
+    // The header line 0x6B4BC0 (the occupier's name, or the two fixed lines) and its
+    // palette ink (176 / 21 / 0).
+    std::string header_text(const Selection& s, int& ink_index) const;
 
     // The title drag follows the held mouse (x quantised to 4 px — the
     // wnd_drag 0x735F80 semantics).

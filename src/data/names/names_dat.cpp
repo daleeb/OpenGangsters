@@ -56,6 +56,10 @@ std::optional<NamesDat> NamesDat::load(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     Bytes raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return from_file_bytes(raw);
+}
+
+std::optional<NamesDat> NamesDat::from_file_bytes(const Bytes& raw) {
     if (raw.empty()) return std::nullopt;
     try {
         return parse(decompress(raw));

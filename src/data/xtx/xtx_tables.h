@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "data/xtx/data_file.h"
+
 namespace goc::data {
 
 struct EconomicsRow {
@@ -164,7 +166,12 @@ struct EconomyTables {
     // {Fires, Bombs, Kills, Kidnaps, Robberies} block land-value hits.
     std::array<std::uint8_t, 5> land_value_reductions{};
 
-    static std::optional<EconomyTables> load_from_dir(const std::string& data_dir);
+    // Every table opens through read_data_file (0x701470's rule) with
+    // retail's own name (0x5330C0 @0x533122-0x5331EE: "Data\economics.txt" ...),
+    // so a plain modded Data\X.txt wins over X.xtx. `err` (optional) names each
+    // table that failed and why (not found / short read / what the parse wanted).
+    static std::optional<EconomyTables> load_from_dir(const std::string& data_dir,
+                                                      DataLoadError* err = nullptr);
 };
 
 }  // namespace goc::data

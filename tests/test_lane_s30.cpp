@@ -112,6 +112,10 @@ GOC_TEST(s30_donate_without_an_amount_pays_the_corner_lot_quote) {
     w->orders().assign(thug, d);
     for (int t = 0; t < 3000 && w->orders().queue(thug)->has_current(); ++t)
         w->debug_run_ticks(1);
+    // (lane ORD7): 0x4CC070 / 0x4CCEF0 / 0x4CE040 never call their settles; the posted man
+    // (or the head's +0x258 book, for a Donate) is settled by the rollover report (0x4C7DE0 cases
+    // 2 / 9, 0x49B700 case 8).
+    w->debug_settle_week_buys();
     const long long paid = w->gangs()[g].ledger.protection_paid - prot0;
     const int quote = goc::core::Economy::quote_corner_lot(lv0);
     std::printf("  LV %d: paid %lld, quote %d\n", lv0, paid, quote);
@@ -151,6 +155,26 @@ GOC_TEST(s30_legal_build_pools_its_money_and_pays_by_installments) {
                     parked = true;
                 }
     EXPECT(parked);
+    // (lane ORD7): the exec 0x4CCEF0 runs 0x609F40 at phase 1 (@0x4CCFFF): this Lot is
+    // vacant with no door of its own, so its block needs an inner-ring cell with its own door
+    // that the gang runs or protects (vt+0x58 / vt+0x60); the Set Up card offers only such
+    // sites. The gang protects its block's inner ring (block slots 6, 7, 8, 11, 13, 16, 17, 18).
+    {
+        int ring = 0;
+        const int bx = lot->fine_col / 5, by = lot->fine_row / 5;
+        for (int cx = 1; cx <= 3; ++cx)
+            for (int cy = 1; cy <= 3; ++cy) {
+                if (cx == 2 && cy == 2) continue;
+                goc::core::Cell* r = grid->at_mutable(static_cast<std::uint32_t>(bx * 5 + cx),
+                                                     static_cast<std::uint32_t>(by * 5 + cy));
+                if (r && (r->master_col != 0xFFFF || r->master_row != 0xFFFF))
+                    r = grid->at_mutable(r->master_col, r->master_row);
+                if (!r || r->kind_code < 1 || r->kind_code > 10 || r == lot) continue;
+                r->racket_gang = static_cast<std::int8_t>(g);
+                ++ring;
+            }
+        EXPECT(ring > 0);
+    }
     w->debug_set_gang_cash(g, 50000);
     const std::int64_t setup0 = w->gangs()[g].ledger.setup_paid;
     goc::core::Order b3;
@@ -164,6 +188,10 @@ GOC_TEST(s30_legal_build_pools_its_money_and_pays_by_installments) {
     w->orders().assign(thug, b3);
     for (int t = 0; t < 3000 && w->orders().queue(thug)->has_current(); ++t)
         w->debug_run_ticks(1);
+    // (lane ORD7): 0x4CC070 / 0x4CCEF0 / 0x4CE040 never call their settles; the posted man
+    // (or the head's +0x258 book, for a Donate) is settled by the rollover report (0x4C7DE0 cases
+    // 2 / 9, 0x49B700 case 8).
+    w->debug_settle_week_buys();
     std::printf("  type %d, setup lane +%lld, pool %u over %u weeks\n",
                 static_cast<int>(lot->type),
                 static_cast<long long>(w->gangs()[g].ledger.setup_paid - setup0),

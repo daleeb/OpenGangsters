@@ -95,9 +95,12 @@ GOC_TEST(audio_refusal_table) {
     EXPECT(refusal_name(1) == nullptr);
     EXPECT(refusal_rel_path(-9, false).empty());
     EXPECT(refusal_rel_path(-7, true) == "Samples/Female/NotEnoughMoney.wav");
-    // Death voices: the GOG rip ships Woman*, not the doc's "Women*".
+    // Death voices. GU2 re-pin (the user's ruling 2026-12-03): the exe's literals @0x7BA98C / @0x7BA9A0
+    // ("Samples\WomenDie.wav"); the install ships WomanDie.wav, so the female voice stays silent as in retail.
     EXPECT(death_rel_path(false) == "Samples/ManDie.wav");
-    EXPECT(death_rel_path(true) == "Samples/WomanDie.wav");
+    EXPECT(death_rel_path(true) == "Samples/WomenDie.wav");
+    EXPECT(assault_rel_path(true, false) == "Samples/WomenAssault.wav");
+    EXPECT(assault_rel_path(true, true) == "Samples/WomenKillAssault.wav");
 }
 
 GOC_TEST(audio_order_bark_table_resolves) {
@@ -458,11 +461,15 @@ GOC_TEST(audio_service_dispatch_chain) {
     EXPECT(w->load(secs));
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
 
-    // A gang person (the shooter), any live person (the victim), a vehicle.
+    // A gang person of the HUMAN gang (the shooter: every bark is gated on the local
+    // gang, 0x4D6E40 L121), any live person (the victim), a vehicle.
+    int human_g = -1;
+    for (std::size_t g = 0; g < w->gangs().size(); ++g)
+        if (w->gangs()[g].human) human_g = static_cast<int>(g);
     std::size_t shooter = SIZE_MAX, victim = SIZE_MAX, vehicle = SIZE_MAX;
     for (std::size_t i = 0; i < all.size(); ++i) {
         if (all[i].kind == goc::core::EntityKind::Person && all[i].alive &&
-            all[i].gang >= 0 && shooter == SIZE_MAX)
+            all[i].gang == human_g && shooter == SIZE_MAX)
             shooter = i;
         else if (all[i].kind == goc::core::EntityKind::Person && all[i].alive &&
                  victim == SIZE_MAX && i != shooter)
@@ -513,6 +520,7 @@ GOC_TEST(audio_service_dispatch_chain) {
     const bool victim_fem = person_female(all[victim]);
     bool saw_issue_bark = false, saw_combat_shot = false;
     bool saw_death_gunshot = false, saw_scream = false, saw_death_voice = false;
+    bool saw_dying_cry = false;
     bool saw_vehicle_loop = false;
     int frame = 0;
     auto pump = [&](int frames) {
@@ -532,10 +540,13 @@ GOC_TEST(audio_service_dispatch_chain) {
                             (victim_fem ? kDefScreamFemale : kDefScreamMale) &&
                         std::strcmp(ev.what, "death scream") == 0)
                         saw_scream = true;
+                    if (std::strcmp(ev.what, "dying cry") == 0 &&
+                        (victim_fem ? (ev.sample == 57 || ev.sample == 58)
+                                    : (ev.sample >= 51 && ev.sample <= 55)))
+                        saw_dying_cry = true;
                     EXPECT(ev.left >= 0.0f && ev.right >= 0.0f);
-                } else if (ev.type == AudioEvent::Type::Voice) {
-                    if (ev.rel_path == death_rel_path(victim_fem))
-                        saw_death_voice = true;
+                } else if (ev.type == AudioEvent::Type::BookVoice) {
+                    saw_death_voice = true;
                 }
             }
             for (const LoopWant& lw : svc.loops())
@@ -553,11 +564,18 @@ GOC_TEST(audio_service_dispatch_chain) {
     // released_shot pins the per-release count).
     EXPECT(!saw_combat_shot);
     EXPECT(saw_vehicle_loop);
+    // RE-PIN (0x6A89D0, 0x5DB940): a street death sounds ONE dying cry from the
+    // victim's own event node while he is in life state 1 (the Die's fall: `falling`, frame < 5):
+    // the female 57 / 58 here, at the def's own volume. There is no death gunshot, no scream 48 /
+    // 64 and no ManDie / WomenDie (those are management-book handlers) - was: all three.
     all[victim].alive = false;   // the kill lands
+    all[victim].falling = true;
+    all[victim].frame = 0;
     pump(3);
-    EXPECT(saw_death_gunshot);
-    EXPECT(saw_scream);
-    EXPECT(saw_death_voice);
+    EXPECT(saw_dying_cry);
+    EXPECT(!saw_death_gunshot);
+    EXPECT(!saw_scream);
+    EXPECT(!saw_death_voice);
 
     // Fast-forward gate (0x6ABEA0): no barks queue at speed > 1, but the
     // combat SFX layer keeps firing.
@@ -627,7 +645,7 @@ GOC_TEST(audio_card_kill_execution_voice_only) {
     }
     (void)svc.update(*w, lis, 0.25);   // prime: adopt state, no back-barks
 
-    bool gunshot = false, scream = false, voice = false;
+    bool gunshot = false, scream = false, voice = false, cry = false;
     auto pump = [&](int frames) {
         for (int t = 0; t < frames; ++t)
             for (const AudioEvent& ev : svc.update(*w, lis, 0.25)) {
@@ -636,29 +654,34 @@ GOC_TEST(audio_card_kill_execution_voice_only) {
                         gunshot = true;
                     if (std::strcmp(ev.what, "death scream") == 0)
                         scream = true;
-                } else if (ev.type == AudioEvent::Type::Voice) {
-                    // The victim's line (death or kill-assault path).
+                    if (std::strcmp(ev.what, "dying cry") == 0) cry = true;
+                } else if (ev.type == AudioEvent::Type::BookVoice) {
                     voice = true;
                 }
             }
     };
 
-    // The card-kill confirm's on-Yes sequence: mark, then flip alive.
-    svc.note_card_kill(static_cast<std::uint32_t>(a) + 1);
+    // / RE-PIN (0x680810 -> 0x50F510 + 0x6D8360 -> the book's voice; 0x6A89D0 L295):
+    // the card kill's voice is the management book's, queued by the command (flat, no camera), and
+    // the removal itself - `alive` false with no Die fall - sounds nothing from the street observer:
+    // no gunshot, no scream, no cry, no positional voice (was: a mark suppressed a gunshot+scream
+    // pair that every other death played).
     all[a].alive = false;
     pump(3);
-    EXPECT(voice);      // the gendered death voice still plays
-    EXPECT(!gunshot);   // 0x680730: no combat one-shots on the execution
-    EXPECT(!scream);
+    EXPECT(!gunshot && !scream && !voice && !cry);
+    svc.play_book_voice(death_rel_path(false));
+    pump(1);
+    EXPECT(voice);                 // one BookVoice, at the top of the next update
+    EXPECT(!gunshot && !scream && !cry);
 
-    // Control: an unmarked death on the same service keeps gunshot +
-    // scream + voice (cause-scoped; the consumed mark did not leak).
-    gunshot = scream = voice = false;
+    // Control: a street Die (the fall) cries once from the victim's own node.
+    voice = false;
     all[b].alive = false;
+    all[b].falling = true;
+    all[b].frame = 0;
     pump(3);
-    EXPECT(gunshot);
-    EXPECT(scream);
-    EXPECT(voice);
+    EXPECT(cry);
+    EXPECT(!gunshot && !scream && !voice);
 }
 
 GOC_TEST(audio_police_siren_and_vehicle_states) {
@@ -732,8 +755,8 @@ GOC_TEST(audio_police_siren_and_vehicle_states) {
     EXPECT(saw_siren);
 
     // Custody march: perp cuffed + escorted -> the precinct siren (69).
-    // The perp is authored FEMALE (Entity::gender = 2), so the arrest-react
-    // bark (NoArrest/GotMe, 0x49A530) streams from the Female sample set.
+    // The arrest flip itself plays no NoArrest/GotMe (64/48): 0x4D9FB0 / 0x49A530
+    // bark them only for the local gang, at the reaction (World::surrenders_to).
     all[perp].gender = 2;
     all[perp].arrested = true;
     all[perp].escort_officer = static_cast<std::uint32_t>(officer) + 1;
@@ -752,7 +775,7 @@ GOC_TEST(audio_police_siren_and_vehicle_states) {
                 saw_precinct = true;
     }
     EXPECT(saw_precinct);
-    EXPECT(saw_female_react);
+    EXPECT(!saw_female_react);   // No coin-flip react bark at the arrest flip
 
     // A running car standing still keeps its drive voice (def 2): 0x6A89D0 case 0xD asks
     // for def 2 whenever +79 is set, moving or held; def 3 is the van's row (case 0xC,).
@@ -1159,6 +1182,11 @@ GOC_TEST(audio_order_fail_barks_and_refusal_voice) {
     EXPECT(!saw_paid);
     EXPECT(saw_refused);
     till_b->biz_till = 10000;
+    // Sweep 1 flagged both tills (paid |= 1, refused |= 8); 0x4D8EA0 case 7 takes only a
+    // cell with flags & (1|8|2) clear, and with no candidate 0x4CD730 ends unserved. The
+    // weekly reset clears the flag word, so the second sweep starts from cleared flags.
+    till_a->order_flags = 0;
+    till_b->order_flags = 0;
     bool issue2 = false, paid2 = false, refused2 = false;
     run_sweep(issue2, paid2, refused2);
     EXPECT(paid2);
@@ -1213,8 +1241,17 @@ GOC_TEST(audio_order_fail_barks_and_refusal_voice) {
     EXPECT(saw_extort_issue);
     EXPECT(saw_extort_fail);
     EXPECT_EQ(static_cast<int>(biz->racket_gang), -1);   // nothing flipped
+    // / 0x6ABEA0 L18: a call is dropped while the speech handle is busy; let the
+    // part-2 line finish (the pump frees it) before the next order's opening call.
+    for (int t = 0; t < 4; ++t) {
+        for (const AudioEvent& ev : svc.update(*w, lis, 0.25))
+            if (ev.type == AudioEvent::Type::Bark) svc.on_bark_started(0.01);
+    }
 
-    // ---- part 3: the reasoned -7 refusal (flat) + completion suppression --
+    // ---- part 3: (lane ORD7) - the bribe pays its price with no funds test ----
+    // 0x4DD6A0 (@0x4DD6FC-@0x4DD71F): on a receptive target +0x514 -= the order's
+    // price and +0x500 += it, unconditionally; the -7 belongs to the booking (0x4917D0),
+    // not the exec. Was: an exec-time -7 refusal voice for an unaffordable price.
     std::size_t mark = SIZE_MAX;
     for (std::size_t i = 0; i < all.size() && mark == SIZE_MAX; ++i)
         if (i != actor && all[i].kind == goc::core::EntityKind::Person &&
@@ -1236,10 +1273,12 @@ GOC_TEST(audio_order_fail_barks_and_refusal_voice) {
     goc::core::Order ob;
     ob.kind = goc::core::OrderKind::BribePerson;
     ob.target_index1 = static_cast<std::uint32_t>(mark) + 1;
-    ob.money = 10000000;   // deliberately unaffordable: the -7 funds gate
+    ob.money = 10000000;   // unaffordable: retail's exec pays it all the same
+    const std::size_t ag = static_cast<std::size_t>(all[actor].gang);
+    const std::int64_t paid_before = w->gangs()[ag].ledger.purchases_paid;   // the +0x500 lane
     w->orders().assign(actor, ob);
     bool saw_offer = false, saw_refusal = false, saw_ok_normal = false;
-    for (int t = 0; t < 2500 && !saw_refusal; ++t) {
+    for (int t = 0; t < 2500 && w->orders().queue(actor)->has_current(); ++t) {
         w->debug_run_ticks(1);
         for (const AudioEvent& ev : svc.update(*w, lis, 0.25)) {
             if (ev.type == AudioEvent::Type::Refusal) {
@@ -1268,8 +1307,9 @@ GOC_TEST(audio_order_fail_barks_and_refusal_voice) {
         }
     }
     EXPECT(saw_offer);        // the pipe streamed (positive control)
-    EXPECT(saw_refusal);      // NotEnoughMoney voiced
-    EXPECT(!saw_ok_normal);   // the success line stayed suppressed
+    EXPECT(!saw_refusal);     // no exec-time -7 (0x4DD6A0 has no funds test)
+    EXPECT_EQ(w->gangs()[ag].ledger.purchases_paid - paid_before, 10000000);   // paid
+    EXPECT(saw_ok_normal);    // the success line (0x4D0060's OkNormal 49..51) plays
 }
 
 GOC_TEST(audio_bomb_bark_public_private_split) {
@@ -1559,18 +1599,19 @@ GOC_TEST(audio_ambient_bed_schedule_and_rolls) {
         EXPECT(gap >= 0.5 - 1e-9 && gap <= 0.5 + 0.05 + 1e-9);
     }
 
-    // Pause holds the bed clock: no fires while paused, no catch-up burst
-    // on resume (deadlines are bed-clock relative).
+    // RE-PIN (0x709380, 0x6A89D0 class-0x25 arm): the GetTickCount clock
+    // runs through the pause, but every paused frame is the stop-all and no master update, so no bed
+    // fires; the first unpaused frame rebuilds and each bed whose absolute deadline elapsed fires
+    // ONCE on that frame (then re-arms from `now`) - was: the clock froze, no fire for 0.6 s.
     lis.paused = true;
     for (int t = 0; t < 100; ++t)
         EXPECT(pump_ambient(svc, w, lis, 0.05).empty());
     lis.paused = false;
+    EXPECT_EQ(pump_ambient(svc, w, lis, 0.05).size(), static_cast<std::size_t>(2));
     std::size_t resumed = 0;
-    for (int t = 0; t < 12; ++t)   // 0.6 s
+    for (int t = 0; t < 11; ++t)   // the next 0.55 s: the fast cadences re-fire at most once each
         resumed += pump_ambient(svc, w, lis, 0.05).size();
-    // Both held deadlines land inside the window (>= 1 fire per bed); the
-    // fast cadences allow at most one re-fire each - never a flood.
-    EXPECT(resumed >= 2 && resumed <= 4);
+    EXPECT(resumed <= 4);
 }
 
 GOC_TEST(audio_ambient_bed_determinism_and_spin_guard) {
@@ -1806,9 +1847,8 @@ GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
     // one-shot per shot the resolver RELEASES. Two identical worlds run the
     // same armed standoff tick for tick: world B drains the OrderSystem's
     // released-shot feed directly (the count N), world A runs the sound
-    // service — which must play exactly N "combat shot" clips, each at the
-    // shooter, each from the 0x6A89D0 row's def set (51..55, or 57/58 for a
-    // shooter with the +0x28 gender bit).
+    // service — which must play exactly N "weapon shot" clips, each at the
+    // shooter, each the weapon row of his class (a pistol is def 45).
     auto wa = scene1_world();
     auto wb = scene1_world();
     if (!wa || !wb) { std::printf("  (skipped: no install)\n"); return; }
@@ -1888,7 +1928,7 @@ GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
     for (int t = 0; t < 40; ++t)
         for (const AudioEvent& ev : svc.update(*wa, lis, 0.25))
             if (ev.type == AudioEvent::Type::Clip &&
-                std::strcmp(ev.what, "combat shot") == 0)
+                std::strcmp(ev.what, "weapon shot") == 0)
                 ++idle_shots;
     EXPECT_EQ(idle_shots, 0);
     // The standoff: N releases -> N one-shots, frame by frame.
@@ -1904,12 +1944,13 @@ GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
         int play_now = 0;
         for (const AudioEvent& ev : svc.update(*wa, lis, 0.05)) {
             if (ev.type != AudioEvent::Type::Clip ||
-                std::strcmp(ev.what, "combat shot") != 0)
+                std::strcmp(ev.what, "weapon shot") != 0)
                 continue;
             ++play_now;
-            EXPECT((ev.sample >= kDefGunshotBase &&
-                    ev.sample < kDefGunshotBase + 5) ||
-                   ev.sample == kDefTommyBase || ev.sample == kDefTommyBase + 1);
+            // RE-PIN (0x6A89D0; is the dying cry): a released shot plays
+            // ONLY its weapon row - a gang pistol (set 9) is def 45 - never a 51..58 base pick (that
+            // was the victim's cry, misread as the shooter's gunshot).
+            EXPECT_EQ(ev.sample, 45);
             EXPECT(ev.combat);
         }
         if (rel_now != play_now) ++mismatched_frames;
@@ -2041,20 +2082,22 @@ GOC_TEST(audio_assault_resolution_voices) {
     // Man/WomanAssault at the victim in the victim's identity-bit voice;
     // killed (retail mask desc[0x24] & 0x38000000 = any death during the
     // mission) -> Man/WomanKillAssault REPLACING the generic death line
-    // (the 068xxxx handlers are per-mission-class virtuals). Path names
-    // pin the shipped Woman* set (the death-voice orig-quirk fix).
+    // (the 068xxxx handlers are per-mission-class virtuals). GU2 re-pin (the user's ruling 2026-12-03): the
+    // exe's own Women* literals (@0x7BA9D0 / @0x7BAA08), silent on the stock install as in the original.
     EXPECT(assault_rel_path(false, false) == "Samples/ManAssault.wav");
-    EXPECT(assault_rel_path(true, false) == "Samples/WomanAssault.wav");
+    EXPECT(assault_rel_path(true, false) == "Samples/WomenAssault.wav");
     EXPECT(assault_rel_path(false, true) == "Samples/ManKillAssault.wav");
-    EXPECT(assault_rel_path(true, true) == "Samples/WomanKillAssault.wav");
+    EXPECT(assault_rel_path(true, true) == "Samples/WomenKillAssault.wav");
 
     std::error_code ec;
     const fs::path scene = fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene1.dat";
     if (!fs::exists(scene, ec)) { std::printf("  (skipped: no install)\n"); return; }
-    // The shipped rip carries all four voices.
+    // The shipped rip carries Man* and Woman*; the exe's Women* names are not shipped (GU2: silent).
     for (const char* n : {"ManAssault.wav", "WomanAssault.wav",
                           "ManKillAssault.wav", "WomanKillAssault.wav"})
         EXPECT(fs::exists(fs::path(GOC_GAME_ROOT) / "Samples" / n, ec));
+    for (const char* n : {"WomenAssault.wav", "WomenKillAssault.wav", "WomenDie.wav"})
+        EXPECT(!fs::exists(fs::path(GOC_GAME_ROOT) / "Samples" / n, ec));
     std::ifstream f(scene, std::ios::binary);
     goc::data::Bytes raw{std::istreambuf_iterator<char>(f),
                          std::istreambuf_iterator<char>()};
@@ -2100,17 +2143,18 @@ GOC_TEST(audio_assault_resolution_voices) {
     w->orders().clear(perp);
     (void)svc.update(*w, lis, 0.25);   // prime
 
-    auto voices_of_frame = [&]() {
-        std::vector<std::string> v;
-        for (const AudioEvent& ev : svc.update(*w, lis, 0.25))
-            if (ev.type == AudioEvent::Type::Voice) v.push_back(ev.rel_path);
-        return v;
+    // RE-PIN (0x682980 is cmd23, the prisoner screen's beating; the street AssaultPerson
+    // executor 0x4D6060 plays no voice, and every Man/Women* string user is a management-book
+    // handler: 0x680810 / 0x67C7B0 / 0x67CED0 / 0x682290 / 0x682BB0 / 0x682980): a street assault
+    // resolving, a victim dying under it and a plain death sound NO loose voice - was: positional
+    // Man/Women Assault / KillAssault / Die lines. The book voice itself is pinned in
+    // test_lane_w51l35.cpp (kill_member, set_prisoner_action).
+    auto frame_events = [&]() { return svc.update(*w, lis, 0.25); };
+    auto any_voice = [](const std::vector<AudioEvent>& v) {
+        for (const AudioEvent& ev : v)
+            if (ev.type == AudioEvent::Type::BookVoice) return true;
+        return false;
     };
-    auto has = [](const std::vector<std::string>& v, const char* rel) {
-        return std::find(v.begin(), v.end(), std::string(rel)) != v.end();
-    };
-
-    // ---- survived branch: the order resolves with the victim alive ------
     goc::core::Order oa;
     oa.kind = goc::core::OrderKind::AssaultPerson;
     oa.target_index1 = static_cast<std::uint32_t>(vic_a) + 1;
@@ -2119,11 +2163,8 @@ GOC_TEST(audio_assault_resolution_voices) {
     w->orders().assign(perp, oa);
     (void)svc.update(*w, lis, 0.25);   // the snap adopts the assault
     w->orders().clear(perp);           // resolution (executor pop analog)
-    const auto survived = voices_of_frame();
-    EXPECT(has(survived, "Samples/WomanAssault.wav"));
-    EXPECT(!has(survived, "Samples/WomanDie.wav"));
+    EXPECT(!any_voice(frame_events()));   // survived branch: silent
 
-    // ---- killed branch: the victim dies under the assault ---------------
     goc::core::Order ob;
     ob.kind = goc::core::OrderKind::AssaultPerson;
     ob.target_index1 = static_cast<std::uint32_t>(vic_b) + 1;
@@ -2131,48 +2172,25 @@ GOC_TEST(audio_assault_resolution_voices) {
     ob.dest_row = all[vic_b].fine_row;
     w->orders().assign(perp, ob);
     (void)svc.update(*w, lis, 0.25);
-    // A death DURING the assault mission (retail's 0x682980 kill mask
-    // keys on any death; the beating itself never kills
-    // e.g. a bystander's shot) and the order pop on the same tick.
-    all[vic_b].alive = false;
+    all[vic_b].alive = false;   // a death during the mission, plus the order pop on the same tick
+    all[vic_b].falling = true;
+    all[vic_b].frame = 0;
     w->orders().clear(perp);
-    std::vector<std::string> killed;
-    float scream_peak = -1.0f;
-    for (const AudioEvent& ev : svc.update(*w, lis, 0.25)) {
-        if (ev.type == AudioEvent::Type::Voice) killed.push_back(ev.rel_path);
-        if (ev.type == AudioEvent::Type::Clip &&
-            std::strcmp(ev.what, "death scream") == 0)
-            scream_peak = std::max(ev.left, ev.right);
+    bool cry = false;
+    const auto killed = frame_events();
+    EXPECT(!any_voice(killed));
+    for (const AudioEvent& ev : killed) {
+        EXPECT(std::strcmp(ev.what, "death scream") != 0);
+        EXPECT(std::strcmp(ev.what, "death gunshot") != 0);
+        if (std::strcmp(ev.what, "dying cry") == 0) {
+            cry = true;
+            // Def volume (no -1000, 0x6AB330 L19): the fixture has no Sound.dat, so the fallback
+            // def's 2000 through the curve, the victim inside min-dist.
+            EXPECT(std::fabs(std::max(ev.left, ev.right) - PanCurve::synthetic().vol_gain(2000)) <
+                   1e-4f);
+        }
     }
-    EXPECT(has(killed, "Samples/ManKillAssault.wav"));
-    EXPECT(!has(killed, "Samples/ManDie.wav"));         // replaced, not doubled
-    EXPECT(!has(killed, "Samples/ManAssault.wav"));     // no survived line
-    // 0x6ABCA0's combat one-shots leave at def volume - 1000 (the
-    // minor-BUG row): no Sound.dat in this fixture, so the
-    // scream's fallback def is 2000 -> 1000 through the curve; the victim
-    // sits inside min-dist and pan keeps the loud channel unattenuated.
-    EXPECT(scream_peak >= 0.0f);
-    EXPECT(std::fabs(scream_peak - PanCurve::synthetic().vol_gain(1000)) <
-           1e-4f);
-
-    // ---- control: a plain death still takes the generic line ------------
-    std::size_t vic_c = SIZE_MAX;
-    for (std::size_t i = 0; i < all.size() && vic_c == SIZE_MAX; ++i)
-        if (i != perp && i != vic_a && i != vic_b &&
-            all[i].kind == goc::core::EntityKind::Person && all[i].alive &&
-            all[i].on_map() && all[i].gang < 0 &&
-            !(all[i].raw_tag >= 17 && all[i].raw_tag <= 20))
-            vic_c = i;
-    EXPECT(vic_c != SIZE_MAX);
-    if (vic_c == SIZE_MAX) return;
-    all[vic_c].gender = 1;
-    all[vic_c].fine_col = all[perp].fine_col;
-    all[vic_c].fine_row = static_cast<std::uint16_t>(all[perp].fine_row + 1);
-    (void)svc.update(*w, lis, 0.25);   // adopt the move
-    all[vic_c].alive = false;
-    const auto plain = voices_of_frame();
-    EXPECT(has(plain, "Samples/ManDie.wav"));
-    EXPECT(!has(plain, "Samples/ManKillAssault.wav"));
+    EXPECT(cry);
 }
 // The weekly rollover's step 2 (0x65FA00 -> SoundMgr stop-all
 // 0x6ABA70) empties the speech queue and every event; the service starts

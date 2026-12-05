@@ -7,7 +7,9 @@
 // copy, +4 the result code, +8 n, +0xC n x {id, name bytes}} (a5, the
 // person list), the cell from the reporter +4/+6. A second report for the
 // same order merges into the node (the code rule below; the person lists
-// union). The log is emptied at every week end (0x437D70).
+// union). The log is emptied once a week by 0x437D70, at the Begin teardown
+// 0x5FDDB0 after the planning screen (it stays readable
+// there as Last Week's Orders).
 //
 // Consumer: 0x439B30 composes the current node's line from the 13
 // Data\LastWeekReport strings at +0x3F4 (0x437A50) for the reports book's

@@ -321,6 +321,7 @@ GOC_TEST(pt9_booked_card_lines_follow_retail) {
     EXPECT_EQ(book::booked_card_target_line(*r.wq, k), r.wq->person_rank_name(s.rival));
     Order rc = k;
     rc.kind = OrderKind::Recruit;
+    rc.recruit_class = 29;   // The record's own byte (0x5B3440 L675); a classless one reads "Recruit"
     EXPECT_EQ(book::booked_card_target_line(*r.wq, rc), r.wq->person_rank_name(s.rival));
     // The Recruit's second line: the class of the man it is for.
     EXPECT_EQ(book::booked_card_order_line(r.world, rc), std::string("Recruit a hood"));
@@ -367,10 +368,11 @@ GOC_TEST(pt9_duplicate_order_asks_before_booking) {
     EXPECT_EQ(r.confirm.text,
               std::string("You've already got someone doing that this week boss. "
                           "Sure you wanna do it again?"));
-    EXPECT_EQ(plan_size(r, s.hg), n0 + 1);   // not booked while asking
+    // (0x5B9C00 L136: 0x48F860 appends BEFORE the box): the record is booked while asking.
+    EXPECT_EQ(plan_size(r, s.hg), n0 + 2);
     EXPECT_EQ(r.st.order_pending, static_cast<int>(OrderKind::KillPerson));
-    // NO: the box goes, the card stays, nothing booked.
-    r.confirm = book::BookConfirm{};
+    // NO (0x5BC040 -> 0x5BA630): the box goes, the record is taken off again, the card stays.
+    book::confirm_decline(r.confirm);
     EXPECT_EQ(plan_size(r, s.hg), n0 + 1);
     EXPECT_EQ(r.st.order_pending, static_cast<int>(OrderKind::KillPerson));
     EXPECT(r.st.target_staged);

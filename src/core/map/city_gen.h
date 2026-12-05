@@ -117,6 +117,9 @@ struct CityGenParams {
     // / (GOCS v105): true for a pre-v105 save's city, whose
     // roster men took row 3 and no 0x666CC0 look or pose roll (PT3).
     bool generator_pre_v105 = false;
+    // (L22, GOCS v139): the pre-v139 roster's CharGen fill order and labelled
+    // column mapping (core::regen_pre_v139).
+    bool generator_pre_v139 = false;
     // (GOCS v108): true for a pre-v108 save's city, whose department the
     // generator built as max(24, Constants[8] / 2) men with two tag-18 sergeants (PT12);
     // a v108 city builds 0x56D040's Constants[8] tag-17 constables.
@@ -149,6 +152,13 @@ struct CityGenResult {
     std::array<int, 4> avenue_rows{{-1, -1, -1, -1}};
     int centre_bx = -1, centre_by = -1;    // city centre (words 4618/4619)
     std::vector<CityGenPoi> pois;          // civics/landmarks/corners/industry
+    // The civic doors, the words 0x545A40 writes to city+9200.. (fine {x, y}; a dropped
+    // civic keeps its block coords), in the placement order: City Hall, Courthouse, F.B.I.,
+    // Police HQ, Hospital, Fire Dept.
+    std::array<std::array<int, 2>, 6> civic_door{};
+    // The F.B.I. record's zeal byte (org+4), 0x4F3EA0 = 128 + rand() % 80,
+    // drawn on the decor stream right after the police roster.
+    std::uint8_t fbi_zeal = 156;
     int river_min_row = 0, river_max_row = 0;   // block rows (pre-x5)
     // Per-column river records city[1254+2x] (0x5330C0 §3.3): the march row
     // on reaching the column (pre-turn on bends; H on no-river maps), the

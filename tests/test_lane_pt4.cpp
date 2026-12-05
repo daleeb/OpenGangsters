@@ -126,18 +126,19 @@ GOC_TEST(pt4_dead_capo_off_a_job_team_back_in_the_pool_at_the_rollover) {
     if (t.lt == SIZE_MAX || t.men.size() != 3) return;
     auto& all = w->entities_mutable().all_mutable();
     const auto g = static_cast<std::size_t>(hg);
+    w->mint_gang_car(g, 0, static_cast<std::uint32_t>(t.lt) + 1);   // KIT1: a held sedan (before the
+    // reference below: the store grows)
     Entity& lt = all[t.lt];
     lt.squad.clear();
     lt.lt_armory = {0, 2, 1, 0, 0, 0};   // two pistols, a shotgun
-    lt.lt_vehicles = {1, 0, 0};          // a sedan
     lt.weapon = 9;                       // he carries a pistol
     const std::int32_t pistols = w->armory(g)[World::kArmoryPistol];
     const std::int32_t shotguns = w->armory(g)[World::kArmoryShotgun];
-    const std::int32_t sedans = w->armory(g)[World::kArmorySedan];
+    const int sedans = w->res_vehicle_pool(g, 0);
     const std::int32_t garage = w->gangs()[g].garage_vehicles;
     for (const std::size_t m : t.men) EXPECT(!pt4_in_pool(*w, m));
     w->debug_kill_person(static_cast<std::uint32_t>(t.lt) + 1, 2);
-    w->debug_reap_dead_weapons();
+    w->debug_die_weapon(static_cast<std::uint32_t>(t.lt) + 1);   // The gun goes inside the Die
     // 0x496FF0: his own pistol dword drops, the gang's word does not.
     EXPECT_EQ(lt.lt_armory[1], 1);
     EXPECT_EQ(lt.weapon, 0);
@@ -162,10 +163,10 @@ GOC_TEST(pt4_dead_capo_off_a_job_team_back_in_the_pool_at_the_rollover) {
     // 0x48D830 and the +0x220 loop: arms and car back with the gang.
     EXPECT_EQ(w->armory(g)[World::kArmoryPistol], pistols + 1);
     EXPECT_EQ(w->armory(g)[World::kArmoryShotgun], shotguns + 1);
-    EXPECT_EQ(w->armory(g)[World::kArmorySedan], sedans + 1);
+    EXPECT_EQ(w->res_vehicle_pool(g, 0), sedans + 1);
     EXPECT_EQ(w->gangs()[g].garage_vehicles, garage + 1);
     for (const std::int32_t a : lt.lt_armory) EXPECT_EQ(a, 0);
-    for (const std::int32_t v : lt.lt_vehicles) EXPECT_EQ(v, 0);
+    EXPECT_EQ(goc::core::held_car_count(all, static_cast<std::uint32_t>(t.lt) + 1), 0);
     EXPECT(!goc::core::is_command_tab(*w, hg, t.lt));
     // A second rollover finds nothing more to do.
     w->debug_run_weekly_crew_morale();

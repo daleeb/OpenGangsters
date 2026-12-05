@@ -64,6 +64,19 @@ void weekly_warehouse_pass(CityGrid& grid, std::vector<GangDef>& gangs,
 void warehouse_tick_cell(Cell& c, std::vector<GangDef>& gangs, EntityStore& entities,
                          const Economy* economy, std::vector<long>* gang_net);
 
+// The class-28 weekly 0x4C3AA0's posted arm (@0x4C3C29-@0x4C3D49): the
+// bank of a posted manager's carried till (`+0x134`, Entity::till), by his own attitude pair
+// and wage. `index1` = his entity index + 1; `grid` resolves his home cell (+0x3E / +0x3F).
+// Home cell of type 2 / 3 / 9 whose master he does not run: nothing moves, the till is kept.
+//Otherwise `d = (u8)hostility(g) - (u8)fear(g)`: d <= 64 -> +0x13C := 0
+// (Entity::skim_kept); else underpaid (wage +0x7E < demand +0x9A) -> +0x13C := till *
+// (u8)0x5A4400 >> 8, floored at 0; else the store is skipped (jge @0x4C3C99) and +0x13C keeps
+// its old value. Banks till - skim_kept into the treasury (+0x514) and the lane of the home
+// cell's type (2 -> illegal +0x4F4, 3 / 9 -> legal +0x4F0, other types no lane), till := 0.
+// Returns the amount banked.
+std::int64_t bank_posted_till(Entity& e, std::uint32_t index1, GangDef& gang,
+                              const CityGrid* grid);
+
 // Weekly finance core per gang (0x6CFB30 money tail + payroll 0x6D3B20/
 // 0x6D3D20 + accountant skim 0x4BF180), in the original's order:
 //  1. remit: every member's carried till banks into the treasury
@@ -99,7 +112,8 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                          CityGrid* grid, PoliticsState* politics,
                          std::vector<long>* gang_net,
                          std::vector<GangLedger>* report_ledgers,
-                         int opponents_ai = 0);
+                         int opponents_ai = 0,
+                         std::int32_t election_cost_divisor = 4);   // Stanza 2a
 
 // Weekly depot pass (GangDepot_WeeklyDistribute 0x41E260, §7): stage
 // promotions (inbox -> carry, aged -> for-sale), CONTRACT deliveries (the

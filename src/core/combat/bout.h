@@ -58,7 +58,7 @@ struct BoutRecord {
     std::uint32_t word = bout_word::kStaminaMask;
     std::int16_t step_x = 0, step_y = 0;   // px left of the walk on top
     std::uint16_t age = 0;                 // updates so far (the recode's cap)
-    std::uint8_t prior_anim_set = 0;       // restored when the goal pops
+    std::uint8_t prior_anim_set = 0;       // restored when the goal pops (B NOT DONE)
     std::uint8_t flip = 0;                 // retail person +0x10 (0x5D7FA0's t8f)
     std::uint16_t cued = 0xFFFF;           // action<<8|frame of the last event cue
     bool top_is_13() const { return step_x == 0 && step_y == 0; }

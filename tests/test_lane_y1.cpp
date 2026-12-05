@@ -192,6 +192,9 @@ GOC_TEST(y1_survive_parks_a_lieutenants_held_man) {
     auto& all = y1_people(*w);
     const std::size_t held = st.men[35];
     all[held].arrested = true;
+    // (0x48DA12-0x48DA3E): only a man on the lieutenant's +0x1E0 list goes to +0x15C at the
+    // release; "held now" is not the test (the list is the last weekly's). He is staged on it.
+    all[held].held_list = true;
 
     w->debug_run_succession();
 

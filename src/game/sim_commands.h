@@ -97,7 +97,9 @@ enum class CmdId : std::uint16_t {
     Unpause = 0x020F,        // unpause request
     // -- recode-only verbs -----------------------------------------------------
     PlanRemove = 0x1001,     // the planning row's [X] chip
-    // 0x1002 / 0x1003 retired (the recode lawyer BAIL / BRIBE).
+    // 0x1002 / 0x1003 were the retired lawyer BAIL / BRIBE; reuses them:
+    PlanBookDup = 0x1002,    // 0x5B9C00 mode 1, a duplicate press: 0x48F860 append + one 0x4917D0
+    PlanGateBooked = 0x1003, // the box's YES (0x5BC030 -> 0x5B9C00) on the booked entry
     BribeOfficial = 0x1004,  // Named-official bribes
     EmployPolice = 0x1005,
     // 0x1006 retired (retail's D.A. reveal is part of the bribe, 0x75F940).
@@ -277,8 +279,6 @@ public:
     // (so a later duplicate is no longer suppressed by a record the player
     // already threw away).
     void erase_telegram(std::uint32_t id);
-    // The reveal-flip feed, copied out and cleared.
-    std::vector<core::OrderSystem::RevealFlip> take_reveal_flips();
 
     // ---- orders --------------------------------------------------------------
     // ONE planning-vs-live routing (the order book's tray, the building
@@ -289,6 +289,14 @@ public:
     // ArmedOrder_StopSelection (End): drop every order now (+ the unit's
     // booked plan rows during the halt).
     CmdResult stop_unit(const StopUnitCmd& c);
+    // The street dispatch's acknowledgement, 0x6DA6D0,
+    // once per crew head after the verb's per-man issue (0x6DA370 groups the
+    // list by head). `kind` is the verb's order kind (Kill's refused
+    // heads were already answered with bark 9). Transient audio only: it
+    // pushes an ack marker on the order-bark queue (the sound service rolls
+    // 8 / 49..51), so it is not a logged command.
+    void street_ack(std::uint32_t gang, const std::vector<std::size_t>& men,
+                    core::OrderKind kind);
     // The watch strip's entity sub-commands 14 / 15 / 16, applied
     // at once (the single-player arm of 0x487EF0) on c.unit.
     CmdResult watch_cancel_order(const StopUnitCmd& c);
@@ -299,6 +307,10 @@ public:
     CmdResult watch_scatter_mark(const StopUnitCmd& c);
     CmdResult watch_scatter_clear(const StopUnitCmd& c);
     CmdResult plan_remove(const PlanRemoveCmd& c);
+    // `amount` = the new entry's index (SIZE_MAX as -1 when refused: planning only).
+    CmdResult plan_book_dup(const IssueOrderCmd& c);
+    // `refusal` = the 0x4917D0 verdict (< 0 = the entry is gone), `area` the -10 trim.
+    CmdResult plan_gate_booked(const PlanRemoveCmd& c);
 
     // ---- the roster verbs (card buttons) ------------
     // Card pay editor: writes the stepped wage (id 11 lieutenant/boss, 12

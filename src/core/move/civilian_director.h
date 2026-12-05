@@ -25,12 +25,14 @@
 // and its door point (the route builder's own exit leg is not modelled);
 // a building with no usable door falls back to the nearest walkable cell
 // (the stand-in for the vt+0x30 place-into-world fallback 0x5DB940); a Lot
-// (type 1) position, which retail first relocates by a 200x160 0x60AD60
-// spiral whose predicate (thunk 0x4088D7 -> 0x60DB10, resolved from the exe;
-// its body is not in the static export) is untraced, counts as
-// doorless; the flag-window bit10 (0x400, cleared weekly) and the works
-// bit7 of the 0x4C0 test are not modelled (shut/sale bookings are); the
-// picker's unbounded loop is capped (a map with no acceptable building).
+// (type 1) position takes retail's 200x160 0x60AD60 spiral to the nearest cell with an
+// own door (predicate 0x60DB10 read from the exe bytes). The picker's cell tests
+// are retail's, read through type_cell (a part answers with its master's): GetType 2..11, the flag
+// window (vt+0x88) & 0x4C0 clear (0x40 not operational, 0x80 raze booked, 0x400) and the works state
+// (vt+0xC8) zero; the closure count +0x34 is never read. The pickers have no round cap (the
+// sample counter is a byte, retail's); a hang guard (kHangProbe, one draw-free scan) only turns a map
+// retail would freeze on into a false return. A walk's end takes the 0x5D2740 phase-1 step
+// (rand(0x285) & 7, the 0x609CF0 gate, a refused gate errands at once).
 #pragma once
 
 #include <cstdint>
@@ -158,10 +160,13 @@ public:
     // cell), and the door scan on the cell found (one rand(0x13) % 4).
     bool buy_site_gate(int fc, int fr, int gang, const MovementSystem& movement,
                        IRng& rng) const;
-    // 0x606840 from the walker's position: the destination BUILDING cell.
+    // 0x606840 from the walker's position: the destination BUILDING cell. `alias_reference`
+    // (0x630F30 @0x63101E-@0x63101F `push edi; mov ecx, edi`): the spy passes his +0x70 slot
+    // as BOTH the output and a2, so the river-bank reference (0x606540 on a2) follows every accepted
+    // sample; the civilian errand 0x5D25A0 passes his own Pos6 instead.
     bool pick_destination(int cur_col, int cur_row,
                           const MovementSystem& movement, IRng& rng,
-                          int& dest_col, int& dest_row) const;
+                          int& dest_col, int& dest_row, bool alias_reference = false) const;
     // S27: 0x5D25A0, the person's errand (vt+0x84 of the civilian and the hood classes),
     // for a walker the director does not keep (city+0x64's hoods): 0x606840 from where he
     // stands, the run bit rand(0x281) & 0x3F == 0, 0x6071E0 on a copy of the destination,
@@ -198,7 +203,8 @@ private:
 
     // The door scan shared by door_exit / has_door: resolves the scan cell
     // (block-centre redirect + master), returns false when none.
-    bool door_cell(int fc, int fr, int& col, int& row, const Cell*& cell) const;
+    bool door_cell(int fc, int fr, int& col, int& row, const Cell*& cell,
+                   const MovementSystem& movement) const;
     bool door_side_ok(int col, int row, int side, const Cell& cell,
                       const MovementSystem& movement) const;
     // The door scan proper (start side, the first door onto pavement, the point).

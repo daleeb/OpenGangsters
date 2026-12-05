@@ -1,6 +1,8 @@
 // The lawyer's police payroll see payroll.h.
 #include "core/police/payroll.h"
 
+#include <algorithm>
+
 namespace goc::core {
 
 int person_resistance(const Entity& p, int g) {
@@ -55,6 +57,23 @@ bool payroll_enlist(Entity& lawyer, std::size_t officer_index,
     lawyer.payroll.push_back(node);   // tail append (this[52])
     officer.payroll_flags =
         static_cast<std::uint8_t>(officer.payroll_flags | (1u << g));   // 0x51B320
+    return true;
+}
+
+bool payroll_dismiss(Entity& lawyer, std::size_t officer_index, EntityStore& entities) {
+    auto& all = entities.all_mutable();
+    const std::uint32_t i1 = static_cast<std::uint32_t>(officer_index) + 1;
+    const auto it = std::find_if(lawyer.payroll.begin(), lawyer.payroll.end(),
+                                 [i1](const Entity::PayrollNode& n) { return n.officer_index1 == i1; });
+    if (it == lawyer.payroll.end()) return false;
+    lawyer.payroll.erase(it);
+    const int g = lawyer.gang;   // this[33] & 0x1F
+    if (officer_index < all.size() && g >= 0 && g <= 3) {
+        Entity& o = all[officer_index];
+        const auto gi = static_cast<std::size_t>(g);
+        person_add_hostility(o, g, 3 * static_cast<int>(o.attitude_hostility[gi]));
+        o.payroll_flags = static_cast<std::uint8_t>(o.payroll_flags & ~(1u << g));   // 0x51B390
+    }
     return true;
 }
 

@@ -163,35 +163,37 @@ GOC_TEST(music_gog_rip_decodes) {
     }
 }
 
-// A window focus loss suspends the whole device
-// (retail WM_ACTIVATE -> SoundStage_suspendAll 0x732F50 / resumeAll 0x733100)
-// for every live AudioSystem, and the music pause is a separate switch — the
-// old SDL_PauseAudioStreamDevice music pause froze the shared device, so "M"
-// and the reel music duck silenced every SFX voice with it.
-GOC_TEST(audio_focus_suspend_independent_of_music_pause) {
+// (re-pin of audio_focus_suspend_independent_of_music_pause):
+// retail suspends nothing on a focus change (WM_ACTIVATE 6 goes to
+// DefWindowProc, 0x69F1E0 @0x69F1F5-@0x69F1FF), so the focus broadcast is
+// gone. set_suspended is SoundStage suspendAll 0x732F50 / resumeAll 0x733100
+// (the minimize / restore pair): it leaves the reel's soundtrack
+// (SMACKW32's own buffer, in none of the suspend lists) and the music switch
+// (a separate CD pause) alone.
+GOC_TEST(w51_559_suspend_is_not_on_focus) {
     goc::platform::AudioSystem a;
     EXPECT(!a.suspended());
     EXPECT(!a.music_paused());
-    goc::platform::notify_window_focus(false);
+    goc::platform::SoundBuffer rb;
+    rb.freq = 22050;
+    rb.channels = 1;
+    rb.pcm.assign(2000, 0);
+    a.reel_start(rb);
+    EXPECT(a.reel_playing());
+    a.set_suspended(true);
     EXPECT(a.suspended());
-    EXPECT(!a.music_paused());          // focus does not touch the music switch
-    goc::platform::notify_window_focus(true);
+    EXPECT(!a.music_paused());          // the suspend does not touch the music switch
+    EXPECT(a.reel_playing());           // nor the reel's soundtrack
+    a.set_suspended(false);
     EXPECT(!a.suspended());
+    EXPECT(a.reel_playing());
     a.set_music_paused(true);
     EXPECT(a.music_paused());
     EXPECT(!a.suspended());             // the music pause does not suspend SFX
-    goc::platform::notify_window_focus(false);
-    goc::platform::notify_window_focus(true);
+    a.set_suspended(true);
+    a.set_suspended(false);
     EXPECT(a.music_paused());           // a resume keeps the user's music pause
     a.set_music_paused(false);
-    EXPECT(!a.music_paused());
-    {
-        goc::platform::AudioSystem b;   // a second live system hears focus too
-        goc::platform::notify_window_focus(false);
-        EXPECT(a.suspended() && b.suspended());
-        goc::platform::notify_window_focus(true);
-    }
-    goc::platform::notify_window_focus(false);   // b unregistered on destruction
-    EXPECT(a.suspended());
-    goc::platform::notify_window_focus(true);
+    a.reel_stop();
+    EXPECT(!a.reel_playing());
 }

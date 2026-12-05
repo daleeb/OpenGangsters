@@ -77,6 +77,14 @@ inline bool on_payroll_of(const Entity& officer, int g) {
 bool payroll_enlist(Entity& lawyer, std::size_t officer_index,
                     EntityStore& entities);
 
+// 0x75D6E0 (thunk 0x408C56): the lawyer lets one officer go. The first node naming
+// him leaves the list; his hostility toward the lawyer's gang takes `+ 3 h` (vt+0x6C =
+// 0x5A2B10, the int16 `3 * h`, clamped 0..255); his flag A bit for that gang is cleared
+// (0x51B390). Returns whether a node was found (retail's 1 / 0). Also the dismiss behind the
+// book's lawyer button (0x686B90 / 0x686CA0) and the F.B.I. crackdown 0x4F6750 (which the
+// recode runs inline: the officer leaves the world there).
+bool payroll_dismiss(Entity& lawyer, std::size_t officer_index, EntityStore& entities);
+
 // 0x75DA90: the weekly retainer over `lawyer`'s list against `cash` (the
 // treasury +0x514, read only). Returns the total retail books into +0x4FC.
 std::int64_t payroll_weekly_retainer(Entity& lawyer, std::int64_t cash,

@@ -138,7 +138,7 @@ bool RooftopWindow::click(float x, float y, int S, int& wx, int& wy) {
 void RooftopWindow::draw(present::Framebuffer& fb, int S,
                          const core::CityGrid& grid,
                          const std::vector<core::Entity>* entities,
-                         int local_gang) const {
+                         int local_gang, bool mobiles) const {
     if (!active_) return;
     const int s = std::max(1, S);
     const int cw = fb.w / s - kFrameW, ch = fb.h / s - kFrameH;
@@ -155,6 +155,8 @@ void RooftopWindow::draw(present::Framebuffer& fb, int S,
     f.cam_y = cam_y_;
     f.layers = layers;
     f.local_gang = local_gang;
+    f.gangs = gangs;
+    f.mobiles = mobiles;   // B
     f.gang_rows = gang_rows;
     f.plane_phase = phase_;
     f.kind_pick = legends.kind_pick();

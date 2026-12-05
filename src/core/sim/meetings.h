@@ -59,6 +59,15 @@ struct CapturedOrder {
     Order order;
 };
 
+// (lane DSP1): a squad seat. 0x495C00 makes the men of every row a crew-n
+// order spans the head's squad (+0xBC = the head), so World::dispatch_team_orders writes
+// each such row man as a seat entry straight after the order's own entry: a copy of the
+// order with crew 0 and unit_index1 = the row man. A booked order never has crew 0
+// (0x4917D0 refuses it @0x491CF1), so the marker cannot collide; the seat is never
+// assigned - MeetingSystem::finish hands its man to the preceding order's squad. The
+// list round-trips through the meetings' GOCS block unchanged (no format change).
+inline bool is_squad_seat(const CapturedOrder& c) { return c.order.crew == 0; }
+
 struct Meeting {
     std::uint32_t id = 0;               // +0x20 (debug "Meeting ID")
     int gang = -1;

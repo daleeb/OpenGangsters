@@ -89,9 +89,8 @@ void LedgerPage::draw(const BookPaint& p) const {
         -> const std::optional<assets::SpriteBank>& { return p.bk(b); };
     // Accountant ledger (mode 7 right, §7): named label rows at the
     // ctor positions, colour 146. Values come from the HUMAN gang's
-    // weekly ledger snapshot (gang+0x4F0 block via the finance pass):
-    // 3 income lanes, 4 expense lanes, the 20% boss levy and the
-    // accountant's launder pool ("Risky money").
+    // ledger block (gang+0x4F0): 3 income lanes, 4 expense lanes, the 20%
+    // boss levy and the accountant's launder pool ("Risky money").
     const Rgba inkLedger = (*pal)[146];
     const auto& r = world.last_week();
     std::int64_t gang_cash = 0;   // treasury is 64-bit (GangDef::cash)
@@ -102,9 +101,13 @@ void LedgerPage::draw(const BookPaint& p) const {
         gang_cash = world.gangs()[hg].cash;
         if (hg < r.gang_net.size()) week_take = r.gang_net[hg];
     }
-    // The last rollover's snapshot; before week 1 it is all zeros.
+    // WK1: the fill 0x51FA90 reads the LIVE block (v1 = city[132], the
+    // human gang; v1[316..325] = +0x4F0..+0x514), not a snapshot: through the
+    // planning window it holds the closed week plus anything bought since, and the
+    // week planners at Begin zero it (0x6D6860 @0x6D6AA2); in the week it is the
+    // week so far. (Was: the last rollover's snapshot, last_week().gang_ledgers.)
     core::GangLedger led;
-    if (hg < r.gang_ledgers.size()) led = r.gang_ledgers[hg];
+    if (hg < world.gangs().size()) led = world.gangs()[hg].ledger;
     // 0x474F80 from its records (table +5100, 0x7A92C0 / 0x7ADFB0): the
     // plate, the plaque, each label + value at its dual berth. B23: the fill is
     // 0x51FA90 (v2 = panel+14088, v1 = gang). Every value's state-2 face is colour

@@ -209,23 +209,20 @@ GOC_TEST(biz_popup_strip_on_a_human_racket) {
     r.sel.fr = fr0;
     r.sel.info = *info;
     BizPopupWindow pop = r.make();
-    // Universal ownership: the World's owner resolution mapped onto the
-    // popup's first line (gang -> "<name> (gang)", the City -> its name, a
-    // civilian occupier -> name + the extortion-resistance mood).
-    pop.attach_owner(r.sel.info, fc0, fr0);
+    // Re-pin (GH#1 player report; retail 0x6B4BC0): the header is the occupier's
+    // name or one of the two fixed lines. No "Owner:" text and no "(gang)" / "(defiant)" /
+    // "(cowed)" suffix exist in the exe (the recode's attach_owner line is retired).
     {
-        const auto oi = r.world.owner_at(
-            fc0, fr0, static_cast<int>(goc::game::human_gang_slot(r.world)));
-        using Kind = goc::core::World::OwnerInfo::Kind;
-        const std::string& ot = r.sel.info.owner_text;
-        if (oi.kind == Kind::Gang)
-            EXPECT(ot == oi.name + " (gang)");
-        else if (oi.kind == Kind::City)
-            EXPECT(ot == oi.name);
-        else if (oi.kind == Kind::Civilian)
-            EXPECT(ot.rfind(oi.name, 0) == 0);
-        else
-            EXPECT(ot.empty());
+        int ink_index = -1;
+        const std::string hdr = pop.header_text(r.sel, ink_index);
+        EXPECT(!hdr.empty());
+        EXPECT(hdr.find("Owner:") == std::string::npos);
+        EXPECT(hdr.find("(cowed)") == std::string::npos && hdr.find("(gang)") == std::string::npos &&
+               hdr.find("(defiant)") == std::string::npos);
+        EXPECT(ink_index == 0 || ink_index == 21 || ink_index == 176);
+        if (ink_index == 0)
+            EXPECT(hdr == "You don't have anyone running this business." ||
+                   hdr == "Don't know who's running this place, boss.");
     }
     FrameContext fc{r.fb, r.cam, 1, r.sel};
     pop.draw(fc);

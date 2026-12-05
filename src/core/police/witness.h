@@ -168,7 +168,8 @@ private:
 // (h - f + 256) >> 1.
 int value_score_person(const Entity& person, std::uint32_t person_index1,
                        int gang, const JusticeSystem* justice,
-                       const data::GameConstants* k);
+                       const data::GameConstants* k,
+                       const std::vector<Entity>* all = nullptr);
 // 0x5A45B0 — the MOBILE price (the tag-15 keeper): the +0x24 bit-15 case
 // arm reads no recode state (the keeper is cell-hosted; a crime naming it
 // as a witness has no record), so it prices OWNER base + mult *

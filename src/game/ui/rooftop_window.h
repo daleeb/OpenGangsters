@@ -48,6 +48,7 @@ public:
     bool active() const { return active_; }
     std::uint32_t layers = 0;   // +0x200 (the 108-117 filter word)
     present::poi::GangRows gang_rows = present::poi::kIdentityRows;   // map+0x214
+    const std::vector<core::GangDef>* gangs = nullptr;   // The gang commands
 
     // Open centred on a world point (96 px per cell). `flash` = 0x754180
     // modes 1/2 (the street footprint flash, 2 s).
@@ -70,7 +71,8 @@ public:
     bool click(float x, float y, int S, int& wx, int& wy);
 
     void draw(present::Framebuffer& fb, int S, const core::CityGrid& grid,
-              const std::vector<core::Entity>* entities, int local_gang) const;
+              const std::vector<core::Entity>* entities, int local_gang,
+              bool mobiles = true) const;
 
     // The 109 / 110 / 114 legend windows + the mask-8 grid the street
     // screen resolves for the picked lieutenant.

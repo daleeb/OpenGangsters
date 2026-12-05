@@ -151,6 +151,28 @@ int SprFont::text_width(const std::string& text, int scale) const {
     return w * scale;
 }
 
+int SprFont::measure_6a31e0(const std::string& text) const {
+    int w = 0;
+    int stop = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == ' ') {
+            w += 4;
+        } else if (c == '\t') {
+            w += (w & 15) == 15 ? 16 : 15 - (w & 15);
+        } else if (c == 0x01) {
+            stop += 16;
+            w += std::max(0, stop - w);
+        } else if (c == 0x02) {
+            ++i;   // skips itself and the next byte
+        } else {
+            const int gw = c >= bank_.size() ? 0 : glyph(c).w;
+            w += spacing_ + gw;
+        }
+    }
+    return w;
+}
+
 int SprFont::text_width(const std::string& text, float scale) const {
     // Twin-substituted draws measure with the twin's metrics so pen/centre
     // math matches what draw() renders (same delegation condition).

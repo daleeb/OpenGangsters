@@ -633,9 +633,11 @@ GOC_TEST(s14_ai_quota_lieutenants_sit_out_the_week_binding) {
     }
 }
 
-// The shared approach-fail (Assault 0x4D6060 / Kidnap 0x4D45B0 phase 1, and the
-// same arm in Kill, Guard and Torch): a chase whose leg gives up ends the order,
-// it is not ordered again for ever. (52,77) is the Scene1 cell no route reaches.
+// The person pursuits (Tail 0x4D4460, Kidnap 0x4D45B0, Assault 0x4D6060) approach
+// through the goal-6 pursuit 0x5DF4C0, which pushes the walk again when it ends short
+// and never gives up: the order stays live toward a man no route reaches.
+// The arrest half keeps its give-up (no retail executor identified). (52,77) is the
+// Scene1 cell no route reaches.
 GOC_TEST(s10_chase_ends_when_the_walk_gives_up) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     for (const OrderKind kind : {OrderKind::TailPerson, OrderKind::Kidnap, OrderKind::AssaultPerson}) {
@@ -645,11 +647,13 @@ GOC_TEST(s10_chase_ends_when_the_walk_gives_up) {
         w->scheduler().set_speed_level(0);
         w->advance(w->scheduler().tick_seconds());
         auto& all = people_of(*w);
+        int human_g = 0;   // a human-gang attacker: an AI gang's man loses this order at tick 4 for another reason (pin check)
+        for (std::size_t g = 0; g < w->gangs().size(); ++g) if (w->gangs()[g].human) human_g = static_cast<int>(g);
         std::size_t att = all.size(), tgt = all.size();
         for (std::size_t i = 0; i < all.size(); ++i) {
             const Entity& e = all[i];
             if (e.kind != EntityKind::Person || !e.alive || !e.on_map() || e.raw_tag != 29) continue;
-            if (e.gang == 2 && att == all.size()) att = i;
+            if (e.gang == human_g && att == all.size()) att = i;
             if (e.gang == 3 && tgt == all.size()) tgt = i;
         }
         EXPECT(att < all.size() && tgt < all.size());
@@ -677,14 +681,14 @@ GOC_TEST(s10_chase_ends_when_the_walk_gives_up) {
         w->orders().set_order(att, o);
         int t = 0;
         bool live = true;
-        for (; t < 6000 && live; ++t) {
+        for (; t < 1500 && live; ++t) {
             w->advance(w->scheduler().tick_seconds());
             const auto* q = w->orders().queue(att);
             live = q && q->current() && q->current()->kind == kind;
         }
-        std::printf("  kind %d toward a man no route reaches: ended after %d ticks\n",
+        std::printf("  kind %d toward a man no route reaches: live after %d ticks\n",
                     static_cast<int>(kind), t);
-        EXPECT(!live);
+        EXPECT(live);
         EXPECT(w->entities().all()[tgt].alive);
     }
     // The officer's arrest walks its own copy of the leg (execute_arrest): it gives
@@ -773,7 +777,7 @@ GOC_TEST(s10_generated_crews_roll_on_retails_scale) {
                 // abs(rand(0x192)) & 0xFF.
                 ++bosses;
                 EXPECT(e.hood_skills() == Entity{}.hood_skills());
-            } else if (e.raw_tag == 28 && e.has_home) {   // the front's manager has no home
+            } else if (e.raw_tag == 28 && e.type_index == 31) {   // The front's manager has a home now (0x525710 install), the 0x284 is class 31
                 // v74, the 0x284 (ctor 0x48C950): the template, +0x80 = 160 (L276
                 // @0x6CC60D).
                 ++lts;

@@ -110,20 +110,42 @@ public:
     // for the task-46 buy-vehicles top-up. Returns spawn count.
     // G2B: min_garage 0 and model_zero (a v88 generated city's starting cars, Constants[6]
     // model-0 0x168 cars: 0x6CC190's first loop) seed exactly stock_counts[g].
-    static std::size_t seed_gang_garages(EntityStore& entities,
-                                         const CityGrid& grid,
-                                         const std::vector<GangDef>& gangs,
-                                         const std::vector<int>& stock_counts,
-                                         int min_garage = 2, bool model_zero = false,
-                                         bool hq_spiral = false);
+    // KIT1: `authored` (when given) carries each gang's sections 6-9 vehicle list in file
+    // order (GangDetail::vehicles: tag 12 van / tag 13 car with its +0x164 model, and the
+    // record's sprite word); the k-th car seeded for a gang takes the k-th record's class,
+    // as the gang loader 0x4474A0 builds each list entry (@0x448D9F). Cars past the list
+    // (the staged minimum) keep the old model rule.
+    struct AuthoredCar {
+        std::uint8_t tag = 13;
+        std::uint8_t model = 0;
+        std::uint16_t sprite_row = 9;
+    };
+    static std::size_t seed_gang_garages(
+        EntityStore& entities, const CityGrid& grid, const std::vector<GangDef>& gangs,
+        const std::vector<int>& stock_counts, int min_garage = 2, bool model_zero = false,
+        bool hq_spiral = false,
+        const std::vector<std::vector<AuthoredCar>>* authored = nullptr,
+        IRng* rng = nullptr, int max_garage = 10);
+    // KIT1: a car built at run time (0x684660 / 0x4B79B0) parked by vt+0x3C(command +0x2D0):
+    // hq_parking_cell from the HQ, then the lane pose. (0x614E10 ignores
+    // 0x6161E0's return): on a 10,000-step miss the car stands at the spiral's LAST position
+    // (the start + (50, 50) for the north first step), posed by that cell's code (the four
+    // lane codes: lane_park_pose; any other: the start's subs 48 / 48 and the facing kept).
+    // One rand(0x2F3) is drawn per placement (L170, the +0x60 bit 7 the recode does not hold)
+    // when `rng` is given. False only when that last position is off the map: retail reads a
+    // null cell there (an access violation), so the caller keeps its HQ-cell stand-in.
+    static bool park_new_car_at_hq(const EntityStore& entities, const CityGrid& grid,
+                                   int hq_col, int hq_row, Entity& car, IRng* rng = nullptr);
     // Y4 ((3)): 0x6161E0's parking spiral from (col, row) for a car built
     // with no route and +0x4A 0 (0x614E10 via vt+0x3C, from 0x6CC190): first step north,
     // then east, south, west, runs 1, 1, 2, 2, ..., at most 10,000 steps; the first cell
     // inside the 5-cell margin, not the start, of type 0 with no vehicle, of lane code
     // 0/8, 1/9, 2/A or 3/B, with no vertex gate, whose partner lane (x + 1, x - 1, y + 1,
     // y - 1) is a type-0 cell with no vehicle. False when none (retail then parks off it).
+    // last_col / last_row (optional) = the spiral's last position (retail's a3 on a miss).
     static bool hq_parking_cell(const EntityStore& entities, const CityGrid& grid, int col,
-                                int row, int& out_col, int& out_row);
+                                int row, int& out_col, int& out_row, int* last_col = nullptr,
+                                int* last_row = nullptr);
 
     // ((a)): retail's car target, the Pos6 the car
     // planner 0x5F2F60 routes to (the car's +0x12C), for a journey's parked car.
@@ -159,6 +181,9 @@ public:
     // all bindings reset) mis-kerbed every mid-journey gang car ~20 px off
     // its true pose on each load — the first-tick divergence.
     void heal_parked_gang_cars(EntityStore& entities);
+    // KIT1: a gang car appended to the store at run time (World::mint_gang_car) joins the
+    // fleet list bind() builds.
+    void adopt_car(const EntityStore& entities, std::size_t i);
     void set_grid(const CityGrid* g) {
         if (g != grid_) route_dirty_ = true;
         grid_ = g;
@@ -178,9 +203,11 @@ public:
     // journey was staged (walk to the car -> board -> drive -> park ->
     // alight); the executor waits while riding() and re-issues the walk leg
     // from the parked position afterwards.
+    // `any_gang_car` (KIT1): the export truck leg's stand-in, which takes any free car of the
+    // gang, the lists aside (see OrderSystem::travel_leg's `truck`).
     bool maybe_start_journey(EntityStore& entities, std::size_t person_index,
                              std::uint16_t dest_col, std::uint16_t dest_row,
-                             MovementSystem& movement);
+                             MovementSystem& movement, bool any_gang_car = false);
     // The vehicle-or-walk gate of 0x4BFE00 and of the police squad's move
     // 0x744A70: true when `p` should take `car` to (dest_col, dest_row).
     bool vehicle_wanted(const Entity& p, const Entity& car, int dest_col,
@@ -200,6 +227,19 @@ public:
     bool riding(std::size_t person_index) const;
     // The rollover ends a backup squad's ride wherever it is.
     void end_ride(EntityStore& entities, std::size_t person_index, MovementSystem& movement);
+    // (0x460300, the weekly person reset): the man's order, and with it
+    // the car goal in any phase, is deleted; the CAR is untouched (none of the reset's
+    // callees is a vehicle function). Walking to the car / boarding: the journey is erased
+    // and the car stays parked and free. Riding: the journey turns RIDERLESS (person1 0): the
+    // car keeps its target and route and drives on alone to park (0x6121F0 case 2). Alight:
+    // the car half runs, no person half. A car in limbo has its frozen trip erased
+    // in every stage. The man's own state (aboard, vehicle_index1) is cleared; the caller
+    // then sets him at the HQ. Returns true when a journey was ended.
+    bool reset_trip(EntityStore& entities, std::size_t person_index, MovementSystem& movement);
+    // The car is in limbo (0x618CD0 ran): kind Unknown on no list, Pos kept.
+    static bool car_in_limbo(const Entity& car) {
+        return car.kind == EntityKind::Unknown && car.car_holder1 == Entity::kCarNoList;
+    }
     // (0x460AE0 goal 10; 3.7): crew squads
     // ride their leader's car. When the leader-driver boards (the Board
     // stage's door dwell ends), every on-map member of his squad
@@ -255,11 +295,13 @@ public:
     // 0x618360 / 0x617090) for the ambient resolve's spiral; a journey has one
     // from its boarding on (packed row<<16|col).
     void target_claims(std::vector<std::uint32_t>& out) const override;
+    void moving_cars(std::vector<std::uint32_t>& out) const override;
 
     // ---- telemetry / invariants (tests + the live assert-count log) ------
     int journeys_started = 0;
     int journeys_completed = 0;   // parked, driver stepped out
     int journeys_aborted = 0;     // watchdog / no route / rider lost
+    int journeys_reset = 0;       // Trip ended by the weekly person reset
     int journeys_recalled = 0;    // fetch dropped with its recalled order
                                   // (not an abort: the order is gone too)
     // (QA round 4): abort-cause breakdown, counted at the abort site.
@@ -400,6 +442,11 @@ private:
     // nearest free straight-lane cell within a small radius; band + facing.
     bool snap_car_legal(EntityStore& entities, Entity& car) const;
     void alight(Journey& j, EntityStore& entities, MovementSystem& movement);
+    // alight's car half (park settle, stack snap, previous-pos stamp): the whole of a
+    // riderless trip's arrival.
+    void park_car_half(Journey& j, EntityStore& entities);
+    void alight_person_half(Journey& j, Entity& p, Entity& car, EntityStore& entities,
+                            MovementSystem& movement);
     void abort_journey(Journey& j, EntityStore& entities,
                        MovementSystem& movement);
     // Count + (GOC_DRIVE_DEBUG) log one abort with its cause.

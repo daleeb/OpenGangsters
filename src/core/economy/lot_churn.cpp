@@ -1,4 +1,5 @@
 #include "core/economy/lot_churn.h"
+#include "core/sim/keeper_attitudes.h"
 #include "core/map/gang_host.h"   // S41: the 0x525710 teardown / install claim steps
 
 #include <algorithm>
@@ -44,7 +45,13 @@ bool demand_ok(const data::EconRecord& r) {
 
 // Reset a cell back to a vacant Lot (§7 footprint conversion). The old
 // appearance stack is kept whole under the mask (below).
-void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer) {
+// `fresh`: the churn demolition 0x550A70 builds each new Lot with `new(0x44)` +
+// 0x406B31 -> 0x523FD0 and copies only 0x527A20 (= 0x61FEC0: +4 / +5 / +6, +0x20 / +0x24, the
+// appearance stack, the +8 event byte, +7 := 13), NOT the full cell copy 0x527A40 (@0x550BD2 /
+// @0x550BF1): the new Lot has known bits 0, per-gang nibbles 0 and works state 0, and the mask
+// reads that state (0x7265D0(stack, vt+0xC8() == 3) with the NEW Lot's vt+0xC8, @0x550C02). The
+// Shut Down raze 0x557AF0 copies with 0x527A40 and keeps `fresh` false.
+void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer, bool fresh = false) {
     c.type = 1;
     c.kind_code = 1;
     c.cls = CellClass::Lot;
@@ -62,9 +69,11 @@ void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer) {
     c.biz_prot_demand = 0;
     // teardown: demolition removes the racket marker / gang runner
     // — the departing gangs' knownness bits drop (Cell_SetOccupier teardown
-    // arm, THE only clear). Everyone else's bits survive the churn and ride
-    // into the redevelopment (the 0x527CE0 rebuild copy: known_mask is
-    // deliberately NOT reset by to_lot/init_master).
+    // arm, THE only clear). The raze 0x557AF0 and the Set Up builders copy the cell
+    // with 0x527A40, so everyone else's bits survive there (`fresh` false).
+    // the churn's own demolition 0x550A70 and its develops build FRESH cells (0x523FD0;
+    // the copy is 0x527A20 / none): known bits and nibbles are 0 (`fresh`, fresh_unknown).
+    // (The 0x527CE0 this comment used to cite is the class-swap copy, not this path.)
     if (c.racket_gang >= 0) conceal_cell_from_gang(c, c.racket_gang);
     if (c.runner_gang >= 0) conceal_cell_from_gang(c, c.runner_gang);
     c.racket_gang = -1;
@@ -91,6 +100,7 @@ void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer) {
     for (int g = 0; g < 4; ++g) {
         c.occ_hostility[g] = 128;
         c.occ_fear[g] = 128;
+        c.occ_crime[g] = 0;   // The M ctor 0x5A1580 zero
     }
     c.occ_tip_marks = 0;   // S40: the keeper's +0x24 marks die with him (0x5A1580)
     c.biz_backlog = 0;
@@ -101,6 +111,18 @@ void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer) {
     // vt+0xC8() == 3) rewrites the mask: every level bit when the damage
     // state (+0x38 & 7, works_state) is 3, else bit 0 only — the 537 ground
     // slab (map+0x80C) back-fills level 0 under the old upper floors.
+    if (fresh) {   // See above; the stack and the +8 bytes stay (0x61FEC0)
+        c.known_mask = 0;
+        c.gang_nibbles = 0;
+        c.gang_tiers = 0;   // The 0x523FD0 ctor L43 +0x3C := 0 (the raze copies, 0x527A40 L56)
+        c.works_weeks = 0;
+        c.works_state = 0;
+        c.works_funded = false;
+        c.works_marked = false;
+        c.works_pool = 0;
+        c.works_bit14 = false;
+        c.fire_flags = 0;   // 0x523FD0 clears +0x38 bits 0..2 / 14 on the new Lot
+    }
     set_under_works_mask(c, c.works_state == 3);   // the 0x7265D0 port
     grid.log_churn(grid.cell_index_of(c));
 }
@@ -122,6 +144,21 @@ void fresh_works(Cell& c) {
     c.works_marked = false;
     c.works_pool = 0;
     c.fire_flags = 0;
+    c.works_bit14 = false;   // A new cell object (0x523FD0 L39)
+    c.tile_skip_mask = 0;   // A fresh cell's appearance object starts with mask 0 (0x726340 L18)
+}
+
+// A churn develop builds FRESH cells. 0x54FA60 destroys the Lot and constructs
+// the new master / part through 0x626520 / 0x6B74D0 / 0x52C210 (0x4086D4, 0x40458E, 0x406BB8),
+// all over 0x523FD0, which zeroes the known bits (+0x28 low nibble, L23) and the per-gang
+// nibbles (+0x40); none of 0x54FA60, 0x552910, 0x5534A0, 0x5532D0, 0x553670, 0x552170,
+// 0x551600 or 0x54D850 calls the copy 0x527A40, so the Lot's bits are not carried. (The Set Up
+// builders DO copy, 0x4078D3 -> 0x628200 -> 0x405817: they never call this.) The keeper
+// install's own L587 / clears say the same.
+void fresh_unknown(Cell& c) {
+    c.known_mask = 0;
+    c.gang_nibbles = 0;
+    c.gang_tiers = 0;   // A fresh cell object, 0x523FD0 L43
 }
 
 // §5.1 business master init (sub_6268D0 sim fields; the caller rolls the
@@ -149,10 +186,17 @@ void init_master(CityGrid& grid, data::EconState& st, Cell& c, int kind,
     c.biz_stock_liquor = 0;
     c.biz_stock_stolen = 0;
     c.biz_stock_cfeit = 0;
-    c.biz_prot_demand = 0;
+    // 0x6268D0 L44 (@0x626968-@0x62696F) sets the demand word through vt+0x138 to the
+    // Economics row's Protection (raw, no scaling); the type-9 estate (0x58E9A0) does the
+    // same with the group-7 row, which is the kind the estate passes here.
+    c.biz_prot_demand = static_cast<std::uint32_t>(std::max(rec.protection, 0));
     // Fresh develops open staffed: the build path ensures a shopkeeper
     // occupier (0x58E9A0 family) — without one the money tick would gate off.
     c.occupied = 1;
+    // The new keeper's init 0x5A2CD0 seeds +0x20[g] with his baseline at
+    // block (0, 0) (0x5A4520; his Pos is still (-1, -1)).
+    for (int g = 0; g < 4; ++g)
+        c.occ_crime[g] = keeper_crime_baseline(grid, c, g, 0, 0);
     grid.log_churn(grid.cell_index_of(c));
 }
 
@@ -239,7 +283,8 @@ bool build_large(CityGrid& grid, data::EconState& st, std::size_t blk,
             Cell& c = cell_at(a, b);
             if (is_master_biz(c))
                 demolish_master(grid, st, blk * 25 +
-                                              static_cast<std::size_t>(5 * b + a));
+                                              static_cast<std::size_t>(5 * b + a),
+                                /*churn=*/false);   // Destructors only here
         }
     for (int a = 1; a <= 3; ++a)
         for (int b = 1; b <= 3; ++b) {
@@ -619,8 +664,12 @@ Cell* place_line(CityGrid& grid, data::EconState& st, std::size_t blk, int code,
 // rand & 1, 0x6268D0(kind, 2, flip); then every empty inner cell, in column
 // order, a part copying the master: (3, kind, 2, flip) on the middle column /
 // row, (11, def, 2, flip) on a corner (def 2 / 0 / 5). The block's centre was
-// not cleared, so it stays. REDUCTION: the builders' first call, 0x54AE60(15)
-// (Block_PlaceWallLayout), is not run (not read).
+// not cleared, so it stays. The builders' first call, 0x54AE60(15)
+// (Block_PlaceWallLayout; callers 0x5534A0 @0x5534D0, 0x5532D0, 0x553670, 0x551600, 0x552170),
+// is a no-op here and not a reduction: every one of its 52 constructions (case 15)
+// sits behind `if (!*slot)` on an OUTER-ring slot, and a loaded or generated city holds a cell
+// in all 25 slots (LABEL_204, writes +4 / +5 of all 25 with no NULL test); the
+// builders empty only INNER slots first. The dense Cell grid has no NULL slot to fill.
 Cell* place_landmark(CityGrid& grid, data::EconState& st, std::size_t blk, int kind,
                      IRng& rng, const AppearanceRegistry* reg,
                      const std::vector<bool>& empty) {
@@ -964,8 +1013,11 @@ bool churn_line_build(CityGrid& grid, data::EconState& st, std::size_t blk, int 
     // 0x552910(block, code, dir, kind) builds it (place_line), then
     // the commercial zone step (LABEL_124, rand(0x1D2)). Not ported:
     // LABEL_124's re-homing of the line's occupiers (no recode
-    // entity). REDUCTION: a kind outside 0x552910's table (none of
-    // the size-3 rows) is skipped before the teardown.
+    // entity). A kind outside 0x552910's 14-case table (4, 5, 15, 19, 26, 48, 71,
+    // 73, 79, 95, 96, 102, 103, 110: exactly the stock size-3 rows; `default: return` L226)
+    // is refused before the teardown. Retail would destroy the line and then fault in
+    // LABEL_124 (vt+0xA8 on a NULL slot, @0x55035C); only a modded Economics row (DL1) can
+    // reach it, so the refusal is DL1's guard, not a stock difference.
     static const int kRingPos[8][2] = {{1, 1}, {2, 1}, {3, 1}, {3, 2},
                                        {3, 3}, {2, 3}, {1, 3}, {1, 2}};
     const int code = (b == 1 && a == 1)   ? 0
@@ -993,11 +1045,16 @@ bool churn_line_build(CityGrid& grid, data::EconState& st, std::size_t blk, int 
         release_land(grid.cell_at_slot(blk, 5 * rp[1] + rp[0]));
     }
     place_line(grid, st, blk, code, dir, kind, rng, reg);
+    // The line's three cells are fresh objects (0x552910 over 0x523FD0).
+    for (int i = 0; i < 3; ++i) {
+        const int* rp = kRingPos[(code + i * dir) & 7];
+        fresh_unknown(grid.cell_at_slot(blk, 5 * rp[1] + rp[0]));
+    }
     recolor_zone(grid, blk, rng);
     return true;
 }
 
-bool demolish_master(CityGrid& grid, data::EconState& st, std::size_t ci) {
+bool demolish_master(CityGrid& grid, data::EconState& st, std::size_t ci, bool churn) {
     auto& cells = grid.cells_mutable();
     if (ci >= cells.size()) return false;
     Cell& m = cells[ci];
@@ -1012,15 +1069,23 @@ bool demolish_master(CityGrid& grid, data::EconState& st, std::size_t ci) {
     }
     const std::uint8_t timer = m.closed_weeks;
 
+    // 0x550A70 calls vt+0x104 (0x628440 -> 0x40670D -> 0x5280F0: vt+0xAC(0), then
+    // vt+0xB4(0, 0)) on each old part (L139, @0x550BB2) and on the master (L166) before the fresh
+    // Lot replaces it: the full occupier teardown 0x525710(0) (a part's vt+0xAC forwards to the
+    // master's 0x626F90). The host gang's claim steps down (L155 / L184), the racket owner's too
+    // (0x526570 @0x5265E4), the nibbles clear, the keeper goes. vacate_cell is that port. The
+    // size-8/9 builder's own clear (`churn` false) uses scalar destructors only, no teardown.
+    if (churn) vacate_cell(grid, m);
+
     // Convert every linked footprint cell in the same block, then the master.
     const std::size_t blk = ci / 25;
     for (int sub = 0; sub < 25; ++sub) {
         Cell& c = grid.cell_at_slot(blk, sub);
         if (&c == &m) continue;
         if (c.master_col == m.fine_col && c.master_row == m.fine_row)
-            to_lot(grid, c, timer);
+            to_lot(grid, c, timer, /*fresh=*/churn);
     }
-    to_lot(grid, m, timer);
+    to_lot(grid, m, timer, /*fresh=*/churn);
     return true;
 }
 
@@ -1066,11 +1131,10 @@ bool demolish_for_shutdown(CityGrid& grid, data::EconState& st, std::size_t ci,
     const auto raze = [&](Cell& c) {
         to_lot(grid, c, /*inherited_timer=*/4);
         c.order_flags = 0x100;   // Each new Lot's vt+0x8C(256) (L1061 / L1096)
-        if (keep_gang >= 0) {
-            set_gang_host(grid, c, keep_gang);
-            if (keep_gang <= 3)
-                c.known_mask |= static_cast<std::uint8_t>(1u << static_cast<unsigned>(keep_gang));
-        }
+        // set_gang_host is 0x525710's install: the old nibble / known bits go (L575) and
+        // the holder's bit and the block centre's are set (class 30 @0x5260F8 / @0x526167).
+        if (keep_gang >= 0) set_gang_host(grid, c, keep_gang);
+        c.closed_weeks = 4;   // vt+0xBC(4) after the install (0x557AF0 L1069 / L1102)
     };
     const std::size_t blk = ci / 25;
     for (int sub = 0; sub < 25; ++sub) {
@@ -1099,11 +1163,8 @@ bool raze_premises_cell(CityGrid& grid, std::size_t ci, int keep_gang) {
     vacate_cell(grid, c);
     to_lot(grid, c, /*inherited_timer=*/4);
     c.order_flags = 0x100;   // The new Lot's vt+0x8C(256) (0x557AF0 L1096)
-    if (keep_gang >= 0) {
-        set_gang_host(grid, c, keep_gang);
-        if (keep_gang <= 3)
-            c.known_mask |= static_cast<std::uint8_t>(1u << static_cast<unsigned>(keep_gang));
-    }
+    if (keep_gang >= 0) set_gang_host(grid, c, keep_gang);   // The install's knownness
+    c.closed_weeks = 4;   // vt+0xBC(4) after the install (0x557AF0 L1102)
     return true;
 }
 
@@ -1164,6 +1225,7 @@ ChurnStats weekly_lot_churn(CityGrid& grid, data::EconState& st, IRng& rng,
                 if (sz == 1) {
                     if (sub == 12) continue;   // Size-1 (2,2) center guard (§5)
                     init_master(grid, st, c, kind, rng);
+                    fresh_unknown(c);   // The develop builds a fresh cell
                     if (synth)
                         generate_level_stack(c, 3, kind, /*middles=*/2,
                                              /*attic=*/2, nullptr, *reg, rng);
@@ -1176,6 +1238,11 @@ ChurnStats weekly_lot_churn(CityGrid& grid, data::EconState& st, IRng& rng,
                 } else if (sz == 8 || sz == 9) {
                     // (§5 @0x5503E6): the large-block family builders.
                     if (build_large(grid, st, blk, kind, rng, reg)) {
+                        // All nine inner cells are new objects (0x54FA60 destroys
+                        // the inner ring, the family arm constructs each slot: 0x523FD0).
+                        for (int fa = 1; fa <= 3; ++fa)
+                            for (int fb = 1; fb <= 3; ++fb)
+                                fresh_unknown(grid.cell_at_slot(blk, 5 * fb + fa));
                         ++out.develops;
                         ++out.large_builds;
                     } else {

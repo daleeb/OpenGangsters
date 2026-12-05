@@ -134,6 +134,13 @@ public:
     // Knownness-gated display name for a cell target: the business/master
     // kind name, "Unknown" for a masked venue, "" for plain ground.
     std::string cell_place_name(int fc, int fr) const;
+    // 0x5268E0, the cell's vt+0xF8 name for every class, with no
+    // knowledge gate (the Clipboard's row names, the Rooftop chip's known arm). `master`
+    // is the resolved master cell.
+    std::string cell_get_name(const core::Cell& master) const;
+    // The Rooftop child's chip text (0x754570) for the cell under the
+    // pointer (resolved to its master).
+    std::string rooftop_chip_text(const core::Cell& master) const;
     // The venue name when the cell has one, else the retail street-grammar
     // line (0x60C590; never raw cells — /U1).
     std::string place_label(int fc, int fr) const;
@@ -144,6 +151,10 @@ public:
     // 0x4038DC = 0x55EC80 on the target's cell, 1250 * (block LV >> 4) +
     // 2500); 0 off the grid.
     std::int32_t donate_quote_at(int fc, int fr) const;
+    // (lane ORD7): the Bribe card's price, 0x5B8920 (card kinds 13 / 25):
+    // +12612 = the target's vt+0x64(city +0x505, the human gang) quote, value_score_person.
+    // 0 = no target / no human gang.
+    std::int32_t bribe_quote_for(std::size_t ent_idx) const;
 
     // -- orders --
     // person_order_status_text (0x68E120).

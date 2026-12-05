@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <atomic>
 #include <memory>
 #include <thread>
@@ -38,15 +39,14 @@ public:
     // R26 (rider): seed the jukebox from the user's registry keys
     // (0x5949C0 defaults: RandomPlay 0 / ContPlay 1 / RepeatPlay 0 /
     // GameAmbient 0 / InterfaceAmbient 0).
-    void seed(const Settings& settings);
+    void seed(Settings& settings);
     bool enabled() const { return enabled_; }
 
     // The per-frame pump (menu + game; CD audio ran continuously). The
     // caller gates it on SP_CD; `toggle` = an M press that may toggle the
     // pause; `interface_view` = the management screen is up (Jukebox_
     // NextTrack's a2: the ambient option that context reads).
-    void tick(platform::AudioSystem& audio, Settings& settings, double dt,
-              bool toggle, bool interface_view);
+    void tick(platform::AudioSystem& audio, double dt, bool toggle, bool interface_view);
 
     // The in-game CD-player panel over the
     // jukebox (the CD object dword_7C001C). open = 0x704A50, apply =
@@ -65,8 +65,10 @@ public:
     // that field is 0 until the panel's tail has mirrored a track (it does not
     // while InterfaceAmbient is on with GameAmbient off), so the next pick is
     // 1, the data track - retail's MCI play fails and nothing sounds.
+    // 0x5155D0 takes the track as an unsigned byte (@0x5155EC mov bl, [esp+arg_0]).
     static constexpr int bank_slot(int cd_track) {
-        return cd_track >= 2 && cd_track <= 8 ? cd_track - 2 : -1;
+        const int t = static_cast<std::uint8_t>(cd_track);
+        return t >= 2 && t <= 8 ? t - 2 : -1;
     }
 
     // Quit: stop decoding between tracks and join the worker (idempotent).

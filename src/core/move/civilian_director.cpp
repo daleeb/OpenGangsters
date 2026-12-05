@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "core/map/ring_walk.h"
+
 namespace goc::core {
 namespace {
 
@@ -32,6 +34,12 @@ constexpr DoorSide kSides[4] = {
 // fall-through +20 +20 +20 +20 +10 +10 +10; case 1 = 30 + any bank).
 constexpr int kPickThreshold[10] = {10, 30, 140, 140, 110, 90, 70, 50, 30, 20};
 
+// Hang guard (GUARD, not retail): retail's pickers have no round cap, so a map with
+// no acceptable cell freezes the original. After this many consecutive samples without an
+// acceptance a picker runs ONE draw-free scan of the whole grid with its own filters; a hit
+// keeps the loop going (the draws are retail's), no hit returns false instead of hanging.
+constexpr std::uint32_t kHangProbe = 65536;
+
 }  // namespace
 
 // The earlier anchor: the nearest walkable cell around the building
@@ -54,35 +62,59 @@ bool CivilianDirector::find_anchor(int bcol, int brow, const MovementSystem& mov
     return false;
 }
 
-// 0x6071E0 head: the scan cell. Built positions only (`GetType() > 0 &&
-// < 11`); at a block centre a type-2 office jumps through its link words
-// (+86/+88 = the premises front tile) and any other type steps one column
-// west, then parts forward to their master (0x5C4610). A Lot (type 1) is
-// first relocated by retail's 200x160 0x60AD60 spiral (predicate thunk
-// 0x4088D7 -> 0x60DB10, whose body the static export lacks) — treated as
-// doorless here.
-bool CivilianDirector::door_cell(int fc, int fr, int& col, int& row,
-                                 const Cell*& cell) const {
+// 0x6071E0 head: the scan cell. A Lot (GetType == 1, read off type_cell:
+// 0x61F7C0, a part forwards 0x6B79A0) is first replaced by the first cell of retail's
+// 200 x 160 0x60AD60 spiral that passes the predicate 0x60DB10 (thunk 0x4088D7: it writes
+// the probed cell into the caller's Pos6 and returns 1 while that cell has no own door,
+// capstone over the exe bytes 0x60DB10-0x60DB2C), so the Lot itself first, then the rings:
+// ring_walk with hit = own_door (0x60DB50). The spiral ending off the map on all four
+// sides leaves a null cell, so false (GUARD: retail reads a null cell only when no cell on
+// the map has a door). Then GetType 1..10 (a Lot with its own door passes). At a
+// block centre a type-2 office jumps through its link words (+86/+88 = the premises front
+// tile), any other type steps one column west (centre arm read off type_cell too), then the
+// part forwards to its master. REDUCTION kept (not on master): the 0x5C4610 call is
+// the master link only (retail calls it on every cell, with the 6 / 7 / 8 compound
+// resolvers).
+bool CivilianDirector::door_cell(int fc, int fr, int& col, int& row, const Cell*& cell,
+                                 const MovementSystem& movement) const {
     if (!grid_ || fc < 0 || fr < 0) return false;
-    cell = grid_->at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr));
-    if (!cell || cell->type < 2 || cell->type > 10) return false;
+    const auto at = [&](int c, int r) -> const Cell* {
+        if (c < 0 || r < 0) return nullptr;
+        return grid_->at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+    };
+    cell = at(fc, fr);
+    const Cell* t = cell ? type_cell(*cell) : nullptr;
+    if (!t) return false;
     col = fc;
     row = fr;
+    if (t->type == 1) {   // 0x6071E0: the Lot spiral (0x60AD60, 200 x 160, 0x60DB10)
+        int px = fc, py = fr;
+        ring_walk(fc, fr, 200, 160, [&](int x, int y) {
+            px = x;
+            py = y;
+            return own_door(x, y, movement);
+        });
+        col = px;
+        row = py;
+        cell = at(col, row);
+        t = cell ? type_cell(*cell) : nullptr;
+        if (!t) return false;
+    }
+    if (t->type < 1 || t->type > 10) return false;
     if (col % 5 == 2 && row % 5 == 2) {
-        if (cell->type == 2) {
+        if (t->type == 2) {
             if (!cell->premises || cell->premises->tile_col == 0xFFFF) return false;
             col = cell->premises->tile_col;
             row = cell->premises->tile_row;
         } else {
             col -= 1;
         }
-        cell = grid_->at(static_cast<std::uint32_t>(col), static_cast<std::uint32_t>(row));
+        cell = at(col, row);
         if (!cell) return false;
         if (cell->master_col != 0xFFFF || cell->master_row != 0xFFFF) {
             col = cell->master_col;
             row = cell->master_row;
-            cell = grid_->at(static_cast<std::uint32_t>(col),
-                             static_cast<std::uint32_t>(row));
+            cell = at(col, row);
             if (!cell) return false;
         }
     }
@@ -102,7 +134,9 @@ bool CivilianDirector::door_side_ok(int col, int row, int side, const Cell& cell
     const int nc = col + s.dx, nr = row + s.dy;
     if (nc < 0 || nr < 0) return false;
     const Cell* n = grid_->at(static_cast<std::uint32_t>(nc), static_cast<std::uint32_t>(nr));
-    if (!n || n->type != 0 || !(n->attr & 1u)) return false;
+    // The neighbour's GetType (vt+0x20, 0x6071E0) is read off type_cell.
+    const Cell* nt = n ? type_cell(*n) : nullptr;
+    if (!nt || nt->type != 0 || !(n->attr & 1u)) return false;
     const auto& quads = movement.walk_quad_rows();
     return n->shape < quads.size() && quads[n->shape] != 0;
 }
@@ -110,7 +144,7 @@ bool CivilianDirector::door_side_ok(int col, int row, int side, const Cell& cell
 bool CivilianDirector::has_door(int fc, int fr, const MovementSystem& movement) const {
     int col = 0, row = 0;
     const Cell* cell = nullptr;
-    if (!door_cell(fc, fr, col, row, cell)) return false;
+    if (!door_cell(fc, fr, col, row, cell, movement)) return false;
     for (int side = 0; side < 4; ++side)
         if (door_side_ok(col, row, side, *cell, movement)) return true;
     return false;
@@ -188,11 +222,10 @@ bool CivilianDirector::own_door(int fc, int fr, const MovementSystem& movement) 
 // Cell::runner_gang) and vt+0x60 = 0x61FCA0 (+0x07 in 1..10 and the racket vt+0xB0's +248 the
 // gang: Cell::racket_gang). The racket word is the master's (install_racket writes it there).
 bool CivilianDirector::gang_holds(const Cell& c, int gang) const {
-    const Cell* m = &c;
-    if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) {
-        m = grid_ ? grid_->at(c.master_col, c.master_row) : nullptr;
-        if (!m) return false;
-    }
+    // Only the part class (0x781260) forwards vt+0x58 / vt+0x60 (0x6B7AB0 /
+    // 0x6B7AD0); every other class answers from its own +0x07 (type_cell is that key).
+    const Cell* m = type_cell(c);
+    if (!m) return false;
     if (m->kind_code < 1 || m->kind_code > 10) return false;
     return m->runner_gang == gang || m->racket_gang == gang;
 }
@@ -294,14 +327,14 @@ bool CivilianDirector::door_exit(int fc, int fr, const MovementSystem& movement,
                                  IRng& rng, DoorPoint& out) const {
     int col = 0, row = 0;
     const Cell* cell = nullptr;
-    if (!door_cell(fc, fr, col, row, cell)) return false;
+    if (!door_cell(fc, fr, col, row, cell, movement)) return false;
     return door_scan(col, row, *cell, movement, rng, out);
 }
 
 // 0x607530 (thunk 0x402CFC), the gang AI's door point (Consolidate 0x4B0C40's GoTos),
 // on the position (fc, fr). 0x6071E0's door scan behind another block-centre arm:
 //  - the front gate: a Lot (type 1) first takes the 0x4023B0 200x160 spiral (predicate
-//    0x4088D7, untraced; doorless here, as door_cell); then GetType 1..10;
+//    0x4088D7 -> 0x60DB10: ring_walk with own_door, as door_cell); then GetType 1..10;
 //  - at a block centre (x % 5 == 2, y % 5 == 2): a type-2 office jumps to its link
 //    words (+0x56 / +0x58, the premises front tile). Any other type, or a link onto no
 //    cell, searches the eight cells round the block's centre (block cells 6, 7, 8, 11,
@@ -322,8 +355,23 @@ bool CivilianDirector::gang_door(int fc, int fr, int gang, const MovementSystem&
         return grid_->at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
     };
     const Cell* cell = cell_at(fc, fr);
-    if (!cell || cell->type < 2 || cell->type > 10) return false;
+    const Cell* ft = cell ? type_cell(*cell) : nullptr;
+    if (!ft) return false;
     int col = fc, row = fr;
+    if (ft->type == 1) {   // 0x607530, the same Lot spiral as door_cell
+        int px = fc, py = fr;
+        ring_walk(fc, fr, 200, 160, [&](int x, int y) {
+            px = x;
+            py = y;
+            return own_door(x, y, movement);
+        });
+        col = px;
+        row = py;
+        cell = cell_at(col, row);
+        ft = cell ? type_cell(*cell) : nullptr;
+        if (!ft) return false;
+    }
+    if (ft->type < 1 || ft->type > 10) return false;   // GetType 1..10
     if (col % 5 == 2 && row % 5 == 2) {
         // Column-major block slots, as buy_site_gate's ring; the held test forwards a part
         // to its master (gang_holds).
@@ -342,7 +390,7 @@ bool CivilianDirector::gang_door(int fc, int fr, int gang, const MovementSystem&
                 }
             return false;
         };
-        if (cell->type == 2) {
+        if (ft->type == 2) {
             const std::int16_t tc = static_cast<std::int16_t>(
                 cell->premises ? cell->premises->tile_col : 0xFFFF);
             const std::int16_t tr = static_cast<std::int16_t>(
@@ -398,7 +446,7 @@ bool CivilianDirector::door_scan(int col, int row, const Cell& scan, const Movem
 bool CivilianDirector::pick_destination(int cur_col, int cur_row,
                                         const MovementSystem& movement,
                                         IRng& rng, int& dest_col,
-                                        int& dest_row) const {
+                                        int& dest_row, bool alias_reference) const {
     if (!grid_) return false;
     const int roll = static_cast<int>(rng.next_u32() % 10u);
     const int threshold = kPickThreshold[roll];
@@ -406,24 +454,46 @@ bool CivilianDirector::pick_destination(int cur_col, int cur_row,
     const std::uint32_t fw = grid_->fine_width(), fh = grid_->fine_height();
     if (fw == 0 || fh == 0) return false;
     bool accepted = false, stop = false;
-    // Retail runs until an accepted sample stops early or >= 100 samples
-    // hold one; its sample counter v15 is a BYTE (the >= 100 exit waits for
-    // the wrap back into 100..255 after a long empty search). It never gives
-    // up. GUARD: a map without one acceptable building would spin forever
-    // (its do/while(!v18) never exits) — cap the EMPTY search.
-    constexpr int kEmptySearchCap = 100 * 64;
+    // 0x606840: the sample counter v15 is a BYTE (L24): the L79 exit (`v15 >= 100 &&
+    // v3`) waits for the wrap back into 100..255 after a long empty search. No round cap
+    // GUARD: kHangProbe, see above.
     std::uint8_t samples = 0;
-    for (int total = 0; !stop; ++total, ++samples) {
-        if (samples >= 100 && accepted) break;
-        if (!accepted && total >= kEmptySearchCap) break;
+    std::uint32_t empty_run = 0;
+    bool probed = false;
+    const auto acceptable_exists = [&]() {
+        const int side_cur = river_.side(cur_col, cur_row);   // no acceptance yet: the entry reference
+        for (std::uint32_t y = 0; y < fh; ++y)
+            for (std::uint32_t x = 0; x < fw; ++x) {
+                const Cell* c = grid_->at(x, y);
+                const Cell* t = c ? type_cell(*c) : nullptr;
+                if (!t || t->type < 2 || t->type > 11) continue;
+                if ((t->order_flags & 0x4C0u) != 0 || t->works_state != 0) continue;
+                if (!has_door(static_cast<int>(x), static_cast<int>(y), movement)) continue;
+                if (!any_bank) {
+                    const int a = river_.side(static_cast<int>(x), static_cast<int>(y));
+                    if (a != 0 && side_cur != 0 && a != side_cur) continue;
+                }
+                return true;
+            }
+        return false;
+    };
+    for (; !stop; ++samples) {
+        if (samples >= 100 && accepted) break;   // L79
+        if (!accepted && !probed && ++empty_run > kHangProbe) {
+            probed = true;
+            if (!acceptable_exists()) return false;   // GUARD: retail never returns
+        }
         const int x = static_cast<int>(rng.next_u32() % fw);
         const int y = static_cast<int>(rng.next_u32() % fh);
         const Cell* c = grid_->at(static_cast<std::uint32_t>(x),
                                   static_cast<std::uint32_t>(y));
-        if (!c || c->type < 2 || c->type > 11) continue;
-        // (vt+0x88 & 0x4C0): the shut-down / sale bookings set bit6 (+7);
-        // vt+0xC8 (closed): the closure countdown.
-        if (c->pending_disposal() != 0 || c->closed_weeks != 0) continue;
+        // GetType (vt+0x20) 1..11 and not 1, the window (vt+0x88) & 0x4C0 clear and
+        // the works state (vt+0xC8) zero, every one virtual on the sampled object, so a part
+        // answers with its master's values (type_cell). +0x34 is never read.
+        const Cell* t = c ? type_cell(*c) : nullptr;
+        if (!t || t->type < 2 || t->type > 11) continue;
+        if ((t->order_flags & 0x4C0u) != 0) continue;
+        if (t->works_state != 0) continue;
         DoorPoint probe;
         if (!door_exit(x, y, movement, rng, probe)) continue;   // on a copy
         if (!any_bank) {
@@ -436,6 +506,10 @@ bool CivilianDirector::pick_destination(int cur_col, int cur_row,
         accepted = true;
         dest_col = x;
         dest_row = y;
+        if (alias_reference) {   // a2 IS the output slot: the next samples compare to this one
+            cur_col = x;
+            cur_row = y;
+        }
     }
     return accepted;
 }
@@ -532,19 +606,35 @@ bool CivilianDirector::pick_redistribute(const MovementSystem& movement, IRng& r
     const std::uint32_t fw = grid_->fine_width(), fh = grid_->fine_height();
     if (fw == 0 || fh == 0) return false;
     bool accepted = false, stop = false;
-    // The sample counter v11 is a byte; the unbounded empty search is capped
-    // as pick_destination's (a map with no acceptable building).
-    constexpr int kEmptySearchCap = 100 * 64;
+    // 0x606DC0: the sample counter v11 is a byte (L21); no round cap.
     std::uint8_t samples = 0;
-    for (int total = 0; !stop; ++total) {
+    std::uint32_t empty_run = 0;
+    bool probed = false;
+    const auto acceptable_exists = [&]() {   // GUARD scan, no draws
+        for (std::uint32_t y = 0; y < fh; ++y)
+            for (std::uint32_t x = 0; x < fw; ++x) {
+                const Cell* c = grid_->at(x, y);
+                const Cell* t = c ? type_cell(*c) : nullptr;
+                if (t && t->type >= 2 && t->type <= 11 &&
+                    has_door(static_cast<int>(x), static_cast<int>(y), movement))
+                    return true;
+            }
+        return false;
+    };
+    while (!stop) {
         if (samples >= 100 && accepted) break;
-        if (!accepted && total >= kEmptySearchCap) break;
+        if (!accepted && !probed && ++empty_run > kHangProbe) {
+            probed = true;
+            if (!acceptable_exists()) return false;   // GUARD: retail never returns
+        }
         const int x = static_cast<int>(rng.next_u32() % fw);
         const int y = static_cast<int>(rng.next_u32() % fh);
         const Cell* c = grid_->at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
         ++samples;
-        // vt+0x20 GetType in 1..11, then (the same cell again) not a Lot.
-        if (!c || c->type < 2 || c->type > 11) continue;
+        // vt+0x20 GetType in 1..11, then (the same cell again) not a Lot; a part answers
+        // with its master's type.
+        const Cell* t = c ? type_cell(*c) : nullptr;
+        if (!t || t->type < 2 || t->type > 11) continue;
         DoorPoint probe;   // 0x6071E0 on a copy
         if (!door_exit(x, y, movement, rng, probe)) continue;
         const int lv = c->land_value;   // block+0x68
@@ -564,16 +654,33 @@ bool CivilianDirector::pick_home(const MovementSystem& movement, IRng& rng, int 
     const std::uint32_t fw = grid_->fine_width(), fh = grid_->fine_height();
     if (fw == 0 || fh == 0) return false;
     bool accepted = false, stop = false;
-    constexpr int kEmptySearchCap = 100 * 64;   // as pick_redistribute
-    int samples = 0;
-    for (int total = 0; !stop; ++total) {
+    // 0x606FF0: the counter v9 is a BYTE (L18); no round cap.
+    std::uint8_t samples = 0;
+    std::uint32_t empty_run = 0;
+    bool probed = false;
+    const auto acceptable_exists = [&]() {   // GUARD scan, no draws
+        for (std::uint32_t y = 0; y < fh; ++y)
+            for (std::uint32_t x = 0; x < fw; ++x) {
+                const Cell* c = grid_->at(x, y);
+                const Cell* t = c ? type_cell(*c) : nullptr;
+                if (t && t->type == type &&
+                    has_door(static_cast<int>(x), static_cast<int>(y), movement))
+                    return true;
+            }
+        return false;
+    };
+    while (!stop) {
         if (samples >= 100 && accepted) break;
-        if (!accepted && total >= kEmptySearchCap) break;
+        if (!accepted && !probed && ++empty_run > kHangProbe) {
+            probed = true;
+            if (!acceptable_exists()) return false;   // GUARD: retail never returns
+        }
         const int x = static_cast<int>(rng.next_u32() % fw);
         const int y = static_cast<int>(rng.next_u32() % fh);
         const Cell* c = grid_->at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
         ++samples;
-        if (!c || c->type != type) continue;
+        const Cell* t = c ? type_cell(*c) : nullptr;   // vt+0x20 == a2 (a part: its master's)
+        if (!t || t->type != type) continue;
         DoorPoint probe;   // 0x4065F0 = 0x6071E0 on the sample
         if (!door_exit(x, y, movement, rng, probe)) continue;
         const int lv = c->land_value;   // block+0x68
@@ -601,6 +708,9 @@ bool CivilianDirector::weekly_home(Entity& e, std::size_t index, MovementSystem&
     // 0x5D1EC0 empties his goal stack (0x407FD1) before the
     // SetPos, and the step is the walk goal's (0x5D2740): he stands on the point.
     movement.halt_walk(e, index, rng);
+    // D: 0x5D1EC0 action 2, the set's stand row, +0x0E / +0x10 / +0x0F := 0,
+    // for every man, not only a walker (halt_walk acts on a walker alone).
+    movement.stand_block(e, true, true);
     return true;
 }
 
@@ -690,7 +800,7 @@ void CivilianDirector::tick(EntityStore& entities, MovementSystem& movement,
         if (!p.has_agent || (!p.directed && !p.done)) return false;
         int col = 0, row = 0;
         const Cell* cell = nullptr;
-        if (!door_cell(c.building_col, c.building_row, col, row, cell)) return false;
+        if (!door_cell(c.building_col, c.building_row, col, row, cell, movement)) return false;
         for (const DoorSide& s : kSides)
             if (p.dest_col == col + s.dx && p.dest_row == row + s.dy) return true;
         return false;
@@ -735,46 +845,35 @@ void CivilianDirector::tick(EntityStore& entities, MovementSystem& movement,
             }
         }
 
-        if (c.mode == Mode::Inside) {
-            c.rest_ticks -= tick_scale;
-            if (c.rest_ticks > 0) continue;
-            // The errand roll (0x606840) from where the civilian is.
+        // 0x5D25A0 (vt+0x84): the errand from where the civilian is (c.building_*): the 0x606840
+        // roll, the run bit, the door snap, the leave and the walk. False = no destination / exit
+        // (GUARD: only a map retail would hang on); the caller rests 64.
+        const auto start_errand = [&]() -> bool {
             int dbx = -1, dby = -1;
-            if (!pick_destination(c.building_col, c.building_row, movement,
-                                  rng, dbx, dby)) {
-                c.rest_ticks = 64;
-                continue;
-            }
+            if (!pick_destination(c.building_col, c.building_row, movement, rng, dbx, dby))
+                return false;
             // (I7): 0x5D25A0 rolls the run bit right after the
             // destination (order+12 bit 4 = (rand(0x281) & 0x3F) == 0 —
             // the 1-in-64 runners), ahead of the door snap.
             const bool run = (rng.next_u32() & 0x3Fu) == 0;
             // 0x5D25A0: the route runs to the destination's door point.
             DoorPoint dest;
-            if (!door_exit(dbx, dby, movement, rng, dest)) {
-                c.rest_ticks = 64;
-                continue;
-            }
+            if (!door_exit(dbx, dby, movement, rng, dest)) return false;
             // Leave: through a door of the current building (0x6071E0); a
             // civilian already outdoors (a finished order, an unreachable
             // errand) walks on from where he stands; a doorless building
             // falls back to its nearest walkable cell.
             DoorPoint out;
-            const bool outdoors =
-                movement.walkable(c.building_col, c.building_row);
+            const bool outdoors = movement.walkable(c.building_col, c.building_row);
             if (outdoors) {
                 out.col = e.fine_col;
                 out.row = e.fine_row;
                 out.sub_x = e.sub_x;
                 out.sub_y = e.sub_y;
-            } else if (!door_exit(c.building_col, c.building_row, movement,
-                                  rng, out)) {
+            } else if (!door_exit(c.building_col, c.building_row, movement, rng, out)) {
                 int ac = 0, ar = 0;
-                if (!find_anchor(c.building_col, c.building_row, movement, ac,
-                                 ar)) {
-                    c.rest_ticks = 64;   // boxed-in building: try again later
-                    continue;
-                }
+                if (!find_anchor(c.building_col, c.building_row, movement, ac, ar))
+                    return false;   // boxed-in building: try again later
                 out = DoorPoint{ac, ar, 48, 48};
             }
             e.fine_col = static_cast<std::uint16_t>(out.col);
@@ -787,28 +886,61 @@ void CivilianDirector::tick(EntityStore& entities, MovementSystem& movement,
             movement.set_dest_sub(c.entity_index, dest.sub_x, dest.sub_y);
             movement.set_run(c.entity_index, run);
             c.mode = Mode::Walking;
+            return true;
+        };
+
+        if (c.mode == Mode::Inside) {
+            c.rest_ticks -= tick_scale;
+            if (c.rest_ticks > 0) continue;
+            if (!start_errand()) c.rest_ticks = 64;
             continue;
         }
 
-        // Walking: on arrival (or give-up) enter the target building.
+        // Walking: the walk's goals ended. 0x5D2740 phase 1, taken whether or
+        // not the walker reached the door.
         if (!movement.goto_done(c.entity_index)) continue;
-        if (movement.goto_arrived(c.entity_index)) {
+        const bool arrived = movement.goto_arrived(c.entity_index);
+        movement.cancel_goto(c.entity_index);
+        const auto rest_inside = [&]() {   // phase 2: 0x565C30(0, rand(0x286) % 32 + 16)
+            c.rest_ticks = static_cast<int>(rng.next_u32() % 32u) + 16;
+            c.mode = Mode::Inside;
+        };
+        // L477 (@0x5D285A): rand(0x285) & 7 == 0 -> phase 2 and nothing else (no gate, no entry).
+        if ((rng.next_u32() & 7u) == 0) {
+            c.building_col = e.fine_col;   // he stays where the walk ended
+            c.building_row = e.fine_row;
+            rest_inside();
+            continue;
+        }
+        // L482 (@0x5D287F): 0x609CF0 on the walk's building (order +0x14), one rand(0x13) % 4.
+        if (!site_gate(c.building_col, c.building_row, movement, &rng)) {
+            // Refused -> LABEL_18: vt+0x84 = 0x5D25A0, a new errand at once, from where he
+            // stands (no rest; GUARD false path rests 64).
+            c.building_col = e.fine_col;
+            c.building_row = e.fine_row;
+            if (!start_errand()) {
+                c.rest_ticks = 64;
+                c.mode = Mode::Inside;
+            }
+            continue;
+        }
+        // Passed: L484 0x568870 = the entry walk to the building cell, then phase 2 (the rest).
+        // CHOICE (stand-in models the entry walk): a walker that reached the door is
+        // set down on the building cell; one that gave up stays outdoors. The door-dwell term
+        // 64 + rand & 0x7F is the old stand-in for the entry's time (own it).
+        if (arrived) {
             e.fine_col = c.building_col;
             e.fine_row = c.building_row;
             e.sub_x = 48;
             e.sub_y = 48;
-            e.action = static_cast<std::uint8_t>(data::PersonAction::Stand);
-            e.frame = 0;
+            movement.stand_block(e, false, true);   // R3: Stand + its row
         } else {
-            // Unreachable destination: rest where we are (stays outdoors).
             c.building_col = e.fine_col;
             c.building_row = e.fine_row;
         }
-        movement.cancel_goto(c.entity_index);
-        // Door dwell (64 + rand&0x7F) + inside rest (rand%32 + 16).
-        c.rest_ticks = 64 + static_cast<int>(rng.next_u32() & 0x7Fu) +
-                       static_cast<int>(rng.next_u32() % 32u) + 16;
-        c.mode = Mode::Inside;
+        const int dwell = 64 + static_cast<int>(rng.next_u32() & 0x7Fu);
+        rest_inside();
+        c.rest_ticks += dwell;
     }
 }
 

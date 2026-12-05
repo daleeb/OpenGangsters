@@ -78,13 +78,13 @@ GOC_TEST(city_plan_footprint_sizes_0x4EBCD0) {
 GOC_TEST(city_plan_border_frames_and_zone_labels) {
     // lowborders fr 0 L / 1 R / 2 T / 3 B / 4 TL / 5 TR / 6 BL / 7 BR on the
     // -1 / W / -1 / H block ring (0x4EE5B0).
-    EXPECT_EQ(CityPlanView::border_frame(-1, 3, 40, 32), 0);
-    EXPECT_EQ(CityPlanView::border_frame(40, 3, 40, 32), 1);
-    EXPECT_EQ(CityPlanView::border_frame(3, -1, 40, 32), 2);
-    EXPECT_EQ(CityPlanView::border_frame(3, 32, 40, 32), 3);
-    EXPECT_EQ(CityPlanView::border_frame(-1, -1, 40, 32), 4);
-    EXPECT_EQ(CityPlanView::border_frame(40, 32, 40, 32), 7);
-    EXPECT_EQ(CityPlanView::border_frame(-2, 3, 40, 32), -1);
+    EXPECT_EQ(CityPlanView::border_frame(-1, 3), 0);
+    EXPECT_EQ(CityPlanView::border_frame(40, 3), 1);
+    EXPECT_EQ(CityPlanView::border_frame(3, -1), 2);
+    EXPECT_EQ(CityPlanView::border_frame(3, 32), 3);
+    EXPECT_EQ(CityPlanView::border_frame(-1, -1), 4);
+    EXPECT_EQ(CityPlanView::border_frame(40, 32), 7);
+    EXPECT_EQ(CityPlanView::border_frame(-2, 3), -1);
     // 0x4EC3D0's zone switch (block+0x64).
     EXPECT(std::string(CityPlanView::zone_label(0)) == "Residential");
     EXPECT(std::string(CityPlanView::zone_label(0x27)) == "Residential");

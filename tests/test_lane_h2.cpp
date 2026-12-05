@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -118,6 +119,19 @@ const goc::core::DeathNote* h2_book(const World& w, std::size_t i) {
     return nullptr;
 }
 
+// The updates until nobody in `who` is falling any more (the fall's end books the death).
+int h2_finish_falls(World& w, std::initializer_list<std::size_t> who) {
+    auto& all = w.entities_mutable().all_mutable();
+    int t = 0;
+    for (; t < 40; ++t) {
+        bool any = false;
+        for (const std::size_t i : who) any = any || all[i].falling;
+        if (!any) break;
+        w.debug_tick_orders();
+    }
+    return t;
+}
+
 std::int64_t h2_credit_total(const World& w) {
     std::int64_t s = 0;
     for (std::size_t g = 0; g < 4; ++g) s += w.hof_kills(g);
@@ -153,11 +167,18 @@ GOC_TEST(h2_burnt_out_man_books_his_death_with_no_credit) {
                 w.telemetry().kills, note ? 1 : 0, note ? static_cast<int>(note->cause) : -1,
                 h2_dead_events(w, v), static_cast<long long>(credit0),
                 static_cast<long long>(h2_credit_total(w)));
+    // (0x5D2740 case 9 -> vt+0x30 = 0x5DB940, then case 4): the burnout is a
+    // Die that starts the fall (animSet 12: row 23); the kill is counted there, Msg_Dead comes at the
+    // fall's first pass and NO type-6 record is ever filed for a burnt man.
     EXPECT(!all[v].burning);
     EXPECT(!all[v].alive);
+    EXPECT(all[v].falling);
+    EXPECT_EQ(static_cast<unsigned>(all[v].action), 23u);
     EXPECT_EQ(w.telemetry().kills, kills0 + 1);
-    EXPECT(note != nullptr);
-    EXPECT(note != nullptr && note->cause == 2);
+    EXPECT(note == nullptr);
+    EXPECT_EQ(h2_dead_events(w, v), 0);
+    h2_finish_falls(w, {v});
+    EXPECT(h2_book(w, v) == nullptr);
     EXPECT_EQ(h2_dead_events(w, v), 1);
     EXPECT_EQ(h2_credit_total(w), credit0);   // the Die takes no killer
 }
@@ -222,13 +243,20 @@ GOC_TEST(h2_blast_lit_man_struck_later_counts_once) {
                 v, all[v].burning ? 1 : 0, all[v].alive ? 1 : 0, kills0, w.telemetry().kills,
                 sg, sg0, w.hof_kills(sg), notes, note ? static_cast<int>(note->cause) : -1,
                 h2_dead_events(w, v));
+    // The strike is the Die (0x4E0288): the kill counter is the Die's (+1 over the blast's
+    // own count_kill here), the man falls (animSet 12, row 23), the blast's record stands alone
+    // (0x43AB60) and his Msg_Dead comes at the fall's first pass.
     EXPECT(!all[v].burning);
-    EXPECT_EQ(static_cast<unsigned>(all[v].action), 13u);
-    EXPECT_EQ(w.telemetry().kills, kills0);
+    EXPECT(all[v].falling);
+    EXPECT_EQ(static_cast<unsigned>(all[v].action), 23u);
+    EXPECT_EQ(w.telemetry().kills, kills0 + 1);
     EXPECT_EQ(w.hof_kills(sg), sg0);
     EXPECT_EQ(notes, 1u);
     EXPECT(note != nullptr && note->cause == 0);
+    EXPECT_EQ(h2_dead_events(w, v), 0);
+    h2_finish_falls(w, {v});
     EXPECT_EQ(h2_dead_events(w, v), 1);
+    EXPECT(h2_book(w, v) != nullptr && h2_book(w, v)->cause == 0);
     // The street-lit man: no record at his ignition, so the strike books him (cause 2; no credit:
     // Retail's +0x4D0 has no in-play writer).
     w.orders().clear(lit);
@@ -243,10 +271,16 @@ GOC_TEST(h2_blast_lit_man_struck_later_counts_once) {
                 lit, all[lit].burning ? 1 : 0, kills1, w.telemetry().kills, sg1,
                 w.hof_kills(sg), note2 ? static_cast<int>(note2->cause) : -1,
                 h2_dead_events(w, lit));
+    // No record at the ignition and none for a burnt man at all (the animSet-12 arm of
+    // 0x5D2740 case 4 files nothing); the strike's Die counts him and Msg_Dead follows the fall.
     EXPECT(!all[lit].burning);
+    EXPECT(all[lit].falling);
     EXPECT_EQ(w.telemetry().kills, kills1 + 1);
     EXPECT_EQ(w.hof_kills(sg), sg1);
-    EXPECT(note2 != nullptr && note2->cause == 2);
+    EXPECT(note2 == nullptr);
+    EXPECT_EQ(h2_dead_events(w, lit), 0);
+    h2_finish_falls(w, {lit});
+    EXPECT(h2_book(w, lit) == nullptr);
     EXPECT_EQ(h2_dead_events(w, lit), 1);
 }
 
@@ -300,9 +334,13 @@ GOC_TEST(h2_blast_victim_sends_msg_dead_at_his_death_not_the_ignition) {
     fc.civilians = &w.civilians();   // the door point of 0x5DC080's indoor branch
     std::vector<std::uint32_t> fallen;
     fc.fallen = &fallen;
+    goc::core::DefaultRng rng(0x4B2u);
+    // As World wires it: the fire tick's Dies run through OrderSystem::die.
+    fc.die = [&](std::size_t i, int wx, int wy) {
+        return w.orders().die(i, w.entities_mutable(), rng, wx, wy);
+    };
     w.telegram_feed().raw().clear();
     const long long kills0 = w.telemetry().kills;
-    goc::core::DefaultRng rng(0x4B2u);
     w.fire().cell_violence_event(fc, shop->fine_col, shop->fine_row, /*bomb*/ 1, 0, rng);
     const goc::core::DeathNote* note = h2_book(w, v);
     const int at_blast = h2_dead_events(w, v);
@@ -313,7 +351,7 @@ GOC_TEST(h2_blast_victim_sends_msg_dead_at_his_death_not_the_ignition) {
                 note ? static_cast<int>(note->cause) : -1, at_blast);
     EXPECT(!all[v].alive);
     EXPECT(all[v].burning);   // out of the door, running
-    EXPECT(w.telemetry().kills > kills0);   // he (and anyone else on the footprint) counted
+    // The blast files the record only (0x524820 L386); the kill counter is the Die's.
     const long long kills1 = w.telemetry().kills;
     EXPECT(note != nullptr && note->cause == 0);
     EXPECT_EQ(at_blast, 0);
@@ -326,8 +364,13 @@ GOC_TEST(h2_blast_victim_sends_msg_dead_at_his_death_not_the_ignition) {
     std::printf("  at his death: burning %d action %u; kills %lld, records %zu, Msg_Dead %d\n",
                 all[v].burning ? 1 : 0, static_cast<unsigned>(all[v].action),
                 w.telemetry().kills, notes, h2_dead_events(w, v));
+    // The burnout is his Die (counted once there, the fall starts); his Msg_Dead is at the
+    // fall's first pass and the blast's record stays the only one (a burnt man files none).
     EXPECT(!all[v].burning);
-    EXPECT_EQ(w.telemetry().kills, kills1);   // his death counts him no second time
+    EXPECT(all[v].falling);
+    EXPECT_EQ(w.telemetry().kills, kills1 + 1);
+    EXPECT_EQ(h2_dead_events(w, v), 0);
+    h2_finish_falls(w, {v});
     EXPECT_EQ(notes, 1u);
     EXPECT_EQ(h2_dead_events(w, v), 1);
 }
@@ -368,7 +411,9 @@ GOC_TEST(h2_fall_end_books_the_death) {
                 w.telemetry().kills, note ? 1 : 0, note ? static_cast<int>(note->cause) : -1,
                 h2_book(w, v12) ? 1 : 0, h2_dead_events(w, v), h2_dead_events(w, v12));
     EXPECT(!all[v].falling && !all[v12].falling);
-    EXPECT_EQ(w.telemetry().kills, kills0 + 2);
+    // The kill counter is the Die's (OrderSystem::die); this test calls the fall's start
+    // (0x5DB940) directly, so only the fall's end books here.
+    EXPECT_EQ(w.telemetry().kills, kills0);
     EXPECT(note != nullptr && note->cause == 2);
     EXPECT(h2_book(w, v12) == nullptr);
     EXPECT_EQ(h2_dead_events(w, v), 1);

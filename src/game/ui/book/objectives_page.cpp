@@ -17,13 +17,11 @@ using assets::Rgba;
 
 std::string ObjectivesPage::briefing() const {
     const core::VictoryInfo& vic = bx_.app.world.victory();
-    // Briefing tail (city[8630]): the scenario's own text, else the
-    // manifest description (the loader-tail overwrite).
-    std::string brief = vic.briefing;
-    if (brief.empty() && manifest_) {
-        if (const data::ScenarioEntry* me = manifest_->by_stem(scene_name_))
-            brief = me->description;
-    }
+    // The briefing tail is the session description city[8630] only (Session::load_scene:
+    // the manifest text of a scenario, the section-25 string of a tutorial / loaded save, none for
+    // a New City) - no manifest fallback, no invented text (0x704E30).
+    const std::optional<std::string>& desc = bx_.app.world.description();
+    std::string brief = desc ? *desc : std::string();
     // Retail data ships the authored placeholder "XXX" where a
     // victory target belongs ("...control XXX blocks.", Tutorial1/2 §25)
     // and never substitutes it. Fix at DISPLAY time — the data stays
@@ -110,7 +108,7 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
             para("Current power ratings:", kInk);
             break;
         default:
-            para(!vic.briefing.empty()
+            para(world.description()
                      ? "Scenarios"
                      : "You are playing a normal, full length game.",
                  kInk);
@@ -133,7 +131,18 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
             v = world.grid() ? world.grid()->claimed_blocks(static_cast<int>(g))
                              : 0;
         } else if (vic.type == 2) {
-            v = world.gangs()[g].cash;
+            // (lane PAY1): 0x704E30 case 2 prints this[3924 + 8g +
+            // frames - 1], which 0x440390 copies from the stats ring's field 0
+            // = 0x6DD2A0 (0x43B370): the wealth rating the win checks, as of the last
+            // rollover (World::history's last sample, push_week_stat). It was the live
+            // treasury. CHOICE: before the first rollover (no frame; retail would read
+            // the slot below the column) the live rating stands in.
+            v = world.gang_wealth_rating(g);
+            for (auto it = world.history().rbegin(); it != world.history().rend(); ++it)
+                if (g < it->gang_assets.size()) {
+                    v = it->gang_assets[g];
+                    break;
+                }
         } else {
             v = world.power_share(g);
         }
@@ -173,19 +182,22 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
         oy += 15;
     }
     oy += 8;
+    // 0x704E30: after the standings: one empty line, then city[8630], then
+    // the description in ink 1 (game.pal index 1), for every victory type.
     const std::string brief = briefing();
-    if (!brief.empty()) {
+    const Rgba kTailInk = pal ? (*pal)[1] : kInk;
+    if (world.description() && !brief.empty()) {
         // Manifest text carries '\n' newlines; wrap each line.
         std::string seg;
         for (char c : brief) {
             if (c == '\n') {
-                if (!seg.empty()) para(seg, kInk);
+                if (!seg.empty()) para(seg, kTailInk);
                 seg.clear();
             } else {
                 seg.push_back(c);
             }
         }
-        if (!seg.empty()) para(seg, kInk);
+        if (!seg.empty()) para(seg, kTailInk);
     }
 }
 

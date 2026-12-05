@@ -13,6 +13,8 @@
 #include "game/app.h"
 #include "game/install_paths.h"
 #include "game/instance_guard.h"
+#include "game/run_log.h"
+#include "game/update_check.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN   // already set project-wide by CMake
@@ -284,5 +286,19 @@ int main(int argc, char** argv) {
         }
     }
     if (!root_from_cli) cfg.game_root = pick_game_root(installed_root);
+    // log.txt beside settings.ini (the working directory settled
+    // above), interactive play only; the run's stdout / stderr are copied into
+    // it and still reach the terminal (game/run_log.h). GOC_RUN_LOG_STAGE=1
+    // (screenshot staging only, as UC1's GOC_UPDATE_CHECK_STAGE) turns it on
+    // under a --qa-script so the live check can drive the menu.
+    if (goc::game::run_log_allowed(cfg) || goc::game::run_log_staged()) {
+        std::error_code ec;
+        const std::filesystem::path here = std::filesystem::current_path(ec);
+        if (!ec)
+            goc::game::run_log_start(
+                goc::game::run_log_path(here),
+                std::string("[log] OpenGangsters V") +
+                    goc::game::update_check::built_in_version() + " log.txt");
+    }
     return goc::game::run(cfg);
 }

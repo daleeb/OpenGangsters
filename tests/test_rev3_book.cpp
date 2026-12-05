@@ -649,23 +649,25 @@ GOC_TEST(rev3_g10_clipboard_search_box_backspace_space_and_bound) {
         press(r.screen->gang, ps, book::kClipCatId0 + c);
     EXPECT(r.st.cb.rows.size() >= 2);
     if (r.st.cb.rows.size() < 2) return;
-    const auto lower = [](std::string s) {
-        for (char& c : s)
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        return s;
-    };
+    // Retail's compare is case sensitive (0x5076E0 / 0x507830 _strncmp): the typed
+    // text is the row's own prefix, and the answer is the binary search walked back with the
+    // floor j > 0 (row 0 is only a direct binary hit).
+    const auto lower = [](std::string s) { return s; };
     const std::string last = lower(r.st.cb.rows.back().text);
-    const auto first_with = [&](const std::string& pre) {
-        for (std::size_t i = 0; i < r.st.cb.rows.size(); ++i)
-            if (lower(r.st.cb.rows[i].text).compare(0, pre.size(), pre) == 0)
-                return static_cast<int>(i);
-        return -1;
+    const auto walked = [&](const std::string& pre, std::size_t n) {
+        int first = -1;
+        for (std::size_t i = 0; i < r.st.cb.rows.size() && first < 0; ++i)
+            if (r.st.cb.rows[i].text.compare(0, n, pre, 0, n) == 0) first = static_cast<int>(i);
+        const int sel = r.st.cb.sel;
+        return sel >= 0 && first >= 0 && sel >= first &&
+               r.st.cb.rows[static_cast<std::size_t>(sel)].text.compare(0, n, pre, 0, n) == 0 &&
+               (first > 0 ? sel == first : true);
     };
     EXPECT(last.size() >= 3);
     if (last.size() < 3) return;
     type(last.substr(0, 3));
     EXPECT(r.st.cb.search == last.substr(0, 3));
-    EXPECT_EQ(r.st.cb.sel, first_with(last.substr(0, 3)));
+    EXPECT(walked(last, 3));
     // A character no row continues with: the box takes it, the pick stays.
     // Retail's mode-0 set (0x7A59A0) refuses '~'; '#' is in the set
     // and in no row name.
@@ -678,7 +680,7 @@ GOC_TEST(rev3_g10_clipboard_search_box_backspace_space_and_bound) {
     EXPECT(r.st.cb.search == last.substr(0, 3));
     backspace();
     EXPECT(r.st.cb.search == last.substr(0, 2));
-    EXPECT_EQ(r.st.cb.sel, first_with(last.substr(0, 2)));
+    EXPECT(walked(last, 2));
     backspace();
     backspace();
     backspace();   // an empty box stays empty

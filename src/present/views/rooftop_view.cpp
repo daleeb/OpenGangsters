@@ -25,8 +25,9 @@
 //  * Hostility: the same gate plus a vt+0xA8 record; shade
 //    ramp[0x5A4400(record, local) >> 5] = ((h - f + 256) >> 1) >> 5 of the
 //    runner person (runner_entity) or the tag-15 occupier (occ_hostility /
-//    occ_fear); a gang-run cell with neither has no record (reduction: the
-//    recode keeps no HQ boss record on the cell).
+//    occ_fear), or the gang command of a gang-run lot
+//    (cmd+0x18+local = GangDef::hostility, +0x1C = 0; 0x525700 returns
+//    cell+0x2C = the kind-0x1E occupier, 0x61FB40 0x527640).
 //  * Crime Hot Spots: a content cell (GetType != 0) in a block
 //    whose event counter +0x76 != 0 shades ramp[block +0x74 >> 5]
 //    (CityGrid::block_events).
@@ -34,19 +35,25 @@
 //    vt+0x28 = Cell::event_flags) draws one Headquarters.spr frame (the
 //    window+0xA8 bank) at the cell's top-left: value 2 (a death) fr 7, else
 //    1 (bomb) fr 6, else 4 (fire) fr 5, else 0x40 fr 4.
-//  * Trams draw without the +0x4A track-byte ±1/2 px nudge (the mover
-//    anchors each shuttle on its own rail; poi_icons.h).
-//  * The 0x800 planes map[610..613] are rebuilt per frame from the block
-//    claims with 0x5C3C80's rule: block (bc,br) is gang g's when its claim
-//    byte block+0x6A+g is set AND 0x556020 holds — one of the block's
-//    inner 3x3 cells owned (runner) or protected (racket) by g is known to
-//    the local gang. The diagonal corner bits 0x10-0x80 are never read by
-//    the draw and are not built.
-//  * The mobile / train passes are not gated on map[1466] (the sim freeze:
-//    the book covers the view whenever it is set).
+//  * Trams carry the +0x4A heading nudge (A, 0x4A9F60): north x - 1,
+//    east y - 1, south x + 2, west y + 2.
+//  * the 0x800 planes map[610..613] are the STORED bytes
+//    CityGrid::zone_plane_at (core/map/territory_planes.h: 0x5C3C80 run at
+//    session start / load / each week's management-screen entry, never per
+//    frame); the draw reads all eight bits - the four 2-px edges and the 2x2
+//    corners (L1454 / L1412 / L1516 / L1547) - from the first plane carrying
+//    each in the +484 rotation.
+//  * B: the mobile / train passes are skipped while map[1466] (city+0x16E8, the
+//    week-complete latch) is set: RooftopFrame::mobiles (0x4A9F60 L358 / L678, 0x756FE0
+//    L828 / L1137); the rail deck draws either way.
+//  * the mobile pass walks the TRUNCATED cam / 20 start (0x4A9F60), the
+//    rail column test is inclusive and the train cars walk the rows
+//    row0 - 1 .. row0 + nrows - 1 only.
 #include "present/views/rooftop_view.h"
 
+#include "core/sim/block_overlays.h"
 #include "core/sim/business_rows.h"
+#include "core/sim/lot_security.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -195,79 +202,18 @@ int RooftopView::border_frame(int col, int row, int fine_w, int fine_h) {
     return -1;
 }
 
-bool RooftopView::claim_visible(int g, int bc, int br, int local) const {
-    // 0x556020(block, local, g): an inner 3x3 cell owned (vt+88) or
-    // protected (vt+96) by g and known to the local gang (vt+144).
-    for (int sy = 1; sy <= 3; ++sy)
-        for (int sx = 1; sx <= 3; ++sx) {
-            const goc::core::Cell* c =
-                grid_.at(static_cast<std::uint32_t>(5 * bc + sx),
-                         static_cast<std::uint32_t>(5 * br + sy));
-            if (c == nullptr) continue;
-            if ((c->runner_gang == g || c->racket_gang == g) &&
-                c->known_to(local))
-                return true;
-        }
-    return false;
-}
-
-int RooftopView::edge_bits(int g, int bc, int br) const {
-    const int bw = static_cast<int>(grid_.width());
-    const int bh = static_cast<int>(grid_.height());
-    const auto owns = [&](int x, int y) {
-        if (x < 0 || y < 0 || x >= bw || y >= bh) return false;
-        const auto* cl = grid_.block_claims(static_cast<std::uint32_t>(x),
-                                            static_cast<std::uint32_t>(y));
-        return cl != nullptr && (*cl)[static_cast<std::size_t>(g)] != 0;
-    };
-    if (g < 0 || g > 3 || !owns(bc, br)) return 0;
-    int bits = 15;
-    if (owns(bc - 1, br)) bits &= ~4;
-    if (owns(bc + 1, br)) bits &= ~8;
-    if (owns(bc, br - 1)) bits &= ~1;
-    if (owns(bc, br + 1)) bits &= ~2;
-    return bits;
-}
-
 int RooftopView::security(const goc::core::Cell& m,
                           const std::vector<goc::core::Entity>* entities) {
-    int owner = 15;
-    if (m.racket_gang >= 0 && m.racket_gang <= 3)
-        owner = m.racket_gang;
-    else if (m.runner_gang >= 0 && m.runner_gang <= 3)
-        owner = m.runner_gang;
-    int n = 0;
-    if (entities)
-        for (const goc::core::Entity& e : *entities) {
-            if (e.kind != goc::core::EntityKind::Person || e.aboard || e.custody)
-                continue;
-            if (e.fine_col != m.fine_col || e.fine_row != m.fine_row) continue;
-            const int t = e.raw_tag;
-            if (t >= 0x11 && t <= 0x14) {
-                if (owner == 15) ++n;
-            } else if (t >= 0x1C && t <= 0x1F) {
-                if (e.gang == owner) ++n;
-            }
-        }
-    return n > 15 ? 15 : n;
+    // The one body is core's lot_security (0x524720); the view has no recruit lists, so
+    // a free man on an unowned lot counts as faction 15 (the lists only name a recruiter k).
+    return goc::core::lot_security(m, entities, nullptr);
 }
 
 int RooftopView::hostility(const goc::core::Cell& m, int g,
-                           const std::vector<goc::core::Entity>* entities) {
-    if (g < 0 || g > 3) return -1;
-    const auto gi = static_cast<std::size_t>(g);
-    int h = -1, fe = 0;
-    if (m.runner_entity > 0 && entities &&
-        m.runner_entity <= entities->size()) {
-        const goc::core::Entity& r = (*entities)[m.runner_entity - 1];
-        h = r.attitude_hostility[gi];
-        fe = r.attitude_fear[gi];
-    } else if (m.occupied) {
-        h = m.occ_hostility[gi];
-        fe = m.occ_fear[gi];
-    }
-    if (h < 0) return -1;
-    return static_cast<std::uint8_t>((h - fe + 256) >> 1);
+                           const std::vector<goc::core::Entity>* entities,
+                           const std::vector<goc::core::GangDef>* gangs) {
+    // 0x5A4400 on the vt+0xA8 record (the gang command included).
+    return goc::core::lot_record_hostility(m, g, entities, gangs);
 }
 
 int RooftopView::rail_col() const {
@@ -420,8 +366,8 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             } else if ((f.layers & kLayerSecurity) && lot && m->known_to(lg)) {
                 tint = kRamp[security(*m, entities) >> 1];
             } else if ((f.layers & kLayerHostility) && lot && m->known_to(lg) &&
-                       hostility(*m, lg, entities) >= 0) {
-                tint = kRamp[hostility(*m, lg, entities) >> 5];
+                       hostility(*m, lg, entities, f.gangs) >= 0) {
+                tint = kRamp[hostility(*m, lg, entities, f.gangs) >> 5];
             } else if ((f.layers & kLayerHotSpots) && c->type != 0) {
                 const auto be = grid_.block_events(c->fine_col / 5u,
                                                    c->fine_row / 5u);
@@ -474,15 +420,25 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                 const int ev = c->event_flags;
                 const int efr = (ev & 2) ? 7 : (ev & 1) ? 6 : (ev & 4) ? 5
                                 : (ev & 0x40) ? 4 : -1;
-                if (efr >= 0) sprite(fb, clip, *art_.hq, efr, sx, sy);
+                // 0x6A0820 adds the frame's hotspot (fr 5/6/7).
+                if (efr >= 0 && static_cast<std::size_t>(efr) < art_.hq->size()) {
+                    const goc::assets::Sprite& es = (*art_.hq)[static_cast<std::size_t>(efr)];
+                    sprite(fb, clip, *art_.hq, efr, sx + es.hotspot_x, sy + es.hotspot_y);
+                }
             }
         }
     }
 
     // ---- 2. the mobile pass --------------------------------
-    if (entities && (art_.dots || art_.medmap)) {
-        const int vc1 = col0 + w / kCell + 2;
-        const int vr1 = row0 + h / kCell + 2;
+    if (entities && f.mobiles && (art_.dots || art_.medmap)) {
+        // (0x4A9F60 0x756FE0): div(cam, 20) with NO margin,
+        // C truncation: for a negative camera that is not a multiple of 20 retail starts one
+        // column / row further on than the floor split (the tile loop's floor is exact, 0x4A9C20
+        // margin cells).
+        const int mc0 = f.cam_x / kCell;
+        const int mr0 = f.cam_y / kCell;
+        const int vc1 = mc0 + w / kCell + 2;
+        const int vr1 = mr0 + h / kCell + 2;
         // Retail walks the visible cells row-major and each cell's chain:
         // bucket the entities in that order (store order within a cell).
         std::vector<const goc::core::Entity*> vis;
@@ -491,7 +447,7 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
         // pass never meets him: no dot. The jailed are off it by the recode's
         // chain rule (security() above).
         for (const goc::core::Entity& e : *entities)
-            if (e.fine_col >= col0 && e.fine_row >= row0 && e.fine_col < vc1 &&
+            if (e.fine_col >= mc0 && e.fine_row >= mr0 && e.fine_col < vc1 &&
                 e.fine_row < vr1 &&
                 !(e.kind == goc::core::EntityKind::Person && (e.aboard || e.custody)))
                 vis.push_back(&e);
@@ -512,10 +468,21 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             const int t = e.raw_tag;
             if (t == 8 || t == 0xC || t == 0xD) {
                 if (!art_.medmap) return;
+                int vx = px, vy = py;
+                if (t == 8) {
+                    // A (0x4A9F60, 0x756FE0): the tram's +0x4A
+                    // heading nudge; n = kTramHeadings = 4 (s14 type record byte 0).
+                    switch (e.heading) {
+                        case 0: vx -= 1; break;
+                        case 1: vy -= 1; break;   // n >> 2
+                        case 2: vx += 2; break;   // n >> 1
+                        default: vy += 2; break;
+                    }
+                }
                 sprite_centred(fb, clip, *art_.medmap,
                                poi::medmap_vehicle_frame(t, e.sprite_row,
                                                          e.facing),
-                               px, py);
+                               vx, vy);
                 return;
             }
             if (!art_.dots || !street) return;
@@ -584,7 +551,9 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
 
     // ---- 3./4. the elevated-rail deck + its train cars ------------------
     const int rc = rail_col();
-    if (rc >= 0 && rc >= col0 && rc < col0 + ncols) {
+    // (0x4A9F60, 0x756FE0): the column test is inclusive,
+    // `0 <= j <= ncols` with j = rail column - first column.
+    if (rc >= 0 && rc >= col0 && rc <= col0 + ncols) {
         const int sx = x0 + kCell * rc - f.cam_x;
         for (int i = 0; i < nrows; ++i) {
             const int row = row0 + i;
@@ -600,16 +569,29 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                 tile(fb, clip, (*art_.roofs)[ia], sx, y0 + kCell * row - f.cam_y,
                      true);
         }
-        if (entities && art_.medmap)
+        // The train cars of the rows row0 - 1 .. row0 + nrows - 1, in
+        // row order (retail walks rows, then the chain). B: skipped while frozen.
+        if (entities && f.mobiles && art_.medmap) {
+            std::vector<const goc::core::Entity*> cars;
             for (const goc::core::Entity& e : *entities) {
-                if (e.fine_col != rc || (e.raw_tag != 9 && e.raw_tag != 10))
-                    continue;
+                if (e.fine_col != rc || (e.raw_tag != 9 && e.raw_tag != 10)) continue;
+                const int er = static_cast<std::int16_t>(e.fine_row);
+                if (er < row0 - 1 || er > row0 + nrows - 1) continue;
+                cars.push_back(&e);
+            }
+            std::stable_sort(cars.begin(), cars.end(),
+                             [](const goc::core::Entity* a, const goc::core::Entity* b) {
+                                 return a->fine_row < b->fine_row;
+                             });
+            for (const goc::core::Entity* ep : cars) {
+                const goc::core::Entity& e = *ep;
                 const int fr = e.raw_tag == 10 ? 118 : (e.facing == 0 ? 114 : 116);
                 sprite_centred(fb, clip, *art_.medmap, fr,
                                sx + kCell * e.sub_x / 96,
                                y0 + kCell * e.fine_row - f.cam_y +
                                    kCell * e.sub_y / 96);
             }
+        }
     }
 
     // ---- 5. the 0x800 territory edge planes ---------------
@@ -626,11 +608,10 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             for (int j = 0; j < nbx; ++j) {
                 const int bc = b0x + j;
                 if (bc < 0 || bc >= bw) continue;
+                // The STORED planes city[610..613] (rebuilt by 0x5C3C80
+                // only at the HUD's creation), all eight bits.
                 int bits[4];
-                for (int g = 0; g < 4; ++g)
-                    bits[g] = claim_visible(g, bc, br, f.local_gang)
-                                  ? edge_bits(g, bc, br)
-                                  : 0;
+                for (int g = 0; g < 4; ++g) bits[g] = grid_.zone_plane_at(g, bc, br);
                 const int bx = x0 + kBlock * bc - f.cam_x;
                 const int by = y0 + kBlock * br - f.cam_y;
                 // Each edge takes the first gang (rotation from +484)
@@ -649,6 +630,12 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                 edge(2, bx, by + kBlock - 2, kBlock, 2);
                 edge(4, bx, by, 2, kBlock);
                 edge(8, bx + kBlock - 2, by, 2, kBlock);
+                // The 2x2 inner corners (L1454 0x10, L1412+ 0x20, L1516 0x40,
+                // L1547 0x80): the same first-plane-in-rotation pick.
+                edge(0x10, bx, by, 2, 2);
+                edge(0x20, bx, by + kBlock - 2, 2, 2);
+                edge(0x40, bx + kBlock - 2, by, 2, 2);
+                edge(0x80, bx + kBlock - 2, by + kBlock - 2, 2, 2);
             }
         }
     }

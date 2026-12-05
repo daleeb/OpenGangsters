@@ -2,11 +2,10 @@
 
 #include <cctype>
 #include <cstdlib>
-#include <fstream>
-#include <iterator>
+#include <utility>
 #include <sstream>
 
-#include "data/xtx/xtx.h"
+#include "data/xtx/data_file.h"
 
 namespace goc::data {
 namespace {
@@ -57,13 +56,19 @@ std::optional<std::vector<std::vector<int>>> parse_counted(const std::string& te
     return out;
 }
 
-std::optional<std::string> read_decoded(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::vector<std::uint8_t> raw{std::istreambuf_iterator<char>(f),
-                                  std::istreambuf_iterator<char>()};
-    std::vector<std::uint8_t> dec = xtx_decode(raw);
-    return std::string(dec.begin(), dec.end());
+// The table's text through 0x701470's rule (plain Data\X.txt first,
+// the decoded X.xtx as the fallback); `err` names the file and why on a miss.
+std::optional<std::string> read_table(const std::string& data_dir, std::uint32_t addr,
+                                      const char* retail_name, DataLoadError* err) {
+    // The literal at `addr` keeps the spelling 0x701470 left in it.
+    RetailName& literal =
+        data::retail_name(addr, (std::string("Data\\") + retail_name).c_str());
+    DataFile f = read_data_file_in_dir(data_dir, literal);
+    if (!f.ok()) {
+        if (err) err->add(std::string("Data\\") + retail_name, f.why());
+        return std::nullopt;
+    }
+    return std::move(f.text);
 }
 
 }  // namespace
@@ -79,11 +84,18 @@ std::optional<HitDamageTables> HitDamageTables::parse(const std::string& hit_tex
     return t;
 }
 
-std::optional<HitDamageTables> HitDamageTables::load_from_dir(const std::string& data_dir) {
-    auto hit = read_decoded(data_dir + "/Hit Table.xtx");
-    auto dmg = read_decoded(data_dir + "/Damage Table.xtx");
+std::optional<HitDamageTables> HitDamageTables::load_from_dir(const std::string& data_dir,
+                                                              DataLoadError* err) {
+    // 0x5A8200: "Data\Hit Table.txt" @0x5A8238, "Data\Damage Table.txt" @0x5A8300.
+    auto hit = read_table(data_dir, 0x7A3E28, "Hit Table.txt", err);
+    auto dmg = read_table(data_dir, 0x7A3E3C, "Damage Table.txt", err);
     if (!hit || !dmg) return std::nullopt;
-    return parse(*hit, *dmg);
+    auto t = parse(*hit, *dmg);
+    if (!t && err)
+        err->add("Data\\Hit Table.txt",
+                 "Data\\Hit Table.txt / Damage Table.txt did not parse: expected a row count, "
+                 "then per row a length (1-512) and that many numbers");
+    return t;
 }
 
 int HitDamageTables::hit(int row, int range_cells) const {
@@ -143,10 +155,14 @@ std::optional<CrimeTable> CrimeTable::parse(const std::string& text) {
     return t;
 }
 
-std::optional<CrimeTable> CrimeTable::load_from_dir(const std::string& data_dir) {
-    auto text = read_decoded(data_dir + "/Crime.xtx");
+std::optional<CrimeTable> CrimeTable::load_from_dir(const std::string& data_dir,
+                                                    DataLoadError* err) {
+    // 0x650EE0 @0x6523AC: "Data\crime.txt".
+    auto text = read_table(data_dir, 0x7B9D20, "crime.txt", err);
     if (!text) return std::nullopt;
-    return parse(*text);
+    auto t = parse(*text);
+    if (!t && err) err->add("Data\\crime.txt", "Data\\crime.txt did not parse: no crime rows");
+    return t;
 }
 
 }  // namespace goc::data

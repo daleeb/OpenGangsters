@@ -57,6 +57,16 @@ public:
     void set_compose_window(const ComposeWindow& w) { window_ = w; }
     const ComposeWindow& compose_window() const { return window_; }
 
+    // The integer scroll (this[68], this[69]) a watch window's follow step
+    // 0x4A9380 stores (scroll x has bit 0 cleared). When set, the cut-away
+    // wedge reads it as is instead of re-deriving it from the float focus; the focus
+    // is set so world_to_screen reproduces 0x7380D0 at every chrome scale. Only the
+    // watch windows set it (the street camera never does).
+    void set_scroll(int sx, int sy) { scroll_x_ = sx; scroll_y_ = sy; has_scroll_ = true; }
+    bool has_scroll() const { return has_scroll_; }
+    int scroll_x() const { return scroll_x_; }
+    int scroll_y() const { return scroll_y_; }
+
     // World (fine-cell) coordinate -> screen pixel, given the viewport centre.
     void world_to_screen(float wx, float wy, float view_w, float view_h,
                          float& sx, float& sy) const;
@@ -68,6 +78,8 @@ private:
     bool flipped_ = false;
     float centre_dy_ = 0.0f;
     ComposeWindow window_;
+    int scroll_x_ = 0, scroll_y_ = 0;
+    bool has_scroll_ = false;
     // Low floor: offscreen fit-to-extent renders (minimap) need tiny zooms;
     // the interactive loop applies its own tighter clamp.
     static constexpr float kMinZoom = 0.004f;

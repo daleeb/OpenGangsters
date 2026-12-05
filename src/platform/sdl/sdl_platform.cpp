@@ -165,10 +165,10 @@ bool Window::pump(InputFrame& in) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT) { in.quit = true; return false; }
-        // Focus loss silences the game like retail's DirectSound did
-        // (WM_ACTIVATE -> SoundStage suspend/resume).
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) notify_window_focus(false);
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) notify_window_focus(true);
+        // No focus handling. Retail's window procedure 0x69F1E0 sends
+        // WM_ACTIVATE (6) to DefWindowProc; only WM_SIZE minimize suspends
+        // the sound (0x72DE90 -> 0x732F50).
+        if (e.type == SDL_EVENT_WINDOW_MINIMIZED) in.minimized = true;
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) in.escape = true;
         if (e.type == SDL_EVENT_MOUSE_WHEEL) {
             // Scale by the (possibly coalesced, possibly
@@ -199,7 +199,8 @@ bool Window::pump(InputFrame& in) {
             // The retail Organizer Ctrl+S / Ctrl+L chords (0x593080
             // -> 419 / 418, the save & load spread); Ctrl+Q = the retail
             // quit chord -> the ESC overlay. No F5/F9 quick slot (retail
-            // F5-F8 are the reader/section keys below).
+            // F5-F8 are the reader/section keys below; F9 is the recode's
+            // manual key, lane MAN1).
             if (e.key.mod & SDL_KMOD_CTRL) {
                 if (e.key.key == SDLK_S) in.keys.push_back(Key::CtrlS);
                 if (e.key.key == SDLK_L) in.keys.push_back(Key::CtrlL);
@@ -243,6 +244,9 @@ bool Window::pump(InputFrame& in) {
             if (e.key.key == SDLK_F6)   in.keys.push_back(Key::F6);
             if (e.key.key == SDLK_F7)   in.keys.push_back(Key::F7);
             if (e.key.key == SDLK_F8)   in.keys.push_back(Key::F8);
+            // Lane MAN1: the manual key (one event per press: a held F9
+            // must not queue opens).
+            if (e.key.key == SDLK_F9 && !e.key.repeat) in.keys.push_back(Key::F9);
         }
         if (e.type == SDL_EVENT_TEXT_INPUT && e.text.text) in.text += e.text.text;
         // Pad hot-plug + button presses.

@@ -29,7 +29,15 @@ inline std::uint32_t person_identity_seed(std::uint32_t entity_id) {
 // Deterministic fallback identity (no Names.dat): the two-pool formula that
 // lived in world.cpp's telegram-builder namespace — moved here verbatim so
 // citygen shares it (same seed -> same name at every consumer).
+inline void identity_fallback_parts(std::uint32_t seed, std::string& fore, std::string& sur);
 inline std::string identity_fallback_name(std::uint32_t seed) {
+    std::string fore, sur;
+    identity_fallback_parts(seed, fore, sur);
+    return fore + " " + sur;
+}
+
+// The two cells themselves (retail never holds a joined name, never splits one).
+inline void identity_fallback_parts(std::uint32_t seed, std::string& fore, std::string& sur) {
     static const char* const kFirst[] = {
         "Tony",  "Frank",  "Vito",  "Salvatore", "Jimmy",  "Mickey", "Eddie",
         "Louie", "Rocco",  "Angelo", "Carmine",  "Paulie", "Sean",   "Otto",
@@ -38,8 +46,17 @@ inline std::string identity_fallback_name(std::uint32_t seed) {
         "Moretti",  "Capella",   "Falcone", "Riley",     "Delgado", "Kowalski",
         "Marino",   "Bernstein", "Costa",   "Gallagher", "Romano",  "Weiss",
         "Lombardi", "Novak",     "Greco",   "Donnelly",  "Vitale",  "Kaminski"};
-    return std::string(kFirst[(seed * 2246822519u) % std::size(kFirst)]) +
-           " " + kLast[(seed * 3266489917u) % std::size(kLast)];
+    fore = kFirst[(seed * 2246822519u) % std::size(kFirst)];
+    sur = kLast[(seed * 3266489917u) % std::size(kLast)];
+}
+
+// A person's id-keyed stand-in identity as two cells: the Names.dat pick's forename
+// and surname whole, else the fallback pool's.
+inline void person_display_parts(const data::NamesDat* names, std::uint32_t entity_id,
+                                 std::string& fore, std::string& sur) {
+    const std::uint32_t seed = person_identity_seed(entity_id);
+    if (names && names->pick_name_parts(seed, false, fore, sur) && !fore.empty()) return;
+    identity_fallback_parts(seed, fore, sur);
 }
 
 // The full "Fore Sur" display identity for a person entity id (Names.dat
@@ -76,9 +93,7 @@ inline std::string person_forename(const data::NamesDat* names, const Entity& e)
     if (names && names->pick_name_parts(person_identity_seed(e.id), e.gender == 2, fore, sur) &&
         !fore.empty())
         return fore;
-    fore = person_display_name(names, e.id);
-    const std::size_t sp = fore.find(' ');
-    if (sp != std::string::npos) fore.resize(sp);
+    person_display_parts(names, e.id, fore, sur);   // No joined-string split
     return fore;
 }
 
@@ -134,14 +149,6 @@ inline std::string person_full_name(const data::NamesDat* names, const Entity& e
     if (person_name_parts(names, e, n) && !n.first.empty())
         return n.sur.empty() ? n.first : n.first + " " + n.sur;
     return person_display_name(names, e.id);
-}
-
-// The surname slot: everything after the FIRST space — the split rule the
-// book cards and the telegram compose share (the forename doubles as the
-// nickname). A single-token name IS the surname.
-inline std::string identity_surname(const std::string& full) {
-    const std::size_t sp = full.find(' ');
-    return sp == std::string::npos ? full : full.substr(sp + 1);
 }
 
 }  // namespace goc::core

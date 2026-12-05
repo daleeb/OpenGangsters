@@ -4,10 +4,10 @@
 #include "data/xtx/gen_tables.h"
 
 #include <cctype>
-#include <fstream>
-#include <iterator>
+#include <filesystem>
+#include <utility>
 
-#include "data/xtx/xtx.h"
+#include "data/xtx/data_file.h"
 
 namespace goc::data {
 
@@ -58,13 +58,13 @@ struct IntStream {
     bool done() const { return pos == toks.size(); }
 };
 
+// 0x701470's rule (read_data_file): a ".txt" path reads the plain
+// file and falls back to the decoded ".xtx"; an ".xtx" path reads that decoded
+// and falls back to the plain ".txt".
 std::optional<std::string> read_decoded(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::vector<std::uint8_t> raw{std::istreambuf_iterator<char>(f),
-                                  std::istreambuf_iterator<char>()};
-    const std::vector<std::uint8_t> dec = xtx_decode(raw);
-    return std::string(dec.begin(), dec.end());
+    DataFile f = read_data_file(std::filesystem::path(path));
+    if (!f.ok()) return std::nullopt;
+    return std::move(f.text);
 }
 
 }  // namespace
@@ -158,12 +158,21 @@ std::optional<CharGenTable> CharGenTable::load(const std::string& path) {
 }
 
 std::size_t CharGenTable::pick_archetype(std::uint32_t rand_val) const {
-    long v = static_cast<long>(rand_val % static_cast<std::uint32_t>(
-                                              total_weight_));
+    // 0x4F2730 v = rand % total; while (v) { if (v >= w[row]) { v -= w[row];
+    // ++row; } else v = 0; }. A zero v stops at once (row 0 whatever its weight); a zero-weight
+    // row is taken when v reaches 0 exactly on it. The bound is for broken mods only.
+    long v = total_weight_ > 0
+                 ? static_cast<long>(rand_val % static_cast<std::uint32_t>(total_weight_))
+                 : 0;
     std::size_t idx = 0;
-    while (idx + 1 < recs_.size() && v >= recs_[idx].weight) {
-        v -= recs_[idx].weight;
-        ++idx;
+    while (v) {
+        if (idx + 1 >= recs_.size()) break;
+        if (v >= recs_[idx].weight) {
+            v -= recs_[idx].weight;
+            ++idx;
+        } else {
+            v = 0;
+        }
     }
     return idx;
 }

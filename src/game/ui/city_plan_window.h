@@ -24,15 +24,16 @@
 //    at the screen top and the map starts under it;
 //  * the drag-pan rides the map-drag button (RMB) with retail's sign
 //    (0x4EB4E0: cam += mouse - anchor; the Mouse Reversal flip is not read);
-//  * the label font is the strip caption's (the 0x40384B font handle is
-//    not traced); its plate keeps the 253 / 213 / 134 colours;
 //  * the client press is not gated on the speed byte (+0x16D8 < 5).
 #pragma once
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
+#include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/sim/gang.h"
 #include "game/app_assets.h"
 #include "present/views/city_plan_view.h"
 #include "present/views/iso_view.h"
@@ -53,6 +54,10 @@ public:
     bool active() const { return active_; }
     std::uint32_t layers = 0;   // +456 (the 108-117 filter word)
     present::poi::GangRows gang_rows = present::poi::kIdentityRows;   // map+0x214
+    // The world data the block bytes and the 0x200 record
+    // rule read (the caller points them at the session's world each frame).
+    const std::vector<core::Entity>* entities = nullptr;
+    const std::vector<core::GangDef>* gangs = nullptr;
 
     // vt+0x74 0x4EBB10: open (or re-centre) on a world point (96 px per
     // cell). `mode` 1/2 = a Street footprint flash, 3 = a Rooftop
@@ -74,7 +79,7 @@ public:
     // Per frame: the drag-pan, the footprint follow (0x4EB9C0), the clamp,
     // the flash / label timers and the 0x800 plane phase.
     void tick(const core::CityGrid& grid, double dt, float mx, float my,
-              bool rmb, int fbw, int fbh, int S);
+              bool rmb, int fbw, int fbh, int S, bool lmb = false);
 
     // A client press at screen (x,y).
     enum class Press { None, Label, OpenStreet, OpenRooftop };
@@ -91,6 +96,7 @@ public:
     int fp_h() const { return fp_h_; }
 
 private:
+    bool set_label(const core::CityGrid& grid, int dx, int dy);
     void clamp(const core::CityGrid& grid, int cw, int ch);
     void set_fp_size(int cw, int ch, int mode);
 
@@ -120,6 +126,10 @@ private:
     int lb_x_ = 0, lb_y_ = 0, lb_w_ = 0, lb_h_ = 0;
     double label_t_ = 0.0;
     mutable present::Framebuffer scratch_;
+    // A new window runs 0x4EB070's refresh-all (via vt+0x08 right
+    // after the ctor); here it runs on the first draw (same frame, the sim is
+    // not stepped in between).
+    mutable bool refresh_all_pending_ = false;
 };
 
 }  // namespace goc::game::ui

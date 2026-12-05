@@ -216,7 +216,8 @@ GOC_TEST(e1hq_new_hq_sites_follow_retails_walks) {
 }
 
 // 0x6DBC70: the HQ +0x2D0 moves; the command and every man on the lists stand on it (setPos
-// 0x5D1E50 skips a man in custody) and take its low bytes as home; the hideaway stays.
+// 0x5D1E50 skips only life state 3, not a man in custody) and take its low bytes as
+// home; the hideaway stays.
 // 0x6DBC40 moves the hideaway alone.
 GOC_TEST(e1hq_hq_move_rehomes_the_roster) {
     if (!e1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
@@ -243,6 +244,13 @@ GOC_TEST(e1hq_hq_move_rehomes_the_roster) {
     all[jailed].custody = true;
     const std::uint16_t jc = all[jailed].fine_col, jr = all[jailed].fine_row;
     const int hide_c = w.gangs()[g].hideaway_col, hide_r = w.gangs()[g].hideaway_row;
+    // (0x6DBC70): the move visits the gang lists only (the accountant / lawyer,
+    // the pool, +0x15C, each lieutenant's lists, +0x11C); +0x1BC (posted managers, authored
+    // owners), the candidates, a man with no employer and the section-15 tag-28 / 31 records are
+    // not walked and keep their homes. The set is taken before the move.
+    std::vector<char> walked(all.size(), 0);
+    for (const std::size_t i : w.debug_hq_move_roster(g)) walked[i] = 1;
+    EXPECT(walked[jailed] != 0);   // Custody is no exclusion
     EXPECT(w.debug_move_hq(g, office->fine_col, office->fine_row, false));
     EXPECT_EQ(w.gangs()[g].hq_col, static_cast<int>(office->fine_col));
     EXPECT_EQ(w.gangs()[g].hq_row, static_cast<int>(office->fine_row));
@@ -253,9 +261,9 @@ GOC_TEST(e1hq_hq_move_rehomes_the_roster) {
         const Entity& e = all[i];
         if (e.kind != EntityKind::Person || !e.alive || e.gang != gi) continue;
         if (e.raw_tag < 26 || e.raw_tag > 31 || e.raw_tag == 30) continue;
-        if (e.source_section == 15 && e.raw_tag == 28) continue;
         // The command (the designated boss) is setPos'd by his own vt+4, with no home write.
         const bool boss = i + 1 == w.designated_boss_index1(g);
+        if (!boss && !walked[i]) continue;
         if (boss) {
             if (e.on_map()) EXPECT_EQ(e.fine_col, office->fine_col);
             continue;
@@ -269,8 +277,13 @@ GOC_TEST(e1hq_hq_move_rehomes_the_roster) {
     std::printf("  g%zu: %d men on the new HQ, %d elsewhere\n", g, moved, stray);
     EXPECT(moved > 0);
     EXPECT_EQ(stray, 0);
-    EXPECT_EQ(all[jailed].fine_col, jc);
-    EXPECT_EQ(all[jailed].fine_row, jr);
+    (void)jc;
+    (void)jr;
+    // (0x6DBC70 has no held test; 0x5D1E50 skips only life state 3): the man in custody
+    // is moved to the new HQ with the rest.
+    EXPECT_EQ(all[jailed].fine_col, office->fine_col);
+    EXPECT_EQ(all[jailed].fine_row, office->fine_row);
+    EXPECT(all[jailed].custody);
     // 0x6DBC40.
     const int hq_c = w.gangs()[g].hq_col;
     EXPECT(w.debug_move_hq(g, 87, 38, true));

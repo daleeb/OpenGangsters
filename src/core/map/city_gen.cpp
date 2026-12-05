@@ -6,8 +6,10 @@
 // / probe_citygen_cells.py) + the
 // ContentTable_Generate (0x726C40) level-array machinery.
 #include "core/map/city_gen.h"
+#include "data/xtx/data_file.h"
 
 #include <algorithm>
+#include <sstream>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -15,9 +17,11 @@
 #include "core/economy/economy.h"
 #include "core/economy/lot_churn.h"
 #include "core/entity/weapon_pose.h"
+#include "core/map/gang_host.h"   // set_racket_owner
 #include "core/move/template_exits.h"
 #include "core/move/walk_quads.h"
 #include "core/police/police_roll.h"
+#include "core/sim/keeper_attitudes.h"
 #include "core/sim/name_roll.h"
 #include "core/sim/person_identity.h"
 #include "core/sim/world.h"
@@ -1203,13 +1207,17 @@ void Gen::phase_rail(bool has_rail) {
     // downtown), retried while the column's river record has bit0 (a bend).
     // Retail needs no clamp at W=40; non-stock widths below 32 clamp into
     // the map (documented reduction) and the retry is capped there.
+    // On the retail map (40 x 32) this is retail's do/while with no clamp and no
+    // try cap (0x5330C0 f.843-862; the 6-wide window holds at most 2 bends, so it ends,
+    // p <= 1/3 per try). The clamp and the cap stay only for the QA-only non-stock widths.
+    const bool retail_map = W == 40 && H == 32;
     for (int tries = 0;; ++tries) {
         const int s = static_cast<int>(R() & 1u);
         const int off = s ? 10 * s : -16;
         int col = off + W / 2 + static_cast<int>(R() % 6u);
-        if (col < 0 || col >= W) col = std::clamp(col, 1, W - 2);
+        if (!retail_map && (col < 0 || col >= W)) col = std::clamp(col, 1, W - 2);
         out.rail_col = col;
-        if (!river_turned[static_cast<std::size_t>(col)] || tries >= 4096) break;
+        if (!river_turned[static_cast<std::size_t>(col)] || (!retail_map && tries >= 4096)) break;
     }
     // Station row.
     for (int tries = 0; tries < 2 * H; ++tries) {
@@ -1236,8 +1244,13 @@ void Gen::phase_avenues() {
         return c >= 1 && c < W - 1 && !river_turned[static_cast<std::size_t>(c)] &&
                c != out.rail_col;
     };
+    // Retail's avenue records are nested do/whiles with no try counter and no -1
+    // outcome (0x5330C0 f.941-1028); on the 40 x 32 map they always end (<= 1/2 per try for
+    // a column, <= 1/3 for a row). The 64-try cap and the -1 stay only for the QA-only
+    // non-stock sizes (S4: the size override is the user's call).
+    const bool retail_map = W == 40 && H == 32;
     auto roll_col = [&](int which) {
-        for (int t = 0; t < 64; ++t) {
+        for (int t = 0; retail_map || t < 64; ++t) {
             int c = 0;
             switch (which) {
                 case 0: c = static_cast<int>(R() % 4u) + 4; break;
@@ -1264,7 +1277,7 @@ void Gen::phase_avenues() {
         return true;
     };
     auto roll_row = [&](int which) {
-        for (int t = 0; t < 64; ++t) {
+        for (int t = 0; retail_map || t < 64; ++t) {
             int r = 0;
             switch (which) {
                 case 0: r = static_cast<int>(R() % 3u) + 3; break;
@@ -1465,6 +1478,7 @@ void Gen::phase_centre_downtown() {
     for (int k = 0; k < 6; ++k) {
         civic_fine_x[k] = civ_x[k];
         civic_fine_y[k] = civ_y[k];
+        out.civic_door[static_cast<std::size_t>(k)] = {civ_x[k], civ_y[k]};
     }
 }
 
@@ -2435,8 +2449,7 @@ void Gen::phase_soup_kitchens() {
         for (int s = 0; s < 25 && !commercial; ++s) {
             const Cell& c = cells[bi * 25 + static_cast<std::size_t>(s)];
             if (c.type == 3 && c.master_col == 0xFFFF &&
-                c.master_row == 0xFFFF && c.biz_kind != 0x80 &&
-                c.biz_kind < grp0_end)
+                c.master_row == 0xFFFF && c.biz_kind < grp0_end)   // No 0x80 test
                 commercial = true;
         }
         if (!commercial) continue;
@@ -2565,11 +2578,17 @@ data::EconState econ_state_from_tables(const data::EconomyTables& tables) {
 bool load_street_pools(const std::string& data_dir,
                        std::vector<std::string>& ver_pool,
                        std::vector<std::string>& hor_pool) {
-    auto load = [](const std::string& path, std::vector<std::string>& outp) {
-        std::ifstream f(path);
-        if (!f) return false;
+    // 0x654AD0 (thunk 0x4057C2) -> 0x6548A0 opens "Data\\street.ver" /
+    // ".hor" through 0x403067, so a missing file falls back to "...txt" read plain,
+    // and the literal keeps its rewrite (the in-game start's pair, 0x72BA90 L129:
+    // 0x7C06BC / 0x7C06AC). Line splitting stays (token reads are).
+    auto load = [&](std::uint32_t addr, const char* literal, std::vector<std::string>& outp) {
+        data::RetailName& name = data::retail_name(addr, literal);
+        const data::DataFile f = data::read_data_file_in_dir(data_dir, name);
+        if (!f.ok()) return false;
+        std::istringstream in(f.text);
         std::string line;
-        while (std::getline(f, line)) {
+        while (std::getline(in, line)) {
             while (!line.empty() && (line.back() == '\r' || line.back() == '\n' ||
                                      line.back() == ' '))
                 line.pop_back();
@@ -2579,8 +2598,8 @@ bool load_street_pools(const std::string& data_dir,
     };
     ver_pool.clear();
     hor_pool.clear();
-    const bool a = load(data_dir + "/Street.ver", ver_pool);
-    const bool b = load(data_dir + "/Street.hor", hor_pool);
+    const bool a = load(0x7C06BC, "Data\\street.ver", ver_pool);
+    const bool b = load(0x7C06AC, "Data\\street.hor", hor_pool);
     return a && b;
 }
 
@@ -2753,6 +2772,11 @@ std::optional<CityGenResult> generate_city(
                 c.occ_hostility[i] = static_cast<std::uint8_t>(96 + g.D() % 64u);
                 c.occ_fear[i] = static_cast<std::uint8_t>(96 + g.D() % 64u);
             }
+            // 0x5330C0 runs the keeper's init 0x5A2CD0 the same
+            // way: +0x20 := baseline at block (0, 0). The gangs do not exist yet in a generated
+            // city, so 0x6096B0 is false for every g (+0x14), as the roster mint's note records.
+            for (int i = 0; i < 4; ++i)
+                c.occ_crime[i] = keeper_crime_baseline(out.grid, c, i, 0, 0, false);
         }
     }
     out.business_masters = masters;
@@ -3013,7 +3037,7 @@ std::optional<CityGenResult> generate_city(
                     done = true;
                 }
             }
-            if (!done && radius > FW + FH) break;   // GUARD (retail spins forever)
+            // No give-up, retail's 0x60B040 spins until a cell qualifies.
         }
         // 3. the spiral chain (0x60AD60 + predicate 0x6697D0)
         std::vector<std::uint8_t> visited(static_cast<std::size_t>(FW) * FH, 0);
@@ -3227,7 +3251,8 @@ std::optional<CityGenResult> generate_city(
 
     // ---- rosters: boss + first lieutenant + typed crew (§6.3) -------------
     auto add_person = [&](int gi, std::uint8_t tag, const CrewStats& st,
-                          int fc, int fr) -> Entity& {
+                          int fc, int fr, int loy_mod = 128, int loy_add = 64,
+                          int pre_loy = -1) -> Entity& {
         Entity e;
         e.id = next_id++;
         e.kind = EntityKind::Person;
@@ -3247,7 +3272,12 @@ std::optional<CityGenResult> generate_city(
         e.stealth = st.stealth;
         e.intimidation = st.intimidation;
         e.firearms = st.firearms;
-        e.loyalty = static_cast<std::uint8_t>(g.D() % 128u + 64);
+        // v74 / v73 keep the literal rand % 128 + 64 (0x6CC190 L268 / L458); a crew
+        // hood keeps 0x460640's rand(0x191) % dword_902784 + dword_9028BC (192 / 64, Constants
+        // 88 / 89; byte wrap = add al, dl @0x460781). C++ signed % = idiv.
+        e.loyalty = static_cast<std::uint8_t>(
+            pre_loy >= 0 ? pre_loy
+                         : static_cast<int>(g.D() % static_cast<unsigned>(loy_mod)) + loy_add);
         // 0x6CC190 enters the boss, the lieutenant and every crew
         // man through the hire register 0x6D8D10 (thunk 0x4059C0, L288 / L483 / L531),
         // whose L33 sets +0x9D := 100. The recode left 0 and derived the week.
@@ -3522,6 +3552,29 @@ std::optional<CityGenResult> generate_city(
             }
         }
     }
+    // (GOCS v139): 0x6F1BE0 / 0x6F1CD0 draw 0x460640's loyalty (rand(0x191)) and Int
+    // (rand(0x192)), then the CharGen fill 0x4F2730 (row for -1, Int, then file column i = 0..9
+    // into HOODREC byte +0xAC + i, unpermuted). v74 / v73 run it with row -1 and discard it
+    // (0x6CC190 overwrites +0x80 and the ten bytes), then draw the final rand % 128 + 64.
+    const bool new_fill =
+        !params.generator_pre_v139 && !merged_roster && chargen && chargen->size() > 0;
+    struct FillRoll {
+        std::uint8_t intel = 0;
+        std::array<std::uint8_t, 10> col{};
+    };
+    const auto fill_draw = [&](std::size_t row) {
+        if (row >= chargen->size()) row = chargen->pick_archetype(static_cast<std::uint32_t>(g.D()));
+        const data::CharGenRecord& rec = chargen->record(row);
+        const auto roll = [&](int mn, int rg) {
+            const int v = mn + static_cast<int>(static_cast<std::uint32_t>(g.D()) %
+                                                static_cast<std::uint32_t>(std::max(1, rg)));
+            return static_cast<std::uint8_t>(v);   // add al, dl: a byte wrap
+        };
+        FillRoll r;
+        r.intel = roll(rec.int_min, rec.int_range);
+        for (std::size_t i = 0; i < 10; ++i) r.col[i] = roll(rec.skill_min[i], rec.skill_range[i]);
+        return r;
+    };
     for (int gi = 0; gi < n_gangs; ++gi) {
         GangDef& gd = out.gangs[static_cast<std::size_t>(gi)];
         const int fc = gd.hq_col >= 0 ? gd.hq_col : W * 5 / 2;
@@ -3537,7 +3590,14 @@ std::optional<CityGenResult> generate_city(
         // byte 31), and links it on the command's +0xFC: the gang's first lieutenant, the
         // book's tab (rank 28). The pre-v80 generator merged him with the command into its
         // tag-31 boss (merged_roster).
-        Entity& v74 = add_person(gi, merged_roster ? 31 : 28, kBossStats, fc, fr);
+        int v74_loy = -1;
+        if (new_fill) {
+            (void)g.D();   // 0x460640's loyalty, overwritten
+            (void)g.D();   // its Int, overwritten
+            (void)fill_draw(chargen->size());   // 0x4F2730 row -1, overwritten
+            v74_loy = static_cast<int>(g.D() % 128u) + 64;   // L261 / L268
+        }
+        Entity& v74 = add_person(gi, merged_roster ? 31 : 28, kBossStats, fc, fr, 128, 64, v74_loy);
         const std::size_t v74_at = out.entities.size() - 1;
         // v74's vt+0xC 0x495A00 runs the hood randomizer (0x4C3D60 ->
         // 0x6F1BE0), then 0x6CC190 makes him male and rolls his names again.
@@ -3577,7 +3637,14 @@ std::optional<CityGenResult> generate_city(
         // v73 is a new(0xCC) hood (0x6F1AC0, class 29) with +0xBC = 0 and +0xC0 =
         // v74 (@0x6CCBC6 / @0x6CCBD1), on v74's hood list +0x1A0 (@0x6CCC06). The pre-v80
         // generator ranked him 28 with no crew head (the CHOICE).
-        Entity& v73 = add_person(gi, merged_roster ? 28 : 29, kLieutenantStats, fc, fr);
+        int v73_loy = -1;
+        if (new_fill) {
+            (void)g.D();
+            (void)g.D();
+            (void)fill_draw(chargen->size());   // L452 vt+0xC fill, overwritten
+            v73_loy = static_cast<int>(g.D() % 128u) + 64;   // L458
+        }
+        Entity& v73 = add_person(gi, merged_roster ? 28 : 29, kLieutenantStats, fc, fr, 128, 64, v73_loy);
         v73.intelligence = 112;
         v73.type_index = 29;   // The hood's class byte rides type_index
         if (!merged_roster) v73.crew_leader_index1 = static_cast<std::uint32_t>(v74_at) + 1;
@@ -3607,7 +3674,20 @@ std::optional<CityGenResult> generate_city(
             int intel = -1;
             std::uint8_t business = 0, organisation = 0;
             std::array<std::uint8_t, 5> aux{};
-            if (chargen && chargen->size() > 0) {
+            int crew_loy = -1;
+            std::array<std::uint8_t, 10> fill_col{};
+            if (new_fill) {
+                // 0x460640's loyalty (Constants 88 / 89, byte wrap) and Int
+                // come first, then the fill with its file columns unpermuted.
+                const int lr = std::max(1, std::abs(data::constant_or(
+                                               constants, data::GameConstants::kLoyaltyRange, 192)));
+                crew_loy = static_cast<int>(g.D() % static_cast<unsigned>(lr)) +
+                           data::constant_or(constants, data::GameConstants::kLoyaltyBase, 64);
+                (void)g.D();   // the Int, overwritten by the fill
+                const FillRoll fr_roll = fill_draw(m < 7 ? kTypedRow[m] : chargen->size());
+                intel = fr_roll.intel;
+                fill_col = fr_roll.col;
+            } else if (chargen && chargen->size() > 0) {
                 std::size_t row = m < 7 ? kTypedRow[m] : chargen->size();
                 if (row >= chargen->size())
                     row = chargen->pick_archetype(static_cast<std::uint32_t>(g.D()));
@@ -3640,12 +3720,20 @@ std::optional<CityGenResult> generate_city(
                 st.intimidation = static_cast<std::uint8_t>(g.D() % 40u);
                 st.firearms = static_cast<std::uint8_t>(g.D() % 40u);
             }
-            Entity& hood = add_person(gi, 29, st, fc, fr);   // hoods
+            Entity& hood = add_person(
+                gi, 29, st, fc, fr,
+                std::max(1, std::abs(data::constant_or(
+                                constants, data::GameConstants::kLoyaltyRange, 192))),
+                data::constant_or(constants, data::GameConstants::kLoyaltyBase, 64),
+                crew_loy >= 0 ? (crew_loy & 0xFF) : -1);   // hoods
             hood.order_ended = true;   // new(0xCC): the hood ctor 0x6F1AC0, +0xB8 |= 2
             roll_roster_identity(hood, false, false,
                                  hood_squeal_base);   // 0x6F1CD0 / 0x6F1BE0
             roll_hood_attitudes(hood);           // G2B: their tail
-            if (intel >= 0) {
+            if (new_fill) {
+                hood.intelligence = static_cast<std::uint8_t>(intel);
+                hood.set_hood_skills(fill_col);
+            } else if (intel >= 0) {
                 hood.intelligence = static_cast<std::uint8_t>(intel);
                 hood.business = business;
                 hood.organisation = organisation;
@@ -3714,6 +3802,12 @@ std::optional<CityGenResult> generate_city(
                 out.entities.push_back(e);
             }
         }
+        // The F.B.I. org follows the police department in step 22 (0x654C50
+        // @0x655CBB-@0x655CD2) and its record's vt+0xC 0x4F3EA0 draws the zeal byte on the
+        // one CRT stream (@0x4F3F1A-@0x4F3F3B `rand() % 0x50 + 0x80` into org+4).
+        // One draw on the decor stream, directly after the roster, whatever the city holds.
+        // The record's own rolls and the agent loop are .
+        out.fbi_zeal = static_cast<std::uint8_t>(128 + g.D() % 80);
         // tag-24 building anchors on the four justice/civic POIs (stock shape)
         static const int kAnchors[4] = {kCityHall, kCourthouse, kPoliceHQ, kFBI};
         for (int a = 0; a < 4; ++a)
@@ -3816,13 +3910,13 @@ std::optional<CityGenResult> generate_city(
     // (tag 28, 04C/004C3760.txt L48), with a fixed skill block, as its
     // vt+0xAC occupier. 0x627A20 prices a tag-28 occupier and takes its
     // early-out for tag 30, so this man is what makes the front earn: retail
-    // Scene1 reads legal lanes of +786..+3691 a week from such hosts (run 2).
-    // Without him the front books -cost for ever. Reductions: he is
+    // Scene1 reads legal lanes of +786..+3691 a week from such hosts (run 2). Without him
+    // the front books -cost for ever. Reductions: he is
     // appended after the civilians so no other person's id or index moves (a
     // seed's identity chain is id-keyed), and his loyalty rand(0)%128+64 is
     // the range's middle because a new draw here would move every later
-    // generation roll. He carries no home: 0x6566A0 registers him before
-    // writing gang +0x2D0 (step 6, L725+).
+    // generation roll. His home is the front: the register 0x6D8D10 runs before
+    // gang +0x2D0 is written, but the install vt+0xAC (L588) sets +0x3E / +0x3F to the cell.
     for (int gi = 0; gi < n_gangs; ++gi) {
         const GangDef& gd = out.gangs[static_cast<std::size_t>(gi)];
         if (gd.hq_col < 0 || gd.hq_row < 0) continue;   // HQ-less: no front
@@ -3869,18 +3963,25 @@ std::optional<CityGenResult> generate_city(
         // toward his own gang are 128 (vt+0x68(gang, 128), 0x405E7F(gang, 128)),
         // so the quote is 96 (C20 capture 2: "head on +0x1BC (28)", 96 in both sessions).
         // Reduction: the register's home (gang +0x2D0, not yet written) is not taken, as
-        // before. Not for the pre-v80 roster.
+        // before (the install below does write the home). Not for the pre-v80 roster.
         if (!params.merged_roster_pre_v80) {
             e.age_base = 100;
             const int q = wage_quote(e);
             e.wage_demand = static_cast<std::uint16_t>(q < 0 ? 0 : q);
             e.wage = e.wage_demand;
+        } else {
+            e.no_employer = true;   // The pre-v80 host stands on no list (wage 0)
         }
         // G2B: the register's L31, 0x4615A0(gang): his identity known to his gang.
         if (!params.generator_pre_v88)
             e.identity_known_mask = static_cast<std::uint8_t>(1u << static_cast<unsigned>(gi));
         out.entities.push_back(e);
         host_front->runner_entity = static_cast<std::uint32_t>(out.entities.size());
+        // 0x6566A0 L588 installs him (vt+0xAC), so 0x525710 sets his home to the
+        // front (@) - the register's HQ home above is overwritten.
+        out.entities.back().home_col = static_cast<std::uint8_t>(host_front->fine_col);
+        out.entities.back().home_row = static_cast<std::uint8_t>(host_front->fine_row);
+        out.entities.back().has_home = true;
     }
 
     // ---- victory / difficulty ---------------------------------------------
@@ -3898,11 +3999,15 @@ std::optional<CityGenResult> generate_city(
         params.generator_pre_v88
             ? -1
             : std::max(0, data::constant_or(constants, data::GameConstants::kStartingVehicles, 1));
+    // KIT1 (G1, GOCS v109): 0x6CC190(hoods - 1) on every command: +0x330 = hoods - 1 (the
+    // 0x654C50 clamp 2..50 is crew_n's), +0x340 = Constants[4] (World::finalize_load).
+    out.victory.starting_revolvers = crew_n - 1;
+    out.victory.starting_dynamite =
+        std::max(0, data::constant_or(constants, data::GameConstants::kStartingExplosives, 3));
     // Y4 ((3)): parked by 0x6161E0's spiral from the HQ (World::finalize_load).
     out.victory.starting_cars_at_hq = !params.generator_pre_v88 && !params.generator_pre_v93;
-    out.victory.briefing =
-        "A new city. Build your outfit, take the streets, and drive the "
-        "other mobs out of business.";
+    // No briefing - a New City has no session description (0x654C50 L280 sets city[8630]
+    // only from dword_902940, which a mode-2 start never fills); the invented text is gone.
 
     // ---- the hidden week-0 warm-up (0x654C50 steps 13/14 + 33..37) --------
     // step 14: random-capacity rows get their generated count as capacity.
@@ -4000,7 +4105,6 @@ int grant_starting_businesses(CityGrid& grid, const std::vector<GangDef>& gangs,
     for (std::size_t gi = 0; gi < gangs.size() && gi < 4; ++gi) {
         if (gangs[gi].hq_col < 0) continue;
         int counter = 0;
-        const auto bit = static_cast<std::uint8_t>(1u << gi);
         square_ring_spiral(gangs[gi].hq_col, gangs[gi].hq_row, FW, FH, [&](int x, int y) {
             if (counter >= count) return false;   // 0x657BE0: *a4 >= a3
             if (x < 0 || y < 0 || x >= FW || y >= FH) return true;
@@ -4014,20 +4118,15 @@ int grant_starting_businesses(CityGrid& grid, const std::vector<GangDef>& gangs,
                 if (front[h] == c) later_front = true;
             if (c->racket_gang >= 0 && !later_front) return true;   // protected
             if (!later_front) {
-                c->racket_gang = static_cast<std::int8_t>(gi);
-                // G1: vt+0xB4 = 0x526570 steps the cell's block byte
-                // +0x6A+g (@0x52682A) and sets the gang's +0x54C bit (@0x52682E). (A
-                // later gang's front: its install takes the racket back, -1 for this
+                // G1 vt+0xB4 = 0x526570 (set_racket_owner) steps the
+                // cell's block byte +0x6A+g (@0x52682A), sets the gang's +0x54C bit (@0x52682E)
+                // and the cell's own known bit only: 0x657BE0 reveals no block
+                // centre. (A later gang's front: its install takes the racket back, -1 for this
                 // gang, so the net is nothing and nothing is stepped here.)
-                grid.step_block_claim(static_cast<std::uint32_t>(x),
-                                      static_cast<std::uint32_t>(y), static_cast<int>(gi), +1);
+                set_racket_owner(grid, *c, static_cast<int>(gi));
                 const auto* tiers = grid.block_prot_levels(
                     static_cast<std::uint32_t>(x / 5), static_cast<std::uint32_t>(y / 5));
                 c->racket_level = (tiers && (*tiers)[gi] > 0) ? (*tiers)[gi] : 2;
-                c->known_mask |= bit;
-                if (Cell* bc = grid.at_mutable(static_cast<std::uint32_t>(x - x % 5 + 2),
-                                               static_cast<std::uint32_t>(y - y % 5 + 2)))
-                    bc->known_mask |= bit;
                 ++granted;
             }
             ++counter;

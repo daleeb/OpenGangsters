@@ -2,30 +2,36 @@
 // retail model and anchors.
 //
 // Recode notes (reductions, each documented against the retail line):
-//  * Tint chain (first match wins): only 0x10 Land Value is drawn
-//    — ramp[block+0x68 >> 5] (the 0x756FF9 ramp, v110[n-1]), skipped for
+//  * Tint chain (first match wins): 0x10 Land Value is
+//    ramp[block+0x68 >> 5] (the 0x756FF9 ramp, v110[n-1]), skipped for
 //    the zones 34..37 and 41 (the tramway / tram-crossing blocks). Bit 8
 //    (the lieutenant legend's follow target, tint 0xFF), 0x20 / 0x100 (the
 //    Controlled / Business legend picks over the block's 3x3 inner lots,
-//    tint 8), 0x80 (block+0x73 security), 0x200 (block+0x72 hostility,
-//    gated by 0x407F3B), 0x400 (block+0x74 when +0x76 != 0
+//    tint 8), 0x80 (the stored block+0x73 security byte, ramp[b >> 1],
+//    0xFF none), 0x200 (the stored block+0x72 hostility byte,
+//    ramp[b >> 5], gated by 0x407F3B = block_any_known_lot), 0x400 (block+0x74 when +0x76 != 0
 //    disputed). The view-request grids 4 / 2 / 1+mode 7 / 1 (the
 //    job card's selection, site mask, protection ramp and eligibility;)
 //    light a block when any of its 25 cells is set, with the
 //    bit-1 co-gate on 2 and every layer arm; 0x1000 has no recode source.
-//  * The 0x40 event icons (each cell's vt+0x28 flags -> Headquarters fr
-//    7/6/5/4 at the block origin + 6) are not drawn: no per-cell event flag
-//    word in the recode (as the Rooftop).
-//  * The 0x800 planes map[610..613] are rebuilt per frame from the block
-//    claims with 0x5C3C80's rule (gang g holds a block when its claim byte
-//    block+0x6A+g is set AND 0x556020 holds for that block: one of its
-//    inner 3x3 cells owned or protected by g is known to the local gang).
-//  * Retail hard-codes the off-map ring at the stock -1/40/-1/32; the
-//    recode uses the city's W/H (the Rooftop's convention).
+//  * the 0x40 event icons (0x4EE5B0 @0x4EFB84-0x4EFC3C):
+//    for every in-map block the 25 slots block+0..+0x60 (column-major) are
+//    walked, each cell's vt+0x28 event byte (0x61F7E0, Cell::event_flags)
+//    picks Headquarters fr 7 (bit 2) / 6 (bit 1) / 5 (bit 4) / 4 (bit 0x40),
+//    all drawn at the block's screen (x + 6, y + 6) through 0x6A0820 (adds
+//    the frame hotspot), so the last slot drawn is on top.
+//  * the 0x800 planes map[610..613] are the stored bytes
+//    CityGrid::zone_plane_at, rebuilt by core::rebuild_territory_planes
+//    (0x5C3C80) at session start / load / each week's management-screen
+//    entry and drawn stale in between, as retail does.
+//  * the off-map ring is the stock -1/40/-1/32 hard-coded in
+//    0x4EE5B0 (@0x4EFC6A-@0x4EFCED); the in-map test
+//    keeps the city's W/H (this[68] / this[69]).
 //  * The picker modes (+472 in {1,2,5}, 0x4ED9B0) and the selection rect
 //    (+376 while +400, colour 255) are not ported (plain mode 0).
 #include "present/views/city_plan_view.h"
 
+#include "core/sim/block_overlays.h"
 #include "core/sim/business_rows.h"
 
 #include <algorithm>
@@ -157,9 +163,9 @@ int CityPlanView::footprint_h(int client_h, bool street) {
     return (kBlock * ((client_h << 12) / 100)) >> 12;
 }
 
-int CityPlanView::border_frame(int col, int row, int bw, int bh) {
-    // The same ring order as the Rooftop's medborders.
-    return RooftopView::border_frame(col, row, bw, bh);
+int CityPlanView::border_frame(int col, int row) {
+    // 0x4EE5B0: the ring ladder with the hard-coded 40 x 32.
+    return RooftopView::border_frame(col, row, kRingCols, kRingRows);
 }
 
 const char* CityPlanView::zone_label(std::uint32_t zone) {
@@ -203,61 +209,6 @@ const char* CityPlanView::zone_label(std::uint32_t zone) {
         case 0x39: return "School";
         default: return "";
     }
-}
-
-bool CityPlanView::holds(int g, int bc, int br, int local) const {
-    // claim byte block+0x6A+g && 0x556020(block, local, g).
-    const int bw = static_cast<int>(grid_.width());
-    const int bh = static_cast<int>(grid_.height());
-    if (g < 0 || g > 3 || bc < 0 || br < 0 || bc >= bw || br >= bh)
-        return false;
-    const auto* cl = grid_.block_claims(static_cast<std::uint32_t>(bc),
-                                        static_cast<std::uint32_t>(br));
-    if (cl == nullptr || (*cl)[static_cast<std::size_t>(g)] == 0) return false;
-    for (int sy = 1; sy <= 3; ++sy)
-        for (int sx = 1; sx <= 3; ++sx) {
-            const goc::core::Cell* c =
-                grid_.at(static_cast<std::uint32_t>(5 * bc + sx),
-                         static_cast<std::uint32_t>(5 * br + sy));
-            if (c == nullptr) continue;
-            if ((c->runner_gang == g || c->racket_gang == g) &&
-                c->known_to(local))
-                return true;
-        }
-    return false;
-}
-
-int CityPlanView::corner_bits(int g, int bc, int br, int local) const {
-    // 0x5C3C80: inside the held-block arm, a corner bit is set when both
-    // orthogonal neighbours are held and the diagonal is not (its claim
-    // byte clear and 0x556020 false — both tested).
-    if (!holds(g, bc, br, local)) return 0;
-    const auto claim = [&](int x, int y) {
-        const int bw = static_cast<int>(grid_.width());
-        const int bh = static_cast<int>(grid_.height());
-        if (x < 0 || y < 0 || x >= bw || y >= bh) return false;
-        const auto* cl = grid_.block_claims(static_cast<std::uint32_t>(x),
-                                            static_cast<std::uint32_t>(y));
-        return cl != nullptr && (*cl)[static_cast<std::size_t>(g)] != 0;
-    };
-    const auto open_diag = [&](int x, int y) {
-        // !claim && !0x556020 (holds() already folds the claim gate in).
-        return !claim(x, y) && !holds(g, x, y, local);
-    };
-    int bits = 0;
-    if (holds(g, bc, br - 1, local) && holds(g, bc - 1, br, local) &&
-        open_diag(bc - 1, br - 1))
-        bits |= 0x10;
-    if (holds(g, bc, br + 1, local) && holds(g, bc - 1, br, local) &&
-        open_diag(bc - 1, br + 1))
-        bits |= 0x20;
-    if (holds(g, bc, br - 1, local) && holds(g, bc + 1, br, local) &&
-        open_diag(bc + 1, br - 1))
-        bits |= 0x40;
-    if (holds(g, bc, br + 1, local) && holds(g, bc + 1, br, local) &&
-        open_diag(bc + 1, br + 1))
-        bits |= 0x80;
-    return bits;
 }
 
 int CityPlanView::hq_marker_frame(int bc, int br, int local,
@@ -307,7 +258,7 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             const int col = col0 + j;
             const int sx = x0 + kBlock * j - remx;
             if (col < 0 || row < 0 || col >= bw || row >= bh) {
-                const int bf = border_frame(col, row, bw, bh);
+                const int bf = border_frame(col, row);
                 if (bf >= 0 && art_.borders &&
                     static_cast<std::size_t>(bf) < art_.borders->size())
                     tile(fb, clip, (*art_.borders)[static_cast<std::size_t>(bf)],
@@ -322,8 +273,7 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             const std::uint32_t z = grid_.block_zone(blk);
             // The tint chain (0x4EE5B0), first match wins. Retail reads
             // the block's own bytes +104 / +114 / +115 and its inner 3x3 lots
-            // (+24). Reduction: +114 / +115 have no recode store, so
-            // hostility and security read the known lots' strongest value.
+            // (+24); +114 / +115 are CityGrid's block bytes.
             int tint = -1;
             const int lg = f.local_gang;
             // The job-card grids, 0x411D80 over the block's 5x5.
@@ -402,19 +352,20 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                 if (!tram && c)
                     tint = RooftopView::kRamp[c->land_value >> 5];
             }
-            if (tint < 0 && gate && (f.layers & RooftopView::kLayerSecurity)) {
-                int best = -1;
-                lots([&](const goc::core::Cell& m) {
-                    if (m.known_to(lg)) best = std::max(best, RooftopView::security(m, f.entities));
-                });
-                if (best >= 0) tint = RooftopView::kRamp[best >> 1];
+            // 0x80 (@0x4EF28C-0x4EF307): the stored byte
+            // block+0x73, refreshed first on the rotating row (before the
+            // bit-1 gate); 0xFF = no tint, else ramp[b >> 1].
+            if (tint < 0 && (f.layers & RooftopView::kLayerSecurity)) {
+                if (i == f.refresh_row && f.hook) f.hook->refresh_security(blk);
+                const std::uint8_t b = grid_.block_security(blk);
+                if (b != 0xFF && gate) tint = RooftopView::kRamp[b >> 1];
             }
-            if (tint < 0 && gate && (f.layers & RooftopView::kLayerHostility)) {
-                int best = -1;
-                lots([&](const goc::core::Cell& m) {
-                    if (m.known_to(lg)) best = std::max(best, RooftopView::hostility(m, lg, f.entities));
-                });
-                if (best >= 0) tint = RooftopView::kRamp[best >> 5];
+            // 0x200 (@0x4EF317-0x4EF397): the 0x558C70 gate, the row
+            // refresh of block+0x72, then ramp[b >> 5] (no 0xFF test).
+            if (tint < 0 && (f.layers & RooftopView::kLayerHostility) &&
+                goc::core::block_any_known_lot(grid_, blk, lg)) {
+                if (i == f.refresh_row && f.hook) f.hook->refresh_hostility(blk);
+                if (gate) tint = RooftopView::kRamp[grid_.block_hostility(blk) >> 5];
             }
             if (tint < 0 && gate && (f.layers & RooftopView::kLayerHotSpots)) {
                 const auto be = grid_.block_events(static_cast<std::uint32_t>(col),
@@ -446,17 +397,9 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             }
             // Layer 0x800: the territory planes.
             if (f.layers & kLayerTerritory) {
+                // The stored planes city[610..613] (0x5C3C80).
                 int bits[4];
-                for (int g = 0; g < 4; ++g) {
-                    bits[g] = 0;
-                    if (!holds(g, col, row, f.local_gang)) continue;
-                    int e = 15;
-                    if (holds(g, col - 1, row, f.local_gang)) e &= ~4;
-                    if (holds(g, col + 1, row, f.local_gang)) e &= ~8;
-                    if (holds(g, col, row - 1, f.local_gang)) e &= ~1;
-                    if (holds(g, col, row + 1, f.local_gang)) e &= ~2;
-                    bits[g] = e | corner_bits(g, col, row, f.local_gang);
-                }
+                for (int g = 0; g < 4; ++g) bits[g] = grid_.zone_plane_at(g, col, row);
                 const auto edge = [&](int bit, int ex, int ey, int ew, int eh) {
                     for (int k = 0; k < 4; ++k) {
                         const int g = (f.plane_phase + k) & 3;
@@ -476,6 +419,19 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                 edge(0x20, sx, sy + e2, 2, 2);
                 edge(0x40, sx + e2, sy, 2, 2);
                 edge(0x80, sx + e2, sy + e2, 2, 2);
+            }
+            // Layer 0x40 event icons (0x4EE5B0).
+            if ((f.layers & kLayerEvents) && art_.hq) {
+                for (int sl = 0; sl < 25; ++sl) {   // block+0..+0x60, column-major
+                    const goc::core::Cell* c =
+                        grid_.at(static_cast<std::uint32_t>(5 * col + sl / 5),
+                                 static_cast<std::uint32_t>(5 * row + sl % 5));
+                    if (!c) continue;               // retail has no null slot
+                    const int ev = c->event_flags;  // vt+0x28 (0x61F7E0)
+                    const int efr = (ev & 2) ? 7 : (ev & 1) ? 6 : (ev & 4) ? 5
+                                    : (ev & 0x40) ? 4 : -1;
+                    if (efr >= 0) sprite(fb, clip, *art_.hq, efr, sx + 6, sy + 6);
+                }
             }
         }
     }

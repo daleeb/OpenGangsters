@@ -55,6 +55,10 @@
 #include "game/app_assets.h"
 #include "game/ui/screen.h"
 
+namespace goc::core {
+class World;
+}
+
 namespace goc::game::ui {
 
 // The strip style (window +0x40).
@@ -100,6 +104,11 @@ struct WorldStripState {
     std::string title;
 };
 
+// The grey faces (0x7074E0 @0x7077AD, 0x759B90 / 0x4F01D0): 109 =
+// the local gang command's +0xFC list (+0x108; core::command_tabs) is empty, 106 = that and no
+// accountant (+0x488) and no lawyer (+0x48C). `hg` < 0 (no local gang): none.
+bool strip_grey_face(const core::World& w, int hg, int id);
+
 class WorldStripWindow final : public Screen {
 public:
     static constexpr int kSlot = 24;      // slot pitch (design px)
@@ -117,6 +126,8 @@ public:
     // 300x200, design px).
     static constexpr int kHelpX = 100, kHelpY = 100;
     static constexpr int kHelpW = 300, kHelpH = 200;
+    // 0x737CD0 draws frame 78 of the strip bank at the id's slot (00737CD0.txt L29).
+    static constexpr int kGreyFrame = 78;
     static constexpr int kClientWidget = 9;   // the view's client widget
 
     struct Actions {
@@ -152,6 +163,10 @@ public:
         std::function<void(int)> msg_press;
         // The close box 400 (0x738EB0, the quit dialog).
         std::function<void()> close_box;
+        // The grey faces 0x737CD0 draws (bank frame kGreyFrame at the slot of id):
+        // 106 (Tagged Characters) on every style, 109 (Lieutenant's Area) on the Rooftop /
+        // City Plan. The app owns the gang's +0xFC list / specialists the test reads.
+        std::function<bool(int)> greyed;
     };
     // The message strip berth: x from client right - 132 (0x7073D0: +456 =
     // w - 132), so fb_w - 136 (design px), five 24-px slots 408..412
@@ -224,6 +239,7 @@ private:
     bool help_armed() const { return help_mode_ && *help_mode_; }
     void open_help(int topic);
     void draw_face(present::Framebuffer& out, int S, int id) const;
+    void draw_grey(present::Framebuffer& out, int S, int id) const;
     void draw_help(present::Framebuffer& out, int S) const;
 
     const AppAssets& assets_;

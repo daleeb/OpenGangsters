@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "core/entity/entity.h"
@@ -30,6 +31,10 @@ class Economy;
 class JusticeSystem;
 struct GangDef;
 struct CivicSentiment;
+struct PoliceChief;
+struct NewspaperOrg;    // The city+0x44 org's attitude pair
+struct PoliticsState;
+class ReporterPatrol;
 
 // The 0x30 projectile object (class vtable 0x7821B0; base ctor 0x7219F0 over
 // the root 0x712580, param ctor 0x721AC0, per-tick 0x721DD0): kinds 0
@@ -95,8 +100,7 @@ struct FireContext {
     EntityStore* entities = nullptr;
     data::EconState* econ = nullptr;
     const Economy* economy = nullptr;
-    // Detonation alerts (police converge); the 0x4DE430 cascade's police-
-    // dept arms book onto its dept-favor channel.
+    // Detonation alerts (police converge); the cascade's claims arm reads the crimes.
     JusticeSystem* justice = nullptr;
     // The gang books: the 0x4DE430 cascade's gang-host arm scales one
     // (a blast kill books no +33); optional.
@@ -105,6 +109,18 @@ struct FireContext {
     // 0x4DE430 cascade's mayor arms (per victim class, scaled by the
     // executor's per-order magnitude); optional.
     CivicSentiment* mayor = nullptr;
+    // FU1 (police_add): the police chief (city+0x29C + 0x48), whose vt+0x6C 0x5A2B10 the
+    // 0x4DE430 cascade's police arms call: his own hostility +0x18+g (PoliceChief::a);
+    // optional.
+    PoliceChief* police_chief = nullptr;
+    // The F.B.I. head (city+0x2A0 + 0x48), the city+0x44 newspaper orgs and their
+    // reporters (each org's +0x7C list; ReporterPatrol::walkers() with Org::gone = off the
+    // list), and the politics state (city[169], the mayor org's presence, and the elected
+    // official, who is off city+0xE4). All optional.
+    PoliceChief* fbi_head = nullptr;
+    std::vector<NewspaperOrg>* newspaper_orgs = nullptr;
+    const ReporterPatrol* reporters = nullptr;
+    const PoliticsState* politics = nullptr;
     // Sim event counters + "[sim]" lines (observability); optional.
     struct SimTelemetry* telemetry = nullptr;
     // Telegram producer sink; optional.
@@ -127,7 +143,22 @@ struct FireContext {
     // (OrderSystem::head_fell; the order system is not the fire system's to call). A man set
     // burning here dies later, in the order system's burning run. Optional.
     std::vector<std::uint32_t>* fallen = nullptr;
+    // The Die (vt+0x30) of those same two sites, run in place through OrderSystem::die
+    // (World installs it): (entity index, the Walk goal's step dx, dy). When set, allen is not
+    // filled and the legacy inline fall below is skipped. Optional (the unit tests leave it null).
+    std::function<bool(std::size_t, int, int)> die;
+    // The same Die with the Walk goal's presence (0x5DB940: a Walk goal's step
+    // is taken as is, even (0, 0), with no draw). Used in place of `die` when set.
+    std::function<bool(std::size_t, bool, int, int)> die_walk;
+    // (0x663EF0 f.476-f.516): the FireVisual list (+0xA4, 0x51D1A0) is walked inside the
+    // heavy branch (city+0x86F8): its frame counter steps once per HEAVY update, every other base
+    // tick. World passes the phase; the unit tests leave the default (a step per call).
+    bool heavy = true;
 };
+
+// The cells a blast's occupant sweep reaches (the class's vt+0xD0 forwarding, not the
+// works mask); `master` is the struck cell's master.
+bool fire_blast_reach(const Cell& master, const Cell& c);
 
 // One dressing record (17 §4.7): Evacuate = a survivor on a footprint cell
 // is sent away (0x43AB60 — the recode sends gang persons to base; police/
@@ -180,6 +211,7 @@ public:
         derived_ = AppearanceRegistry{};
         stats_ = FireStats{};
         completing_.clear();
+        revealed_.clear();
         ruining_.clear();
     }
 
@@ -296,8 +328,8 @@ public:
     //   second switch on a3's class (@0x4DE6CC jump table), the
     //     officials' anger through each record's +0x48 attitude object
     //     (vt+0x6C = 0x5A2B10 saturating add; the recode books the mayor
-    //     org game+0x2A4 on CivicSentiment::hostility and the police dept
-    //     game+0x29C on the justice dept-favor channel):
+    //     org game+0x2A4 on CivicSentiment::hostility and the police dept's
+    //     chief game+0x29C + 0x48 on his own hostility PoliceChief::a):
     //     15/16/26-31 (@0x4DE6E7): mayor AND police += 4*a2/100 toward EVERY
     //       gang claiming a3's OWN block (block+0x6A..D @0x4DE734..0x4DE790 -
     //       not the perp), then the walk over every block within
@@ -311,25 +343,30 @@ public:
     //       footprint masters (the loader's normalization), so the walk
     //       books masters - once per walked cell of the shop: a type-3/9
     //       part forwards vt+0x20 / vt+0xA8 / vt+0xB0 to its master.
-    //     toward the PERP otherwise: 17/18 police victim (@0x4DE952) mayor
-    //       +8, police +16; 19/20 FBI victim (@0x4DEA15) mayor +8; 21
-    //       (@0x4DEAD8) and 22 (@0x4DECDF) mayor +16, police +16; 24
-    //       (@0x4DEEE8) mayor +64, police +64; 32 (@0x4DF3EA) police +64;
-    //       33 (@0x4DF668) and 34 (@0x4DF89C) mayor +64; 25/35 (@0x4DF2A7)
-    //       official lists only (all x a2/100). Unmodeled channels (no
-    //       recode state): the FBI dept game+0x2A0 (+16 for 19/20/21/22,
-    //       +32 for 24, +64 for 32/33/34), the per-person attitudes of
-    //       every police / FBI member (+8 for 17/18 resp. 19/20, 32, 33/34)
-    //       and of the official lists game+0xE4 / +0x104 / +0x04 / +0x44.
+    //     toward the PERP otherwise (@0x4DE952..@0x4DF95C; d = k*a2/100, every add
+    //     0x5A2B10): 17/18 mayor 8, chief 16, every police person 8; 19/20 mayor 8, F.B.I.
+    //     head 16, every F.B.I. person 8; 21 mayor 16, chief 16, F.B.I. head 16, every OTHER
+    //     judge 32, every D.A. 16; 22 mayor 16, chief 16, F.B.I. head 16, every judge 16,
+    //     every OTHER D.A. 32; 24 mayor 64, chief 64, F.B.I. head 32, judges 32, D.A.s 32,
+    //     every OTHER priest 64, every org 16 and its reporters 16; 25/35 every org (but a3)
+    //     64 and every reporter (but a3) 64; 32 chief 64, police 8, F.B.I. head 64, F.B.I.
+    //     8, judges 32, D.A.s 32; 33 mayor 64, F.B.I. head 64, police 8, judges 16, D.A.s 16;
+    //     34 mayor 64, the head himself 64, F.B.I. 8, judges 16, D.A.s 16. The mayor arms run
+    //     only while city[169] exists (the politics state's mayor_org), as every arm tests
+    //     `if (city[169])`.
     struct CascadeVictim {
         int cls = 0;              // a3+0x0A; 0 = no victim (a3 == null)
         int gang = -1;            // class 28/30: the victim's gang
-        int fine_col = -1;        // a3+4/+6: the walk's centre block
+        int fine_col = -1;        // a3+4/+6: the walk's centre block (a class-30 command's own
+                                  // Pos, -1 = unplaced -> block (0,0))
         int fine_row = -1;
         Cell* keeper = nullptr;   // class 15: the keeper's attitude cell
         // A person victim's entity index + 1 (ctx.entities) - the
         // first switch's per-person attitude arms; 0 = none.
         std::uint32_t person_index1 = 0;
+        // A class-35 victim's org (index into FireContext::newspaper_orgs); -1 none.
+        // No producer today (a person order never names an org).
+        int org_index = -1;
     };
     static void violence_cascade(const FireContext& ctx, int perp_gang,
                                  int a2, const CascadeVictim& victim,
@@ -373,6 +410,16 @@ public:
     static bool any_burning_block_near(const CityGrid& grid, int fine_col,
                                        int fine_row);
 
+    // dword_902860 == 7, the host's language is German (0x729EF0: the
+    // primary language id of GetSystemDefaultLangID(), read once at start). 0x5DC080's
+    // set-on-fire then dies at once through the Die. Default false (every test, every golden).
+    void set_host_german(bool g) { host_german_ = g; }
+    bool host_german() const { return host_german_; }
+    // The 0x558D00 / 0x558EC0 mask rule, public for the pins.
+    static bool footprint_member_rule(const Cell& trigger, const Cell& c) {
+        return footprint_member(trigger, c);
+    }
+
     const FireStats& stats() const { return stats_; }
     FireStats& stats_mutable() { return stats_; }
 
@@ -398,9 +445,14 @@ private:
     const AppearanceRegistry* ext_registry_ = nullptr;
     AppearanceRegistry derived_;
     std::vector<std::uint32_t> completing_;   // cell indices re-rolled post-works
+    // Masters whose works count steps 1 -> 0 this rollover = the reveal points
+    // (0x558EC0 via 0x527640 0x6272B0 / 0x52D330 / 0x55F270 / 0x6ED000): the only
+    // place the 537 slab mask clears (0x726670 L39). Rollover-local, not saved.
+    std::vector<std::uint32_t> revealed_;
     std::vector<std::uint32_t> ruining_;      // Masters razed this rollover
     std::vector<std::uint32_t> tearing_;      // Lot / type-10 state-3 teardowns
     FireStats stats_;
+    bool host_german_ = false;
 };
 
 }  // namespace goc::core

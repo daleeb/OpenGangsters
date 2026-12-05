@@ -12,7 +12,7 @@
 // Contract scope (recorded reduction): the replay reproduces the SIM — the
 // state the GOCS image + World::state_hash_combined() cover. The
 // presentation feed drains (take_telegrams / take_retired_telegrams /
-// erase_telegram / take_reveal_flips) are not commands and are not
+// erase_telegram) are not commands and are not
 // replayed: the telegram feed is not part of the saved state. The session
 // start (scenario / seed / menu knobs) is the caller's — a log carries the
 // starting world's state hash so a replay can refuse the wrong start.

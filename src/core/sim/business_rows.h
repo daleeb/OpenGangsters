@@ -52,7 +52,8 @@ struct BusinessRows {
         if (m.premises && m.premises->ill_type <= 14)
             return legal + static_cast<int>(m.premises->ill_type);
         if (t == 2) return -1;
-        if (m.biz_kind != 0x80 && static_cast<int>(m.biz_kind) < legal)
+        // (lane ORD7): row 128 (Engineers) is real on a type-3 master.
+        if ((t == 3 || m.biz_kind != 0x80) && static_cast<int>(m.biz_kind) < legal)
             return m.biz_kind;
         switch (t) {
             case 1: return empty_land;

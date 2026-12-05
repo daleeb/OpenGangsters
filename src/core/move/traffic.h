@@ -44,11 +44,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/move/car_planner.h"
 #include "core/move/river_course.h"
 #include "core/rng/rng.h"
 
@@ -73,7 +75,13 @@ public:
     // The driven cars' targets (+0x12C, claim bit 0x40) the ambient
     // resolve's spiral (0x6161E0) must skip, packed row<<16|col.
     virtual void target_claims(std::vector<std::uint32_t>& out) const { (void)out; }
+    // (0x6121F0's +0x2C bit 0x80): the entity indices of the cars a journey has on the
+    // road (Drive / Alight): a car that left its cell holds no 0x80 (0x6121F0 L390 / L508), so
+    // the ambient resolve's spiral does not skip its cell.
+    virtual void moving_cars(std::vector<std::uint32_t>& out) const { (void)out; }
 };
+
+class MovementSystem;
 
 class TrafficSystem {
 public:
@@ -116,17 +124,33 @@ public:
     // the recode's car model has no use for. Ambient cars never have the
     // mounted bit that would exempt them.
     void weekly_stop_reroll(EntityStore& entities, IRng& rng);
-    // 0x606AF0 + 0x60C0D0, the ambient car's next destination: a
-    // land-value-weighted random building door, written as the road cell outside
-    // it. `from` null = no source. False when no cell qualified (retail loops).
-    // Reductions: flag window bit 0x400 is unread (bits 0x40/0x80 are the works
-    // and shut-booked states), and the +0x2C flag check of the caller is absent.
+    // 0x606AF0, the ambient car's next destination: a land-value-weighted
+    // random BUILDING cell (type 1..11 through its master, window & 0x4C0 clear, works state 0,
+    // a door by 0x60C0D0 on a copy, the river bank of the SAMPLE against `from`), returned as
+    // the sample itself (the building cell; the door step is the caller's, 0x6121F0).
+    // `from` null = no source. No round cap: the loop is retail's (byte counter, no give-up).
+    // GUARD: false only where retail would hang (no acceptable cell, a window covering the
+    // map) - found by one draw-free scan after kHangProbe empty rounds.
     bool pick_destination(const int* from_col, const int* from_row, IRng& rng,
                           int& dest_col, int& dest_row) const;
+    // 0x60C0D0 in full, on the building cell (x, y): the type 1..10 front gate (a part
+    // answers its master's type), the block-centre redirect (type 2: the premises link cell,
+    // else x - 1; no re-test, no master forward), the door row of that cell's own template, a
+    // start side `rand(0x13) % 4`, and per side a door byte != 0xFF whose neighbour is a type-0
+    // cell with `attr & 2` and a nonzero quadrant row (city+0x1220); on a hit one rand(0x13) % 12
+    // on the travel axis and the door byte on the cross axis, `out` = the road cell. A null
+    // `rng` is the draw-free existence probe (the start side only orders the scan).
+    bool door_step_60c0d0(int x, int y, IRng* rng, CarPos& out) const;
+    // The movement system whose quadrant table (city+0x1220) the door step reads; null = the
+    // stock plane. World re-seats it beside set_hold_probe.
+    void set_movement(const MovementSystem* m) { movement_ = m; }
     // The cars' trip targets (+0x12C after 0x618360, claim bit 0x40)
     // for the journey spiral (DrivingSystem::retail_car_target), packed
     // row<<16|col: every car with a trip.
     void trip_target_claims(std::vector<std::uint32_t>& out) const;
+    // The +0x2C 0x80 claims of the ambient resolve's spiral: the cells of parked vehicles
+    // only (a car in motion holds none).
+    void parked_claims(const EntityStore& entities, std::vector<std::uint32_t>& out) const;
     // Trips planned / waypoints followed, for the tests.
     int plans_made() const { return plans_made_; }
     std::size_t routed_count() const;
@@ -384,7 +408,7 @@ private:
     // kept as the cells where the path leaves the lane's own flow. Named
     // reductions: the recode's car follows cells with one car per cell (not
     // retail's node follower 0x6121F0 / the VehicleScript player); the resolve
-    // gives up after 8 rounds (retail loops); a step the recode's flow net
+    // gives up only through the hang guard; a step the recode's flow net
     // forbids drops the trip at that cell (choose_exit).
     bool plan_trip(Car& car, int c, int r, int dx, int dy, IRng& rng);
     // The exit at (c,r): the trip's when it has one here, else pick_direction.
@@ -399,6 +423,12 @@ private:
     bool ped_yield_ = true;
     bool fossil_recycle_ = true;   // Dead-end recycle (replaceOnRoute)
     const ICarHoldProbe* hold_probe_ = nullptr;   // journey hold ages
+    const MovementSystem* movement_ = nullptr;    // The quadrant table of 0x60C0D0
+    // GUARD: plan_trip's resolve found no target in kHangProbe rounds; enumerate every
+    // building / door / lane point / first step once (draw-free). True = some combination passes.
+    bool trip_target_feasible(int fc, int fr, std::uint8_t facing, const Cell* car_cell,
+                              const std::function<bool(int, int)>& claimed) const;
+    static constexpr std::uint32_t kHangProbe = 65536;
     // ---- crossing-interaction scratch (transient; rebuilt per tick from
     // serialized state — never saved) ----
     // Per-cell approach mask (quadrant bits) + active footprint boxes.

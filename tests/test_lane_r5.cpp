@@ -165,14 +165,14 @@ GOC_TEST(rev2_c1_garage_identity_survives_a_gang_elimination) {
     // tag and the source).
     int orphaned = 0, seeded = 0;
     for (const Entity& e : w.entities().all())
-        if (e.kind == EntityKind::Vehicle && e.raw_tag == 13 &&
-            e.source_section == goc::core::DrivingSystem::kSeedSource &&
+        if ((e.kind == EntityKind::Vehicle || goc::core::DrivingSystem::car_in_limbo(e)) &&
+            e.raw_tag == 13 && e.source_section == goc::core::DrivingSystem::kSeedSource &&
             e.id >= 0xFDA00000u && e.id < 0xFDA00100u) {
             ++seeded;
-            if (e.gang < 0) ++orphaned;
+            if (goc::core::DrivingSystem::car_in_limbo(e)) ++orphaned;   // removed from the world
         }
     EXPECT_EQ(seeded, garage[0] + garage[1] + garage[2] + garage[3]);
-    EXPECT_EQ(orphaned, garage[victim]);   // the sweep took the cars' gang
+    EXPECT_EQ(orphaned, garage[victim]);   // 0x6E01B0 removed the dead gang's cars (0x618CD0)
 
     const std::string tmp = goctest::temp_fixture("goc_r5_c1_garage");
     EXPECT(goc::core::save_world_state(w, "New City #4242", tmp));
@@ -1042,7 +1042,9 @@ GOC_TEST(rev2_d2_assault_that_draws_fire_keeps_its_phase_and_ends_nothing) {
     const auto& gd = w->gangs()[static_cast<std::size_t>(hg)];
     // The victim first: his slot is visited before the attacker's, so the
     // Shoot pushed on him at the contact runs from the next tick.
-    const std::size_t vic = spawn(*w, rg, 29, gd.hq_col, gd.hq_row);
+    // D: a 29 with no leader answers an Assault with 0x5DE3B0 (0x6F9A70 f.14-f.18), a brawl;
+    // the 0x4E0620 shoot-back belongs to the crew head (28), so the victim is one.
+    const std::size_t vic = spawn(*w, rg, 28, gd.hq_col, gd.hq_row);
     EXPECT(vic != SIZE_MAX);
     if (vic == SIZE_MAX) return;
     auto& all = store_of(*w).all_mutable();
@@ -1509,9 +1511,9 @@ GOC_TEST(rev2_d6_guard_on_a_reachable_post_holds_it) {
 
 // The squad's side: a member's walk to the leader that gives up was ordered
 // again for ever, and the leader waited for a gathering that could not
-// happen. CHOICE (not read from retail: what pushes a member's parking Stop is
-// open): the member leaves the squad, as the chase and the Guard
-// end, and the leader goes on with whoever came.
+// happen. Retail parks him, it does not drop him (0x6F22D0
+// @0x6F61D2-@0x6F6250: Stop(1, 0), order kind := 4): he stays on the leader's
+// list on a Stand, counts as gathered (0x4C5F70 L40) and the leader goes on.
 GOC_TEST(rev2_d6_squad_member_who_cannot_reach_the_leader_is_dropped) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");
@@ -1553,11 +1555,11 @@ GOC_TEST(rev2_d6_squad_member_who_cannot_reach_the_leader_is_dropped) {
     std::printf("  squad released after %d ticks with %zu member(s)\n", t,
                 all[lead].squad.size());
     EXPECT(all[lead].squad_released);
-    EXPECT_EQ(all[stranded].squad_leader1, 0u);
-    EXPECT_EQ(all[lead].squad.size(), 1u);
+    EXPECT_EQ(all[stranded].squad_leader1, static_cast<std::uint32_t>(lead) + 1);
+    EXPECT_EQ(all[lead].squad.size(), 2u);
     EXPECT_EQ(all[nearby].squad_leader1, static_cast<std::uint32_t>(lead) + 1);
     const OrderQueue* fq = w->orders().queue(stranded);
-    EXPECT(fq && !fq->has_current());   // his copy of the order went with the link
+    EXPECT(fq && fq->has_current() && fq->current()->kind == OrderKind::Stand);   // parked
     w->debug_run_ticks(600);
     std::printf("  leader at (%u,%u), from (%d,%d)\n", all[lead].fine_col, all[lead].fine_row, lc0,
                 lr0);
@@ -2112,6 +2114,11 @@ void clear_the_street(goc::core::World& w) {
 // whole tick's plans (1 + up to 24), every tick it was asked, and everybody
 // behind it in agent order waited. A ring cell that cannot reach the
 // destination now costs nothing.
+// Re-pin (lane DSP1 P2, the user's rule 2026-12-01): there is no tick budget at all
+// now. Retail builds a walk's route in the call that sets it - the order compiler 0x568870
+// case 0 calls 0x407068 = 0x564060, which returns its goal list (0x5642C0 / 0x563DB0 /
+// 0x565120) there and then, success or not - so nobody behind the stuck man waits: every
+// one of the thirty plans in the same tick, and the stuck man still gives up.
 GOC_TEST(rev2_d7_an_unreachable_walk_does_not_spend_the_ticks_plans) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");
@@ -2157,7 +2164,7 @@ GOC_TEST(rev2_d7_an_unreachable_walk_does_not_spend_the_ticks_plans) {
     std::printf("  ring cells %d; %d of 30 walkers behind the stuck man planned in the tick\n",
                 ring_walkable(*w, sc, sr), planned);
     EXPECT(mv.goto_done(stuck) && !mv.goto_arrived(stuck));   // he gave up, as he must
-    EXPECT_EQ(planned, 23);   // 24 a tick: one was his own plan
+    EXPECT_EQ(planned, 30);   // no per-tick cap (0x568870 -> 0x564060 in the call)
 }
 
 // A ring scan cut short by the budget returned "try again next tick" with the

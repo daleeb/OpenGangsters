@@ -59,8 +59,11 @@ struct AppearanceRegistry {
     std::uint16_t ruin_def_lo = 541;
     // categoryBase[14] (map+0x834): template = type_starts[structuralType] +
     // kind. Stock values; structuralType 3 = business masters (95 + kind).
-    std::array<std::int32_t, 14> type_starts{0,   95,  95,  95,  245, 245, 245,
-                                             246, 249, 263, 267, 270, 306, 307};
+    // The file's leading dword bank (0x727660, city+0x834),
+    // 14 entries on the stock file; 0x726C40 reads start 0 for a
+    // category the bank does not hold (this[31] null or this[30] <= a3).
+    std::vector<std::int32_t> type_starts{0,   95,  95,  95,  245, 245, 245,
+                                          246, 249, 263, 267, 270, 306, 307};
 
     bool valid() const { return !templates.empty(); }
 

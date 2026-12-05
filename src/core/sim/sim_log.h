@@ -62,13 +62,23 @@ struct SimTelemetry {
     // skips a person already booked). The paper build reads it; the weekly
     // reset clears it. GOCS v36 tail (a).
     std::vector<DeathNote> wk_death_book;
-    void count_kill(std::uint32_t index1 = 0, std::uint8_t cause = 2) {
+    // The recode-only kill counter (at the Die) and the retail record 0x43AB60 (type 6; at
+    // the fall's end, or at the blast) are separate events; count_kill stays for the test hook
+    // World::debug_kill_person and the gawker corpses, which are both at once.
+    void count_kill_stat() {
         ++kills;
         ++wk_kills;
+    }
+    // 0x43AB60: nothing is filed for a person already on the list (keyed on his +0x40 id).
+    void file_death(std::uint32_t index1, std::uint8_t cause = 2) {
         if (index1 == 0) return;
         for (const DeathNote& n : wk_death_book)
             if (n.index1 == index1) return;
         wk_death_book.push_back({index1, cause});
+    }
+    void count_kill(std::uint32_t index1 = 0, std::uint8_t cause = 2) {
+        count_kill_stat();
+        file_death(index1, cause);
     }
     void count_arrest() { ++arrests; ++wk_arrests; }
     void count_convictions(int n) { convictions += n; wk_convictions += n; }

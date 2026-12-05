@@ -123,6 +123,12 @@ struct PageProbe {
     bool grid(int gx, int gy, int w6, int h6) const {
         return page_grid_hit(ps, px, py, gx, gy, w6, h6);
     }
+    // GL1: an authored dual berth (PageSpace::BX/BY), 640-design sizes - the
+    // 640 rung's page_hit, the 800 rung's own record.
+    bool berth(const B& b, int w6, int h6) const {
+        const int x = ps.BX(b), y = ps.BY(b);
+        return px >= x && px < x + ps.W(w6) && py >= y && py < y + ps.W(h6);
+    }
 };
 
 // Window-space point-in-rect (half-open) for the floating-window chrome.

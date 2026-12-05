@@ -16,16 +16,14 @@ GOC_TEST(ngang_ui_capacities_are_the_authored_berths) {
 }
 
 GOC_TEST(ngang_ui_colour_rows_wrap_for_extra_gangs) {
-    using goc::present::gang_text_colour;
-    using goc::present::poi::gang_colour_row;
+    using goc::present::gang_text_colour_row;
+    using goc::present::poi::kIdentityRows;
+    using goc::present::poi::row_of;
     for (int g = 0; g < 4; ++g) {
-        EXPECT_EQ(gang_colour_row(g + 4), gang_colour_row(g));
-        EXPECT_EQ(gang_colour_row(g + 8), gang_colour_row(g));
-        const auto a = gang_text_colour(static_cast<std::size_t>(g));
-        const auto b = gang_text_colour(static_cast<std::size_t>(g + 4));
+        EXPECT_EQ(row_of(kIdentityRows, g + 4), row_of(kIdentityRows, g));
+        EXPECT_EQ(row_of(kIdentityRows, g + 8), row_of(kIdentityRows, g));
+        const auto a = gang_text_colour_row(row_of(kIdentityRows, g));
+        const auto b = gang_text_colour_row(row_of(kIdentityRows, g + 4));
         EXPECT(a.r == b.r && a.g == b.g && a.b == b.b);
     }
-    // The retail binding itself is unchanged (rows {0, 2, 1, 3}).
-    EXPECT_EQ(gang_colour_row(1), 2);
-    EXPECT_EQ(gang_colour_row(2), 1);
 }

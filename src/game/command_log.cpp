@@ -207,6 +207,8 @@ CmdResult apply_record(SimCommands& sc, const CommandRecord& r) {
         case CmdId::WatchScatterMark: GOC_APPLY(StopUnitCmd, watch_scatter_mark);
         case CmdId::WatchScatterClear: GOC_APPLY(StopUnitCmd, watch_scatter_clear);
         case CmdId::PlanRemove: GOC_APPLY(PlanRemoveCmd, plan_remove);
+        case CmdId::PlanBookDup: GOC_APPLY(IssueOrderCmd, plan_book_dup);
+        case CmdId::PlanGateBooked: GOC_APPLY(PlanRemoveCmd, plan_gate_booked);
         case CmdId::PayGangster:
         case CmdId::PayHood: GOC_APPLY(SetPayCmd, set_pay);
         case CmdId::SetManagerWage: GOC_APPLY(SetManagerWageCmd, set_manager_wage);

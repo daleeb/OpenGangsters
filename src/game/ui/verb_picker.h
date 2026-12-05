@@ -29,6 +29,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "game/ui/book_layout.h"
+
 namespace goc::game::ui {
 
 struct BookVerb {
@@ -111,6 +113,41 @@ inline constexpr int kCatSlotY[4] = {38, 73, 107, 141};
 inline constexpr std::size_t kCatBaseFr = 83;      // LieutLeft column plate
 inline constexpr std::size_t kCatLitFr = 53;       // +i lit tab face
 inline constexpr std::size_t kCatCoverFr = 57;     // +i parchment cover
+
+// GL1: the 800 rung draws the book's strips from its OWN records,
+// not the 640 ones scaled x1.25. The strip draw 0x629B10 puts the base frame at
+// the record (x,y) + the canvas origin (+17916 / +17920) and item i at
+// (x + xoffs[t][i], y + yoffs[t][i]) from the per-rung tables this[1252+t] /
+// this[1241+t], which 0x5FC220 points at the 640 or the 800 set.
+// offsTab 3 (640 0x7A6680 / 0x7A6698: x 26, y 6 + 34i; 800 0x7AB370 /
+// 0x7AB388: x 27, y 9 + 43i): the four verb variants (records 0x7A6310 /
+// 0x7AB000 +286..+334), the lawyer's crime-type strip (0x7A8770 / 0x7AD460
+// +234) and the hire page's sort / type strips all sit at (324,43) / (410,51)
+// = kBVerbStrip. The 640 x1.25 map left the base plate ~5 px left of the item
+// covers / lit faces at 1024x768 (the 1.2 tester's grey squares). The offsets
+// are book_layout.h's kVerbItemX6/X8, kVerbItemY06/Y08, kVerbPitch6/8.
+inline B verb_slot_b(const B& strip, int i) {
+    return {static_cast<short>(strip.x6 + kVerbItemX6),
+            static_cast<short>(strip.y6 + kVerbItemY06 + kVerbPitch6 * i),
+            static_cast<short>(strip.x8 + kVerbItemX8),
+            static_cast<short>(strip.y8 + kVerbItemY08 + kVerbPitch8 * i)};
+}
+// The items' hit boxes and the case-3 caption anchor take the frState1 frame's
+// size on the active rung: game/ui/book/strip_hit.h.
+// offsTab 2 (640 0x7A6650 / 0x7A6668: x 17, y 38/73/107/141; 800 0x7AB340 /
+// 0x7AB358: x 20, y 51 + 43i) under the kBCatCol record: the category column
+// 729-732. Its draw already took the 800 berths; its hit rects did not.
+inline B cat_tab_b(int i) {
+    return {static_cast<short>(kCatColX + kCatSlotX),
+            static_cast<short>(kCatColY + kCatSlotY[i]),
+            static_cast<short>(kBCatCol.x8 + kCatItemX8), kCatItemY8[i]};
+}
+// The same column's REPORTS / Orders tabs (ids 719-724; book_layout.h kRepItemY6
+// / kRepItemY8 - the offsTab-2 rows read absolute).
+inline B rep_tab_b(int i) {
+    return {static_cast<short>(kCatColX + kCatSlotX), kRepItemY6[i],
+            static_cast<short>(kBCatCol.x8 + kCatItemX8), kRepItemY8[i]};
+}
 
 // Retail widget-id bases (the click model).
 inline constexpr int kVerbIdBase = 743;            // verb slots 743..753

@@ -328,7 +328,7 @@ GOC_TEST(ownership_law5_levy_skim_gate_ring_no_arrears) {
     gangs[2].accountant_index1 = 3;  // human, retained, NOT evading
     gangs[3].accountant_index1 = 4;  // human, retained, evading
     PoliticsState pol;
-    pol.tax_evading[3] = true;
+    ents.all_mutable()[3].evade_tax = true;   // The accountant's own +0xF8
     const auto week = [&] {
         for (auto& gd : gangs) gd.ledger.legal_income = 1000;   // base 200
         std::vector<GangLedger> snap;
@@ -593,17 +593,23 @@ GOC_TEST(ownership_wealth_rating_business_and_premises_terms) {
     const int val = w->sale_value_at(biz->fine_col, biz->fine_row);
     EXPECT(val > 0);
     EXPECT_EQ(delta(), 6LL * val / 5);
-    biz->works_state = 3;          // full rebuild: off the 0x6E0890 list
+    // (D): the arms' gates are 0x6E0890's, applied at the weekly rebuild (step 20); between
+    // rebuilds only an install / teardown moves a cell (test_lane_w51l05 pins the mid-week reads).
+    biz->works_state = 3;          // full rebuild: off the 0x6E0890 list at the next rebuild
+    w->debug_rebuild_gang_lists();
     EXPECT_EQ(delta(), 0LL);
     biz->works_state = 0;
     biz->order_flags = static_cast<std::uint16_t>((biz->order_flags & ~0x100u) | 0xC0u);     // booked shutdown (+0x88 bit 7)
+    w->debug_rebuild_gang_lists();
     EXPECT_EQ(delta(), 0LL);
     // (main's approval): a booked sale with no shut left standing - the 0x280 clear,
     // then the Sell 0x686740 write.
     biz->order_flags = static_cast<std::uint16_t>(((biz->order_flags & ~0x280u) & 0xFCBFu) | 0x240u);     // a booked sale keeps it listed
+    w->debug_rebuild_gang_lists();
     EXPECT_EQ(delta(), 6LL * val / 5);
     biz->order_flags = static_cast<std::uint16_t>(biz->order_flags & ~0x280u);
     biz->closed_weeks = 2;         // the +0x34 timer runs
+    w->debug_rebuild_gang_lists();
     EXPECT_EQ(delta(), 0LL);
     biz->closed_weeks = 0;
     biz->runner_gang = -1;
@@ -893,6 +899,27 @@ GOC_TEST(ownership_finance_wage_ladder) {
 // pair (0x48E140), never loyalty: a fully loyal member at the neutral pair
 // banks the whole till even after a short week; at h - f = 65 he skims
 // till * ((65 + 256) >> 1) >> 8.
+// Re-stage helper: a block of plain cells whose cell (2, 2) is a type-3 master run by entity 1
+// (the posted man 0x4C3AA0 banks; the remit no longer skims a hood's till).
+static goc::core::CityGrid own_posted_grid() {
+    std::vector<goc::core::Cell> cells;
+    for (std::uint32_t sub = 0; sub < 25; ++sub) {
+        goc::core::Cell c;
+        c.type = 0;
+        c.cls = goc::core::CellClass::EmptyLot;
+        c.fine_col = static_cast<std::uint16_t>(sub % 5);
+        c.fine_row = static_cast<std::uint16_t>(sub / 5);
+        c.levels = {1};
+        c.level_lifts = {0};
+        cells.push_back(c);
+    }
+    goc::core::CityGrid g = goc::core::CityGrid::from_generated(1, 1, std::move(cells), {}, {});
+    goc::core::Cell* m = g.at_mutable(2, 2);
+    m->type = 3;
+    m->runner_entity = 1;
+    return g;
+}
+
 GOC_TEST(ownership_finance_skim_gate_reads_attitude_pair_econ6) {
     using namespace goc::core;
     std::vector<GangDef> gangs(1);
@@ -902,7 +929,12 @@ GOC_TEST(ownership_finance_skim_gate_reads_attitude_pair_econ6) {
     EntityStore ents;
     Entity m;
     m.kind = EntityKind::Person;
-    m.raw_tag = 29;
+    // Re-stage: a posted runner with a home cell (0x4C3AA0's rule is the only till skim).
+    m.raw_tag = 28;
+    m.type_index = 28;
+    m.has_home = true;
+    m.home_col = 2;
+    m.home_row = 2;
     m.gang = 0;
     m.wage = 60000;
     // Re-pin: underpaid is the member's own +0x7E <
@@ -911,14 +943,15 @@ GOC_TEST(ownership_finance_skim_gate_reads_attitude_pair_econ6) {
     m.loyalty = 255;
     m.till = 1000;
     ents.add(m);
+    CityGrid grid = own_posted_grid();
     PoliticsState pol;
-    weekly_finance_pass(gangs, ents, nullptr, &pol, nullptr, nullptr);
+    weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
     EXPECT_EQ(ents.all()[0].skim_kept, 0);
     auto& e = ents.all_mutable()[0];
     e.attitude_hostility[0] = 193;
     e.attitude_fear[0] = 128;   // Block 65
     e.till = 1000;
-    weekly_finance_pass(gangs, ents, nullptr, &pol, nullptr, nullptr);
+    weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
     EXPECT_EQ(ents.all()[0].skim_kept, 1000 * 160 >> 8);   // 625
 }
 
@@ -936,7 +969,11 @@ GOC_TEST(ownership_finance_skim_box_week_scoped) {
     EntityStore ents;
     Entity m;
     m.kind = EntityKind::Person;
-    m.raw_tag = 29;
+    m.raw_tag = 28;                    // Re-stage: a posted runner with a home cell
+    m.type_index = 28;
+    m.has_home = true;
+    m.home_col = 2;
+    m.home_row = 2;
     m.gang = 0;
     m.wage = 60000;                    // unpayable bill keeps pay_level short
     m.wage_demand = 60001;             // Re-pin: +0x7E < +0x9A
@@ -946,15 +983,17 @@ GOC_TEST(ownership_finance_skim_box_week_scoped) {
     m.attitude_fear[0] = 128;
     m.till = 1000;
     ents.add(m);
+    CityGrid grid = own_posted_grid();
 
     PoliticsState pol;
-    weekly_finance_pass(gangs, ents, nullptr, &pol, nullptr, nullptr);
+    weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
     // Week 1: f = (127+256)>>1 = 191; skim = 1000*191>>8 = 746.
     EXPECT_EQ(ents.all()[0].skim_kept, 746);
 
-    // Week 2: no till carried. Retail's prolog zero must reset the box
+    // Week 2 (0x4C3AA0 runs its gate on every weekly call and stores the cut of the empty till,
+    // 0; the lieutenant's own week-scoping is the class-31 prolog): no till carried. Retail's prolog zero must reset the box
     // (the old accumulate-for-life model kept 746 here).
-    weekly_finance_pass(gangs, ents, nullptr, &pol, nullptr, nullptr);
+    weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
     EXPECT_EQ(ents.all()[0].skim_kept, 0);
 }
 
@@ -1316,6 +1355,7 @@ GOC_TEST(ownership_extort_takes_demand_plus_backlog_only) {
     Cell* c1 = targets[2];
     c1->occ_fear[g] = 0;
     c1->occ_hostility[g] = 255;
+    c1->occ_crime[g] = 255;   // 0x4DD9C0 L86 reads +0x20, not hostility
     const std::size_t crimes0 = extort_crimes();
     EXPECT(park_near(c1));
     extort(c1);

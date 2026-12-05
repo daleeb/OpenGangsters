@@ -151,9 +151,18 @@ GOC_TEST(politics_tax_and_election_cycle) {
         if (i == 3) {
             auto& all =
                 const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
-            for (auto& e : all) {
-                if (e.kind != goc::core::EntityKind::Person || !e.alive) continue;
-                if (e.gang != static_cast<int>(human)) continue;
+            // Re-stage: retail banks a till only through a posted man's 0x4C3AA0 (into the
+            // lane of his home cell's type) or a lieutenant's weekly (0x48E140, in no lane); a hood's
+            // is discarded. The collection money rides a human runner at his own business.
+            for (const auto& c : w->grid()->cells()) {
+                if (c.runner_gang != static_cast<int>(human) || c.runner_entity == 0 ||
+                    c.runner_entity > all.size() || (c.type != 3 && c.type != 9))
+                    continue;
+                auto& e = all[c.runner_entity - 1];
+                if (!e.alive) continue;
+                e.has_home = true;
+                e.home_col = static_cast<std::uint8_t>(c.fine_col);
+                e.home_row = static_cast<std::uint8_t>(c.fine_row);
                 e.till += 30000;   // collection money awaiting the remit
                 break;
             }
@@ -681,13 +690,14 @@ GOC_TEST(politics_mayor_crackdown_channels) {
     fc.economy = w->economy();
     fc.justice = &w->justice();
     fc.mayor = &w->mayor_sentiment();
+    fc.police_chief = &w->police_chief();   // FU1: the police arms land on the chief
     goc::core::DefaultRng rng(1234);
-    const std::int16_t dept0 = w->justice().dept_favor()[1];
-    const std::int16_t dept2 = w->justice().dept_favor()[2];
+    const int dept0 = w->police_chief().a[1];
+    const int dept2 = w->police_chief().a[2];
     w->fire().cell_violence_event(fc, target->fine_col, target->fine_row,
                                   /*bomb*/ 1, perp1, rng);
     EXPECT_EQ(static_cast<int>(w->mayor_sentiment().hostility[1]), 0);
-    EXPECT_EQ(w->justice().dept_favor()[1], dept0);
+    EXPECT_EQ(static_cast<int>(w->police_chief().a[1]), dept0);
     // The bomb exec's cascade on a keeper victim: gang 2 claims the block,
     // gang 1 (the perp) does not.
     auto* claims = const_cast<goc::core::CityGrid&>(*w->grid())
@@ -705,12 +715,12 @@ GOC_TEST(politics_mayor_crackdown_channels) {
     const int anger = w->mayor_sentiment().hostility[2];
     std::printf("  bomb cascade: mayor hostility[2] %d, dept favor[2] %d -> "
                 "%d\n",
-                anger, dept2, w->justice().dept_favor()[2]);
+                anger, dept2, static_cast<int>(w->police_chief().a[2]));
     EXPECT_EQ(anger, 16);
-    EXPECT_EQ(w->justice().dept_favor()[2], dept2 + 16);
+    EXPECT_EQ(static_cast<int>(w->police_chief().a[2]), dept2 + 16 > 255 ? 255 : dept2 + 16);
     // The perp's own gang and the unclaimed gangs untouched.
     EXPECT_EQ(static_cast<int>(w->mayor_sentiment().hostility[1]), 0);
-    EXPECT_EQ(w->justice().dept_favor()[1], dept0);
+    EXPECT_EQ(static_cast<int>(w->police_chief().a[1]), dept0);
     EXPECT_EQ(static_cast<int>(w->mayor_sentiment().hostility[0]), 0);
 
     // 2. NO weekly aging — the mayor's anger PERSISTS across the
@@ -1094,7 +1104,7 @@ GOC_TEST(politics_player_verbs_gates_and_effects) {
 
     // --- Evade Tax + Audit ----------------------------------------------------
     w->politics_set_evade_tax(human, true);
-    EXPECT(w->politics().tax_evading[human]);
+    EXPECT(w->gang_evading(human));   // The accountant's own +0xF8
     w->politics().tax_due[human] = 5000;
     const std::int64_t cash0 = w->gangs()[human].cash;
     EXPECT(w->audit_available(human));
@@ -1143,8 +1153,21 @@ GOC_TEST(politics_player_verbs_gates_and_effects) {
     const int mq = w->bribe_official_quote(
         human, goc::core::World::BribeTarget::Mayor);
     EXPECT(mq >= 10000);
+    // LAW2: the card books the lawyer's kind-41 order; his answer (0x75F940) takes
+    // LABEL_59 (80%) when the mayor's resistance is within his Intelligence + 48.
     EXPECT(w->bribe_official(human, goc::core::World::BribeTarget::Mayor));
-    EXPECT_EQ(static_cast<int>(w->mayor_sentiment().hostility[human]), 100);
+    {
+        goc::core::Order bo;
+        bo.kind = goc::core::OrderKind::BribeOfficial;
+        bo.bkind = 0x20;
+        w->mayor_sentiment().counter[human] = 200;   // res (200 - 200 + 256) >> 1 = 128
+        const std::uint32_t law1 = w->gangs()[human].attorney_index1;
+        if (law1 != 0) {
+            w->entities_mutable().all_mutable()[law1 - 1].intelligence = 200;
+            EXPECT(w->official_bribe_answer(law1 - 1, bo));
+            EXPECT_EQ(static_cast<int>(w->mayor_sentiment().hostility[human]), 160);
+        }
+    }
 
     // --- Snitch buy (Q3: the count machine) -----------------------------
     std::size_t rival = SIZE_MAX;
@@ -1153,12 +1176,10 @@ GOC_TEST(politics_player_verbs_gates_and_effects) {
     EXPECT(rival != SIZE_MAX);
     if (rival == SIZE_MAX) return;
     const auto count_unknown = [&]() {
+        // The 0x631830 walk counts the gang's LIST entries (not every live person).
         int u = 0;
-        for (const auto& e : w->entities().all())
-            if (e.kind == goc::core::EntityKind::Person && e.alive &&
-                e.gang == static_cast<int>(rival) &&
-                !e.identity_known_to(static_cast<int>(human)))
-                ++u;
+        for (const std::size_t i : w->gang_list_sequence(static_cast<int>(rival)))
+            if (!w->entities().all()[i].identity_known_to(static_cast<int>(human))) ++u;
         return u;
     };
     const int q = w->snitch_quality(human);
@@ -1188,10 +1209,8 @@ GOC_TEST(politics_player_verbs_gates_and_effects) {
     if (guard == 0) step_week(*w);   // small roster: still roll the stamps
     if (w->gangs()[rival].active) {
         EXPECT_EQ(count_unknown(), 0);
-        for (const auto& e : w->entities().all())
-            if (e.kind == goc::core::EntityKind::Person && e.alive &&
-                e.gang == static_cast<int>(rival))
-                EXPECT(e.identity_known_to(static_cast<int>(human)));
+        for (const std::size_t i : w->gang_list_sequence(static_cast<int>(rival)))   // List entries only
+            EXPECT(w->entities().all()[i].identity_known_to(static_cast<int>(human)));
     } else {
         std::printf("  (rival eliminated at week %u - drain leg ended)\n",
                     w->week());
@@ -1224,16 +1243,16 @@ GOC_TEST(politics_snitch_count_machine_bands) {
     const auto bit = static_cast<std::uint8_t>(1u << human);
     // Trim the unknown pool to exactly K members (mark the rest known).
     const auto set_unknown_pool = [&](int k) {
+        // The pool is the gang's list entries (0x631830), taken in list order.
         int kept = 0;
-        for (auto& e : all) {
-            if (e.kind != goc::core::EntityKind::Person || !e.alive) continue;
-            if (e.gang != static_cast<int>(rival)) continue;
-            if (kept < k) {
-                e.identity_known_mask &= static_cast<std::uint8_t>(~bit);
-                ++kept;
-            } else {
+        for (auto& e : all)
+            if (e.kind == goc::core::EntityKind::Person && e.gang == static_cast<int>(rival))
                 e.identity_known_mask |= bit;
-            }
+        for (const std::size_t i : w->gang_list_sequence(static_cast<int>(rival))) {
+            if (kept >= k) break;
+            if (!(all[i].identity_known_mask & bit)) continue;
+            all[i].identity_known_mask &= static_cast<std::uint8_t>(~bit);
+            ++kept;
         }
         return kept;
     };
@@ -1336,6 +1355,7 @@ GOC_TEST(politics_specialist_hire_and_prisoner_actions) {
         goc::core::Abduction ab;
         ab.captor_index1 = captor1;
         ab.captive_index1 = captive1;
+        ab.held = true;   // a record is registered custody (0x4D45B0 @0x4D578C / @0x4D5A1D)
         // What he can tell is drawn with the record (0x4A6C60), from his
         // +0x9D. A tag-31 of long service, so the draw takes names.
         auto& mut = const_cast<goc::core::EntityStore&>(w->entities());
@@ -1366,7 +1386,12 @@ GOC_TEST(politics_specialist_hire_and_prisoner_actions) {
     EXPECT(!w->entities().all()[captive1 - 1].arrested);
     EXPECT(w->entities().all()[captive1 - 1].alive);
     EXPECT(!w->set_prisoner_action(0, goc::core::kPrisonerKill, human));   // closed
+    // WK1: the rollover's prisoner pass keeps the closed record; the week planners
+    // unlink it (0x6D6860 @0x6D68CC / 0x6D6070 @0x6D60EC, 0x6E8690).
     w->debug_run_weekly_knowledge();
+    EXPECT_EQ(w->orders().abductions().size(), std::size_t{1});
+    EXPECT_EQ(static_cast<int>(w->orders().abductions()[0].status), 1);
+    w->debug_run_week_planners();
     EXPECT_EQ(w->orders().abductions().size(), std::size_t{0});
     // Kill path: fabricate another captive and murder him, at once — hostility
     // lands (0x4A7D90: +64, floor 106).
@@ -1462,9 +1487,13 @@ GOC_TEST(politics_prisoner_assault_choice) {
     EXPECT_EQ(static_cast<int>(w->orders().abductions()[0].status), 2);
     EXPECT_EQ(w->telemetry().kills - kills0, 1LL);
     EXPECT(static_cast<int>(w->gangs()[rival].hostility[human]) >= std::max<int>(host0, 106));
-    // A closed record takes no more and goes at the rollover.
+    // A closed record takes no more and goes at the week planners (WK1: the
+    // rollover's prisoner pass keeps it; 0x6D6860 @0x6D68CC / 0x6D6070 @0x6D60EC unlink it).
     EXPECT(!w->set_prisoner_action(0, goc::core::kPrisonerAssault, human));
     w->debug_run_weekly_knowledge();
+    EXPECT_EQ(w->orders().abductions().size(), std::size_t{1});
+    EXPECT_EQ(static_cast<int>(w->orders().abductions()[0].status), 2);
+    w->debug_run_week_planners();
     EXPECT(w->orders().abductions().empty());
 }
 
@@ -1796,22 +1825,31 @@ GOC_TEST(politics_law4_support_scorer_thresholds) {
     stage(0, 129);      // 63: kept outright
     bm = one();
     EXPECT_EQ(w->election_support(1, bm), 1);
-    // Own occupiers: a gang-1-run cell reads hostility 0 — 255/0 becomes
-    // (0 - 0 + 256) >> 1 = 128 (reluctant, trimmed away on its own).
-    stage(255, 0);
+    // (re-pin, 0x4BDA70 0x6DF6C0): a gang-1-run cell's occupier is gang 1's
+    // GangCommand (class 30), not the cell's keeper bytes. Own read: hostility 106 (the zero
+    // store floors) and the command's +0x1C (the boss's fear[1]); the old reading took the
+    // keeper bytes with hostility 0.
     for (auto* c : occ) c->runner_gang = 1;
+    const std::uint32_t boss1 = w->designated_boss_index1(1);
+    EXPECT(boss1 != 0);
+    if (boss1 == 0) return;
+    auto& ents = w->entities_mutable().all_mutable();
+    ents[boss1 - 1].attitude_fear[1] = 0;     // (106 - 0 + 256) >> 1 = 181: dropped
     bm = one();
     EXPECT_EQ(w->election_support(1, bm), 0);
-    for (auto* c : occ) c->occ_fear[1] = 255;   // (0 - 255 + 256) >> 1 = 0
+    ents[boss1 - 1].attitude_fear[1] = 255;   // (106 - 255 + 256) >> 1 = 53: kept outright
     bm = one();
     EXPECT_EQ(w->election_support(1, bm), 1);
-    // ... but the same cells read their hostility for another gang.
-    for (auto* c : occ) {
-        c->occ_hostility[2] = 255;
-        c->occ_fear[2] = 0;
-    }
+    // ... a rival reads gang 1's book toward it and the boss's fear toward it.
+    auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
+    gangs[1].hostility[2] = 255;
+    ents[boss1 - 1].attitude_fear[2] = 0;
     bm = one();
     EXPECT_EQ(w->election_support(2, bm), 0);
+    gangs[1].hostility[2] = 0;
+    ents[boss1 - 1].attitude_fear[2] = 255;
+    bm = one();
+    EXPECT_EQ(w->election_support(2, bm), 1);
 }
 
 // (Ward_DistributeSupport 0x4BC3F0): the Teamsters weight only

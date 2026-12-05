@@ -311,6 +311,8 @@ std::optional<CityGrid> CityGrid::from_section2(const data::Bytes& s2) {
             std::uint16_t flag_word = 0;
             if (type >= 1 && type <= 10)
                 flag_word = static_cast<std::uint16_t>(r.u16(base_end + 6) & 0x7FF);
+            // Pack bytes 8..9 = (+0x38 >> 14) & 1 (0x5243B0 L39 / 0x5241B0 L67).
+            const bool bit14_in = type >= 1 && type <= 10 && (r.u16(base_end + 8) & 1) != 0;
             // Pack byte 0 = (+0x28 & 0xF) | (bit 4 | (+0x28 >> 5) << 1) << 4
             // (0x5243B0), so its bit 4 is the vacant flag +0x28 bit 4.
             const bool vacant_bit = type >= 1 && type <= 10 && (r.u8(base_end) & 0x10) != 0;
@@ -325,6 +327,9 @@ std::optional<CityGrid> CityGrid::from_section2(const data::Bytes& s2) {
             // it back; Cell::gang_nibbles keeps the word as stored.
             const std::uint16_t nibbles =
                 type >= 1 && type <= 10 ? r.u16(base_end + 3) : std::uint16_t{0};
+            // Pack byte 10 = +0x3C, the per-gang attack tiers (0x5241B0 @0x524335).
+            const std::uint8_t tiers =
+                type >= 1 && type <= 10 ? r.u8(base_end + 10) : std::uint8_t{0};
             c += extra;
             if (type == 5 || type == 6) c = skip_entity_list(r, c);
             if (!r.ok) return std::nullopt;
@@ -381,9 +386,11 @@ std::optional<CityGrid> CityGrid::from_section2(const data::Bytes& s2) {
             cell.works_pool = works_pool;
             cell.closed_weeks = lot_timer;
             cell.order_flags = flag_word;
+            cell.works_bit14 = bit14_in;
             cell.vacant = vacant_bit;
             cell.known_mask = known_bits;
             cell.gang_nibbles = nibbles;
+            cell.gang_tiers = tiers;
             cell.premises = premises;
             // Secondary cell (s16 != -1): master at in-block file slot
             // 5*f03lo + s16 (verified: master's own s16 == -1 for 100% of
@@ -427,11 +434,10 @@ CityGrid CityGrid::from_generated(std::uint32_t w, std::uint32_t h,
     (void)block_lvs;   // land values already stamped per cell by the generator
     g.index_.assign(static_cast<std::size_t>(g.fine_width()) * g.fine_height(),
                     kNone);
-    // (reduction): the vacant flag on a generated city's Lots. Retail's
-    // cell ctor 0x523FD0 clears +0x28 bit 4 and no vt+0xD8 writer in the citygen was found,
-    // which would leave every generated Lot off the Buy page (0x61F870 case 1: 8) and out of
-    // task 6's free sites (0x692AE0) until a raze. Not anchored by a run, so the generated
-    // Lots keep the recode's earlier reading (vacant, as the stock scenes' Lots load).
+    // The vacant flag on a generated city's Lots is retail's. The ctor 0x523FD0 clears
+    // +0x28 bit 4, and every citygen Lot construction calls the Lot's vt+4 = 0x524660 right
+    // after it (0x54D850 @0x54DAE4, 0x545A40 @0x545E1E ...), whose `or eax, 10h` (@0x52467F)
+    // sets it; the C24.2 census agrees (713 / 713 Lots with bit 4 set at the first planning).
     for (Cell& c : g.cells_)
         if (c.type == 1) c.vacant = true;
     for (std::size_t i = 0; i < g.cells_.size(); ++i) {

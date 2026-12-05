@@ -46,6 +46,7 @@ void arm_job_card(BookState& st, int kind) {
     // back from the record's +28).
     st.prot_level = 2;
     st.recruit_class = 29;   // U9.3: 0x5B1D70 case 0xB L371
+    st.recruit_plain_prompt = false;   // The open reads "/ hood"
     setup_close(st.setup);   // U9.1: 0x5B1D70 L125 0x402DBF(0) at every open
     st.map_layers &= ~8u;      // 0x759DA0 / 0x4F03E0: {0x800000, 8} first
     st.lt_area_on = false;
@@ -64,6 +65,8 @@ void reset_session(BookState& st) {
     st.area_sel.clear();
     st.area_sel_kind = -1;
     st.map_label = {};          // The map press label and its request
+    st.plain_held = false;
+    st.press_edge = true;
     st.biz_open_fc = st.biz_open_fr = -1;
     st.area_band = false;
     st.area_click_pending = false;
@@ -117,6 +120,7 @@ void set_pages(BookState& st, BookConfirm& confirm, BookLeft l, BookRight r,
         st.prev_right = st.right_mode;
     st.left_mode = l;
     st.right_mode = r;
+    st.hp_latch = 0;   // A page switch drops the hire pages latch
     st.news = (l == BookLeft::News);
     st.saveload = (l == BookLeft::SaveLoad);
     if (l != BookLeft::Gang) st.book_open = false;   // leave-side hook
@@ -142,8 +146,8 @@ void set_pages(BookState& st, BookConfirm& confirm, BookLeft l, BookRight r,
     st.order_status.clear();
     st.map_dirty = true;
     // A page switch tears down the pending confirm verb (the retail dialog
-    // is owned by the spread that opened it).
-    confirm = BookConfirm{};
+    // is owned by the spread that opened it). NO's callback still runs.
+    confirm_decline(confirm);
 }
 
 void tip_post(BookState& st, int id, int x, int y, std::string text, int style) {

@@ -61,7 +61,7 @@ int I(WindowId id) { return static_cast<int>(id); }
 const std::vector<int> kZ = {
     I(WindowId::BizTooltip), I(WindowId::Chip),    I(WindowId::Quit),
     I(WindowId::WeekEnd),
-    I(WindowId::Reader),     I(WindowId::Plaque),  I(WindowId::RevealToast),
+    I(WindowId::Reader),     I(WindowId::Plaque),
     I(WindowId::Toast),      I(WindowId::Watch),   I(WindowId::BizPopup),
     I(WindowId::Clock),      I(WindowId::Strip)};
 
@@ -97,7 +97,7 @@ GOC_TEST(window_stack_click_raises_the_window) {
     EXPECT((r.log ==
             std::vector<int>{I(WindowId::Strip), I(WindowId::Clock),
                              I(WindowId::Watch), I(WindowId::Toast),
-                             I(WindowId::RevealToast), I(WindowId::Plaque),
+                             I(WindowId::Plaque),
                              I(WindowId::Reader), I(WindowId::BizPopup),
                              I(WindowId::WeekEnd), I(WindowId::Quit),
                              I(WindowId::Chip), I(WindowId::BizTooltip)}));

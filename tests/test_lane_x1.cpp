@@ -206,7 +206,9 @@ X1B5Checks x1_b5_stream(int burn) {
 
 // 27 streams by default (the user's ruling 2026-11-27, merge 45: the 59 rate is about 59%,
 // 79 / 135 streams, too near a 9-stream majority; GOC_X1B5_STREAMS=<n> overrides); each roll check holds on more
-// than half of them.
+// than half of them. Merge 54: the burn stride 11 * k lined the shifted sim stream up so that
+// g2's once-per-stream 59 roll (r = next % 3 == 1) almost never hit 1 (9 / 27); a prime stride
+// decorrelates the streams and the measured rate is back at 16 / 27 (the 1-in-3 roll per gang).
 GOC_TEST(x1_b5_tasks_23_26_59_plant_on_the_planner_itself) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     int n = 27;
@@ -226,7 +228,7 @@ GOC_TEST(x1_b5_tasks_23_26_59_plant_on_the_planner_itself) {
     std::array<int, 2> pass{};
     int ran = 0;
     for (int k = 0; k < n; ++k) {
-        const X1B5Checks r = x1_b5_stream(11 * k);
+        const X1B5Checks r = x1_b5_stream(7919 * k + 3);
         if (!r.ran) continue;
         ++ran;
         for (int i = 0; i < 2; ++i)
@@ -371,8 +373,10 @@ GOC_TEST(x1_d10_adjust_protection_sets_the_keepers_demand) {
                c.master_row == 0xFFFF && c.occupied && c.runner_gang < 0 && !c.premises;
     };
     const auto inside = [](const Cell& c) {
+        // The window is columns 1..3 x rows 0..3 (0x4C9820 block+20; 0x664D50 is
+        // column-major); X1 had read it row-major (columns 0..3 x rows 1..3).
         const int sc = c.fine_col % 5, sr = c.fine_row % 5;
-        return sc <= 3 && sr >= 1 && sr <= 3;
+        return sc >= 1 && sc <= 3 && sr <= 3;
     };
     // A keeper in a block's window; a gang-run business (occupier class 28 / 30, not a
     // keeper) in a window; and a cell of the keeper's block outside the window, row 0.
@@ -390,7 +394,8 @@ GOC_TEST(x1_d10_adjust_protection_sets_the_keepers_demand) {
     }
     EXPECT(in != nullptr && run != nullptr);
     if (!in || !run) return;
-    Cell* edge = grid->at_mutable(in->fine_col / 5u * 5u + 2u, in->fine_row / 5u * 5u);
+    // Column 0 is outside the window (row 0 now lies inside it).
+    Cell* edge = grid->at_mutable(in->fine_col / 5u * 5u, in->fine_row / 5u * 5u + 2u);
     EXPECT(edge != nullptr);
     if (!edge) return;
     const auto protection = [&](const Cell& c) {

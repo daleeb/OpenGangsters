@@ -243,8 +243,25 @@ void WitnessSystem::weekly_reset() {
 
 int value_score_person(const Entity& person, std::uint32_t person_index1,
                        int gang, const JusticeSystem* justice,
-                       const data::GameConstants* k) {
+                       const data::GameConstants* k, const std::vector<Entity>* all) {
     const int res = person_resistance(person, gang);
+    // The squad's vt+0x64 is 0x74AA20, not the constable's 0x51B290: the first police-docket
+    // crime his squad works (0x579770: +0x2C == him, no state test) holding a suspect of g (0x724D50)
+    // quotes C[110] + C[111] * (crime +0x24 + res) / 510; else 0x51B290's pair.
+    if (person.raw_tag == 18 && justice && all && gang >= 0 && gang <= 3) {
+        for (const CrimeEvent& c : justice->crimes()) {
+            if (c.owner != 0 || c.investigator_index1 != person_index1) continue;
+            for (const std::uint32_t s1 : c.suspects)
+                if (s1 > 0 && s1 <= all->size() && (*all)[s1 - 1].gang == gang)
+                    return data::constant_or(k, data::GameConstants::kPoliceCaseBribeBase, 2000) +
+                           data::constant_or(k, data::GameConstants::kPoliceCaseBribeMult, 3000) *
+                               (c.suspicion + res) / 510;
+            break;   // the getter returns the first crime; no suspect of g: the plain pair
+        }
+    }
+    if (person.raw_tag == 18)
+        return data::constant_or(k, data::GameConstants::kPoliceBribeBase, 500) +
+               data::constant_or(k, data::GameConstants::kPoliceBribeMult, 500) * res / 255;
     // The two class overrides (vt+0x64 row): police17 0x51B290
     // = POLICE base + mult * res / 255; walker25 0x702F30 = the REPORTER
     // pair 902AA0/9027AC (2000/2000 stock, its file index is

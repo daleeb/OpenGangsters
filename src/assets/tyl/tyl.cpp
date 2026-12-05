@@ -47,12 +47,16 @@ std::optional<TileBank> TileBank::load_fixed(const std::string& path, int tw, in
 std::optional<TileBank> TileBank::load_locations(const std::string& path, const Palette& pal) {
     auto data = read_all(path);
     if (!data) return std::nullopt;
+    return decode_locations(*data, pal);
+}
+
+TileBank TileBank::decode_locations(const std::vector<std::uint8_t>& data, const Palette& pal) {
     constexpr std::size_t kRec = 1028;   // 1024 px + u16 id + u16 field2
     TileBank bank;
-    const std::size_t n = data->size() / kRec;
+    const std::size_t n = data.size() / kRec;
     bank.tiles_.reserve(n);
     for (std::size_t i = 0; i < n; ++i) {
-        const std::uint8_t* base = data->data() + i * kRec;
+        const std::uint8_t* base = data.data() + i * kRec;
         Tile t = decode_one(base, 32, 32, pal);
         std::memcpy(&t.id, base + 1024, 2);
         std::memcpy(&t.field2, base + 1026, 2);

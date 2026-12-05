@@ -17,8 +17,8 @@
 // shows while LMB is held over a button); the 162 / 163 spinners step
 // once per click (retail auto-repeats while held, +9800); the hire-card
 // value is 0x4607B0's cost (the PERSONNEL rows are the men on the
-// human's +0x27C list, real persons); the 0x8D undercover badge prefix is
-// not drawn (no undercover state).
+// human's +0x27C list, real persons). The 0x8D glyph is the WANTED
+// marker (person +0x84 bit 0x40, not held), drawn on HOODS cards only.
 #pragma once
 
 #include <cstddef>
@@ -88,6 +88,7 @@ inline constexpr int kHpSlotId0 = 166;   // 166..169
 inline constexpr int kHpStripId0 = 743;
 inline constexpr int kHpAllPoolId = 233;
 inline constexpr int kHpClipId = 0x2520;   // recode: the clip's swallow zone
+inline constexpr int kHpSortId0 = 0x2560;  // recode: RECRUIT-SORT skill rows 0x2560..0x256A
 
 // The 11 skill rows / sort keys 0..10 (0x602560: person +128, +181,
 // +175, +179, +173, +180, +172, +177, +178, +174, +176).
@@ -176,6 +177,12 @@ std::vector<std::size_t> hoods_sorted(const core::World& w, int key);
 // The PERSONNEL rows of type tab `tab`, the entity indices of the men
 // on the human's +0x27C list (0x602230 walks playerGang+636), list order.
 std::vector<std::size_t> personnel_rows(const core::World& w, int tab);
+// RECRUIT-SORT (recode extra): the sort key that applies on type tab `tab` - `key` on the hood tab (2), only
+// 0 (Intelligence, the one row a specialist's card shows) on tabs 0 / 1, else -1 (retail's list order).
+int personnel_sort_key(int tab, int key);
+// The PERSONNEL rows of `tab` sorted by personnel_sort_key(tab, key): descending by the skill byte, ties in
+// list order (the HOODS rule, 0x602560). Key -1: personnel_rows unchanged.
+std::vector<std::size_t> personnel_sorted(const core::World& w, int tab, int key);
 // The PERSONNEL card's hire cost 0x4607B0 (the quote toward the human gang).
 int hp_hire_cost(const core::World& w, const core::Entity& e);
 // The current page's rows (entity indices on both pages) - the page, the
@@ -187,7 +194,11 @@ std::vector<std::size_t> hire_page_rows(const BookState& st,
 // opens (0x5E5E70 call 0x4020C2 = 0x416BF0 before opening theirs).
 void hp_clip_close(const BookContext& bx);
 bool hp_jailed(const core::Entity& e);
+// The HOODS / PERSONNEL nick line text (0x601390; 0x8D badge = wanted, not held).
+std::string hp_nick_text(const core::Entity& e, bool personnel, const std::string& nick);
 bool hp_kidnapped(const core::World& w, std::size_t ei);
+// GU24: a HOODS slot starts a drag only while its man is neither jailed nor kidnapped (0x5E7990).
+bool hp_slot_draggable(const core::World& w, std::size_t ei);
 // Slot k's portrait rect (the 166-169 select / drag source), window px.
 inline WidgetRect hp_portrait_widget(const PageSpace& ps, int k) {
     const B b = hp_slot(kBHpPortrait, k);
@@ -223,6 +234,8 @@ public:
     // The per-frame enable ladder (0x5E7990 0x5E8140): the state
     // of button `id` for the selected slot — 0 enabled, 2 disabled.
     int button_state(int id) const;
+    // The per-frame release test of the latched ids (see the .cpp).
+    void track(const PageSpace& ps, float mx, float my, bool lmb);
 
 private:
     void deselect() const;
