@@ -246,11 +246,12 @@ int v5_human(const World& w) {
     return -1;
 }
 
+// 0x663EF0 skips section-15 orphans. Pick a hired man for these orders.
 std::size_t v5_unit(const World& w, int gang) {
     const auto& all = w.entities().all();
     for (std::size_t i = 0; i < all.size(); ++i) {
         const Entity& e = all[i];
-        if (e.kind == EntityKind::Person && e.alive && e.gang == gang &&
+        if (e.kind == EntityKind::Person && e.alive && !e.no_employer && e.gang == gang &&
             (e.raw_tag == 28 || e.raw_tag == 29 || e.raw_tag == 31))
             return i;
     }

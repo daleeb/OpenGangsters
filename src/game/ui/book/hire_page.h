@@ -12,10 +12,9 @@
 // personnel hood tab's "Move all hoods to pool" 233 (net cmd 47) and the
 // SP_Res scroll arrows 231 / 232.
 //
-// Documented reductions: the recode book acts on PRESS (the retail
-// press-latch / release split collapses into one click; the pressed face
-// shows while LMB is held over a button); the 162 / 163 spinners step
-// once per click (retail auto-repeats while held, +9800); the hire-card
+// Latched actions fire on release over the same id (0x5E7990
+// / 0x5E8140). The 162 / 163 spinners use spin_press
+// and repeat while held. The hire-card
 // value is 0x4607B0's cost (the PERSONNEL rows are the men on the
 // human's +0x27C list, real persons). The 0x8D glyph is the WANTED
 // marker (person +0x84 bit 0x40, not held), drawn on HOODS cards only.
@@ -176,17 +175,28 @@ std::vector<std::size_t> pool_hoods(const core::World& w);
 std::vector<std::size_t> hoods_sorted(const core::World& w, int key);
 // The PERSONNEL rows of type tab `tab`, the entity indices of the men
 // on the human's +0x27C list (0x602230 walks playerGang+636), list order.
-std::vector<std::size_t> personnel_rows(const core::World& w, int tab);
+std::vector<std::size_t> personnel_rows(const BookState& st, const core::World& w, int tab);
+// Carry r16 (GU27): 0x602230, the rebuild of the snapshot lists (BookState::pers_lists) while the rebuild flag
+// (BookState::pers_dirty = +14084) is set. personnel_rows runs it first; the book's reset and the hire commands set the flag.
+void personnel_snapshot(const BookState& st, const core::World& w);
+// 0x418230 (thunk 0x406E1F): the first type (accountant 0, lawyer 1, hood 2) whose
+// tab is listed becomes the PERSONNEL tab (+14072); true then (the caller runs setMode(0, 6)),
+// false and nothing changed when no type is listed.
+bool pick_personnel_tab(BookState& st, const core::World& w);
 // RECRUIT-SORT (recode extra): the sort key that applies on type tab `tab` - `key` on the hood tab (2), only
 // 0 (Intelligence, the one row a specialist's card shows) on tabs 0 / 1, else -1 (retail's list order).
 int personnel_sort_key(int tab, int key);
 // The PERSONNEL rows of `tab` sorted by personnel_sort_key(tab, key): descending by the skill byte, ties in
 // list order (the HOODS rule, 0x602560). Key -1: personnel_rows unchanged.
-std::vector<std::size_t> personnel_sorted(const core::World& w, int tab, int key);
+std::vector<std::size_t> personnel_sorted(const BookState& st, const core::World& w, int tab, int key);
 // The PERSONNEL card's hire cost 0x4607B0 (the quote toward the human gang).
 int hp_hire_cost(const core::World& w, const core::Entity& e);
 // The current page's rows (entity indices on both pages) - the page, the
 // slot select and the drag registrar share it.
+// GU27: the type the PERSONNEL cards show (BookState::pers_card_tab, else the tab byte).
+inline int pers_cards_tab(const BookState& st) {
+    return st.pers_card_tab >= 0 ? st.pers_card_tab : st.pers_tab;
+}
 std::vector<std::size_t> hire_page_rows(const BookState& st,
                                         const core::World& w);
 // The right pages' clip shut (0x416BF0 HOODS: a changed pay commits; 0x416C50

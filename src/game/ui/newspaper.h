@@ -19,6 +19,10 @@
 #include "game/ui/book_layout.h"
 #include "game/ui/book_tables.h"
 
+namespace goc::core {
+struct Entity;
+}
+
 namespace goc::present {
 struct Framebuffer;
 }
@@ -50,7 +54,7 @@ public:
         : app_(app), wq_(wq) {}
 
     // The front page's lead story: headline, body and the hatless photo's
-    // portrait seed (0 = text-only layout).
+    // portrait seed (0 for text-only or the embedded mayor).
     struct Lead {
         std::string headline, body;
         std::uint32_t photo_seed = 0;
@@ -58,6 +62,11 @@ public:
         // owns it (VICTIMS OF HATE! 0x59D310); empty = no grid, the divider
         // rule (0x477910 @0x477C49).
         std::vector<std::uint32_t> grid_seeds;
+        // The entity indices (+1) behind photo_seed / grid_seeds (0 = none, or a
+        // name-keyed stand-in); the draw composes from these.
+        std::uint32_t photo_index1 = 0;
+        std::vector<std::uint32_t> grid_index1;
+        bool embedded_mayor = false;   // city[169] + 72, no store index
     };
     Lead front_page_lead(const core::NewsDigest& d) const;
     // What the page prints: the rollover's selection, or the
@@ -118,10 +127,15 @@ public:
     // catalog is AppAssets::hatless_cat(_hi) (Hatless Heads.dat), else the
     // rung's Heads.dat catalog when that file is missing.
     const assets::Sprite* photo(std::uint32_t seed, bool hi = false);
+    // The same photo for the person at entity index `index1` (retail composes
+    // from the person object; ids collide across sections 5 / 15).
+    const assets::Sprite* lead_photo(const Lead& lead, bool hi = false);
+    const assets::Sprite* photo_index1(std::uint32_t index1, bool hi = false);
 
 private:
     const AppContext& app_;
     const WorldQueries& wq_;
+    const assets::Sprite* photo_of(const core::Entity* who, std::uint32_t seed, bool hi);
     std::vector<std::pair<std::uint64_t, assets::Sprite>> photos_;
 };
 

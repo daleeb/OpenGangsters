@@ -24,6 +24,7 @@
 #include "present/camera/camera.h"
 #include "present/views/iso_view.h"
 #include "rev3_rig.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace {
@@ -73,7 +74,13 @@ struct StreetRig {
                 hq_row = g.hq_row;
             }
     }
-    goc::game::FrameContext frame() { return {fb, cam, 1, sel}; }
+    // 0x5C6010 reads the compose's hit-rect list; the rig composes so it holds what the
+    // view drew for the world and camera as they stand now.
+    goc::game::FrameContext frame() {
+        goc::game::FrameContext fc{fb, cam, 1, sel};
+        street.build_pick(fc);
+        return fc;
+    }
     const std::vector<Entity>& all() const {
         return book.world.entities().all();
     }
@@ -350,12 +357,17 @@ GOC_TEST(u10_box_buttons_arm_the_hotkey_modes) {
 }
 
 // 417 Flee = mode 4 = the End key: 0x709380 issues the stop on the
-// selection and closes the box (0x4092B9 + 0x70DA90(0)).
+// selection and closes the box (0x4092B9 + 0x70DA90(0)). (teamsched round 8):
+// the stop goes through 0x6DA370 (0x70D680): the hood under his head is the group's new leader and
+// his own order is replaced by the stop copy (kind 0, 0x80 | 0x100 | 0x10 | 2). Was: his
+// orders dropped.
 GOC_TEST(u10_box_flee_is_the_end_key_stop) {
     StreetRig r("u10_flee");
     if (skip(r)) return;
     const std::size_t hood = r.member(29);
-    if (hood == SIZE_MAX) return;
+    const std::size_t head = r.member(28);
+    if (hood == SIZE_MAX || head == SIZE_MAX) return;
+    r.book.ent(hood).head_index1 = static_cast<std::uint32_t>(head) + 1;
     float px = 0.0f, py = 0.0f;
     EXPECT(r.select(hood, 0, px, py));
     Order go;
@@ -372,7 +384,14 @@ GOC_TEST(u10_box_flee_is_the_end_key_stop) {
     EXPECT(std::holds_alternative<PickIdle>(pick));
     EXPECT(!r.street.order_box().open());
     const goc::core::OrderQueue* q = r.book.world.orders().queue(hood);
-    EXPECT(q == nullptr || !q->has_current());
+    if (r.book.world.planning()) {
+        EXPECT(q == nullptr || !q->has_current());
+    } else {
+        EXPECT(q && q->has_current() && q->current()->kind == OrderKind::GoTo &&
+               (q->current()->flags & goc::core::kOrderCopy80) != 0 &&
+               (q->current()->flags & goc::core::kOrderNoDistract) != 0 &&
+               q->pending_count() == 0);
+    }
 }
 
 // 418 Cancel: 0x70DA90(0) (disarm + close) and the selection emptied.
@@ -439,6 +458,7 @@ GOC_TEST(u10_armed_issue_disarms_and_closes_box_deny_stays) {
     r.map_point(target, tx, ty);
     in.click_x = tx;
     in.click_y = ty - 20.0f;
+    r.street.build_pick(fc);   // The compose's list follows the man just stood down
     r.book.cues.rows.clear();
     r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues, true);   // The double click issues
     EXPECT(!r.book.cues.rows.empty() &&
@@ -615,11 +635,14 @@ GOC_TEST(u10_watch_wait_pushes_hold_and_telegram) {
     std::uint8_t k = 0xFF;
     EXPECT_EQ(r.waiting_raw(m, &k), 1);
     EXPECT_EQ(static_cast<int>(k), static_cast<int>(OrderKind::GoTo));
-    // The builder's text (0x481480).
+    // The builder's text (0x481480). GAPBOOK re-pin: the "%s" is Order_name 0x561450 = the
+    // Crime.txt row's crimeString (record +0x14), which the session installs (was order_name()).
     r.w().debug_run_ticks(1);
-    const std::string want = std::string("I") + "'m waiting to do the " +
-                             std::string(goc::core::order_name(OrderKind::GoTo)) +
-                             " order.";
+    const auto& crimes = r.book.assets.crime_table;
+    const std::string verb = crimes && crimes->size() > 0
+                                 ? (*crimes)[static_cast<std::size_t>(OrderKind::GoTo)].crime
+                                 : std::string(goc::core::order_name(OrderKind::GoTo));
+    const std::string want = std::string("I") + "'m waiting to do the " + verb + " order.";
     int n = 0;
     for (const auto& t : r.w().telegram_feed().composed())
         if (t.message == want) ++n;
@@ -683,6 +706,7 @@ GOC_TEST(u10_watch_continue_releases_hold_ambush_resumes) {
     if (skip(r)) return;
     const std::size_t m = r.member(28);
     if (m == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(r.w(), m));
     r.w().orders().clear(m);
     Order amb;
     amb.kind = OrderKind::Ambush;
@@ -774,11 +798,11 @@ GOC_TEST(u10_watch_strip_states) {
     s = WatchWindows::strip_states(r.w(), lt);
     EXPECT(s.s102 == 2 && s.s103 == 2 && s.s104 == 2);
     r.book.ent(lt).arrested = false;
-    // A hood commands through his +0xBC (squad_leader1).
+    // A hood commands through his +0xBC (head_index1).
     const std::size_t hood = r.member(29);
     if (hood != SIZE_MAX) {
         s = WatchWindows::strip_states(r.w(), hood);
-        const std::uint32_t lead1 = r.w().entities().all()[hood].squad_leader1;
+        const std::uint32_t lead1 = r.w().entities().all()[hood].head_index1;
         EXPECT_EQ(s.man,
                   lead1 == 0 ? SIZE_MAX : static_cast<std::size_t>(lead1 - 1));
     }
@@ -806,6 +830,10 @@ GOC_TEST(w51_350_armed_click_with_empty_street_list_issues_nothing_and_disarms) 
     EXPECT_EQ(r.street.street_selection(), SIZE_MAX);
     PickMode pick = PickArmed{0};   // F1 Kill, armed by key with nobody on the street list
     r.stand_outdoors(target, 2);
+    // Merge 55 (lane/w51l41): 0x5C6010 reads the compose's hit-rects, so the press must
+    // land on a man the view drew - the camera is put on him (the other u10 pins centre theirs
+    // through select()).
+    r.look_at(target);
     float tx = 0.0f, ty = 0.0f;
     r.map_point(target, tx, ty);
     goc::platform::InputFrame in;

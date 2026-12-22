@@ -129,6 +129,7 @@ inline constexpr int kOptTrackId0 = 135;    // 135-138 = tracks 2..5
 inline constexpr int kOptTestId = 139;
 inline constexpr int kOptObjectivesId = 140;
 inline constexpr int kSaveNameId = 0x2470;   // U13: the name edit (recode id)
+inline constexpr int kSlotTip = 458;   // The slot rows' tooltip id (row 457 "Game Slot")
 inline constexpr int kVaultCurlTopId = 438;
 inline constexpr int kVaultCurlBotId = 400;
 
@@ -212,6 +213,9 @@ public:
         press_x_ = -1.0f;
     }
     void draw(const BookPaint& p, float mx = -1.0f, float my = -1.0f) const;
+    // Post the hovered button / slot row to the book's Tooltip clock (the vault's
+    // records carry Tooltips.dat ids: 0x62A6C0 for the piece buttons, 0x62A800 for the slot rows).
+    void post_tips(const PageSpace& ps, float mx, float my) const;
     // The per-frame service (any state): the knob drag while LMB is held
     // (0x5EC440 -> 0x7049D0), the Quit lits dropping with the
     // confirm, the CD panel's per-frame tail, and the Test.wav stream

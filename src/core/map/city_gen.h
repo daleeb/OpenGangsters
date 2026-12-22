@@ -7,18 +7,11 @@
 // World installs the bundle via World::load_generated (the shared post-load
 // bind tail).
 //
-// RNG model: the original consumes ONE global MSVC LCG for everything. This
-// port drives every LAYOUT decision (terrain roll, river march, avenues,
-// district seeds/diffusion/growth, POI placement, parks, fill) from a
-// Msvc1998Rng in the RETAIL call order of 0x5330C0 and its helpers (..11) —
-// bit-reproducible against the Python oracle
-// (block contents + exact land values).
-// Builder-INTERNAL appearance and gameplay rolls (level-array variants,
-// def_tile picks, business kinds, efficiency/till, props, names, crews,
-// park tree densities) and the train-init draws run on a SECOND LCG stream
-// so the layout stream stays oracle-checkable (B.24); single-stream
-// bit parity with the 1998 exe is therefore NOT claimed. Where retail loops
-// forever (or drops a civic) the port takes a documented reduction.
+// From GOCS v301 a fully loaded game uses the same MSVC sequence for
+// placement, cell looks, occupiers, trains and props. Old saves and tools
+// without the look tables keep the two-stream recipe checked by
+// Missing looks omit draws and cannot reproduce
+// a game seed on the shared stream.
 #pragma once
 
 #include <array>
@@ -28,10 +21,14 @@
 #include <vector>
 
 #include "core/entity/appearance.h"
+#include "core/move/birds.h"
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/move/spy_patrol.h"
+#include "core/police/fbi_pool.h"
 #include "core/rng/rng.h"
 #include "core/sim/gang.h"
+#include "core/sim/name_roll.h"
 #include "data/names/names_dat.h"
 #include "data/scenario/econ_state.h"
 #include "data/xtx/combat_tables.h"
@@ -124,6 +121,74 @@ struct CityGenParams {
     // generator built as max(24, Constants[8] / 2) men with two tag-18 sergeants (PT12);
     // a v108 city builds 0x56D040's Constants[8] tag-17 constables.
     bool generator_pre_v108 = false;
+    // W51L29 (GOCS v165): the generator before v165 (core::regen_pre_v165): the band
+    // tail seeds the HQ fronts and walks the grid's own extent, the roster men's +0x20
+    // stays the 0x460640 loop's value (+20 for every gang), a surname-only identity blob
+    // takes the named arm and the gang is named params.player_name.
+    bool generator_pre_v165 = false;
+    // (GOCS v196): true for a pre-v196 save's city, whose generator did not roll the
+    // F.B.I. agents (0x4F3EA0's loop); the load rolls the pool itself (core::regen_pre_v196).
+    bool generator_pre_v196 = false;
+    // Lane gapcity (GOCS v204): true for a pre-v204 save's city, whose parks, civics and
+    // rail-over-avenue pylons the generator built with the old stand-ins (a full street ring
+    // with lamp props, wall pieces, a per-cell tree roll; the generic civic ring; one decor-
+    // placed pylon per cell) - core::regen_pre_v204. Not retail: kept so the save meets its city.
+    bool generator_pre_v204 = false;
+    // Lane people2 (GOCS v215): true for a pre-v215 save's city, whose step 20 made
+    // min(blocks / 5, 150) + C[0] - 150 civilians (core::regen_pre_v215). Not retail: kept so the
+    // save meets its city.
+    bool generator_pre_v215 = false;
+    // (lane simrest, GOCS v254 placeholder): true for a pre-v254 save's
+    // city, whose warehouse blocks (0x545A40 case 10, the 0x54D3E0 fallbacks) took the shed /
+    // yard looks with one rotation roll and no per-cell NP +64 (core::regen_pre_v254). Not
+    // retail: kept so the save meets its city.
+    bool generator_pre_v254 = false;
+    // CITYGEN-PREMIUM-0x54E450 (lane simrest round 4, GOCS v258 placeholder): true for a
+    // pre-v258 save's city, whose premium corner blocks (0x545A40 case 16) were the stand-in
+    // (one business on (2, 1), a Lot on the centre, six type-6 yard cells) rather than
+    // 0x54E450's layout (core::regen_pre_v258). Not retail: kept so the save meets its city.
+    bool generator_pre_v258 = false;
+    // (lane simrest round 5, GOCS v259 placeholder): true for a pre-v259
+    // save's city, whose class-24 records were four EntityKind::Building anchors on the civic
+    // POIs and the church keepers as props, made before the civilians, rather than 0x654C50
+    // step 23's four Building keepers after them (core::regen_pre_v259). Not retail: kept so the
+    // save meets its city.
+    bool generator_pre_v259 = false;
+    // B-KITCHEN-BUILDERS (lane simrest round 6, GOCS v272 placeholder): the mixed blocks
+    // (0x545A40 cases 15 / 17 / 18) run 0x54D850 and the stand-in soup-kitchen phase is gone. A
+    // pre-v272 save keeps the stand-in (core::regen_pre_v272). Not retail.
+    bool generator_pre_v272 = false;
+    // B-KITCHEN-BUILDERS / (lane simrest round 8, GOCS v276 placeholder): the
+    // generated soup kitchens (0x54E450 / 0x54D850 fill passes, 0x55E8B0(cell, 0)) make their M
+    // occupier record, 0x5A1580 + the keeper init 0x5A2CD0 (the owner pairs and the rest of its
+    // draws on the decor stream), which the pre-v276 generator never made
+    // (core::regen_pre_v276). Not retail: kept so the save meets its city.
+    bool generator_pre_v276 = false;
+    // (lane simrest round 9, GOCS v277 placeholder): a pre-v277 save's city has the shops'
+    // old rolls (master() 0x1A5 before 0x1A3, before the look) and the step-28 occupier fixup
+    // instead of the builders' keepers (core::regen_pre_v277). Not retail: kept so the save meets
+    // its city.
+    bool generator_pre_v277 = false;
+    bool generator_pre_v288 = false;   // pre-ext front runner and newspaper generation
+    bool generator_pre_v301 = false;   // separate design and appearance streams
+    bool generator_pre_v299 = false;   // isolated crew draws before the H replay boundary
+    bool generator_pre_v294 = false;   // pre-R4 runner after the rosters on
+    SpyPatrol::PickObserver debug_before_spy_pick{};
+};
+
+// Lane GAPMISC r2: one generated class-35 newspaper org's init draws. Step 18 of 0x654C50
+//builds an org per newspaper POI and calls its vt+0xC 0x6EFA50, which runs the
+// class-25 init 0x702710 on the org (@0x6EFA70) and then on each of the 8 walkers it builds
+// (@0x6EFAE0, vt+0xC): per gang g = 0..3 the +0x18 hostility (vt+0x68 = 0x5A2C50) and the +0x1C
+// fear (0x5A42E0) - an AI gang (0x46C4B0, world+0x5FC + g) 118 + rand(0x2E2) % 32 / 86 +
+// rand(0x1FD) % 64; the human gang by the AI difficulty city+0x25BD: 0 -> 70 + rand(0x2DD) % 32 /
+// 100 + rand(0x1FD) % 64, 1 -> 120 + rand(0x2DE) % 32 / 86 + .., 2 -> (rand(0x2DF) % 32 - 76) as a
+// byte (180..211) / 40 + .., 3 -> 120 + rand(0x2E0) % 32 / 86 + .., other -> 118 + rand(0x2E1) % 32
+// / 86 + .. (0x702710 @0x702755-@0x702897). bx / by: the POI block.
+struct PressOrgRoll {
+    int bx = 0, by = 0;
+    std::array<std::uint8_t, 4> hostility{}, fear{};
+    std::array<std::array<std::uint8_t, 4>, 8> walker_hostility{}, walker_fear{};
 };
 
 // One placed point of interest (block coords; the city+9200.. table of §5.9).
@@ -134,12 +199,44 @@ struct CityGenPoi {
 
 // Everything the generator hands to World::load_generated + the structural
 // summary the tests/oracle assert on.
+// Generated before the command rosters. World installs these in its
+// existing store order so vehicle indices remain stable across reloads.
+struct GeneratedBoot {
+    std::array<std::uint8_t, 5> train_gaps{};
+    std::array<std::uint8_t, 64> tram_gaps{};
+    std::vector<Entity> ambient;
+    std::array<std::uint32_t, 10> hood_picks{};
+    std::array<Entity, 10> hoods{};
+    std::vector<Entity> reserve;
+    std::vector<std::string> vertical_pool, horizontal_pool;
+    std::vector<Entity> spies;
+    SpyPatrol patrol;
+    std::uint32_t warmup_rng_state = 0;
+    std::array<std::vector<std::uint8_t>, 4> garage_gaps;
+    std::uint32_t hq_rng_state = 0;
+    std::uint32_t supply_rng_state = 0;
+    std::uint32_t roster_rng_state = 0;
+    std::vector<Entity> press;  // one org followed by its eight walkers per POI
+    std::vector<BirdFlock> birds;
+    std::vector<Entity> court;
+    Entity mayor, chief, fbi_head;
+    std::uint8_t police_zeal = 0;
+    std::uint32_t population_rng_state = 0;
+    std::uint32_t traffic_rng_state = 0;
+};
+
+// The game finishes these rolls after both forces and the starting garages.
+void finish_generated_city(CityGrid& grid, data::EconState& econ, const GeneratedBoot& boot,
+                           IRng& rng);
+
 struct CityGenResult {
+    std::optional<GeneratedBoot> boot;
     CityGrid grid;
     data::EconState econ;                  // text-table-seeded live economy
     std::vector<GangDef> gangs;
     std::vector<Entity> entities;          // bosses/crews/police/civilians
     VictoryInfo victory;
+    // On the shared stream World installs names on the grid in finish_generated_city.
     std::vector<std::string> street_ver;   // W+1 vertical street names
     std::vector<std::string> street_hor;   // H+1 horizontal street names
 
@@ -152,6 +249,11 @@ struct CityGenResult {
     std::array<int, 4> avenue_rows{{-1, -1, -1, -1}};
     int centre_bx = -1, centre_by = -1;    // city centre (words 4618/4619)
     std::vector<CityGenPoi> pois;          // civics/landmarks/corners/industry
+    // (lane simrest): the warehouse blocks the builders laid (0x545A40 case 10,
+    // the 0x54D3E0 fallbacks) and the grp4-first row's NP right after the builders (before
+    // step 14 and the warm-up): 9 x 64 - 512 = +64 a block in retail (0x52C820's += 64).
+    int warehouse_blocks_built = 0;
+    std::int32_t warehouse_np_built = 0;
     // The civic doors, the words 0x545A40 writes to city+9200.. (fine {x, y}; a dropped
     // civic keeps its block coords), in the placement order: City Hall, Courthouse, F.B.I.,
     // Police HQ, Hospital, Fire Dept.
@@ -159,6 +261,12 @@ struct CityGenResult {
     // The F.B.I. record's zeal byte (org+4), 0x4F3EA0 = 128 + rand() % 80,
     // drawn on the decor stream right after the police roster.
     std::uint8_t fbi_zeal = 156;
+    // The F.B.I. agent pool the generator rolled (0x4F3EA0's loop), in pool order.
+    std::vector<FbiAgent> fbi_pool;
+    // Lane GAPMISC r2: each newspaper org's 0x702710 init draws, in POI (creation) order.
+    std::vector<PressOrgRoll> press_orgs;
+    // city+0x1210 continues through the bootstrap and later replacements.
+    std::vector<NameRoller::Grids> name_grids;
     int river_min_row = 0, river_max_row = 0;   // block rows (pre-x5)
     // Per-column river records city[1254+2x] (0x5330C0 §3.3): the march row
     // on reaching the column (pre-turn on bends; H on no-river maps), the
@@ -171,6 +279,7 @@ struct CityGenResult {
     // kept for parity) for W <= 40, W+1 for wider maps.
     std::vector<std::uint32_t> vertex_slots;
     int district_blocks = 0;               // grid slots claimed by districts
+    std::uint32_t layout_rng_state = 0;  // 0x5330C0 return, before street names
     int district_budget_total = 0;         // sum of the 12 seed budgets (0x5370B0 a4)
     int business_masters = 0;              // type-3/9 masters placed
     int civilian_count = 0;
@@ -188,6 +297,11 @@ bool load_street_pools(const std::string& data_dir,
 // NP = 0; generation's builders add 64 per placed lot, then the CC==0 ->
 // CC = NP "random capacity" fixup of 0x654C50 step 14 runs at the end).
 data::EconState econ_state_from_tables(const data::EconomyTables& tables);
+
+// Facings of a street-furniture type (the stock VehicleAndStreetFurnitureSprites.dat's first
+// detail item, **(map+0x940 + 16 * type + 4)) - the modulus of every 0x548E50 / 0x7113E0
+// facing roll. 1 for a type outside the 41-record table.
+int citygen_prop_facings(int type);
 
 // THE generator. `tables` is required; `appearance`, `names` and the street
 // pools are optional (missing -> flat-template cells / rolled placeholder
@@ -220,8 +334,9 @@ std::optional<CityGenResult> generate_city(
 //     (the byte keeps `prior`);
 //   front type 9, works: 4 * s; no works: ill_type 0 / 3 / 4 / 5 / 7 / 9 -> 2 * s, else 4 * s;
 //   any other type, or no cell: 4 * s.
-// The product is stored as a byte (LOBYTE, no cap). A kind past the table's rows reads cover 0
-// (REDUCTION: retail reads the bytes past the 150 x 15 block).
+// The product is stored as a byte (LOBYTE, no cap). The next byte is the
+// tutorial switch (clear in a generated city). REDUCTION: beyond that
+// switch there is no portable copy of the adjacent city object bytes.
 std::uint8_t premises_base_suspicion(const Cell* front, int ill_type, std::uint8_t prior,
                                      const data::CrimeTable& crime,
                                      const data::IntTable& business_suspicion);
@@ -232,9 +347,10 @@ std::uint8_t premises_base_suspicion(const Cell* front, int ill_type, std::uint8
 int premises_crime_row(int ill_type);
 // premises_suspicion_multiplier: the arm off the resolved front: 4, 2 or 1, or 0 when no arm
 // writes +0x44 (a type-3 front with no works whose cover byte is not 0 / 1 / 2). Null
-// `business_suspicion`: every cover reads 0 (4x).
+// `business_suspicion`: table bytes read 0 (4x), tutorial flag stays live.
 int premises_suspicion_multiplier(const Cell* front, int ill_type,
-                                  const data::IntTable* business_suspicion);
+                                  const data::IntTable* business_suspicion,
+                                  bool tutorial = false);
 
 // The New Game "Businesses" value (the menu's
 // DEFAULT_TERRITORY = city[2418] +0x25C8, clamped 1..50 by 0x6566A0

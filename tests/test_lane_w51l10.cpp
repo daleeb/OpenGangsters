@@ -34,7 +34,7 @@ std::optional<goc::data::CrimeTable> w51l10_crime_table() {
     return goc::data::CrimeTable::load_from_dir((fs::path(GOC_GAME_ROOT) / "Data").string());
 }
 
-// A standalone court: a D.A., a judge and `jurors` civilians (tag 16); suspects are added by
+// A standalone court: a D.A., a judge and `jurors` rigged keepers; suspects are added by
 // the test (tag-29 hoods of gang 0 by default) and one crime of the given kind is filed.
 struct W51Court {
     EntityStore ents;
@@ -57,8 +57,10 @@ struct W51Court {
         js.set_crime_table(&ct);
         da = add(22, -1);
         judge = add(21, -1);
+        // The jury is `n_jurors` rigged keepers.
+        js.rig_juror_pool(static_cast<std::size_t>(n_jurors));
         for (int i = 0; i < n_jurors; ++i)
-            jurors.push_back(static_cast<std::uint32_t>(add(16, -1)) + 1);
+            jurors.push_back(JusticeSystem::kJurorRigBase + static_cast<std::uint32_t>(i) + 1u);
     }
     std::size_t hood(int gang, bool no_employer, bool held) {
         const std::size_t i = add(29, gang);
@@ -98,7 +100,7 @@ struct W51Court {
     void bench(int hostility, int da_skill) {
         auto& all = ents.all_mutable();
         for (const std::uint32_t j1 : jurors)
-            all[j1 - 1].attitude_hostility[0] = static_cast<std::uint8_t>(hostility);
+            js.rig_juror_hostility(j1, 0, static_cast<std::uint8_t>(hostility));
         all[da].attitude_hostility[0] = static_cast<std::uint8_t>(hostility);
         all[da].stealth = static_cast<std::uint8_t>(da_skill);
     }
@@ -130,13 +132,15 @@ GOC_TEST(w51l10_informant_skips_no_employer) {
         EXPECT(all[b].convicted);
         EXPECT_EQ(all[b].gang, -1);
     }
-    // The informant test (a financial kind 0x2C, loyalty 0 under a D.A. of skill 200) arms the
-    // op record for the employed man and for nobody else.
+    // The informant test (a financial kind, loyalty 0 under a D.A. of skill 200) arms the op
+    // record for the employed man and for nobody else. Merge 62 re-stage: kind 0x25 (37, a
+    // financial kind outside 44..57), because racket kinds 44 / 45 / 48 / 51 always drop at
+    // 0x723E50 before the verdict (LABEL_23) and this fixture has no cell.
     for (int employed = 0; employed < 2; ++employed) {
         W51Court k(*ct, 12);
         const std::size_t s = k.hood(0, employed == 0, true);
         k.bench(255, 200);
-        k.crime(CrimeState::InCourt, 0x2C, 40, {s});
+        k.crime(CrimeState::InCourt, 0x25, 40, {s});
         k.record(1, 1);
         DefaultRng rng(7);
         const JusticeWeekly r = k.js.weekly_tick(k.ents, &k.gangs, rng);
@@ -451,6 +455,41 @@ GOC_TEST(w51l10_ai_assets_dismisses_paid_officers_outside_turf) {
     EXPECT(!on_payroll_of(all[go], g));
     EXPECT_EQ(static_cast<int>(all[stay].attitude_hostility[fx.g]), h_stay);
     EXPECT_EQ(static_cast<int>(all[go].attitude_hostility[fx.g]), std::min(255, 4 * h_go));
+}
+
+// 0x4B4AE0: even a head without a Patrol order contributes to
+// the local mean while he is on +0x138. A different squad list does not.
+GOC_TEST(w51l10_ai_assets_count_listed_patrol_head_between_orders) {
+    if (!w51l10_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto ct = w51l10_crime_table();
+    auto fx = w51l10_prune_fixture(ct ? &*ct : nullptr);
+    EXPECT(fx.ok);
+    if (!fx.ok) return;
+    World& w = *fx.w;
+    auto& all = w.entities_mutable().all_mutable();
+    Entity& law = all[fx.law1 - 1];
+    law.payroll.clear();
+    const std::size_t paid = fx.police[0], head = fx.police[1];
+    for (const auto i : {paid, head}) {
+        all[i].fine_col = static_cast<std::uint16_t>(fx.in_col);
+        all[i].fine_row = static_cast<std::uint16_t>(fx.in_row);
+    }
+    EXPECT(payroll_enlist(law, paid, w.entities_mutable()));
+    all[paid].attitude_hostility[fx.g] = 161;
+    all[head].attitude_hostility[fx.g] = 161;
+    all[head].raw_tag = 18;
+    auto& patrol = w.police_squads().squads(SquadList::Patrol);
+    patrol.clear();
+    patrol.emplace_back();
+    patrol.back().head_index1 = static_cast<std::uint32_t>(head + 1);
+    patrol.back().list = SquadList::Patrol;
+    w.debug_ai_payroll_prune(fx.g);
+    EXPECT_EQ(law.payroll.size(), 1u);
+    patrol.back().list = SquadList::Guard;
+    w.police_squads().squads(SquadList::Guard).push_back(patrol.back());
+    patrol.clear();
+    w.debug_ai_payroll_prune(fx.g);
+    EXPECT(law.payroll.empty());
 }
 
 // An officer in the turf above 0x80 stays only while at or under the patrol mean; with

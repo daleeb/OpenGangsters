@@ -109,7 +109,21 @@ struct W05Rig {
     std::vector<GangLedger> snap;
 
     Cell& cell() { return *grid.at_mutable(2, 2); }
-    void run() { goc::core::weekly_finance_pass(gangs, ents, &grid, nullptr, nullptr, &snap); }
+    // Retail banks a posted man inside the gang weekly's +0x1BC walk (0x6CFB30 L1214 ->
+    // 0x4C3AA0), ahead of the remit pass; World::posted_weekly does it in the rollover, so the rig
+    // stands in for that walk (bank_posted_till, the gate and the money of) before the pass.
+    void run() {
+        for (std::size_t i = 0; i < ents.size(); ++i) {
+            Entity& m = ents.all_mutable()[i];
+            if (m.post_cleared || m.raw_tag == 31) continue;
+            bool named = false;
+            for (const Cell& c : grid.cells()) named = named || c.runner_entity == i + 1;
+            if (named)
+                (void)goc::core::bank_posted_till(m, static_cast<std::uint32_t>(i + 1), gangs[0],
+                                                  &grid);
+        }
+        goc::core::weekly_finance_pass(gangs, ents, &grid, nullptr, nullptr, &snap);
+    }
     // Money the remit put in the treasury (the week's levy and wage bill are out).
     long long gain() const {
         return gangs[0].cash - 10000 + snap[0].levy_taken + snap[0].wages_paid;
@@ -410,10 +424,16 @@ GOC_TEST(w51_006_snitch_buy_posts_no_ledger) {
     EXPECT(rival != SIZE_MAX);
     if (rival == SIZE_MAX) return;
     w.debug_set_gang_cash(h, 100000);
-    const int price = w.snitch_quote(h, rival);
+    // The offer on the first city snitch (the rival's colour toggled), priced 0x631F40.
+    EXPECT(!w.spy_patrol().spies().empty());
+    if (w.spy_patrol().spies().empty()) return;
+    w.snitch_fill_all();
+    const std::uint32_t spy = w.spy_patrol().spies()[0].entity_index;
+    const int price = w.snitch_price(spy, rival, h);
+    const auto mask = static_cast<std::uint8_t>(1u << (w.gangs()[rival].colour_index & 3));
     const GangLedger before = w.gangs()[h].ledger;
     const std::int64_t cash0 = w.gangs()[h].cash;
-    const int named = w.snitch_buy(h, rival);
+    const int named = w.snitch_buy(h, spy, mask, price, {spy + 1, 0, 0});
     EXPECT(named >= 0);
     const GangLedger& after = w.gangs()[h].ledger;
     EXPECT_EQ(w.gangs()[h].cash, cash0 - price);
@@ -512,7 +532,7 @@ GOC_TEST(w51_005_set_evade_writes_the_current_accountant) {
     // A save keeps it with the man.
     w.politics_set_evade_tax(h, true);
     const std::string path =
-        (fs::temp_directory_path() / "w51l05_evade.goc").string();
+        goctest::temp_fixture("w51l05_evade");
     EXPECT(goc::core::save_world_state(w, "Scene1", path));
     World w2;
     if (w05_load(w2)) {

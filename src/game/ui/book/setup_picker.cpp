@@ -1,6 +1,7 @@
 #include "game/ui/book/setup_picker.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "core/economy/economy.h"
 #include "core/sim/business_rows.h"
@@ -80,6 +81,87 @@ bool setup_open(SetupPicker& p, const data::EconState& st, const data::Economics
     return true;
 }
 
+void setup_claim_focus(SetupPicker& p, bool other_edit_has_it, std::uint32_t now_ms) {
+    if (!p.open || other_edit_has_it) return;
+    p.box.focus = true;   // 0x5FBB70
+    p.box.caret_on = false;   // 0x5FA5A0: hidden, the blink deadline 500 ms out
+    p.box.blink_ms = now_ms + 500;
+}
+
+bool setup_prefix_search(const std::string& name, const std::vector<SetupRow>& rows, int* idx) {
+    const int count = static_cast<int>(rows.size());
+    if (count <= 0 || name.empty()) return false;   // retail would read entry -1 on an empty list
+    const std::size_t len = name.size();
+    const auto cmp = [&](int i) {
+        return std::strncmp(name.c_str(), rows[static_cast<std::size_t>(i)].name.c_str(), len);
+    };
+    int lo = 0, hi = count - 1, mid = 0;
+    bool found = false;
+    while (true) {   // 0x5418D0
+        mid = lo + ((hi - lo) >> 1);
+        const int c = cmp(mid);
+        if (c < 0) hi = mid - 1;
+        else if (c > 0) lo = mid + 1;
+        else found = true;
+        if (found) break;
+        if (hi < lo) return false;
+    }
+    int v10 = mid, v6 = mid;
+    do {   // back while the entry before matches; entry 0 itself is never tested
+        v10 = v6;
+        --v6;
+    } while (v6 > 0 && cmp(v6) == 0);
+    *idx = v10;
+    return true;
+}
+
+bool setup_type_ahead(SetupPicker& p) {
+    if (!p.open) return false;
+    std::string t = p.box.text;   // 0x541B90: trailing spaces cut, never the first character
+    for (std::size_t i = t.size(); i > 1 && t[i - 1] == ' '; --i) t.resize(i - 1);
+    const std::vector<SetupRow>& rows = p.rows();
+    int idx = 0;
+    if (t.empty() || !setup_prefix_search(t, rows, &idx)) {
+        p.sel = -1;   // +13452 := 0
+        return false;
+    }
+    const int count = static_cast<int>(rows.size());
+    p.scroll = idx;
+    if (p.scroll + kSetupRows > count) p.scroll = std::max(0, count - kSetupRows);
+    p.sel = idx;
+    p.sel_raw = idx;
+    return setup_pick_row(p, idx - p.scroll);   // 0x541FA0 then 0x542540
+}
+
+bool setup_box_type(SetupPicker& p, const std::string& text, std::size_t cap, std::uint32_t now_ms) {
+    if (!setup_has_keyboard(p)) return false;
+    bool found = false;
+    edit_for_each_cp(text, [&](unsigned cp) {
+        p.box.blink_ms = now_ms + 500;   // 0x5FAAF0
+        p.box.caret_on = true;
+        if (cp > 0xFFu || cp <= 0x1Fu || !edit_char_ok(cp)) return;
+        (void)edit_insert(p.box.text, p.box.caret, cap, static_cast<char>(static_cast<unsigned char>(cp)));
+        found = setup_type_ahead(p) || found;   // message 9, inserted or refused
+    });
+    return found;
+}
+
+bool setup_box_backspace(SetupPicker& p, std::uint32_t now_ms) {
+    if (!setup_has_keyboard(p)) return false;
+    p.box.blink_ms = now_ms + 500;
+    p.box.caret_on = true;
+    edit_backspace(p.box.text, p.box.caret);
+    return setup_type_ahead(p);   // 0x5FAAF0: posted even at column 0
+}
+
+bool setup_box_key(SetupPicker& p, EditKey k, std::size_t cap, std::uint32_t now_ms) {
+    if (!setup_has_keyboard(p)) return false;
+    p.box.blink_ms = now_ms + 500;
+    p.box.caret_on = true;
+    edit_key(p.box.text, p.box.caret, cap, k);
+    return k == EditKey::Delete ? setup_type_ahead(p) : false;   // 0x5FB400 posts; the caret keys none
+}
+
 void setup_close(SetupPicker& p) { p = SetupPicker{}; }
 
 void setup_tab(SetupPicker& p, int i) {
@@ -96,10 +178,14 @@ void setup_tab(SetupPicker& p, int i) {
     p.cat = i;
     p.cat_state[static_cast<std::size_t>(i)] = 1;
     p.scroll = 0;
-    if (p.sel >= 0) {
-        p.sel = -1;
-        setup_pick_row(p, 0);
-    }
+    p.box.text.clear();   // 0x5419F0: 0x5FB5F0(box, "") and the chosen flag off
+    p.box.caret = 0;
+    // GAPUI: with the box up (always, while the picker is) 0x5419F0 also drops the chosen flag
+    // (this[156] := 0), so the new list shows no highlight; the staged type is the row
+    // 0x541F70 re-reads at +13440 (0), as before.
+    if (p.sel >= 0) setup_pick_row(p, 0);
+    p.sel = -1;
+    p.sel_raw = 0;   // the view's top and the row both 0
 }
 
 void setup_page(SetupPicker& p, int dir) {
@@ -111,12 +197,62 @@ void setup_page(SetupPicker& p, int dir) {
         p.scroll = std::max(0, std::min(p.scroll + kSetupRows, n - kSetupRows));
 }
 
+bool setup_keys(SetupPicker& p, bool down, bool pgdn, bool up, bool pgup) {
+    if (!p.open || !(down || pgdn || up || pgup)) return false;
+    const int count = static_cast<int>(p.rows().size());
+    int& top = p.scroll;
+    int& sel = p.sel_raw;
+    if (down) {
+        ++sel;
+        if (top + kSetupRows <= sel) {
+            ++top;
+            if (top + kSetupRows > count) {
+                const int t = count - kSetupRows;
+                top = std::max(0, t);
+                if (count <= sel) sel = t + kSetupRows - 1;
+            }
+        }
+    }
+    if (pgdn) {
+        top += kSetupRows;
+        sel = top;
+        if (top + kSetupRows > count) {
+            top = count - kSetupRows;
+            sel = count - kSetupRows;
+            if (top < 0) {
+                top = 0;
+                sel = count - 1;
+            }
+        }
+    }
+    if (up) {
+        --sel;
+        if (sel == -1) sel = 0;
+        if (sel < top) top = std::max(0, top - 1);
+    }
+    if (pgup) {
+        top -= kSetupRows;
+        sel = top;
+        if (top < 0) top = sel = 0;
+    }
+    p.sel = sel;   // +13452 := 1
+    if (sel >= 0 && sel < count) {
+        const SetupRow& r = p.rows()[static_cast<std::size_t>(sel)];   // 0x541F70
+        p.kind = r.kind;
+        p.mode = r.mode;
+        p.size = r.size;
+        p.name = r.name;
+    }
+    return true;
+}
+
 bool setup_pick_row(SetupPicker& p, int i) {
     if (!p.open || i < 0 || i >= kSetupRows) return false;
     const int idx = p.scroll + i;
     const std::vector<SetupRow>& rows = p.rows();
     if (idx >= static_cast<int>(rows.size())) return false;
     p.sel = idx;
+    p.sel_raw = idx;
     const SetupRow& r = rows[static_cast<std::size_t>(idx)];
     p.kind = r.kind;   // 0x541F70: +12624 = entry +4
     p.mode = r.mode;   //           +12628 = entry +8
@@ -154,8 +290,22 @@ bool setup_site_ok(const core::World& w, const SetupPicker& p, int fc, int fr, i
     return c && c->land_value >= rec.lv_min && c->land_value <= rec.lv_max;
 }
 
+bool setup_stage_ok(const core::World& w, const SetupPicker& p, int fc, int fr, int human) {
+    // GAPUI: the staged cell may be the footprint's mean (0x5B8DC0 case 2; an Edit re-open stages the
+    // booked order's cell), so a ring's is its block centre, which the ring mask (size 8) leaves out:
+    // the centre stands for the ring's corner.
+    if (p.mode != 2 && (p.size == 8 || p.size == 9) && fc % 5 == 2 && fr % 5 == 2)
+        return setup_site_ok(w, p, fc - 1, fr - 1, human);
+    return setup_site_ok(w, p, fc, fr, human);
+}
+
 std::int32_t setup_quote(const core::World& w, const SetupPicker& p, int fc, int fr) {
     if (p.kind < 0 || !w.grid() || !w.economy()) return 0;
+    // GAPUI: 0x5B82F0 quotes at the selection's mean cell (0x408454), the block centre of a ring.
+    if (const auto m = setup_mean_cell(setup_footprint(p.size, fc, fr)); m.first >= 0) {
+        fc = m.first;
+        fr = m.second;
+    }
     const core::Cell* c = w.grid()->at(static_cast<std::uint32_t>(fc),
                                        static_cast<std::uint32_t>(fr));
     if (c && (c->master_col != 0xFFFF || c->master_row != 0xFFFF))
@@ -208,6 +358,83 @@ SetupHover setup_hover(const core::World& w, const SetupPicker& p, int human, in
             break;
     }
     return h;
+}
+
+
+SetupCells setup_footprint(int size, int col, int row) {
+    SetupCells out;
+    const int bc = col % 5, br = row % 5, ox = col - bc, oy = row - br;
+    switch (size) {
+        case 3:
+            if (bc == 2 && (br == 1 || br == 3)) out = {{col - 1, row}, {col, row}, {col + 1, row}};
+            else if ((bc == 1 || bc == 3) && br == 2) out = {{col, row - 1}, {col, row}, {col, row + 1}};
+            break;
+        case 8:
+        case 9:
+            for (int y = 1; y <= 3; ++y)
+                for (int x = 1; x <= 3; ++x)
+                    if (size == 9 || x != 2 || y != 2) out.push_back({ox + x, oy + y});
+            break;
+        default:
+            out = {{col, row}};   // size 1 (0x4EE080 case 1) and the recode's other sizes
+            break;
+    }
+    return out;
+}
+
+std::pair<int, int> setup_mean_cell(const SetupCells& cells) {
+    if (cells.empty()) return {-1, -1};
+    long sx = 0, sy = 0;
+    for (const auto& [x, y] : cells) {
+        sx += x;
+        sy += y;
+    }
+    return {static_cast<int>(sx / static_cast<long>(cells.size())),
+            static_cast<int>(sy / static_cast<long>(cells.size()))};
+}
+
+SetupCells setup_rooftop_pick(const SetupPicker& p, int col, int row) {
+    const SiteMask* mask = p.kind >= 0 ? setup_row_mask(p.sites, p.mode, p.size) : nullptr;
+    if (!mask || !mask->test(col, row)) return {};   // 0x756790's hover: the mask at the cell
+    return setup_footprint(p.size, col, row);   // size 3: empty off the side-middle cells
+}
+
+bool setup_plan_pick(const SetupPicker& p, int col, int row, int* ac, int* ar) {
+    const int ox = col - col % 5, oy = row - row % 5;
+    const SiteMask* mask = p.kind >= 0 ? setup_row_mask(p.sites, p.mode, p.size) : nullptr;
+    int n = 0;
+    for (int x = ox; x < ox + 5; ++x)
+        for (int y = oy; y < oy + 5; ++y)
+            if (mask && mask->test(x, y)) ++n;
+    if (n == p.size || p.size == 8 || p.size == 9) {
+        int c = ox, r = oy;   // 0x4EDEE0: a2 / a3 stay the block origin when nothing is found
+        const auto hit = [&](int x, int y) { return mask && mask->test(x, y); };
+        if (p.size == 1) {
+            bool found = false;
+            for (int x = ox; x < ox + 5 && !found; ++x)
+                for (int y = oy; y < oy + 5; ++y)
+                    if (hit(x, y)) {
+                        c = x;
+                        r = y;
+                        found = true;
+                        break;
+                    }
+        } else if (p.size == 3) {
+            if (hit(ox + 2, oy + 1)) { c = ox + 2; r = oy + 1; }
+            else if (hit(ox + 3, oy + 2)) { c = ox + 3; r = oy + 2; }
+            else if (hit(ox + 2, oy + 3)) { c = ox + 2; r = oy + 3; }
+            else if (hit(ox + 1, oy + 2)) { c = ox + 1; r = oy + 2; }
+        } else {
+            c = ox + 1;
+            r = oy + 1;
+        }
+        *ac = c;
+        *ar = r;
+        return true;
+    }
+    *ac = ox + 2;
+    *ar = oy + 2;
+    return false;
 }
 
 }  // namespace goc::game::ui::book

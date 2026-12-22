@@ -21,9 +21,11 @@
 // accepted. The walk runs to the destination's door point (0x5D25A0's
 // second door snap on a copy).
 //
-// Reductions (documented): exits/entries still TELEPORT between the cell
-// and its door point (the route builder's own exit leg is not modelled);
-// a building with no usable door falls back to the nearest walkable cell
+// Stage 2 (lane gaps1to1 r5): exits and entries are walked: the errand's
+// walk leaves through the door the scan found (0x564060's start arm, MovementSystem::walk_out_to)
+// and the entry 0x568870 (0x5D2740 L484) walks from the door point onto the building cell (the
+// destination arm's 0x565120 leg); both were set-downs.
+// Reductions (documented): a building with no usable door falls back to the nearest walkable cell
 // (the stand-in for the vt+0x30 place-into-world fallback 0x5DB940); a Lot
 // (type 1) position takes retail's 200x160 0x60AD60 spiral to the nearest cell with an
 // own door (predicate 0x60DB10 read from the exe bytes). The picker's cell tests
@@ -36,6 +38,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -78,6 +81,75 @@ public:
               const OrderSystem* orders, IRng& rng, int tick_scale = 1);
 
     std::size_t civilian_count() const { return civs_.size(); }
+    // S2: tick() / tail_acts() as per-man calls inside the man's own update.
+    bool person_pass_begin(std::size_t n_entities);
+    void update_person(std::size_t entity_index, EntityStore& entities, MovementSystem& movement,
+                       const OrderSystem* orders, IRng& rng, int tick_scale);
+    void tail_person(std::size_t entity_index, EntityStore& entities, MovementSystem& movement,
+                     IRng& rng, OrderSystem* orders = nullptr);
+    // Carry r9: 0x5D2740 steps +0x44 and, on its 16th, runs vt+0x58
+    // (the pending-message play 0x5A3C70) before the goal switch. The civilian steps here; the
+    // index of each man whose step landed on a multiple of 16 is queued for World::run_street_looks
+    // (the same tick) to play. Transient: empty at every tick boundary, never saved.
+    std::vector<std::uint32_t>& base_play_requests() { return base_play_; }
+    // The errand machine's state for one civilian (the pins and the save test read it).
+    struct CivProbe {
+        std::uint32_t entity = 0;   // the civilian's entity index
+        std::uint8_t code = 0;   // order +0xC bits 10-14: 0 errand due, 1 walk, 2 stand due
+        int stop = -1;           // the Stop goal's count, -1 = none
+        bool walking = false;
+        // CIVACT: +0x64 bit 7, the act goal's kind (+8, 0xFF none), its stage and counters.
+        bool act_bit = false;
+        std::uint8_t act_kind = 0xFF, act_stage = 0, act_t9 = 0, act_t10 = 0;
+        std::size_t act_out = 0, act_back = 0;   // detour goals still to run
+        int onlook = -1;   // B: the join's Stop under the walk, -1 = none
+        bool stop12 = false;               // The Stop is goal type 12
+        std::uint32_t stop12_target1 = 0;  // Round 10: its +12 (entity index + 1)
+    };
+    // The civilian's top goal is a Stop of type 12 (the join's, standing).
+    bool stop12_on_top(std::size_t entity_index) const;
+    CivProbe probe(std::size_t k) const {
+        CivProbe p;
+        if (k < civs_.size()) {
+            const Civ& c = civs_[k];
+            p.entity = c.entity_index;
+            p.code = c.code;
+            p.stop = c.rest_ticks;
+            p.onlook = c.onlook_rest;
+            p.stop12 = c.stop12;
+            p.stop12_target1 = c.stop12 ? c.stop12_target1 : c.onlook_target1;
+            p.walking = c.mode == Mode::Walking;
+            p.act_bit = c.act_bit;
+            p.act_kind = c.act_kind;
+            p.act_stage = c.act_stage;
+            p.act_t9 = c.act_t9;
+            p.act_t10 = c.act_t10;
+            p.act_out = c.act_out.size();
+            p.act_back = c.act_back.size();
+        }
+        return p;
+    }
+    // Test seam (the CIVACT pins): set civ k's +0x64 bit 7.
+    void set_act_bit(std::size_t k, bool on) {
+        if (k < civs_.size()) civs_[k].act_bit = on;
+    }
+
+    // Advance the detour's type-1 Stop. True on the update that pops it.
+    static bool detour_stop_step(Entity& e, const MovementSystem& movement,
+                                 int& count, IRng& rng, int tick_scale);
+
+    // CIVACT (lane civilians): 0x5DDDC0, the civilian's ambient act, the tail of 0x5D2740
+    // (@0x5D6A3F, thunk 0x40518C) when this update's walk step set var_58 (MovementSystem::
+    // act_gate). Run on the heavy phase after the movement pass, in civs order. Every 32nd
+    // update of the man's +0x44 byte (Entity::look_tick; the director steps it, 0x5D2740 L505),
+    // a walking civilian with no +0x64 bit 7 draws rand(0x2AE) & 7; on 0 he sets the bit and
+    // pushes a kind-14 goal (0x5614D0) whose sub-kind rand(0x2AF) & 0x1F picks; vt+0x80 then
+    // (0x5D7110) starts it. Returns the acts started.
+    int tail_acts(EntityStore& entities, MovementSystem& movement, IRng& rng);
+    // PERACTOR S1: one man of tail_acts (true when his act roll ran).
+    bool tail_act_one(std::size_t k, EntityStore& entities, MovementSystem& movement, IRng& rng);
+    // 0x5DDDC0 on civ k alone, past the walk gate (public for the pins): true = an act started.
+    bool act_roll(std::size_t k, EntityStore& entities, MovementSystem& movement, IRng& rng);
     std::size_t walking_count() const {
         std::size_t n = 0;
         for (const Civ& c : civs_)
@@ -89,8 +161,11 @@ public:
     // up to `target` = Constants CIVILIANS_IN_CITY, 2000 stock). Fresh
     // civilians spawn inside a random building and join the wander loop.
     // Returns the number spawned (0 on an intact city).
-    int weekly_replenish(EntityStore& entities, MovementSystem& movement,
-                         IRng& rng, int target);
+    // N = target - (the live civilians + priests) in one go, no cap; `init` is
+    // vt+0xC = 0x5D1FB0 (person_init.h civ_init2_5D1FB0) on each fresh civilian, which places
+    // him. R1 (unsettled): the Inside rest draw (16 + rand % 32) stays the director's own.
+    int weekly_replenish(EntityStore& entities, MovementSystem& movement, IRng& rng,
+                         int target, const std::function<void(Entity&)>& init);
 
     // (the mode-3 redistribute): the weekly civ16 reset
     // 0x5D1EC0 (the 0x660B70 bank walk's vt+0x50) sets order+0x0C bits
@@ -102,7 +177,8 @@ public:
     // value beats the threshold stops with probability LV/256; >= 100
     // samples once one was accepted. Applied at the rollover (retail: the
     // first update after it). Returns the civilians moved.
-    int weekly_redistribute(EntityStore& entities, MovementSystem& movement, IRng& rng);
+    int weekly_redistribute(EntityStore& entities, MovementSystem& movement, IRng& rng,
+                            OrderSystem* orders = nullptr);
     // 0x606DC0 alone (public for the pin).
     bool pick_redistribute(const MovementSystem& movement, IRng& rng, int& col,
                            int& row) const;
@@ -118,6 +194,10 @@ public:
     // onto the home at sub 48/48. Returns false (no move) when no home
     // could be found.
     bool weekly_home(Entity& e, std::size_t index, MovementSystem& movement, IRng& rng) const;
+    // The draws of that step on a bare home cell (the F.B.I. pool's agents are records,
+    // not entities): the 0x609CF0 gate, else the 0x606FF0(9) re-pick, which becomes the home.
+    // Returns false when no home could be found (the cell is left as it was).
+    bool weekly_home_cell(int& hc, int& hr, const MovementSystem& movement, IRng& rng) const;
 
     // ---- the retail primitives (public for the pins) ---------------
     struct DoorPoint {
@@ -128,6 +208,12 @@ public:
     // side) always and one travel-axis sub draw on success.
     bool door_exit(int fc, int fr, const MovementSystem& movement, IRng& rng,
                    DoorPoint& out) const;
+    // 0x6071E0 on a Pos6 in place, as 0x4DB700 @0x4DBB25 calls it on
+    // its copy of the criminal's position: the Lot spiral and the block-centre / master
+    // redirect write the Pos as they go (kept when the door scan then fails); a
+    // door onto pavement moves it just outside with the scan's subs. Same draws as door_exit.
+    bool pos_door_exit(int& col, int& row, int& sub_x, int& sub_y,
+                       const MovementSystem& movement, IRng& rng) const;
     // / S17: 0x607530, the gang AI's door point (Consolidate's GoTos) for gang
     // `gang` on (fc, fr): 0x6071E0's scan behind a block-centre arm that searches the
     // block's ring for a cell the gang runs or protects (0x609CF0 draws on each).
@@ -135,6 +221,22 @@ public:
                    DoorPoint& out) const;
     // The same predicate without the draws (does ANY side work?).
     bool has_door(int fc, int fr, const MovementSystem& movement) const;
+    // (lane gapsp3): 0x60A510 (thunk 0x404B38), the compound resolvers'
+    // door test on a cell: at a block centre the scan steps one column west and fails when that
+    // cell is no building (0x6071E0 has no such gate), then has_door.
+    bool door_60a510(int fc, int fr, const MovementSystem& movement) const;
+    // 0x5C4610 (thunk 0x408AEE) on the point (col, row), whatever the
+    // cell: a type 3 / 9 part moves to its master (vt+0x11C), a type 6 / 7 / 8 cell to its
+    // compound's anchor (0x5C4950 / 0x5C4700 / 0x5C4A60, the least column then row of the block's
+    // nine inner cells of the same kind that pass 0x60A510; none: the block's far corner,
+    // @0x5C4950),
+    // every other cell stays. A point off the grid stays.
+    void resolve_5c4610(int& col, int& row, const MovementSystem& movement) const;
+    // 0x564060's start / dest arm: the door scan 0x4065F0 = 0x6071E0 on the
+    // point; none found: 0x408AEE = 0x5C4610 on it (it always answers 1) and the scan AGAIN on the
+    // resolved point, a second start-side draw when the point did not move.
+    bool door_exit_5c4610(int fc, int fr, const MovementSystem& movement, IRng& rng,
+                          DoorPoint& out) const;
     // 0x609CF0, the weekly recruiting-site road-exit gate (one
     // rand % 4 draw once the front gate passes; null rng = a no-draw probe). The front gate
     // and an office's link cell: GetType 1..10, flags & 0x480 clear, works state 0
@@ -171,13 +273,18 @@ public:
     // for a walker the director does not keep (city+0x64's hoods): 0x606840 from where he
     // stands, the run bit rand(0x281) & 0x3F == 0, 0x6071E0 on a copy of the destination,
     // and the walk to that door point. A man on a building cell leaves through one of its
-    // doors first (the civilian walker's reduction: the route's exit leg teleports; no door
+    // doors first (walked since gaps1to1 r5: 0x564060's start arm, walk_out_to; no door
     // falls back to the nearest walkable cell). False, and no walk, when no destination or
     // exit is found (retail's vt+0x30 place-into-world fallback is not modelled).
     bool person_errand(Entity& e, std::size_t entity_index, MovementSystem& movement,
                        IRng& rng) const;
 
 private:
+    std::vector<std::uint32_t> base_play_;
+    void step_tick(Entity& e, std::size_t index) {   // 0x5D2740
+        ++e.look_tick;
+        if ((e.look_tick & 0xFu) == 0) base_play_.push_back(static_cast<std::uint32_t>(index));
+    }
     // GOCS v13 serialization entry points (core/sim/save_state.cpp): civ
     // wander records (mode/rest/target) round-trip in live vector order —
     // the wander loop's RNG draws follow civs_ iteration order.
@@ -190,13 +297,78 @@ private:
         std::uint32_t entity_index = 0;
         Mode mode = Mode::Inside;
         bool yielded = false;   // an explicit order took control
-        int rest_ticks = 0;
+        // The errand machine's code (order +0xC bits 10-14, 0x5D2740 f.474): 0 errand due,
+        // 1 errand walk out (a code-1 arm at its end), 2 stand due (the Stop goal is pushed next
+        // update). A flee zeroes it (0x5DBF30 f.31).
+        std::uint8_t code = 0;
+        // The Stop goal's count (0x565C30 +8, 0x5D2740 f.519-f.560): -1 = no Stop goal on the
+        // stack; >= 0 = standing, popped at the first update with frame 0 and count <= 0.
+        int rest_ticks = -1;
         std::uint16_t building_col = 0, building_row = 0;   // current/target building
+        // CIVACT (lane civilians, GOCS v224): +0x64 bit 7 (set by 0x5DDDC0 and by every act
+        // start / end, cleared only by the 1-in-8 rand(0x296) at the head of vt+0x80 0x5D7110
+        // and by the ctor 0x5D1D20).
+        bool act_bit = false;
+        // The kind-14 act goal over his errand walk: +8 the sub-kind (0xFF = none), +9 / +10
+        // its counters. Stage: 1 walking the 0x565120 detour out to the spot, 2 the act goal on
+        // top (0x5D2740 case 0xE), 3 walking the detour back. The detour goals are world px
+        // (cell * 96 + sub) and their sign bytes, front = the next to run.
+        struct ActGoal {
+            std::int32_t x = 0, y = 0;
+            std::int8_t gx = 0, gy = 0;
+        };
+        std::uint8_t act_kind = 0xFF;
+        std::uint8_t act_stage = 0;
+        std::uint8_t act_t9 = 0, act_t10 = 0;
+        std::vector<ActGoal> act_out, act_back;
+        // A second 0x5DDDC0 can put another act over a detour after
+        // 0x5D7110 clears bit 7. Keep the interrupted goals in stack order.
+        struct ActLayer {
+            std::uint8_t kind, stage, t9, t10;
+            bool run;
+            std::vector<ActGoal> out, back;
+        };
+        std::vector<ActLayer> interrupted;
+        // -1 absent, 0..16 type-1 Stop, -2 popped with +0x64 bit 0
+        // still set until the next case-2 step (0x5D2740,827).
+        static constexpr int kResumeKerb = -2;
+        int kerb_stop = -1;
+        bool act_run = false;
+        bool detour_gate = false;   // transient, consumed in this update
+        // B (GOCS v234): the Stop goal a join 0x5DD910 pushed under its walk to
+        // the spot (0x402DB0: mode 0, count 127 + rand(0x2A7) & 0x7F): -1 = none. When the walk's
+        // goals end it is the top goal (rest_ticks); its pop leaves code 0, so an errand follows.
+        int onlook_rest = -1;
+        // Stage 2 (GOCS v248): the standing (rest_ticks) is a Stop goal of type 12
+        // (0x565790, pushed by a join 0x5DD910 / 0x5DD870 under its walk), not the type-1 stand
+        // (0x565C30) of code 2 or indoors. Bribe 0x4D0060 / Intimidate 0x4D1200 read it
+        // (0x563190(+0x54)+5 == 12, @0x4D0644 / @0x4D1774).
+        bool stop12 = false;
+        // Round 10 (GOCS v261 tail): the type-12 Stop's +12, the man he faces
+        // (entity index + 1; 0 = none, a pre-v261 file's): the join's a3. `onlook_target1` is
+        // the one under the walk (with onlook_rest); it moves to stop12_target1 at the walk's end.
+        std::uint32_t stop12_target1 = 0;
+        std::uint32_t onlook_target1 = 0;
     };
+    // S1: one civilian's brain step, the body of tick()'s pass over civs_.
+    void update_one(Civ& c, EntityStore& entities, MovementSystem& movement, const OrderSystem* orders,
+                    IRng& rng, int tick_scale);
+    // CIVACT helpers (civilian_director.cpp).
+    void act_vt80(Civ& c, Entity& e, MovementSystem& movement, IRng& rng) const;
+    void act_start_0x5D7110(Civ& c, Entity& e, MovementSystem& movement, IRng& rng) const;
+    void act_walk_setup(Civ& c, Entity& e, MovementSystem& movement) const;
+    void act_clear(Civ& c, MovementSystem& movement) const;
+    // One update of an act in hand (0x5D2740 case 2 on a detour goal / case 0xE on the act).
+    void act_update(Civ& c, Entity& e, MovementSystem& movement, IRng& rng, int tick_scale) const;
+    bool act_walk_step(Civ& c, Entity& e, MovementSystem& movement, IRng& rng,
+                       int tick_scale) const;
 
     const CityGrid* grid_ = nullptr;
     const PersonLookTables* appearance_ = nullptr;
     std::vector<Civ> civs_;
+    std::vector<std::int32_t> civ_of_;   // S2: entity index -> civs_ index (-1), per heavy tick
+    void tail_join_one(Civ& c, EntityStore& entities, MovementSystem& movement,
+                       OrderSystem* orders = nullptr);
     std::vector<std::uint32_t> buildings_;   // replenish spawn cells (row<<16|col)
     std::vector<TemplateExits> exits_ = stock_template_exit_table();
     RiverCourse river_;

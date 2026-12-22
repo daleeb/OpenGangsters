@@ -13,6 +13,7 @@
 #include "core/orders/orders.h"
 #include "game/frame_context.h"
 #include "game/input_router.h"
+#include "game/setup_cover.h"
 #include "game/ui/area_band.h"
 #include "game/ui/book/clipboard_panel.h"
 #include "game/ui/book_layout.h"
@@ -417,10 +418,36 @@ GOC_TEST(rev7_r7_layer_over_a_single_card_stages_and_toggles) {
     r.st.map_zoom = ui::kBookMapRoofLevel;   // a ground pick stages at Rooftop
     r.st.map_dirty = true;
     r.screen->map.draw(paint, -1.0f, -1.0f);
-    const ui::WidgetRect wr = book::book_map_wrect(r.st, ps);
-    const float xs = static_cast<float>(wr.x + wr.w / 2) + 6.0f;
-    const float ys = static_cast<float>(wr.y + wr.h / 2) + 4.0f;
+    // Re-pin (0x7564E0): a mode-1 press acts only on a cell lit in the page's
+    // plane, so the press lands on a lit Go To cell (the pavement plane), not the map centre.
     book::arm_job_card(r.st, kind);
+    r.st.strip_cover.refresh(r.world);
+    const goc::game::SiteMask* plane =
+        goc::game::ground_page_plane(r.st.strip_cover.sites, kind);
+    int lc = -1, lr = -1;
+    const goc::core::CityGrid& g = *r.world.grid();
+    for (int y = 4; y < static_cast<int>(g.fine_height()) - 4 && lc < 0; ++y)
+        for (int x = 4; x < static_cast<int>(g.fine_width()) - 4; ++x)
+            if (plane && plane->test(x, y) &&
+                g.block_claims(static_cast<std::uint32_t>(x / 5),
+                               static_cast<std::uint32_t>(y / 5)) != nullptr &&
+                (*g.block_claims(static_cast<std::uint32_t>(x / 5),
+                                 static_cast<std::uint32_t>(y / 5)))[static_cast<std::size_t>(
+                    r.world.entities().all()[t.lead].gang)] != 0) {
+                lc = x;
+                lr = y;
+                break;
+            }
+    EXPECT(lc >= 0);
+    if (lc < 0) return;
+    r.st.map_cx = ui::book_cell_world(lc);
+    r.st.map_cy = ui::book_cell_world(lr);
+    r.st.map_dirty = true;
+    r.screen->map.draw(paint, -1.0f, -1.0f);
+    const ui::WidgetRect wr = book::book_map_wrect(r.st, ps);
+    const ui::BookMapProj pj = book::book_map_proj(r.st, ps, r.world.grid());
+    const float xs = static_cast<float>(wr.x) + pj.px_x(ui::book_cell_world(lc));
+    const float ys = static_cast<float>(wr.y) + pj.px_y(ui::book_cell_world(lr));
     r.st.target_staged = false;
     EXPECT(press(r.screen->map, ps, book::kMapFilterId0 + 1));
     EXPECT(r.st.lt_area_on);
@@ -554,8 +581,9 @@ GOC_TEST(rev7_r7_clipboard_bare_plate_is_dead_paper) {
     book::clipboard_open(r.bx());
     EXPECT(r.st.cb.open);
     if (!r.st.cb.open) return;
-    WidgetList gl, tl, tb;
+    WidgetList gl, tl, tb, cl;
     r.screen->gang.layout(ps, gl);
+    r.screen->chrome.curls().layout(ps, cl);   // The curls left the tail
     r.screen->chrome.tail().layout(ps, tl);
     r.screen->chrome.tabs().layout(ps, tb);
     const Widget* plate = find_widget(gl, book::kClipBackId);
@@ -565,7 +593,7 @@ GOC_TEST(rev7_r7_clipboard_bare_plate_is_dead_paper) {
     for (int y = plate->rect.y; y < plate->rect.y + plate->rect.h; y += 3)
         for (int x = plate->rect.x; x < plate->rect.x + plate->rect.w; x += 3) {
             const Widget* g = gl.at(x, y);
-            if (!g || g->id != book::kClipBackId || tl.at(x, y) || tb.at(x, y)) continue;
+            if (!g || g->id != book::kClipBackId || tl.at(x, y) || tb.at(x, y) || cl.at(x, y)) continue;
             ++bare;
             if (r.screen->hit(s.fc, static_cast<float>(x), static_cast<float>(y)) == 9) ++deny;
         }

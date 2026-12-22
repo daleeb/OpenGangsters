@@ -172,8 +172,8 @@ GOC_TEST(regrade40_flee_end_distance) {
     EXPECT(goc::core::flee_far_enough(n, threat));
 }
 
-// §1.2 (0x5DBF30): a civilian on the street flees — an auto
-// GoTo preempts his queue, away from the threat; it ends 10 cells out.
+// §1.2 (0x5DBF30): a civilian on the street flees — goal 5, the straight run away from
+// the threat (carry r12: no preempting GoTo); it ends 10 cells out.
 GOC_TEST(regrade40_start_flee_preempts_and_ends) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");
@@ -197,12 +197,11 @@ GOC_TEST(regrade40_start_flee_preempts_and_ends) {
     EXPECT(orders.start_flee(civ, thr, const_cast<goc::core::EntityStore&>(w->entities()),
                              w->movement()));
     EXPECT_EQ(all[civ].flee_from1, static_cast<std::uint32_t>(thr) + 1);
+    // Carry r12: goal 5 is retail's straight run (0x5D2740 case 5), with no
+    // GoTo preempting the queue and no walk under it (0x5DBF30 pushes the goal on the emptied list).
     const goc::core::Order* cur = w->orders().queue(civ)->current();
-    EXPECT(cur && cur->kind == OrderKind::GoTo);
-    if (cur) {
-        EXPECT((cur->flags & goc::core::kOrderAutoIssued) != 0);
-        EXPECT(cur->dest_row < all[civ].fine_row || all[civ].fine_row == 0);
-    }
+    EXPECT(!(cur && cur->kind == OrderKind::GoTo && (cur->flags & goc::core::kOrderAutoIssued) != 0));
+    EXPECT(!all[civ].flee_walk);
     // A second notify while running is ignored.
     EXPECT(!orders.start_flee(civ, thr, const_cast<goc::core::EntityStore&>(w->entities()),
                               w->movement()));

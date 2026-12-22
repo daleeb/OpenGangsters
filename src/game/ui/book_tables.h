@@ -11,6 +11,7 @@
 // later override these tables).
 #pragma once
 
+#include "core/orders/orders.h"
 #include "game/ui/book_layout.h"
 
 namespace goc::game::ui {
@@ -23,6 +24,8 @@ namespace goc::game::ui {
 // (0x5E5920/0x5E5C40); the recode has no mode-4 page, but the stash rule
 // skips it like the city map, so the id stays named.
 enum class BookLeft : int {
+    // GU22: setMode's a2 == 0, the left page unchanged (no left-page guard).
+    Keep = 0,
     Restore = 1,
     Map = 2,          // City Maps SECTION: the full-spread map (tab 706)
     Gang = 3,         // gang page + person card + orders/reports book
@@ -106,6 +109,13 @@ inline PageRect tab_rect_l(int k) {
 inline PageRect tab_rect_r(int k) {
     return {kTabStripRX + kTabPitch * k, 0, 68, 39};
 }
+// The tab strips' Tooltips.dat rows (the record's tooltip id 100 / 104 = row + 1;
+// the strip hit 0x62A940 adds the tab index): left 99-102 Lieutenants / Accountant / Lawyer /
+// Diplomacy, right 103-106 Newspaper / Graphs / City Maps / Game Options.
+inline constexpr int kTabTipRow0 = 99;
+// The map spread's strips: zoom (records' tooltip id 217 -> row 216 + i, 3 items) and
+// filter (220 -> row 219 + i, 10 items).
+inline constexpr int kMapZoomTipRow0 = 216, kMapFilterTipRow0 = 219;
 // Corner curls (the LR fr121/fr123 berths kBCurlTop/kBCurlBot; the retail
 // records +364 / +350 = widgets 438 help / 400 "Hit the streets!"
 // §8): the recode's context return / close page; while planning the
@@ -116,6 +126,7 @@ inline PageRect kCurlBotHit{599, 427, 41, 53};
 // Tooltips.dat / Help.dat; the record's 1-based ids 109): "Hit the
 // streets!" / "HIT THE STREETS!. This button begins the Working Week."
 inline constexpr int kHitStreetsTip = 108;
+inline constexpr int kHelpTip = 107;   // the top curl (widget 438): Tooltips.dat row 107 "Help"
 inline constexpr int kHitStreetsHelp = 108;
 // The newspaper's corner fold (News fr27 at (600,427)).
 inline PageRect kNewsFoldHit{600, 427, 40, 53};
@@ -189,5 +200,36 @@ inline constexpr int kEconomyPct[3] = {80, 100, 120};
 // Opponents AI names per band (DEFAULT_OPPONENTS 0..3).
 inline const char* kOpponentNames[4] = {"Passive", "Normal",
                                                   "Aggressive", "Random"};
+
+// ---- the job-card page names (0x5AA9B0) and the kind -> page map (0x5AAB40) ----
+// 0x5AA9B0 (thunk 0x404269; 05A/005AA9B0): a job-card page code -> its text;
+// the default is "NOTHING". The card / report rows read this, not core::order_name
+// (which stays the recode's log / telegram name).
+inline const char* job_page_name(int page) {
+    static const char* const kN[31] = {
+        "NOTHING",      "Buy premises",  "Set up business", "Run business",
+        "Collect protection", "Adjust protection", "Export", "Donate",
+        "Guard business", "Patrol", "Explore", "Recruit", "Go to", "Bribe",
+        "Intimidate", "Extort", "Raid", "Kidnap", "Smash up", "Assault", "Torch",
+        "Bomb", "Kill", "Ambush", "Audit", "Bribe", "Employ police", "Go straight",
+        "Launch campaign", "Withdraw from campaign", "Resume crime"};
+    return page >= 1 && page <= 30 ? kN[page] : kN[0];
+}
+// 0x5AAB40 (thunk 0x404F39; 05A/005AAB40): an order kind -> its job-card page.
+inline int job_page_of(core::OrderKind k) {
+    switch (static_cast<int>(k)) {
+        case 0: case 30: return 12;
+        case 1: return 8;   case 2: return 3;   case 5: return 5;  case 6: return 1;
+        case 7: return 4;   case 8: return 7;   case 9: return 2;  case 12: return 10;
+        case 14: return 9;  case 15: return 11; case 17: return 13; case 18: return 15;
+        case 19: return 14; case 20: return 17; case 21: return 16; case 23: return 23;
+        case 24: return 19; case 25: return 21; case 26: return 22; case 27: return 18;
+        case 28: return 20; case 31: return 6;  case 36: return 24; case 38: return 26;
+        case 39: return 27; case 40: return 28; case 41: return 25; case 42: return 30;
+        case 43: return 29;
+        default: return 0;
+    }
+}
+inline const char* order_ui_name(core::OrderKind k) { return job_page_name(job_page_of(k)); }
 
 }  // namespace goc::game::ui

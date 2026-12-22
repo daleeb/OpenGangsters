@@ -8,10 +8,18 @@
 
 namespace goc::core {
 
+// A man who died. Retail's reports read the casualty off his book record and the paper's
+// count off the week's own events, so a man the limbo drain 0x663A00 deleted is still one of the
+// week's dead; the recode's tombstone (World::destroy_person: EntityKind::Unknown) has lost `alive`,
+// and carries Entity::died for these readers instead.
+bool NewsDigestFeed::is_dead(const Entity& e) {
+    return (e.kind == EntityKind::Person && !e.alive) || (e.kind == EntityKind::Unknown && e.died);
+}
+
 int NewsDigestFeed::dead_count(const World& w) {
     int dead = 0;
     for (const Entity& e : w.entities().all())
-        if (e.kind == EntityKind::Person && !e.alive) ++dead;
+        if (is_dead(e)) ++dead;
     return dead;
 }
 
@@ -23,16 +31,13 @@ int NewsDigestFeed::dead_baseline(const World& w) {
 std::vector<std::uint32_t> NewsDigestFeed::dead_ids(const World& w) {
     std::vector<std::uint32_t> ids;
     for (const Entity& e : w.entities().all())
-        if (e.kind == EntityKind::Person && !e.alive) ids.push_back(e.id);
+        if (is_dead(e)) ids.push_back(e.id);
     return ids;
 }
 
 void NewsDigestFeed::rebase(const World& w) {
     digest_ = NewsDigest{};
     prev_dead_ = dead_baseline(w);
-    // Load paths seed the PREVIOUS set with all current corpses (the
-    // documented one-week face undercount).
-    prev_dead_ids_ = dead_ids(w);
     // The gang mayor and the campaigners as they stand. Retail
     // keeps no snapshot a load could lose: its campaign stories are the
     // week's own press events (0x596640 walks event classes 15 and 17 into
@@ -83,27 +88,10 @@ void NewsDigestFeed::restore_snapshot(const World& w, const Snapshot& s) {
 }
 
 void NewsDigestFeed::rollover(const World& w) {
-    // Deaths delta + the week's NEW dead (the set diff vs the previous
-    // rollover's corpses) for the secondary photo grid.
-    int dead_now = 0;
-    std::vector<std::uint32_t> ids;
-    for (const Entity& e : w.entities().all())
-        if (e.kind == EntityKind::Person && !e.alive) {
-            ++dead_now;
-            ids.push_back(e.id);
-        }
+    // Deaths delta (the corpse-count delta since the previous rollover).
+    const int dead_now = dead_count(w);
     digest_.deaths = prev_dead_ >= 0 ? dead_now - prev_dead_ : 0;
-    digest_.dead_faces.clear();
-    if (prev_dead_ >= 0)
-        for (const std::uint32_t id : ids) {
-            if (digest_.dead_faces.size() >= 8) break;
-            bool old_corpse = false;
-            for (const std::uint32_t p : prev_dead_ids_)
-                if (p == id) { old_corpse = true; break; }
-            if (!old_corpse) digest_.dead_faces.push_back(id);
-        }
     prev_dead_ = dead_now;
-    prev_dead_ids_ = std::move(ids);
     const int mayor_now = w.politics().mayor_gang;
     digest_.mayor_new = mayor_now >= 0 && mayor_now != prev_mayor_;
     // Election-news deltas (0x59B7B0 race begin / 0x59AD30 enters /

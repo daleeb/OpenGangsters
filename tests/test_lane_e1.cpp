@@ -407,14 +407,16 @@ GOC_TEST(e1hq_raided_hideaway_moves_or_plants_new_hq) {
         EXPECT_EQ(after.hq_col, hq_c);
         EXPECT_EQ(after.hq_row, hq_r);
         if (with_office && office) {
-            // The first kind-10 premises in store order: the new office or the stock HQ.
+            // The first kind-10 premises on the +0x1FC list: 0x6E0890's column-major
+            // order, an install since the rebuild (the new office) after the stock HQ.
             const Cell* first = nullptr;
-            for (const Cell& c : w.grid()->cells())
-                if (c.premises && c.premises->owner_gang == static_cast<int>(g) &&
-                    c.premises->ill_type == 10 && c.master_col == 0xFFFF) {
-                    first = &c;
+            for (const std::uint32_t v : w.debug_premises_list(g)) {
+                const Cell* c = w.grid()->at(v & 0xFFFFu, v >> 16);
+                if (c && c->premises && c->premises->ill_type == 10) {
+                    first = c;
                     break;
                 }
+            }
             EXPECT(first != nullptr);
             if (first) {
                 EXPECT_EQ(after.hideaway_col, static_cast<int>(first->fine_col));

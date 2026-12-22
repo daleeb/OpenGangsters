@@ -20,14 +20,15 @@
 // 0x800 plane phase +408, the block label this[120..126]) and draws the map
 // below the strip through present::CityPlanView at the HUD scale S.
 // Recode reductions (the Rooftop's, game/ui/rooftop_window.h):
-//  * the window frame (8x25 border + title bar) is not drawn; the strip sits
-//    at the screen top and the map starts under it;
-//  * the drag-pan rides the map-drag button (RMB) with retail's sign
-//    (0x4EB4E0: cam += mouse - anchor; the Mouse Reversal flip is not read);
-//  * the client press is not gated on the speed byte (+0x16D8 < 5).
+//  * the window frame (8x25 border + title bar) is drawn by WorldStripWindow::draw
+//  (0x736FA0); the strip sits at (4,21) and the map starts at y 45;
+//  * the drag-pan is retail's (map_drag.h: press edge on the client, y flipped by
+//    Mouse Reversal, edge warp, release restore); the speed-byte gate on the label press is
+//    StreetScreen's (the armed-footprint press runs outside it, 0x4EB9C0).
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,7 @@
 #include "core/map/city_grid.h"
 #include "core/sim/gang.h"
 #include "game/app_assets.h"
+#include "game/ui/map_drag.h"
 #include "present/views/city_plan_view.h"
 #include "present/views/iso_view.h"
 
@@ -49,6 +51,12 @@ public:
     static constexpr int kFrameW = 8, kFrameH = 25;
     static constexpr double kLabelLife = 4.0;   // this[126] = now + 4000
 
+    // Mouse Reversal (dword_902C54, SP_MOUSE) flips the drag's vertical axis; the cursor
+    // warp (design px) is the platform's (0x4090CF -> 0x765940).
+    bool mouse_rev = false;
+    std::function<void(int x, int y)> warp_cursor;
+    bool drag_active() const { return drag_.active; }
+
     explicit CityPlanWindow(const AppAssets& assets) : assets_(assets) {}
 
     bool active() const { return active_; }
@@ -58,6 +66,15 @@ public:
     // rule read (the caller points them at the session's world each frame).
     const std::vector<core::Entity>* entities = nullptr;
     const std::vector<core::GangDef>* gangs = nullptr;
+
+    // The sound listener's world point (0x4EC770): fixed at the city's
+    // centre, 480 * ((32 * W) >> 1) / 32 by 480 * ((32 * H) >> 1) / 32 with W / H the block grid
+    // (city +0x2C8 0x664E10 / +0x2CC 0x664E20), at every speed and with no pointer read.
+    static void listener_world(const core::CityGrid& grid, int& wx, int& wy) {
+        const int w = static_cast<int>(grid.width()), h = static_cast<int>(grid.height());
+        wx = 480 * ((32 * w) >> 1) / 32;
+        wy = 480 * ((32 * h) >> 1) / 32;
+    }
 
     // vt+0x74 0x4EBB10: open (or re-centre) on a world point (96 px per
     // cell). `mode` 1/2 = a Street footprint flash, 3 = a Rooftop
@@ -83,8 +100,10 @@ public:
 
     // A client press at screen (x,y).
     enum class Press { None, Label, OpenStreet, OpenRooftop };
+    // `locked` = the L151 speed gate (+0x16D8 >= 5): only the armed-footprint press (0x4EB9C0,
+    // before that gate) is live then; the block label press is not.
     Press click(const core::CityGrid& grid, float x, float y, int S, int& wx,
-                int& wy);
+                int& wy, bool locked = false);
 
     void draw(present::Framebuffer& fb, int S, const core::CityGrid& grid,
               int local_gang) const;
@@ -119,7 +138,7 @@ private:
     int blink_ = 0;
     double blink_left_ = -1.0;
     bool dragging_ = false;
-    float drag_x_ = 0.0f, drag_y_ = 0.0f;
+    MapDrag drag_;
     int last_cw_ = 0, last_ch_ = 0;
     // The block label (0x4EC3D0): text, map-px origin, size, age.
     std::string label_;

@@ -80,17 +80,23 @@ bool z1_park_near(World& w, std::size_t ent, int tc, int tr) {
     return false;
 }
 
-// The gang's free cars taken, so the buyer walks the one cell (the 0x4BFE00 gate).
+// The gang's men left with no car, so the buyer walks the one cell. Retail's travel 0x4C5810
+// boards only his own car slot +0x154 (this[85]: jz @0x4C581E) and, with the slot
+// empty, walks (loc_4C58C4). The slot is the recode's Entity::car_slot1 (class 28 / 31
+// only, DrivingSystem::maybe_start_journey, s1 test). (Round 26: the old staging marked the gang's cars held
+// by a fake driver, index 1; since r24 a held car is boarded as a second rider and the fake
+// driver never moves it, so the Buy never ended. Retail has no such state.)
 void z1_no_cars(World& w, int g) {
     for (auto& v : z1_store(w))
-        if (v.kind == EntityKind::Vehicle && v.raw_tag == 13 && v.gang == g && v.driver_index1 == 0)
-            v.driver_index1 = 1;
+        if (v.kind == EntityKind::Person && v.gang == g && (v.raw_tag == 28 || v.raw_tag == 31))
+            v.car_slot1 = 0;
 }
 
 goc::core::Order z1_ai_buy(const Cell& c) {
     goc::core::Order buy;
     buy.kind = goc::core::OrderKind::BuyPremises;
-    buy.flags = goc::core::kOrderAutoIssued;
+    // The 0x48F860 schedule record (0x20, L83); 0x4C5D70 needs it.
+    buy.flags = goc::core::kOrderAutoIssued | goc::core::kOrderReport;
     buy.dest_col = c.fine_col;
     buy.dest_row = c.fine_row;
     buy.money = 0;   // task 6 / task 3 leave the word 0 (0x566900 L28)
@@ -188,7 +194,22 @@ GOC_TEST(z1_ai_lot_buy_waits_on_the_book_until_the_rollover) {
     z1_open(w);
     auto* grid = const_cast<goc::core::CityGrid*>(w.grid());
     if (!grid) return;
-    const std::size_t man = z1_ai_head(w);
+    // (lane people2): the book takes the record on the buyer's +0xC0
+    // (0x4C5D70 @0x4C5E74-@0x4C5E83), which the command has none of (nor a vt+0x160 order tick
+    // to run a Buy with: -SELLBOSS). C24.1's settler was a lieutenant: so is the buyer.
+    std::size_t man = SIZE_MAX;
+    {
+        const auto& all = w.entities().all();
+        for (std::size_t i = 0; i < all.size() && man == SIZE_MAX; ++i) {
+            const Entity& e = all[i];
+            const auto i1 = static_cast<std::uint32_t>(i) + 1;
+            if (e.kind != EntityKind::Person || !e.alive || !e.on_map() || e.gang < 0 ||
+                e.gang > 3 || w.gangs()[static_cast<std::size_t>(e.gang)].human ||
+                !w.gangs()[static_cast<std::size_t>(e.gang)].active)
+                continue;
+            if (w.orders().own_team_link(i1) == i1) man = i;   // a class-31 lieutenant
+        }
+    }
     EXPECT(man != SIZE_MAX);
     if (man == SIZE_MAX) return;
     const int g = w.entities().all()[man].gang;
@@ -230,6 +251,9 @@ GOC_TEST(z1_ai_lot_buy_waits_on_the_book_until_the_rollover) {
     if (!held) return;
     held->racket_gang = static_cast<std::int8_t>(g);
     z1_no_cars(w, g);
+    // (lane teamsched): the week's row tables would hand the lieutenant his row's next
+    // record when the Buy ends; this pin is about the Buy book only.
+    w.team_schedules_mutable().clear();
     w.orders().clear(man);
     w.orders().assign(man, z1_ai_buy(*lot));
     int t = 0;
@@ -247,7 +271,7 @@ GOC_TEST(z1_ai_lot_buy_waits_on_the_book_until_the_rollover) {
                 w.orders().queue(man)->has_current() ? "alive" : "done", t, lot->runner_gang);
     EXPECT(!w.orders().queue(man)->has_current());
     EXPECT_EQ(static_cast<int>(lot->runner_gang), -1);
-    const std::string path = (fs::temp_directory_path() / "z1_v95.gocs").string();
+    const std::string path = goctest::temp_fixture("z1_v95");
     EXPECT(goc::core::save_world_state(w, "Scene1", path));
     z1_roll(w);
     std::printf("  after the rollover: host %d\n", lot->runner_gang);

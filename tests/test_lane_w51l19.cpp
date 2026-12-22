@@ -19,6 +19,7 @@
 #include "data/codec/dat_codec.h"
 #include "game/world_queries.h"
 #include "rev3_rig.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -29,6 +30,11 @@ using goc::core::OrderKind;
 using goc::core::World;
 
 namespace {
+
+bool w19_install_present() {
+    std::error_code ec;
+    return fs::exists(fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene1.dat", ec);
+}
 
 std::optional<World> w19_scene1() {
     std::ifstream f(fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene1.dat", std::ios::binary);
@@ -150,6 +156,7 @@ goc::core::Order w19_collect(const goc::core::Cell& b) {
 // occupier itself (0x401942 -> 0x5A2B10 in every class's vtable). A cell run by a rival's
 // stationed manager refuses the collector and the manager's own +0x18[g] takes the +16.
 GOC_TEST(w51_c12_collect_refusal_books_the_runner) {
+    if (!w19_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     C12Rig r;
     EXPECT(w19_c12_rig(r));
     if (!r.w || !r.biz || r.thug == SIZE_MAX) return;
@@ -172,6 +179,26 @@ GOC_TEST(w51_c12_collect_refusal_books_the_runner) {
     man.attitude_hostility[static_cast<std::size_t>(r.g)] = 250;
     r.biz->order_flags = 0;
     r.keeper->order_flags = 0;   // the keeper was served: a candidate again (flags & 11 clear)
+    // . Since merge 141 (0x4C56E0 -> 0x565120) the
+    // first order ends with the man standing ON the keeper's built cell (0x665A90's entry). A
+    // second Collect started from there: 0x4D8950's spiral starts at r = 1 (the own cell is never
+    // tested; 0x4D8950), the keeper is a single-cell building (no part cell forwards to it),
+    // the runner's cell is no candidate (class 28), so retail finds none, returns his own Pos
+    // (0x4CD730) and ends the order unserved and unreported. Retail, not a bug: the
+    // keeper was just served and carries flags & 1 anyway.
+    all[r.thug].fine_col = r.keeper->fine_col;
+    all[r.thug].fine_row = r.keeper->fine_row;
+    const std::int32_t keeper_till1 = r.keeper->biz_till;
+    const std::int32_t carry1 = all[r.thug].till;
+    w19_run_order(*r.w, r.thug, w19_collect(*r.biz));
+    EXPECT(!r.w->orders().queue(r.thug)->has_current());
+    EXPECT_EQ(static_cast<int>(man.attitude_hostility[static_cast<std::size_t>(r.g)]), 250);
+    EXPECT_EQ(r.keeper->biz_till, keeper_till1);
+    EXPECT_EQ(all[r.thug].till, carry1);
+    EXPECT_EQ(static_cast<int>(r.keeper->order_flags & 11), 0);
+    // From the street the same order serves (the keeper is a candidate again) and the byte
+    // saturates.
+    EXPECT(w19_park_near(*r.w, r.thug, r.keeper->fine_col, r.keeper->fine_row));
     w19_run_order(*r.w, r.thug, w19_collect(*r.biz));
     EXPECT_EQ(static_cast<int>(man.attitude_hostility[static_cast<std::size_t>(r.g)]), 255);
 }
@@ -179,6 +206,7 @@ GOC_TEST(w51_c12_collect_refusal_books_the_runner) {
 // A runner-less cell held by a gang (the command is the occupier) still books the
 // command's own book, as before.
 GOC_TEST(w51_c12_collect_refusal_dead_runner_books_the_command) {
+    if (!w19_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     C12Rig r;
     EXPECT(w19_c12_rig(r));
     if (!r.w || !r.biz || r.thug == SIZE_MAX) return;
@@ -198,6 +226,7 @@ GOC_TEST(w51_c12_collect_refusal_dead_runner_books_the_command) {
 // employer or class test), so a FREE man the recruiter lists carries the walk-out bit; the
 // rollover's reset (0x460300 L209, through 0x6CFB30's +0x27C walk) clears it before any hire.
 GOC_TEST(w51_recruit_free_target_sets_walkout_bit_and_the_rollover_clears_it) {
+    if (!w19_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = w19_scene1();
     EXPECT(w.has_value());
     if (!w) return;
@@ -282,7 +311,7 @@ std::size_t w19_human_lieutenant(World& w) {
         if (e.kind != EntityKind::Person || !e.on_map() || e.raw_tag != 28) continue;
         if (e.gang < 0 || static_cast<std::size_t>(e.gang) >= w.gangs().size()) continue;
         if (!w.gangs()[static_cast<std::size_t>(e.gang)].human) continue;
-        if (!w.orders().queue(i)) continue;
+        if (!w.orders().queue(i) || !goctest::link_test_man(w, i)) continue;
         return i;
     }
     return SIZE_MAX;
@@ -317,8 +346,9 @@ bool w19_pick_business(World& w, const Entity& me, int& dc, int& dr) {
 // 0x4D2950 at the throw arm's phase 1 an officer watching his own
 // position holds him on Stop(0, 166) and, for the LOCAL gang, barks (rand() & 1) + 2 (the
 // consumer rolls the rand: the core pushes one kind-3 row per hold). The man first walks to
-// his stand-off once; the officer then stands on that spot and the order is given again.
+// his stand-off once; the officer then stands on his spot and the order is given again.
 GOC_TEST(w51_throw_hold_barks_2_or_3_for_the_local_gang) {
+    if (!w19_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = w19_scene1();
     EXPECT(w.has_value());
     if (!w) return;
@@ -363,16 +393,29 @@ GOC_TEST(w51_throw_hold_barks_2_or_3_for_the_local_gang) {
     EXPECT(t1 < 8000);
     for (int t = 0; t < 400; ++t) w->debug_run_ticks(1);   // the throw and the order's end
     (void)w->orders().take_employ_police_barks();
-    // Stage 2: the officer stands on his spot; the same order again.
+    // Stage 2: an officer stands on his spot; the same order again. THROWFIX (staging, not a
+    // rule): the officer is a beat cop (a Patrol order), so writing his position alone does not
+    // hold - the mover walks him on along his beat. And the cell the man's walk to the site ends
+    // on (the phase-1 test point, 0x403F44(this + 1)) is route luck: either street cell beside
+    // the site's door, and from the other one the line test (0x609200) can be blocked by the
+    // building's corner. So he is taken off his beat (no order, a fresh standing agent, the
+    // mover's hold) and kept on the man's own cell until the first hold, then sent far off.
     w->orders().clear(lt);
-    all[cop].fine_col = all[lt].fine_col;
-    all[cop].fine_row = all[lt].fine_row;
-    all[cop].sub_x = all[lt].sub_x;
-    all[cop].sub_y = all[lt].sub_y;
+    w->orders().clear(cop);
+    w->movement().reset_agent(cop);
+    w->movement().set_pinned(cop, true);
+    const auto stand_on_him = [&] {
+        all[cop].fine_col = all[lt].fine_col;
+        all[cop].fine_row = all[lt].fine_row;
+        all[cop].sub_x = all[lt].sub_x;
+        all[cop].sub_y = all[lt].sub_y;
+    };
+    stand_on_him();
     for (int t = 0; t < 40; ++t) w->debug_run_ticks(1);   // the look index sees him
     bomb();
     int barks = 0, other = 0, ticks = 0;
     for (; ticks < 8000; ++ticks) {
+        if (barks == 0) stand_on_him();
         w->debug_run_ticks(1);
         for (const auto& b : w->orders().take_employ_police_barks()) {
             if (b.kind == 3 && b.entity_index == lt) ++barks;
@@ -397,6 +440,7 @@ GOC_TEST(w51_throw_hold_barks_2_or_3_for_the_local_gang) {
 // (0x4D2950 L320 before L326): no officer is near, and the hold still comes. Releasing it
 // resumes the bomb with the bit spent.
 GOC_TEST(w51_bomb_wait_option_holds_at_the_site_until_continue) {
+    if (!w19_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = w19_scene1();
     EXPECT(w.has_value());
     if (!w) return;

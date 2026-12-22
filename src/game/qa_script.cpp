@@ -170,13 +170,14 @@ void QaScript::step(Frame& f, const QaHooks& hooks) {
         ++ip_;
     } else if (st.kind == 7) {
         if (st.path == "backspace") f.in.backspace = true;
-        if (st.path == "enter") f.in.enter = true;
+        if (st.path == "enter") f.in.enter = f.in.enter_held = true;   // held one frame, released the next
         // "tab" = the QA-only book toggle (no real key opens the
         // book mid-week; InputFrame::qa_book_toggle).
         if (st.path == "tab") f.in.qa_book_toggle = true;
         if (st.path == "left") f.in.keys.push_back(platform::Key::Left);
         if (st.path == "right")
             f.in.keys.push_back(platform::Key::Right);
+        if (st.path == "ctrlq") f.in.keys.push_back(platform::Key::CtrlQ);
         if (st.path == "home") f.in.keys.push_back(platform::Key::Home);
         if (st.path == "end") f.in.keys.push_back(platform::Key::End);
         if (st.path == "insert") f.in.keys.push_back(platform::Key::Insert);
@@ -199,7 +200,7 @@ void QaScript::step(Frame& f, const QaHooks& hooks) {
         if (st.path == "kp5")
             f.in.keys.push_back(platform::Key::NumPad5);
         if (st.path == "altenter") f.in.fullscreen_toggle = true;
-        if (st.path == "escape") f.in.escape = true;
+        if (st.path == "escape") f.in.escape = f.in.escape_held = true;
         // "space" = the Space key (the book map level: no
         // longer a pause — retail pauses on P only).
         if (st.path == "space") f.in.space = true;
@@ -327,9 +328,13 @@ void QaScript::step(Frame& f, const QaHooks& hooks) {
             o.dest_row = static_cast<std::uint16_t>(tr);
             bool ok = true;
             if (o.kind == core::OrderKind::BombBusiness) {
-                // Detonation smoke: the bomb exec refuses
-                // -6 on an empty armoury slot; stock one first so
-                // the plant machine runs to the blast.
+                // Detonation smoke: the sticks are the crew head's
+                // +0x198 (BM1); booking draws one from the
+                // gang's +0x340 stock (kArmoryBomb) when his own is spent
+                // (0x5BA630 mode 0), and the exec reads +0x340 as its
+                // fallback test (0x4D2950 @0x4D2CE1); an empty stock leaves
+                // the plant machine nothing to carry. Stock one first so it
+                // runs to the blast.
                 const std::size_t hg = human_gang_slot(f.world);
                 // S28 (main's approval): the bomb stock is the +0x340 word,
                 // kArmoryBomb (0x4D2950 @0x4D2CE1), not slot 4.

@@ -190,6 +190,9 @@ std::optional<Raided> t3_raid_a_head(goc::core::World& w) {
     all[r.man].type_index = 28;
     all[r.man].weapon = 0;
     all[r.man].squad.clear();
+    // Re-stage: he stands on the cell from the dispatch, which flags him
+    // (0x4F6ED0 @0x4F72E4-@0x4F7330), not the raid's work.
+    all[r.man].wanted = true;
     for (std::size_t i = 0; i < all.size(); ++i) {
         Entity& e = all[i];
         if (e.kind != EntityKind::Person || e.gang < 0 || i == r.man) continue;

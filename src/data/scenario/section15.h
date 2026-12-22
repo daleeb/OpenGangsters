@@ -55,6 +55,19 @@ struct MobileRecord {
     // The PCORE +0x54 flicker bits (0 and 7) from the +84 packed
     // byte (0x610430). Only the train head / carriages read them.
     std::uint8_t flags54 = 0;
+    std::int8_t heading_off = 0;   // A: +0x4B (PCORE vehicles)
+    // C: the PCORE part block, every vehicle kind (0x610430).
+    bool has_aux = false;
+    std::uint8_t aux_n = 0, aux_cursor = 0;
+    std::array<std::int8_t, 8> aux_phase{}, aux_dir{};
+    // +0x12C, the persistent trip target (0xFFFF = none).
+    std::uint16_t target_col = 0xFFFF, target_row = 0xFFFF;
+    // S2: the PCORE mover image (tags 12 / 13 are applied to Entity::pcore_mover).
+    std::shared_ptr<const goc::core::VehicleMoverState> mover;
+    // Lane GAPMISC: PCORE vehicles' +0x48 stride byte and the packed +0x158 byte (bit 5 -> bit 2),
+    // what the tram weekly 0x622790 rebuilds the stride from. Data only.
+    std::uint8_t speed48 = 0;
+    std::uint8_t pk158 = 0;
     // Tag-15 occupier extras: per-gang attitude bytes
     // (stream +14/+18) and the racket-owner bits (stream byte 40; 0 = none,
     // 1..4 = gang+1).
@@ -81,7 +94,13 @@ struct MobileRecord {
     // stream 44 -> +0x28 bit 0 (set = female).
     std::uint32_t face_bits = 0;
     std::uint8_t gender_bit = 0;
+    bool has_m = false;   // The M base (rd_m48) was read, so gender_bit is authored
+    // Lane GAPMISC r2: the M base's +0x24 life state (bits 27..29, 0x5A3140 L86; 2 = dead).
+    std::uint8_t life_state = 0;
     std::uint8_t home_col = 0, home_row = 0;
+    // The M base's +0x44 cadence byte (stream +13; 0x5A3140 f.46). Seeds a stock
+    // newspaper org's own counter (0x6EFCE0 f.36).
+    std::uint8_t tick44 = 0;
     std::uint8_t intelligence = 0;
     std::uint8_t age = 0;     // +0x9D, weeks served (0x4A6C60 reads it)
     // AO2 +0x9C loyalty (0x44A350 L44, stream byte 14 of the block). The
@@ -110,6 +129,10 @@ struct MobileRecord {
     std::array<std::int32_t, 6> lt_armory{};
     // The tag-31 record's +352 blob, the team name (up to its NUL).
     std::string team_name;
+    // Teamsched r21: a saved class-28 / 31 person's +0x154 car slot as the car's id +0x80 (0x4D82A0 /
+    // 0x4D8340); 0 = none. Read only: the import rebuilds a lieutenant's cars from the held counts, so
+    // no car entity carries the id (TEAMSCHED round 21).
+    std::uint32_t car_id = 0;
     // (1): a class-35 newspaper org's office fine cell (Pos6 +0xCC /
     // +0xCE, reader 0x6EF380 @0x6EF3CA); -1 on every other record.
     std::int16_t office_col = -1, office_row = -1;
@@ -141,9 +164,24 @@ struct MobileRecord {
     }
 };
 
+// The PCORE vehicle bytes onto the entity (the target +0x12C, the heading offset
+// +0x4B, and the loaded part block of every kind; no block read = the lazy init from the type record).
+inline void apply_pcore_vehicle_bytes(goc::core::Entity& e, const MobileRecord& m) {
+    e.target_col = m.target_col;
+    e.target_row = m.target_row;
+    e.heading_off = m.heading_off;
+    if (m.mover && (m.tag == 12 || m.tag == 13)) e.pcore_mover = m.mover;
+    if (!m.has_aux) return;
+    e.aux_n = m.aux_n < goc::core::kAuxParts ? m.aux_n : static_cast<std::uint8_t>(goc::core::kAuxParts);
+    e.aux_phase = m.aux_phase;
+    e.aux_dir = m.aux_dir;
+    e.aux_cursor = m.aux_cursor;
+}
+
 // Copy the person bytes onto a sim entity (both loaders).
 inline void apply_person_bytes(core::Entity& e, const MobileRecord& m) {
     e.weapon = m.weapon;
+    if (m.has_m) e.look_tick = m.tick44;   // carry r10 (3.B): +0x44 as the file has it (0x5A3140 f.46)
     if (m.has_skills) e.skills_aux = m.skills_aux;
     if (m.has_skills) e.order_ended = m.order_ended; // +0xB8 bit 1, as the file has it
     e.lt_armory = m.lt_armory;
@@ -152,10 +190,10 @@ inline void apply_person_bytes(core::Entity& e, const MobileRecord& m) {
     e.ethnic = m.ethnic;
     // The stream's +0x24 face word. A record without the M base
     // carries 0 and keeps whatever its loader set.
-    if (m.face_bits != 0) {
-        e.face_bits = m.face_bits;
-        if (e.gender == 0) e.gender = m.gender_bit ? 2 : 1;   // 1 male, 2 female
-    }
+    if (m.face_bits != 0) e.face_bits = m.face_bits;
+    // Step 5: the gender bit (+0x28 bit 0) is the record's whenever it carries the M
+    // base (0x44CC60 reads it unconditionally), not only when the face word is non-zero.
+    if (m.has_m && e.gender == 0) e.gender = m.gender_bit ? 2 : 1;   // 1 male, 2 female
     e.first_name = m.first_name;
     e.second_name = m.second_name;
     if (m.has_ao2) e.nick_name = m.nick_name;   // T1: +0x70 (AO2 persons only)
@@ -173,6 +211,7 @@ inline void apply_person_bytes(core::Entity& e, const MobileRecord& m) {
         e.settled = (m.flags84 & 0x200000u) != 0;
         e.leaving = (m.flags84 & 0x100000u) != 0;
         e.watch_scatter = (m.flags84 & 0x800000u) != 0;
+        e.hoods_txt = (m.flags84 & 0x400000u) != 0;       // The Hoods.txt men
         // +0x84 bits 8..11 are the identity bits (0x4615A0 sets
         // them, 0x461600 tests them); 0x44A350 reads the dword whole and no setter runs at a
         // scenario load, so the week-0 bits are the authored ones (Scene1: 87 of its 141 gang
@@ -192,6 +231,19 @@ inline void apply_person_bytes(core::Entity& e, const MobileRecord& m) {
     }
 }
 
+// Optional section-12 schedule. The record walkers know which fields
+// exist, but the references live in a separate stream in a different order.
+struct CrewFixups;
+struct HoodLink {
+    std::uint32_t id, head, lieutenant;
+    bool has_head, has_lieutenant;
+};
+struct CrewLinks {
+    std::vector<HoodLink> records;
+    std::size_t cursor = 0;  // byte just after the four gangs
+    bool ok = false;
+};
+
 struct Section15 {
     std::vector<MobileRecord> records;   // top-level records only
     std::size_t embedded = 0;            // nested records consumed (squads, carriages)
@@ -203,7 +255,7 @@ struct Section15 {
 // point cleared) if the walk desyncs. `save_dialect` selects the save-side
 // stream deltas (D2/D4/D5/D7/D12/D14) and the
 // save-only tags 30/33/34 (gang command + departments).
-Section15 parse_section15(const Bytes& payload, bool save_dialect = false);
+Section15 parse_section15(const Bytes& payload, bool save_dialect = false, CrewFixups* fixups = nullptr);
 
 // One section-5 L2 tag-36 HQ-patrol spy (class vtable 0x780D28;
 // its deser 0x630D80 after the actor block): u32 {lo16 +0x90 waypoint index,
@@ -246,11 +298,27 @@ struct Section5 {
     std::optional<MobileRecord> mayor;    // tail tag-32 (flag = 1 in every scene)
     std::uint32_t mayor_counter = 4;      // tail u32 -> org+0xB8
     std::size_t props = 0;                // L3 street-prop records (walked only)
+    // The L3 records ARE the bird flocks (class 6, vtable 0x7809C8, scenario
+    // reader 0x447300; parts vtable 0x780988, reader 0x447230), kept.
+    struct BirdPartRecord {
+        std::uint16_t col = 0xFFFF, row = 0xFFFF;
+        std::int8_t sub_x = 0, sub_y = 0;
+        std::uint8_t facing = 0, facing_flip = 0, frame = 0, detail = 0;   // +0xE/+0x10/+0xF/+0x11
+        std::uint16_t model = 0;   // +0xC
+        std::int32_t wobble = 0, wobble_step = 0;   // +0x1C / +0x20
+    };
+    struct BirdRecord {
+        BirdPartRecord lead;
+        std::int32_t dx = 0, dy = 0;   // +0x24 / +0x28
+        bool has_a = false, has_b = false;
+        BirdPartRecord a, b;   // +0x2C / +0x30
+    };
+    std::vector<BirdRecord> birds;
     std::size_t crime_events = 0;         // L7 records (stock: 0)
     bool ok = false;                      // cursor landed exactly on section end
 };
 
-Section5 parse_section5(const Bytes& payload, bool save_dialect = false);
+Section5 parse_section5(const Bytes& payload, bool save_dialect = false, CrewFixups* fixups = nullptr);
 
 // ---------------------------------------------------------------------------
 // Section 14 — traffic system (18_scenario_files §14): the 7 x 11-byte traffic
@@ -262,6 +330,9 @@ struct Section14Traffic {
     std::array<std::uint8_t, 77> type_records{};  // -> city+9446 (byte-identical
                                                   //    in all 19 pristine files)
     MobileRecord street_train;                    // tag 9 master (city[134])
+    // 0x52B570. The scenario loader resets the stop and brake
+    // words to the actual station, but keeps the loaded consist.
+    std::uint8_t train_count = 0;
     std::vector<MobileRecord> carriages;          // its 4 PCORE carriages
     std::vector<MobileRecord> el_trains;          // tag 8 fleet (city+0x21C)
     std::vector<MobileRecord> civilians;          // ambient PCOREs (city+0x23C)
@@ -284,7 +355,7 @@ struct Section22Doors {
     bool ok = false;
 };
 
-Section22Doors parse_section22(const Bytes& payload, bool save_dialect = false);
+Section22Doors parse_section22(const Bytes& payload, bool save_dialect = false, CrewFixups* fixups = nullptr);
 
 // Section 10 — law-enforcement departments (FBI first, then police; both
 // present flags = 1 in every shipped file). Data-captured for fidelity: the
@@ -296,8 +367,16 @@ struct Section10Force {
     bool police_present = false;
     MobileRecord fbi_head;                    // embedded dept actor (+72)
     MobileRecord police_head;
+    // Lane gaptraffic r24: the department's Pos6 +0xEE8 / +0xEEA (0x44D4F0, read right after
+    // the embedded chief actor: col, row, then two sub bytes). The point the cars the formers make
+    // are set down from (vt+0x3C onto dept +3816). -1 when the stream carries no police record.
+    int police_hq_col = -1, police_hq_row = -1;
+    // Lane gaptraffic r25: the F.B.I. department's Pos6 +0x158 (0x4467F0: +344 col, +346 row,
+    // +348 / +349 two sub bytes; the point 0x4F6ED0 sets the raid detail's van down from).
+    int fbi_hq_col = -1, fbi_hq_row = -1;
     std::vector<MobileRecord> fbi_agents;     // tag-20 squad leads
-    std::vector<MobileRecord> fbi_staff;      // tag-19 loose staff
+    std::vector<MobileRecord> fbi_staff;      // tag-19 staff: the squads' members, then the loose pool
+    std::size_t fbi_pool_from = 0;            // fbi_staff[fbi_pool_from..] = the pool +0xD8
     std::vector<MobileRecord> sergeants;      // tag-18 squad leads (4/5 lists flat)
     std::vector<MobileRecord> constables;     // tag-17 loose constables
     std::vector<MobileRecord> squad_constables;  // tag-17s embedded in squads
@@ -330,6 +409,7 @@ struct GangDetail {
     std::string boss_first, boss_last, boss_nick;  // 3 x 14 chars
     std::string display_name;         // char[20] @+700 (the HUD gang name)
     int hq_col = -1, hq_row = -1;     // first HQ tile record (Pos6 words 0/1)
+    std::int8_t hq_sub_x = 48, hq_sub_y = 48;   // 0x4474A0
     int hideaway_col = -1, hideaway_row = -1;   // second tile record (+726, the hideaway)
     std::array<std::int32_t, 6> budgets{};  // the 6 budget dwords @+298
     std::array<std::uint32_t, 4> war{};     // gang+1211 per-rival stance/at-war
@@ -410,7 +490,7 @@ struct GangSections {
 // `sections` = the full container; reads ids 6..9. ok=false when any of the
 // four is missing or its walk is not cursor-exact.
 GangSections parse_gang_sections(const std::vector<Section>& sections,
-                                 bool save_dialect = false);
+                                 bool save_dialect = false, CrewFixups* fixups = nullptr);
 
 // ---------------------------------------------------------------------------
 // Section 18 — last-week report + weekly stats history (18_scenario_files

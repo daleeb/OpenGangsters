@@ -11,6 +11,8 @@
 #include <utility>
 
 namespace goc::core {
+class World;
+struct FrameClock;
 }
 namespace goc::present {
 class Camera;
@@ -18,6 +20,18 @@ struct Framebuffer;
 }  // namespace goc::present
 
 namespace goc::game {
+
+// Presentation state only, never serialized. Uses the same clock as the
+// simulation so presenting and input processing count against the window.
+class FastWindow {
+public:
+    void step(core::World& world, double dt, core::FrameClock& clock);
+
+private:
+    double end_ = -1.0;
+    double next_ = -1.0;
+    bool idle_ = false;
+};
 
 struct AppContext;
 struct SoundDirector;
@@ -59,7 +73,10 @@ public:
     // week before the step. `fast_path`: hand the World the wall
     // clock for retail's speed-10 fast path (0x729DD0) - off under --fixed-dt
     // QA, where every frame must run the same ticks.
-    std::uint32_t step(double dt, double& perf_sim, bool fast_path = false);
+    std::uint32_t step(double dt, double& perf_sim, bool fast_path = false,
+                       const present::Camera* cam = nullptr,
+                       const present::Framebuffer* fb = nullptr,
+                       std::function<void()> before_tick = {});
     // The rollover chain when the step crossed a week (stop-all,
     // the HoF re-score, the digest, the ledger bank), the Weekly
     // report + the interstitial / paper. (The weekly autosave moved to Begin.)
@@ -68,10 +85,24 @@ public:
     // chime + the SoundEventService observer at the street camera.
     void sound_feed(const present::Camera& cam, const present::Framebuffer& fb,
                     double dt);
+    // While the Rooftop / City Plan is the full-screen view, its frame's listener
+    // (a view focus) replaces the street camera and the feed takes the 0x6A6D60 path; the app sets
+    // it every frame (`on` false = the street's 0x6A5E40).
+    void set_map_listener(bool on, float fx = 0.0f, float fy = 0.0f) {
+        map_listener_ = on;
+        map_fx_ = fx;
+        map_fy_ = fy;
+    }
     // The telegram feed (Message_Enqueue 0x481C20 consumers).
     void telegram_feed();
 
 private:
+    bool map_listener_ = false;
+    float map_fx_ = 0.0f, map_fy_ = 0.0f;
+    // Wall-clock bookkeeping (never saved).
+    bool wall_clock_frame_ = false;
+    double last_drain_ = -1.0;       // steady-clock seconds of the last sound drain
+    FastWindow fast_window_;
     const AppContext& app_;
     SoundDirector& snd_;
     ui::book::BookState& clip_;

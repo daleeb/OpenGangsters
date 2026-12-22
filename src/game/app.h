@@ -8,6 +8,14 @@
 
 namespace goc::game {
 
+// The only in-game frame-dump source is QA (--shot-after N);
+// retail single player has no screenshot key. True once, when `playing`,
+// N > 0, N seconds have passed and the shot has not been taken yet.
+inline bool frame_shot_wanted(int shot_after, bool playing,
+                              double play_seconds, bool done) {
+    return shot_after > 0 && !done && playing && play_seconds >= shot_after;
+}
+
 struct AppConfig {
     std::filesystem::path game_root;       // GOG install dir (asset source)
     std::string scene = "Scene1";          // scenario to load
@@ -43,7 +51,7 @@ struct AppConfig {
     std::string dump_clipboard_png;        // non-empty: management clipboard snapshot
     bool autoplay = false;                 // skip menu/reels straight into the game
     int speed_level = 0;                   // autoplay QA: initial speed level (0..4)
-    int shot_after = 0;                    // autoplay QA: auto-F12 after N seconds
+    int shot_after = 0;                    // autoplay QA: auto frame shot (QA) after N seconds
     // QA: boot-session AI difficulty override applied after the
     // settings default (--ai passive|normal|aggressive -> 0/1/2; -1 = off).
     int ai_override = -1;

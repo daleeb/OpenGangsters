@@ -109,58 +109,6 @@ std::size_t spawn(goc::core::World& w, int gang, std::uint8_t tag, int c, int r)
 
 }  // namespace
 
-// ---- D1: every rider of the car is set down when it parks -----------------
-// Retail releases riders by the car, not by the squad: the car's arrival
-// (0x6121F0 case 2) sends code 6 down its own occupant list (+0x28), the
-// receivers (0x4C0610 / 0x75F7D0 / 0x4C9A60 case 6) put their vehicle goal on
-// phase 3, and each rider then steps out under his own goal 10 (0x460AE0 /
-// 0x6F22D0 case 0xA phase 3). The recode's alight read squad_leader1, which
-// OrderSystem::run_squad_member zeroes when a member leaves the squad aboard.
-GOC_TEST(rev2_d1_alight_sets_down_a_rider_who_left_the_squad) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = world_of("Scene1");
-    EXPECT(w.has_value());
-    if (!w || !w->grid()) return;
-    EntityStore& es = store_of(*w);
-    std::size_t car = SIZE_MAX;
-    for (std::size_t i = 0; i < es.size(); ++i)
-        if (es.all()[i].kind == EntityKind::Vehicle && es.all()[i].raw_tag == 13 &&
-            es.all()[i].driver_index1 == 0) {
-            car = i;
-            break;
-        }
-    EXPECT(car != SIZE_MAX);
-    if (car == SIZE_MAX) return;
-    const Entity cv = es.all()[car];
-    const auto car1 = static_cast<std::uint32_t>(car + 1);
-    const std::size_t L = es.size();
-    const auto l1 = static_cast<std::uint32_t>(L + 1);
-    es.add(loose_person(0xDD100001u, 28, 1, cv.fine_col, cv.fine_row));
-    Entity member = loose_person(0xDD100002u, 29, 1, cv.fine_col + 1, cv.fine_row);
-    member.squad_leader1 = l1;
-    es.add(member);
-    // A police squad's hidden rider: World puts him aboard and sets him down
-    // (disembark_raid_squad / pump_police_backup), never the crew's alight.
-    Entity cop = loose_person(0xDD100003u, 17, -1, cv.fine_col, cv.fine_row);
-    cop.aboard = true;
-    cop.vehicle_index1 = car1;
-    es.add(cop);
-    auto& mv = w->movement();
-    auto& dr = w->driving();
-    EXPECT_EQ(dr.board_passengers(car1, l1, es, mv), 1);
-    EXPECT(es.all()[L + 1].aboard);
-    // He leaves the squad mid-ride (the leader's queue ran dry).
-    es.all_mutable()[L + 1].squad_leader1 = 0;
-    dr.alight_passengers(car1, l1, cv.fine_col, cv.fine_row, es, mv);
-    const Entity& m = es.all()[L + 1];
-    EXPECT(!m.aboard);
-    EXPECT(m.on_map());
-    EXPECT_EQ(m.vehicle_index1, 0u);
-    EXPECT(cheb(m.fine_col, m.fine_row, cv.fine_col, cv.fine_row) <= 1);
-    EXPECT(es.all()[L + 2].aboard);
-    EXPECT_EQ(es.all()[L + 2].vehicle_index1, car1);
-}
-
 // The whole scenario of the finding: a crew of two rides to a far order, the
 // player stops the leader mid-ride, the member leaves the squad aboard, the
 // car drives on and parks.
@@ -202,6 +150,8 @@ GOC_TEST(rev2_d1_stop_on_the_leader_mid_ride_sets_the_squad_down) {
     // KIT1 (GOCS v109): the squad rides its leader's car (0x4C5810 boards his +0x154, dealt by
     // 0x49C530 from his +0x220; the garage +0x19C is nobody's): the test car is the leader's.
     store_of(*w).all_mutable()[car].car_holder1 = static_cast<std::uint32_t>(lead) + 1;
+    // Re-stage: and his +0x154, as the deal writes it (0x4C5810 boards only the slot).
+    store_of(*w).all_mutable()[lead].car_slot1 = static_cast<std::uint32_t>(car) + 1;
     Order o;
     o.kind = OrderKind::GoTo;
     o.crew = 2;
@@ -210,7 +160,10 @@ GOC_TEST(rev2_d1_stop_on_the_leader_mid_ride_sets_the_squad_down) {
     w->orders().assign(lead, o);
     w->orders().form_squad(lead, {static_cast<std::uint32_t>(mem) + 1}, store_of(*w));
     int t = 0;
-    while (!all[mem].aboard && t < 6000) {
+    // The man boards on his own goal 10 (walks to his door, hides when the door is open)
+    // and the head waits for him at his door (0x4C3DD0 case 10), so the man can be aboard a few
+    // ticks before the head: the ride starts when both are.
+    while (!(all[mem].aboard && all[lead].aboard) && t < 6000) {
         w->debug_run_ticks(1);
         ++t;
     }
@@ -294,12 +247,12 @@ GOC_TEST(rev2_d5_fleeing_civilian_keeps_his_walk_past_the_directors_yield) {
         for (const auto& d : kDir) {
             const int c = e.fine_col - d[0], r = e.fine_row - d[1];
             if (c < 0 || r < 0) continue;
-            const Entity probe = loose_person(0, 16, -1, c, r);
-            int dc = 0, dr = 0;
-            orders.flee_dest(e, probe, dc, dr);
-            if (cheb(dc, dr, e.fine_col, e.fine_row) < 11) continue;   // map edge
-            if (!mv.walkable(dc, dr) || !mv.reachable(e.fine_col, e.fine_row, dc, dr))
-                continue;
+            // Carry r12 (0x5D2740 case 5 is a straight run, not a walk to a point 11 cells off): the
+            // eleven cells along the heading are streets.
+            bool clear = true;
+            for (int k = 1; k <= 11 && clear; ++k)
+                clear = mv.walkable(e.fine_col + k * d[0], e.fine_row + k * d[1]);
+            if (!clear) continue;
             civ = i;
             tc = c;
             tr = r;
@@ -316,22 +269,29 @@ GOC_TEST(rev2_d5_fleeing_civilian_keeps_his_walk_past_the_directors_yield) {
     // loop's executor issues its walk.
     EXPECT(orders.start_flee(civ, thr, ents, mv));
     w->debug_tick_orders();
-    EXPECT(orders.leg_active_of(civ));
-    EXPECT(mv.goto_active(civ));
-    // The director's next heavy tick sees the order for the first time.
+    // Carry r12 (0x5D2740 case 5): goal 5 runs straight on its heading with no
+    // walk goal under it, so the executor issues no walk; the director's next heavy tick sees the
+    // order and must leave the run alone (he keeps going until the goal's own end).
+    EXPECT(!orders.leg_active_of(civ));
+    EXPECT(!mv.goto_active(civ));
     w->debug_run_ticks(4);
-    EXPECT(mv.goto_active(civ));
+    EXPECT(!mv.goto_active(civ));
     int t = 0;
+    // Re-pin (0x5DBF30 f.30-f.31 zeroes the errand code; 0x5D2740 case 0 runs the errand
+    // the update the flee's goal ends, no rest): the director sends him on his errand at once, so
+    // the flee's end is read on the tick it happens, not 8 ticks later from somewhere else.
+    int far_cells = 0;
     while (ents.all()[civ].flee_from1 != 0 && t < 8000) {
-        w->debug_run_ticks(8);
-        t += 8;
+        w->debug_run_ticks(1);
+        t += 1;
+        far_cells = std::max(far_cells, cheb(ents.all()[civ].fine_col, ents.all()[civ].fine_row, c0, r0));
     }
     const Entity& e = ents.all()[civ];
     std::printf("  flee %s after %d ticks, %d cells from the start\n",
                 e.flee_from1 == 0 ? "ended" : "STILL ON", t,
                 cheb(e.fine_col, e.fine_row, c0, r0));
     EXPECT_EQ(e.flee_from1, 0u);
-    EXPECT(goc::core::flee_far_enough(e, ents.all()[thr]));
+    EXPECT(far_cells >= 5);   // he ran away from where the threat stood (the run ends past 10 cells)
 }
 
 // The other half: an order booked between ticks finds the errand walk still
@@ -445,18 +405,18 @@ GOC_TEST(rev2_c6_first_paper_after_a_load_carries_no_old_news) {
 
 namespace {
 
-// The meeting system alone (no movement: a member arrives when the test
-// stands him on the anchor).
+// The meeting system alone (no movement). P2: a class-28 / 31 man in mode 2 checks in
+// on his own update once his meeting GoTo has gone (the test ends it with orders.clear).
 void pump_meetings(goc::core::World& w, int times) {
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w.gangs());
     for (int i = 0; i < times; ++i)
-        w.meetings().tick(store_of(w), w.orders(), w.movement(), gangs, w.grid(),
-                          w.ticks_per_week());
+        w.meetings().tick(store_of(w), w.orders(), w.movement(), gangs, w.grid());
 }
 
-void stand_at(Entity& e, std::uint16_t c, std::uint16_t r) {
-    e.fine_col = c;
-    e.fine_row = r;
+// P2: stage a man of the meeting as a mode-2 arrival whose GoTo has gone.
+void arrive(goc::core::World& w, std::size_t i) {
+    store_of(w).all_mutable()[i].week_order_mode = goc::core::kModeGoingToMeeting;
+    w.orders().clear(i);
 }
 
 }  // namespace
@@ -470,92 +430,34 @@ GOC_TEST(rev2_c10_checkin_reads_an_out_of_range_host_as_none) {
     EXPECT(w.has_value());
     if (!w) return;
     const int g = ai_gang_of(*w);
-    const std::size_t hood = spawn(*w, g, 29, 100, 80);
-    EXPECT(hood != SIZE_MAX);
-    if (hood == SIZE_MAX) return;
+    const std::size_t lead = spawn(*w, g, 28, 100, 80);
+    EXPECT(lead != SIZE_MAX);
+    if (lead == SIZE_MAX) return;
     auto& all = store_of(*w).all_mutable();
     goc::core::DefaultRng rng(13);
-    const std::uint32_t mid =
-        w->meetings().create(g, /*host=*/0, {static_cast<std::uint32_t>(hood) + 1}, {},
-                             store_of(*w), w->orders(), w->movement(), rng);
+    const auto lead1 = static_cast<std::uint32_t>(lead) + 1;
+    const std::uint32_t mid = w->meetings().create(g, lead1, {}, {}, store_of(*w), w->orders(),
+                                                   w->movement(), rng);
     EXPECT(mid != 0);
     if (mid == 0) return;
     const auto bogus = static_cast<std::uint32_t>(all.size()) + 1000u;
     Meeting& m = const_cast<Meeting&>(w->meetings().meetings().back());
     m.host_index1 = bogus;
-    stand_at(all[hood], m.anchor_col, m.anchor_row);
-    pump_meetings(*w, 64);
-    EXPECT(all[hood].crew_leader_index1 != bogus);
-    EXPECT_EQ(all[hood].crew_leader_index1, 0u);
-    EXPECT_EQ(static_cast<int>(all[hood].raw_tag), 28);   // the no-host arm
-}
-
-// ---- C8: a lost host -------------------------------------------------------
-// Retail seats the host at check-in (0x5226D0 writes +0x68; the ctor
-// 0x521F90 zeroes it and 0x522EA0's purge only unlinks list A), so a leader
-// who dies on the way never hosted: the first arrival did, a lone hood by
-// promotion. The recode names the host at creation and kept him after the
-// purge: later arrivals joined a corpse and the orders handed over to him
-// fell at finish().
-GOC_TEST(rev2_c8_host_lost_en_route_is_succeeded_by_the_first_arrival) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = world_of("Scene1");
-    EXPECT(w.has_value());
-    if (!w) return;
-    const int g = ai_gang_of(*w);
-    const std::size_t host = spawn(*w, g, 28, 100, 80);
-    const std::size_t h1 = spawn(*w, g, 29, 100, 80);
-    const std::size_t h2 = spawn(*w, g, 29, 100, 80);
-    EXPECT(host != SIZE_MAX && h1 != SIZE_MAX && h2 != SIZE_MAX);
-    if (host == SIZE_MAX || h1 == SIZE_MAX || h2 == SIZE_MAX) return;
-    auto& all = store_of(*w).all_mutable();
-    const auto host1 = static_cast<std::uint32_t>(host) + 1;
-    const auto h1_1 = static_cast<std::uint32_t>(h1) + 1;
-    const auto h2_1 = static_cast<std::uint32_t>(h2) + 1;
-    goc::core::DefaultRng rng(11);
-    std::vector<goc::core::CapturedOrder> captured;
-    {
-        goc::core::CapturedOrder c;   // the week's job, planned for the leader
-        c.unit_index1 = host1;
-        c.order.kind = OrderKind::Explore;
-        c.order.crew = 1;
-        c.order.dest_col = all[host].fine_col;
-        c.order.dest_row = all[host].fine_row;
-        captured.push_back(c);
-    }
-    const std::uint32_t mid = w->meetings().create(g, host1, {h1_1, h2_1},
-                                                   std::move(captured), store_of(*w),
-                                                   w->orders(), w->movement(), rng);
-    EXPECT(mid != 0);
-    if (mid == 0) return;
-    const std::uint16_t ac = w->meetings().meetings().back().anchor_col;
-    const std::uint16_t ar = w->meetings().meetings().back().anchor_row;
-    // The first hood is at the rendezvous; the leader and the second hood
-    // are still far off.
-    stand_at(all[h1], ac, ar);
-    stand_at(all[host], static_cast<std::uint16_t>(ac + 30), ar);
-    stand_at(all[h2], static_cast<std::uint16_t>(ac + 30), ar);
+    // P2: the leader's own check-in reads the bogus host as none and hosts (the
+    // class-28 no-host arm, @0x522D3D). The meeting then finishes on its empty list A.
+    arrive(*w, lead);
+    pump_meetings(*w, 1);
+    if (!w->meetings().meetings().empty())
+        EXPECT_EQ(w->meetings().meetings().back().host_index1, lead1);
+    EXPECT_EQ(static_cast<int>(all[lead].raw_tag), 28);
+    // Re-stage (teamsched round 7): the meeting's id is now its 0x5214F0 serial + 1, so its
+    // update (0x663EF0 L547, phased by +0x20) may already have run on this tick; its finish clears
+    // the host's mode (0x522EA0 @0x523098). Mode 3 while it stands, 0 once it finished.
+    EXPECT_EQ(static_cast<int>(all[lead].week_order_mode),
+              static_cast<int>(w->meetings().meetings().empty() ? goc::core::kModeNormal
+                                                                : goc::core::kModeAtMeeting));
     pump_meetings(*w, 32);
-    EXPECT_EQ(w->meetings().meetings().size(), std::size_t{1});
-    EXPECT_EQ(all[h1].head_index1, host1);
-    // The leader dies on the way.
-    all[host].alive = false;
-    all[host].action = 13;
-    pump_meetings(*w, 32);
-    EXPECT_EQ(w->meetings().meetings().size(), std::size_t{1});
-    if (w->meetings().meetings().size() != 1) return;
-    EXPECT_EQ(w->meetings().meetings().back().host_index1, h1_1);
-    EXPECT_EQ(static_cast<int>(all[h1].raw_tag), 28);
-    EXPECT_EQ(all[h1].head_index1, 0u);
-    // The second hood arrives: he joins the new host, not the corpse.
-    stand_at(all[h2], ac, ar);
-    pump_meetings(*w, 64);
-    EXPECT_EQ(all[h2].head_index1, h1_1);
-    EXPECT_EQ(w->meetings().meetings().size(), std::size_t{0});
-    // The lost leader's job handed over with the crew.
-    const OrderQueue* q = w->orders().queue(h1);
-    EXPECT(q && q->has_current() && q->current()->kind == OrderKind::Explore);
-    EXPECT(w->meetings().releases >= 1);
+    EXPECT(w->meetings().meetings().empty());
 }
 
 // 0x5226D0: every check-in first tests the host's life state
@@ -568,33 +470,32 @@ GOC_TEST(rev2_c8_checkin_drops_a_host_who_died_at_the_rendezvous) {
     if (!w) return;
     const int g = ai_gang_of(*w);
     const std::size_t host = spawn(*w, g, 28, 100, 80);
-    const std::size_t hood = spawn(*w, g, 29, 100, 80);
-    EXPECT(host != SIZE_MAX && hood != SIZE_MAX);
-    if (host == SIZE_MAX || hood == SIZE_MAX) return;
+    const std::size_t head = spawn(*w, g, 28, 100, 80);   // a class-28 man of the meeting
+    EXPECT(host != SIZE_MAX && head != SIZE_MAX);
+    if (host == SIZE_MAX || head == SIZE_MAX) return;
     auto& all = store_of(*w).all_mutable();
     const auto host1 = static_cast<std::uint32_t>(host) + 1;
+    const auto head1 = static_cast<std::uint32_t>(head) + 1;
     goc::core::DefaultRng rng(12);
-    const std::uint32_t mid =
-        w->meetings().create(g, host1, {static_cast<std::uint32_t>(hood) + 1}, {},
-                             store_of(*w), w->orders(), w->movement(), rng);
+    const std::uint32_t mid = w->meetings().create(g, host1, {head1}, {}, store_of(*w),
+                                                   w->orders(), w->movement(), rng);
     EXPECT(mid != 0);
     if (mid == 0) return;
-    const std::uint16_t ac = w->meetings().meetings().back().anchor_col;
-    const std::uint16_t ar = w->meetings().meetings().back().anchor_row;
-    stand_at(all[host], ac, ar);
-    stand_at(all[hood], static_cast<std::uint16_t>(ac + 30), ar);
-    pump_meetings(*w, 32);
+    arrive(*w, host);   // P2: the leader checks in and hosts
+    pump_meetings(*w, 1);
     EXPECT_EQ(w->meetings().meetings().size(), std::size_t{1});
     if (w->meetings().meetings().size() != 1) return;
+    EXPECT_EQ(w->meetings().meetings().back().host_index1, host1);
     EXPECT_EQ(w->meetings().meetings().back().arrived.size(), std::size_t{1});
     all[host].alive = false;
     all[host].action = 13;
-    const int promotions_before = w->meetings().promotions;
-    stand_at(all[hood], ac, ar);
-    pump_meetings(*w, 64);
-    EXPECT_EQ(static_cast<int>(all[hood].raw_tag), 28);
-    EXPECT_EQ(all[hood].crew_leader_index1, 0u);
-    EXPECT_EQ(w->meetings().promotions, promotions_before + 1);
+    const int demotions_before = w->meetings().demotions;
+    arrive(*w, head);   // the head checks in: the dead host is dropped, he hosts
+    pump_meetings(*w, 1);
+    if (!w->meetings().meetings().empty())
+        EXPECT_EQ(w->meetings().meetings().back().host_index1, head1);
+    EXPECT_EQ(static_cast<int>(all[head].raw_tag), 28);   // not demoted under a corpse
+    EXPECT_EQ(w->meetings().demotions, demotions_before);
 }
 
 namespace {

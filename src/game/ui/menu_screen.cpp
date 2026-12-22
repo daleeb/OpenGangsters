@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <sstream>
 #include <utility>
 
@@ -22,6 +23,7 @@
 #include "game/ui/page_space.h"
 #include "game/ui/scaled_blit.h"
 #include "platform/audio/audio.h"
+#include "platform/double_click.h"
 #include "platform/sdl/sdl_platform.h"
 #include "platform/vfs/vfs.h"
 #include "present/views/iso_view.h"
@@ -76,17 +78,55 @@ bool hof_all_default(const std::vector<HofRecord>& hof) {
     return !hof.empty();
 }
 
+// CHOICE (kept until the RasterFont reads EM_GETMARGINS from
+// the OS): the EDIT's text margin, 1 design px each side.
+constexpr int kEditMargin = 1;
+
 }  // namespace
+
+bool host_has_mmx() {
+    // 0x7688E0: CPUID.1:EDX bit 23. Every x86 / x86-64 CPU reports it; a
+    // non-x86 build has no MMX (the retail flag's meaning).
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) ||     defined(__i386__)
+    return true;
+#else
+    return false;
+#endif
+}
+
+std::string ics_sprite_problem(const platform::Vfs& vfs) {
+    // 0x635480 @0x635857-@0x635927: both files, same text.
+    struct Probe {
+        const char* rel;
+        std::uintmax_t size;
+    };
+    static constexpr Probe kProbes[] = {
+        {"Graphics/Interface/640/LieutenantsRightScreen.spr", kIcsSize640},
+        {"Graphics/Interface/800/LieutenantsRightScreen.spr", kIcsSize800}};
+    for (const Probe& pr : kProbes) {
+        const auto p = vfs.resolve(pr.rel);
+        if (!p) continue;   // retail crashes here; logged by the loader
+        std::error_code ec;
+        const std::uintmax_t n = std::filesystem::file_size(*p, ec);
+        if (ec) continue;
+        if (n != pr.size)
+            return "Sprite files have not been updated correctly, Please "
+                   "contact MPlayer.";
+    }
+    return {};
+}
 
 MenuScreen::MenuScreen(const AppContext& app, MenuCatalog& catalog,
                        PageTransitions& transitions, DisplayModes& display,
                        platform::AudioSystem& audio, UiCues& cues,
                        const std::vector<HofRecord>& hof,
-                       const int& hof_highlight, const bool& session_live)
+                       const int& hof_highlight)
     : app_(app), catalog_(catalog), transitions_(transitions),
       display_(display), audio_(audio), cues_(cues), hof_(hof),
-      hof_highlight_(hof_highlight), session_live_(session_live) {
+      hof_highlight_(hof_highlight) {
     const Settings& settings = app_.settings;
+    dbl_ms_ = platform::system_double_click_ms();
+    platform::system_double_click_size(&dbl_cx_, &dbl_cy_);
     // Seed the menu state from the store (§A.8 defaults on read-miss).
     state.first = settings.get_str("DEFAULT_FIRSTNAME", "Louie");
     state.nick = settings.get_str("DEFAULT_NICKNAME", "Hothouse");
@@ -112,6 +152,14 @@ MenuScreen::MenuScreen(const AppContext& app, MenuCatalog& catalog,
     // SP_VSYNC is live state now (applied right after the window
     // is constructed — the ctor defaults ON).
     state.opt_vsync = settings.get_int("SP_VSYNC", 1) != 0;
+    // SP_MMX (default 1, 0x729EF0). The badge latches
+    // once per process (dword_7A45C8 is written nowhere else).
+    state.opt_mmx = settings.get_int("SP_MMX", 1) != 0;
+    {
+        static const bool latched =
+            settings.get_int("SP_MMX", 1) != 0 && host_has_mmx();
+        state.mmx_badge = latched;
+    }
 
     // Heads_countAndSeedVariants 0x647350 — the distinct male head
     // ids over the 14 ethnic groups (a 64-byte seen map keyed by the id
@@ -353,8 +401,8 @@ void MenuScreen::load_brief_deck() {
 
 // Show slide `idx`: backdrop from the deck's BMP path, narration WAV on the
 // dedicated voice, nav gate re-latched (buttons return when the voice
-// drains — or immediately when sound is off/missing, since the retail gate
-// watches an actual voice handle).
+// drains; with no voice handle (sound off / missing WAV) they never do,
+// since the retail gate watches an actual voice handle).
 void MenuScreen::brief_show_page(int idx) {
     if (!brief_deck_) return;
     const auto& pages = brief_deck_->pages();
@@ -369,12 +417,13 @@ void MenuScreen::brief_show_page(int idx) {
         brief_slide_idx_ = idx;
     }
     audio_.voice_stop();
+    brief_voice_live_ = false;
     const std::string& wav = pages[static_cast<std::size_t>(idx)].wav;
     if (!wav.empty()) {
         if (auto p = app_.vfs.resolve(wav)) {
             const platform::SoundBuffer nar =
                 platform::load_wav_sound(p->string());
-            if (nar.valid()) audio_.voice_start(nar);
+            if (nar.valid()) brief_voice_live_ = audio_.voice_start(nar);
         }
     }
 }
@@ -391,6 +440,66 @@ void MenuScreen::apply_dump_page(const MenuDumpPage& dp) {
 }
 
 // ---- display services -------------------------------------------------------
+
+std::string settings_summary_text(const MenuState& ms, int res_w, int res_h) {
+    std::string out;
+    switch (ms.gametype) {
+        case 0: out = "You are about to play a normal length game."; break;
+        case 1:
+            out = "You are about to play a short game. The winner will be the first Gang Leader "
+                  "to control " + std::to_string(ms.sg_territory) + " blocks.";
+            break;
+        case 2:
+            out = "You are about to play a short game. The winner will be the first Gang Leader "
+                  "to possess " + format_money(ms.sg_wealth) + " of assets.";
+            break;
+        case 3:
+            out = "You are about to play a short game. The winner will be the most powerful Gang "
+                  "Leader after " + std::to_string(ms.sg_power) + " game weeks.";
+            break;
+        default: break;
+    }
+    out += "\n\nScreen Resolution=" + std::to_string(res_w) + "x" + std::to_string(res_h) + "\n";
+    out += std::string("Economy=") +
+           (ms.economy == 0 ? "Weak" : ms.economy == 1 ? "Normal" : "Strong") + "\n";
+    out += std::string("Opponents=") + (ms.opponents == 0   ? "Passive"
+                                        : ms.opponents == 1 ? "Normal"
+                                        : ms.opponents == 2 ? "Aggressive"
+                                                            : "Random");
+    return out;
+}
+
+std::vector<std::string> wrap_static_lines(
+    const std::function<int(const std::string&)>& measure, const std::string& text,
+    int width_px) {
+    std::vector<std::string> lines;
+    std::size_t pos = 0;
+    while (true) {
+        const std::size_t nl = text.find('\n', pos);
+        const std::string para =
+            text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        if (para.empty()) {
+            lines.emplace_back();
+        } else {
+            std::string cur;
+            std::istringstream iss(para);
+            std::string word;
+            while (iss >> word) {
+                const std::string trial = cur.empty() ? word : cur + " " + word;
+                if (!cur.empty() && measure(trial) > width_px) {
+                    lines.push_back(cur);
+                    cur = word;
+                } else {
+                    cur = trial;
+                }
+            }
+            if (!cur.empty()) lines.push_back(cur);
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return lines;
+}
 
 int MenuScreen::res_w(int fb) const {
     return window_ && window_->width() > 0 ? window_->width() : fb;
@@ -410,15 +519,18 @@ void MenuScreen::apply_window_mode(bool fs) {
 // ---- per frame --------------------------------------------------------------
 
 void MenuScreen::tick(double dt) {
+    clock_ += dt;
     state.status_t = std::max(0.0, state.status_t - dt);
     state.caret_t += dt;   // Caret blink clock
-    // p18 narration watch (Menu_frameTick 0x63BD00): the nav buttons build
-    // the frame the slide's voice finishes draining. With sound off / a
-    // missing WAV the voice never started, so the gate opens immediately —
-    // same observable as retail's "voice not playing" test (0x730F80).
+    // p18 narration watch (Menu_frameTick 0x63BD00): the nav buttons build only when
+    // the narration handle (+0x11E8) is not -1 and has stopped (0x730F80), then the handle is
+    // released. With sound off or a missing WAV the handle stays -1 (0x7301E0 writes
+    // it only on success, L161), so the buttons never appear.
     if (state.page == MenuPage::Briefing && !state.brief_armed &&
-        !audio_.voice_playing())
+        brief_gate(brief_voice_live_, audio_.voice_playing())) {
         state.brief_armed = true;
+        brief_voice_live_ = false;
+    }
 }
 
 void MenuScreen::layout(const FrameContext& fc) {
@@ -512,8 +624,7 @@ void MenuScreen::layout(const FrameContext& fc) {
     // sit 4px below the page art's frame border (border ends at page y=37)
     // on the dark list plaque the render pass draws - row 0 used to cut
     // through the border.
-    const auto add_rows = [&](const std::vector<std::string>& entries,
-                              bool dead_invalid) {
+    const auto add_rows = [&](const std::vector<std::string>& entries) {
         const int n = static_cast<int>(entries.size());
         for (int row = 0; row < kListRows; ++row) {
             const int i = ms.scroll + row;
@@ -531,9 +642,8 @@ void MenuScreen::layout(const FrameContext& fc) {
             wd.rect = rect(64, 42 + 16 * row, 376, 15);
             wd.label = label;
             wd.text_row = true;
-            // corrupt/unreadable .gocsave rows are dead.
-            if (dead_invalid)
-                wd.enabled = catalog_.gocsave_invalid.count(entry) == 0;
+            // Every listed slot is a live row (0x6399B0 adds them all; nothing
+            // reads a file's contents before the load).
             ws.push_back(wd);
         }
         // (Q10): the listbox's vertical scrollbar.
@@ -579,9 +689,9 @@ void MenuScreen::layout(const FrameContext& fc) {
                 const int id = kIdNewGame + i;
                 bool enabled = true;
                 if (id == kIdContinue)
-                    enabled = enabled &&
-                              (session_live_ || catalog_.boot_autosave_present ||
-                               !catalog_.save_entries.empty());
+                    // 0x635480 disables Continue when +0x102C == 0 - the slot-12
+                    // file the last scan (0x648C40) found; no other source.
+                    enabled = enabled && catalog_.continue_enabled();
                 if (id == kIdLoadGame)
                     enabled = enabled && !catalog_.load_entries.empty();
                 if (id == kIdMultiplayer)
@@ -590,6 +700,9 @@ void MenuScreen::layout(const FrameContext& fc) {
                     enabled = enabled && !catalog_.tut_entries.empty();
                 add(id, 224, 87 + 40 * i, 192, 24, kLabels[i], enabled);
             }
+            // 0x635480 @0x6354C2-@0x6354DD - Menu Buttons frame
+            // 10 at (9, 434) (57x20), inert, only when the MMX flag latched.
+            if (ms.mmx_badge) add_decor(kIdDecor, 9, 434, 57, 20, 10);
             break;
         }
         case MenuPage::Scenarios:
@@ -600,17 +713,10 @@ void MenuScreen::layout(const FrameContext& fc) {
                                       ? catalog_.scen_entries
                                       : catalog_.load_entries;
             const int n = static_cast<int>(entries.size());
-            add_rows(entries, true);
-            bool can_load = ms.sel >= 0 && ms.sel < n;
-            // robustness obs-1: an unreadable retail slot warns in the desc
-            // panel but left Load lit-and-inert — grey it like the corrupt
-            // GOCS rows do at peek (the peek is cached).
-            if (can_load && ms.page == MenuPage::LoadGame) {
-                const std::string& sent =
-                    entries[static_cast<std::size_t>(ms.sel)];
-                if (sent.rfind("save:", 0) == 0 && !catalog_.retail_peek(sent).ok)
-                    can_load = false;
-            }
+            add_rows(entries);
+            // 0x63C090 L1777: Load Game is enabled by a selection (the description's text, empty
+            // or not, never gates it).
+            const bool can_load = ms.sel >= 0 && ms.sel < n;
             add(kIdPagePrimary, 64, 440, 128, 24,
                 ms.page == MenuPage::Scenarios ? "Load Scenario" : "Load Game",
                 can_load);
@@ -663,9 +769,10 @@ void MenuScreen::layout(const FrameContext& fc) {
             add_decor(kIdDecor, 304, 164, 32, 31, 7);
             // The flag pair 0x40144C(240,28,0) beside the photo (E13).
             add_flag_pair(240, 28, 0);
-            add_edit(kIdEditFirst, 240, 228, 160, 18, &ms.first);
-            add_edit(kIdEditNick, 240, 268, 160, 18, &ms.nick);
-            add_edit(kIdEditLast, 240, 310, 160, 18, &ms.last);
+            // The EDIT rects of 0x636EF0 (96x16 at x 272).
+            add_edit(kIdEditFirst, 272, 228, 96, 16, &ms.first);
+            add_edit(kIdEditNick, 272, 270, 96, 16, &ms.nick);
+            add_edit(kIdEditLast, 272, 312, 96, 16, &ms.last);
             for (int i = 0; i < 4; ++i) {
                 MenuWidget wd;
                 wd.id = kIdSwatch0 + i;
@@ -752,16 +859,15 @@ void MenuScreen::layout(const FrameContext& fc) {
         case MenuPage::AdvancedOptions: {
             // p9 builder 0x639290: tick/cross art toggles (fr 13 ON / fr 14
             // OFF) at x=208, labels beside. VSYNC is LIVE
-            // (SP_VSYNC -> Window::set_vsync); MMX remains the one
-            // dropped-arch row (I5) and draws GREYED so its inertness is
-            // readable.
+            // (SP_VSYNC -> Window::set_vsync); MMX is a live
+            // SP_MMX toggle too (0x63C090 +1749, white label 0x639290 L36).
             const auto toggle = [&](int id, int y, bool on, bool enabled) {
                 add_art(id, 208, y, 32, 32, on ? 13 : 14, enabled);
             };
             toggle(kIdTogSound, 71, ms.opt_sound, true);
             toggle(kIdTogCd, 127, ms.opt_cd, true);
             toggle(kIdTogVsync, 183, ms.opt_vsync, true);
-            toggle(kIdTogMmx, 239, true, false);
+            toggle(kIdTogMmx, 239, ms.opt_mmx, true);
             toggle(kIdTogMouse, 295, ms.opt_mouse_rev, true);
             // Retail's front end has NO volume
             // controls - the recode-placed mixer sliders moved to the
@@ -777,7 +883,7 @@ void MenuScreen::layout(const FrameContext& fc) {
             // list; Load Tutorial (64,440; disabled until a row is
             // selected), Overview (256,440), Cancel (448,440).
             const int n = static_cast<int>(catalog_.tut_entries.size());
-            add_rows(catalog_.tut_entries, false);
+            add_rows(catalog_.tut_entries);
             add(kIdPagePrimary, 64, 440, 128, 24, "Load Tutorial",
                 ms.sel >= 0 && ms.sel < n);
             add(kIdOverview, 256, 440, 128, 24, "Overview", true);
@@ -823,7 +929,9 @@ bool MenuScreen::click(FrameContext& fc, float x, float y) {
     click_y_ = y;
     const bool hit_any = widgets_.click(x, y);
     if (hit_any) cues_.play(UiCue::Click);
-    if (!hit_any) state.focus_id = 0;   // click-away unfocus
+    // No click-away unfocus - a click on nothing never reaches the
+    // EDIT control's WM_KILLFOCUS (only a retail BUTTON takes the focus,
+    // see activate()).
     return hit_any;
 }
 
@@ -831,6 +939,7 @@ bool MenuScreen::click(FrameContext& fc, float x, float y) {
 
 void MenuScreen::to_page_now(MenuPage p) {
     state.page = p;
+    list_press_.valid = false;
     state.sel = -1;
     state.scroll = 0;
     state.focus_id = 0;
@@ -844,6 +953,15 @@ void MenuScreen::to_page_now(MenuPage p) {
         place_portrait();
         refresh_colour();
     }
+    if (p == MenuPage::Main) ics_check();
+}
+
+void MenuScreen::ics_check() {
+    // 0x635480 @0x635857-@0x635927, after the page-1 buttons.
+    const std::string text = ics_sprite_problem(app_.vfs);
+    if (text.empty()) return;
+    std::fprintf(stderr, "[menu] ICS sprite check failed: %s\n", text.c_str());
+    if (hooks.message_box) hooks.message_box("ICS Update Error", text);
 }
 
 void MenuScreen::to_page(MenuPage p) {
@@ -894,6 +1012,8 @@ void MenuScreen::cancel_restore() {
         m.opt_sound = m.bk_sound;
         m.opt_cd = m.bk_cd;
         m.opt_mouse_rev = m.bk_mouse;
+        m.opt_mmx = m.bk_mmx;   // 0x63C090
+        settings.set_int("SP_MMX", m.opt_mmx ? 1 : 0);
         settings.set_int("SP_SOUND", m.opt_sound ? 1 : 0);
         settings.set_int("SP_CD", m.opt_cd ? 1 : 0);
         settings.set_int("SP_MOUSE", m.opt_mouse_rev ? 1 : 0);
@@ -1064,27 +1184,10 @@ void MenuScreen::slider_persist(int id) {
 void MenuScreen::update(FrameContext& fc, const platform::InputFrame& in) {
     MenuState& m = state;
     Settings& settings = app_.settings;
-    if (in.escape) {
-        const auto p = parent_page();
-        if (!p) {
-            // ESC-pause adjudication (features obs-2, FLIPPED):
-            // with a session live, the Main page IS the pause overlay —
-            // ESC closes it back to the game (the Continue resume),
-            // matching the ESC-toggles-pause convention and every other
-            // recode overlay. (retail-exact, 2026-11-04): the COLD
-            // main menu ignores ESC — retail's menu page proc 0x63C090 reads
-            // no Escape key and has no quit confirm (the recode's "ESC on
-            // Main asks first" plate is gone with it).
-            if (session_live_) {
-                transitions_.begin(10, [this] {
-                    if (hooks.resume) hooks.resume(true);
-                });
-            }
-        } else {
-            cancel_restore();
-            to_page(*p);
-        }
-    }
+    // The shell reads no Escape. 0x63C090 sees notify codes only, the
+    // frame tick 0x63BD00 reads no key, and the window proc 0x69F1E0 has no WM_KEYDOWN case
+    // (its only Escape is WM_SYSKEYUP 9/27 -> 0x408224). So Esc never backs out of a page and
+    // never resumes a session (there is none: every quit ends it, 0x72C570).
     // Edit-field text input (Change Details page; original: Win32 EDIT
     // controls, char[14] backing fields). Edits persist on every change
     // (the EN_CHANGE registry write, §A.8 name keys).
@@ -1166,7 +1269,8 @@ void MenuScreen::update(FrameContext& fc, const platform::InputFrame& in) {
                 m.caret_t = 0.0;   // solid while typing
                 if (skey) settings.set_str(skey, *target);
             }
-            if (in.enter) m.focus_id = 0;
+            // Enter does nothing in a single-line EDIT (0x644780
+            // creates it with no ES_WANTRETURN handling; focus stays).
         }
     }
     // Live slider drag (SB_THUMBTRACK); release commits to the store.
@@ -1194,6 +1298,10 @@ void MenuScreen::update(FrameContext& fc, const platform::InputFrame& in) {
 // The click chain: the widget the press landed on (first enabled hit).
 void MenuScreen::activate(const MenuWidget& w, float click_x) {
     MenuState& m = state;
+    // A retail BUTTON (buttons, swatches, art buttons, the slider,
+    // the list) takes the keyboard focus off an edit; windowless art / decor
+    // never reach here, the edits set it below.
+    if (!w.edit && !w.decor) m.focus_id = 0;
     Settings& settings = app_.settings;
     const auto& entries = m.page == MenuPage::Scenarios ? catalog_.scen_entries
                           : m.page == MenuPage::Tutorials
@@ -1210,36 +1318,23 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
     } else if (m.page == MenuPage::Main && w.id == kIdNewGame) {
         to_page(MenuPage::NewGame);
     } else if (m.page == MenuPage::Main && w.id == kIdLoadGame) {
-        catalog_.rescan_gocsaves();   // R9: pick up fresh .gocsaves
+        // No rescan here - 0x6399B0 only reads the arrays the menu entry's scan built.
         to_page(MenuPage::LoadGame);
     } else if (w.id == kIdContinue && m.page == MenuPage::Main) {
-        if (session_live_) {
-            // A game is in progress (Quit Game): resume it in place - no
-            // disk load, same week/camera. Menu fade-out step 10 (the
-            // 0x63BD00 pending-start block), then the view re-entry fade-in
-            // (step 7 + 2-frame arm) via the runner.
-            transitions_.begin(10, [this] {
-                if (hooks.resume) hooks.resume(false);
-            });
-        } else {
-            // Cold boot: Continue targets the NEWEST weekly autosave
-            // (semantics — the original cold-loads the slot-12
-            // file); with none, fall back to the newest original save.
-            // The whole load chain runs at black (retail loads behind
-            // the blanked palette); the runner fades into whatever the load
-            // produced — the city (step 7 + arm) or the menu + failure
-            // status (step 5).
-            transitions_.begin(10, [this] {
-                if (hooks.continue_cold) hooks.continue_cold();
-            });
-        }
+        // Continue = the slot-12 file only (0x63C147-0x63C175: "Saved Games\<file[+0x1044]>"
+        // started as a load, no fallback). The whole load chain runs at black (retail
+        // loads behind the blanked palette); the runner fades into whatever the load produced -
+        // the city (step 7 + arm) or the menu + failure status (step 5).
+        transitions_.begin(10, [this] {
+            if (hooks.continue_cold) hooks.continue_cold();
+        });
     } else if (w.id == kIdTutorial && m.page == MenuPage::Main) {
         // Tutorial -> page 11 (dispatcher p1: 0x639D00(0)).
         to_page(MenuPage::Tutorials);
     } else if (w.id == kIdOverview && m.page == MenuPage::Tutorials) {
         // Overview -> page 18 (0x64A0E0(0): the arg is hardcoded 0 ->
         // always deck Tutorial1; only that deck ships). A missing/corrupt
-        // page list no-ops with the page unchanged, like the retail bail.
+        // page list leaves the page unchanged (see below).
         load_brief_deck();
         if (brief_deck_) {
             // p18 entry is a normal page transition (builder fade-out
@@ -1250,9 +1345,10 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
                 brief_show_page(0);
             });
         } else {
-            m.status = "OVERVIEW UNAVAILABLE - Tutorials\\Tutorial1.txt";
-            m.status_t = 4.0;
-            cues_.play(UiCue::Invalid);
+            // (0x64A0E0): "Tutorials\Tutorial1.txt" does not open, so retail builds
+            // nothing and shows no message (no status plate, no cue; the plate stays DL1 / MAN1's).
+            // Retail then sits on a faded-out dead screen (0x646400 already destroyed the page); the
+            // recode keeps the Tutorials page as it is, a silent no-op (CHOICE: no soft lock).
         }
     } else if (w.id == kIdBriefPrev && m.page == MenuPage::Briefing) {
         // Retail slide nav swaps the backdrop QUIET (0x6352F0) and
@@ -1331,6 +1427,7 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         m.bk_cd = m.opt_cd;
         m.bk_mouse = m.opt_mouse_rev;
         m.bk_vsync = m.opt_vsync;
+        m.bk_mmx = m.opt_mmx;
         to_page(MenuPage::AdvancedOptions);
     } else if (w.id == kIdNewGame && m.page == MenuPage::GameOptions) {
         // Normal: back to the full-length game type.
@@ -1364,6 +1461,11 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         m.opt_vsync = !m.opt_vsync;
         settings.set_int("SP_VSYNC", m.opt_vsync ? 1 : 0);
         if (window_) window_->set_vsync(m.opt_vsync);
+    } else if (w.id == kIdTogMmx) {
+        // Live, writes SP_MMX at once (0x63C090);
+        // the badge stays latched until the next launch.
+        m.opt_mmx = !m.opt_mmx;
+        settings.set_int("SP_MMX", m.opt_mmx ? 1 : 0);
     } else if (w.id == kIdTogMouse) {
         m.opt_mouse_rev = !m.opt_mouse_rev;
         settings.set_int("SP_MOUSE", m.opt_mouse_rev ? 1 : 0);
@@ -1398,7 +1500,7 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         if (ui_font && w.edit_text) {
             const std::string& et = *w.edit_text;
             const float es = canvas_space(fb_w_, fb_h_).s;
-            const float rel = click_x - (w.rect.x + 4);
+            const float rel = click_x - (w.rect.x + kEditMargin * es);
             float best = std::abs(rel);
             for (int i = 1; i <= static_cast<int>(et.size()); ++i) {
                 const float d = std::abs(
@@ -1505,6 +1607,8 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         m.opt_cd = true;
         m.opt_mouse_rev = false;
         m.opt_vsync = true;
+        m.opt_mmx = true;     // 0x63C090
+        settings.set_int("SP_MMX", 1);
         settings.set_int("SP_SOUND", 1);
         settings.set_int("SP_CD", 1);
         settings.set_int("SP_MOUSE", 0);
@@ -1579,19 +1683,24 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         }
     } else if (w.id >= kIdListBase) {
         const int i = w.id - kIdListBase;
-        if (m.sel == i) {   // double-pick = activate
+        // (0x63C090, pages 7 / 10 / 11): the OS listbox reports LBN_DBLCLK for
+        // a second press inside the system double-click time and rectangle of the first (the exe
+        // adds no timing of its own) - the Load path (mode 3 / the page's primary). Any other
+        // press is LBN_SELCHANGE: it selects (and so re-describes) even an already-selected row.
+        const bool dbl = list_press_.valid && list_press_.row == i &&
+                         clock_ - list_press_.t <= dbl_ms_ / 1000.0 &&
+                         std::fabs(click_x_ - list_press_.x) <= dbl_cx_ / 2.0f &&
+                         std::fabs(click_y_ - list_press_.y) <= dbl_cy_ / 2.0f;
+        if (dbl) {
+            list_press_.valid = false;   // the OS does not chain a third press into a double
+            m.sel = i;
             const std::string pick = entries[static_cast<std::size_t>(i)];
-            // Only what the page's Load Game button would load - it
-            // greys for an original slot whose container does not read
-            // (robustness obs-1), and the row's second press went round it.
-            if (m.page == MenuPage::LoadGame && pick.rfind("save:", 0) == 0 &&
-                !catalog_.retail_peek(pick).ok)
-                return;
             transitions_.begin(10, [this, pick] {
                 if (hooks.start) hooks.start(pick);
             });
         } else {
             m.sel = i;
+            list_press_ = {true, clock_, click_x_, click_y_, i};
         }
     }
 }
@@ -1653,18 +1762,6 @@ void MenuScreen::draw(FrameContext& fc) {
         ui_font->draw_centred(mfb, ps.X(320), ps.Y(468), "OpenGangsters by KeenAsGreen",
                               Rgba{215, 215, 215, 255}, ts);
     }
-    // The Overview deck is a retail-faithful dead-end while the
-    // narration drains (0x63BD00 builds Previous/Cancel/Next only when the
-    // voice handle stops — re-verified from the export this wave; no widget
-    // exists before that). DOCUMENTED DEVIATION: the recode teaches the one
-    // live exit in the button berth so a new player is never trapped on
-    // the logo slide.
-    if (ui_font && ms.page == MenuPage::Briefing && !ms.brief_armed)
-        ui_font->draw_centred(
-            mfb, ps.X(320), ps.Y(446),
-            "ESC TO EXIT - CONTROLS APPEAR WHEN THE NARRATION ENDS",
-            Rgba{200, 200, 200, 255}, ts);
-
     // Static labels (the original creates these as label controls; rects
     // from menu_rects.tsv, centred in their strips).
     if (ui_font) {
@@ -1676,23 +1773,21 @@ void MenuScreen::draw(FrameContext& fc) {
         // (64,78)). R4 re-landed page 4 only; menus Game
         // Options shows it in the framed top panel.
         const auto draw_summary = [&](int sx, int sy) {
-            static const char* kEcoName[3] = {"Weak", "Normal", "Strong"};
-            const char* kind = ms.gametype == 1   ? "short territory"
-                               : ms.gametype == 2 ? "short wealth"
-                               : ms.gametype == 3 ? "short power"
-                                                  : "normal length";
-            const auto line = [&](int row, const std::string& t) {
-                ui_font->draw(mfb, ps.X(sx), ps.Y(sy + 17 * row), t, kWhite,
-                              ts);
-            };
-            line(0, std::string("You are about to play a ") + kind + " game.");
-            line(2, "Screen Resolution = " + display_.label(res_w(mfb.w), res_h(mfb.h)));
-            line(3, std::string("Economy = ") +
-                        kEcoName[static_cast<std::size_t>(
-                            std::clamp(ms.economy, 0, 2))]);
-            line(4, std::string("Opponents = ") +
-                        kOpponentNames[static_cast<std::size_t>(
-                            std::clamp(ms.opponents, 0, 3))]);
+            // One block in a 2*(320-X) x 128 SS_LEFT static (0x63AC90 L172 -> 0x644CE0),
+            // ink 0xFFFFFF; lines advance by the font's height (DrawText), clipped to 128.
+            const std::string text =
+                settings_summary_text(ms, res_w(mfb.w), res_h(mfb.h));
+            const auto lines = wrap_static_lines(
+                [&](const std::string& t) { return ui_font->text_width(t, ts); },
+                text, ps.W(2 * (320 - sx)));
+            const int pitch = std::max(1, ui_font->line_height(ts));
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                const int top = static_cast<int>(i) * pitch;
+                if (top >= ps.W(128)) break;
+                if (lines[i].empty()) continue;
+                ui_font->draw(mfb, ps.X(sx), ps.Y(sy) + top, lines[i],
+                              Rgba{255, 255, 255, 255}, ts);
+            }
         };
         // menus the Scenarios/Load lists get the original's dark
         // listbox plaque inside the page art's metal frame (inner rect
@@ -1719,8 +1814,8 @@ void MenuScreen::draw(FrameContext& fc) {
             // R4 (D7): the settings-summary statics in the centre panel
             // ("You are about to play..." + the value lines at 64,200).
             draw_summary(64, 200);
-        } else if (ms.page == MenuPage::Scenarios ||
-                   ms.page == MenuPage::Tutorials) {
+        } else if (ms.page == MenuPage::Scenarios || ms.page == MenuPage::Tutorials ||
+                   ms.page == MenuPage::LoadGame) {
             // R5 K3: the manifest's bracketed description for the
             // selected row, at the original (64,226,512,128) panel (page
             // 11's sel-change desc uses the same rect family).
@@ -1728,10 +1823,18 @@ void MenuScreen::draw(FrameContext& fc) {
             // "Scenarios" 0x638550 L26, "Tutorials" 0x639D00 L53.
             if (ms.page == MenuPage::Tutorials)
                 label(124, 20, 392, "Tutorials");   // 0x639D00 static
+            else if (ms.page == MenuPage::LoadGame)
+                label(124, 20, 392, "Load Game");   // 0x6399B0 L30
             else
                 label(124, 20, 392, "Scenarios");   // 0x638550 static
             std::string desc;
-            if (ms.page == MenuPage::Tutorials) {
+            if (ms.page == MenuPage::LoadGame) {
+                // 0x6495F0 into the (64,226,512,128) static (0x644CE0, white), through
+                // the same wrap as the other two lists; nothing before the first selection.
+                if (ms.sel >= 0 && ms.sel < static_cast<int>(catalog_.load_entries.size()))
+                    desc = catalog_.load_description(
+                        catalog_.load_entries[static_cast<std::size_t>(ms.sel)]);
+            } else if (ms.page == MenuPage::Tutorials) {
                 if (ms.sel >= 0 &&
                     ms.sel < static_cast<int>(catalog_.tut_entries.size()) &&
                     catalog_.tut_manifest) {
@@ -1793,63 +1896,6 @@ void MenuScreen::draw(FrameContext& fc) {
                     }
                 }
                 if (!seg.empty()) flush_wrapped(seg);
-            }
-        } else if (ms.page == MenuPage::LoadGame) {
-            // The page title static (124,20,392,16), 0x6399B0 L30.
-            label(124, 20, 392, "Load Game");
-            // Retail-slot metadata for the selected original row (the
-            // (64,226,512,128) panel the retail page 10 fills via
-            // 0x6495F0). The retail desc showed name+date only; the recode
-            // peeks the container (cached, one decompress per slot per page
-            // entry) and labels the import contract.
-            if (ms.sel >= 0 &&
-                ms.sel < static_cast<int>(catalog_.load_entries.size())) {
-                const std::string& stem =
-                    catalog_.load_entries[static_cast<std::size_t>(ms.sel)];
-                if (stem.rfind("save:", 0) == 0) {
-                    const data::RetailSaveInfo& ri = catalog_.retail_peek(stem);
-                    const auto dline = [&](int row, const std::string& t,
-                                           Rgba col) {
-                        ui_font->draw(mfb, ps.X(64), ps.Y(226 + 14 * row), t,
-                                      col, ts);
-                    };
-                    if (ri.ok) {
-                        char l1[160], l2[160];
-                        std::snprintf(l1, sizeof(l1),
-                                      "Original 1998 save  -  %s  -  "
-                                      "%ux%u blocks",
-                                      ri.version.c_str(), ri.width, ri.height);
-                        // The container week, 1-based (the ONE week
-                        // convention, v0.13.56) — retail autosave stems
-                        // equal it by construction ("Week %i" = in-file
-                        // week + 1); hand-named/renamed slots
-                        // may say anything, so the label states it is the
-                        // CONTENT week the session loads at, not an echo of
-                        // the filename.
-                        std::snprintf(l2, sizeof(l2),
-                                      "Loads at week %u  -  %s  -  $%lld  -  "
-                                      "%d gangsters",
-                                      ri.week + 1, ri.gang_name.c_str(),
-                                      static_cast<long long>(ri.gang_cash),
-                                      ri.members);
-                        dline(0, l1, kWhite);
-                        dline(1, l2, kWhite);
-                        dline(3,
-                              "Loads as an imported session: plays with "
-                              "the recode engine and",
-                              kGrey);
-                        dline(4,
-                              "saves forward as recode saves (.gocsave) "
-                              "- the original slot is never written.",
-                              kGrey);
-                    } else {
-                        dline(0, "Original 1998 save", kWhite);
-                        dline(1,
-                              "Slot unreadable (corrupt or foreign "
-                              "format) - it will refuse to load.",
-                              kGrey);
-                    }
-                }
             }
         } else if (ms.page == MenuPage::ChangeDetails) {
             label(124, 6, 392, "Gang Leader");
@@ -1921,9 +1967,9 @@ void MenuScreen::draw(FrameContext& fc) {
             };
             tlabel(71, "Enable Sound (Default=ON)", true);
             tlabel(127, "Enable CD (Default=ON)", true);
-            // VSYNC is live now; MMX stays the greyed inert row.
+            // VSYNC is live now; so is MMX, white (0x639290 L36).
             tlabel(183, "Enable Vsync (Default=ON)", true);
-            tlabel(239, "Enable MMX (Default=ON)", false);
+            tlabel(239, "Enable MMX (Default=ON)", true);
             tlabel(295, "Mouse Reversal", true);
         }
     }
@@ -1957,9 +2003,7 @@ void MenuScreen::draw(FrameContext& fc) {
                 ui_font->draw_centred(mfb, ps.X(x + w / 2), ps.Y(y + 30),
                                       r.last, tint, ts);
         };
-        if (hof_.empty())
-            ui_font->draw_centred(mfb, mfb.w / 2, ps.Y(200), "No entries yet.",
-                                  kGrey, ts);
+        // No "No entries yet." text - retail always holds 11 records (0x646FA0).
         if (ms.hof_page == 0) {
             // HoF1 podium: records 0-2 at the ORIGINAL spots — photos
             // (288,40)/(128,224)/(448,224), name blocks (256,104)/(96,288)/
@@ -2058,16 +2102,14 @@ void MenuScreen::draw(FrameContext& fc) {
             continue;
         }
         if (w.edit) {
-            // Name edit boxes: sunken white field, black text, caret when
-            // focused (original: Win32 EDIT controls at (240,y)).
-            fill_rect(mfb, b.x, b.y, b.w, b.h, Rgba{236, 236, 230, 255});
-            outline_rect(mfb, b.x, b.y, b.w, b.h, 1,
-                         selected ? kGold : Rgba{10, 10, 10, 255});
+            // (0x644780 L65): black field (palette-nearest 0), no
+            // outline / focus highlight, white text from (x + margin, y + 0).
+            fill_rect(mfb, b.x, b.y, b.w, b.h, Rgba{0, 0, 0, 255});
             if (ui_font && w.edit_text) {
                 const std::string& t = *w.edit_text;
-                const int tx = b.x + 4;
-                const int ty2 = b.y + (b.h - ui_font->line_height(ts)) / 2;
-                ui_font->draw(mfb, tx, ty2, t, Rgba{10, 10, 10, 255}, ts);
+                const int tx = b.x + kEditMargin * static_cast<int>(ts);
+                const int ty2 = b.y;
+                ui_font->draw(mfb, tx, ty2, t, Rgba{255, 255, 255, 255}, ts);
                 // A real insertion caret (was an appended "_" that
                 // only ever marked the tail). Vertical bar at the caret
                 // index, Win32-style ~530 ms blink phase.
@@ -2076,9 +2118,11 @@ void MenuScreen::draw(FrameContext& fc) {
                                               static_cast<int>(t.size()));
                     const int cx =
                         tx + ui_font->text_width(t.substr(0, cp), ts);
-                    fill_rect(mfb, cx, b.y + 2,
-                              std::max(1, static_cast<int>(ts)), b.h - 4,
-                              Rgba{10, 10, 10, 255});
+                    // The EDIT caret is an XOR bar: white on the black field.
+                    fill_rect(mfb, cx, b.y,
+                              std::max(1, static_cast<int>(ts)),
+                              ui_font->line_height(ts),
+                              Rgba{255, 255, 255, 255});
                 }
             }
             continue;

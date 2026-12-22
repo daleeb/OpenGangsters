@@ -15,4 +15,16 @@ unsigned system_double_click_ms() {
 #endif
 }
 
+void system_double_click_size(int* cx, int* cy) {
+    int w = 4, h = 4;
+#ifdef _WIN32
+    w = GetSystemMetrics(SM_CXDOUBLECLK);
+    h = GetSystemMetrics(SM_CYDOUBLECLK);
+    if (w <= 0) w = 4;
+    if (h <= 0) h = 4;
+#endif
+    if (cx) *cx = w;
+    if (cy) *cy = h;
+}
+
 }  // namespace goc::platform

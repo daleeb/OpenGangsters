@@ -102,6 +102,11 @@ struct Texture {
 };
 
 Window::Window(const WindowConfig& cfg) {
+    // Retail takes Alt+F4 itself (0x69F1E0 WM_SYSKEYDOWN 115 ->
+    // the fade, then the quit) and allows the screensaver / monitor power
+    // (no block on SC_SCREENSAVE / SC_MONITORPOWER, no ES_DISPLAY_REQUIRED).
+    SDL_SetHint(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4, "0");
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return;
@@ -156,6 +161,30 @@ int Window::height() const {
     return h;
 }
 
+Window::SpeedKeys Window::poll_speed_keys(bool strip) {
+    SpeedKeys r;
+    SDL_PumpEvents();
+    struct Ctx { SpeedKeys* r; bool strip; std::uint64_t mark; std::uint64_t newest; };
+    Ctx ctx{&r, strip, speed_poll_mark_, speed_poll_mark_};
+    SDL_FilterEvents(
+        [](void* ud, SDL_Event* e) -> bool {
+            Ctx& c = *static_cast<Ctx*>(ud);
+            if (e->type != SDL_EVENT_TEXT_INPUT || e->text.text == nullptr) return true;
+            const char* t = e->text.text;
+            if (t[0] == 0 || t[1] != 0) return true;
+            const bool up = t[0] == ']' || t[0] == '.';
+            const bool down = t[0] == '[' || t[0] == ',';
+            if (!up && !down) return true;
+            if (e->common.timestamp <= c.mark) return !c.strip ? true : false;
+            if (up) ++c.r->up; else ++c.r->down;
+            if (e->common.timestamp > c.newest) c.newest = e->common.timestamp;
+            return !c.strip;
+        },
+        &ctx);
+    speed_poll_mark_ = ctx.newest;
+    return r;
+}
+
 bool Window::pump(InputFrame& in) {
     // Heartbeat first: every interactive loop pumps once per presented frame,
     // so the stall watchdog's stamp goes stale exactly when the main thread
@@ -169,6 +198,14 @@ bool Window::pump(InputFrame& in) {
         // WM_ACTIVATE (6) to DefWindowProc; only WM_SIZE minimize suspends
         // the sound (0x72DE90 -> 0x732F50).
         if (e.type == SDL_EVENT_WINDOW_MINIMIZED) in.minimized = true;
+        if (e.type == SDL_EVENT_WINDOW_MINIMIZED) in.minimized_edge = true;
+        if (e.type == SDL_EVENT_WINDOW_RESTORED) in.restored_edge = true;
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F4 &&
+            (e.key.mod & SDL_KMOD_ALT))
+            in.alt_f4 = true;
+        if (e.type == SDL_EVENT_KEY_UP && (e.key.mod & SDL_KMOD_ALT) &&
+            (e.key.key == SDLK_TAB || e.key.key == SDLK_ESCAPE))
+            in.alt_tab_up = true;
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) in.escape = true;
         if (e.type == SDL_EVENT_MOUSE_WHEEL) {
             // Scale by the (possibly coalesced, possibly
@@ -188,7 +225,7 @@ bool Window::pump(InputFrame& in) {
             in.click_y = e.button.y;
         }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) {
-            in.right_clicked = true;   // armed-mode disarm
+            in.right_clicked = true;   // the views' drag (0x736740) + the MEN spinner (0x5B1600)
             // The book's MEN spinner decrements on right-click
             // Right clicks carry their coords like left ones.
             in.click_x = e.button.x;
@@ -209,7 +246,6 @@ bool Window::pump(InputFrame& in) {
                     in.escape = true;
                 }
             }
-            if (e.key.key == SDLK_F12) in.screenshot = true;
             if (e.key.key == SDLK_BACKSPACE) in.backspace = true;
             // Alt+Enter = the window-mode toggle, routed EXCLUSIVELY (never
             // also `enter` — edit-field confirm / reel skip stay separate);
@@ -237,7 +273,8 @@ bool Window::pump(InputFrame& in) {
             if (e.key.key == SDLK_F1)   in.keys.push_back(Key::F1);
             if (e.key.key == SDLK_F2)   in.keys.push_back(Key::F2);
             if (e.key.key == SDLK_F3)   in.keys.push_back(Key::F3);
-            if (e.key.key == SDLK_F4)   in.keys.push_back(Key::F4);
+            if (e.key.key == SDLK_F4 && !(e.key.mod & SDL_KMOD_ALT))
+                in.keys.push_back(Key::F4);   // (Alt+F4 is the quit)
             if (e.key.key == SDLK_KP_5) in.keys.push_back(Key::NumPad5);
             // The Organizer section keys' upper row (D12).
             if (e.key.key == SDLK_F5)   in.keys.push_back(Key::F5);
@@ -296,6 +333,21 @@ bool Window::pump(InputFrame& in) {
     if (ks[SDL_SCANCODE_RIGHT]) in.pan_x += step;
     if (ks[SDL_SCANCODE_UP])    in.pan_y -= step;
     if (ks[SDL_SCANCODE_DOWN])  in.pan_y += step;
+    // WASD (held, by scancode so the layout's physical keys pan): the app applies it on the
+    // street only (InputFrame::key_pan_x). No pan while Ctrl / Alt is held (chords).
+    if ((SDL_GetModState() & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) == 0) {
+        if (ks[SDL_SCANCODE_A]) in.key_pan_x -= step;
+        if (ks[SDL_SCANCODE_D]) in.key_pan_x += step;
+        if (ks[SDL_SCANCODE_W]) in.key_pan_y -= step;
+        if (ks[SDL_SCANCODE_S]) in.key_pan_y += step;
+    }
+    // Held Return / Esc (0x5A8D40 polls the key table).
+    in.enter_held = ks[SDL_SCANCODE_RETURN] && (SDL_GetModState() & SDL_KMOD_ALT) == 0;
+    in.escape_held = ks[SDL_SCANCODE_ESCAPE];
+    in.key_down_held = ks[SDL_SCANCODE_DOWN];
+    in.key_up_held = ks[SDL_SCANCODE_UP];
+    in.key_pgdn_held = ks[SDL_SCANCODE_PAGEDOWN];
+    in.key_pgup_held = ks[SDL_SCANCODE_PAGEUP];
     const SDL_MouseButtonFlags mb = SDL_GetMouseState(&in.mouse_x, &in.mouse_y);
     in.lmb_down = (mb & SDL_BUTTON_LMASK) != 0;
     in.ctrl = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
@@ -351,6 +403,8 @@ bool Window::pump(InputFrame& in) {
         in.click_y = (in.click_y - fy) / fs;
         in.pan_x /= fs;
         in.pan_y /= fs;
+        in.key_pan_x /= fs;
+        in.key_pan_y /= fs;
     }
     return true;
 }
@@ -677,6 +731,14 @@ void Window::set_cursor_visible(bool visible) {
         SDL_HideCursor();
 }
 
+void Window::show_message_box(const std::string& title,
+                              const std::string& text) {
+    if (heartbeat_ != nullptr) heartbeat_->suspend();
+    SDL_ShowSimpleMessageBox(0, title.c_str(), text.c_str(),
+                             static_cast<SDL_Window*>(window_));
+    if (heartbeat_ != nullptr) heartbeat_->stamp();
+}
+
 void Window::reassert_cursor() {
     if (cursor_slot_ < 0) {
         SDL_SetCursor(SDL_GetDefaultCursor());
@@ -701,6 +763,7 @@ Window::Window(const WindowConfig&) {
 Window::~Window() = default;
 int Window::width() const { return 0; }
 int Window::height() const { return 0; }
+Window::SpeedKeys Window::poll_speed_keys(bool) { return {}; }
 bool Window::pump(InputFrame& in) {
     if (heartbeat_ != nullptr) heartbeat_->stamp();
     in = InputFrame{};
@@ -717,6 +780,7 @@ void Window::set_cursor(int, int, const std::uint8_t*, int, int) {}
 void Window::register_cursor(int, int, int, const std::uint8_t*, int, int) {}
 void Window::select_cursor(int) {}
 void Window::reassert_cursor() {}
+void Window::show_message_box(const std::string&, const std::string&) {}
 void Window::set_cursor_visible(bool visible) { cursor_visible_ = visible; }
 void Window::set_minimum_size(int, int) {}
 void Window::set_vsync(bool) {}

@@ -221,6 +221,8 @@ GOC_TEST(s43_illegal_settle_runs_the_premises_weekly_once) {
     EXPECT_EQ(static_cast<int>(lot->premises->count), weeks - 1);
     EXPECT_EQ(static_cast<int>(lot->premises->status), 4);
     EXPECT_EQ(lot->premises->pool, 1234u - inst);
+    EXPECT_EQ(lot->tile_skip_mask, 1);
+    EXPECT((lot->order_flags & 0x100) != 0);
     EXPECT_EQ(ledger(*w, g).setup_paid - paid0, static_cast<std::int64_t>(inst));
     EXPECT_EQ(w->gangs()[static_cast<std::size_t>(g)].cash,
               cash0 - static_cast<std::int64_t>(inst));
@@ -229,6 +231,9 @@ GOC_TEST(s43_illegal_settle_runs_the_premises_weekly_once) {
               static_cast<std::int32_t>(lot->premises->profit));
     EXPECT_EQ(lot->premises->last_profit, lot->premises->profit);
     EXPECT_EQ(w->last_week().premises, premises0);
+    for (int i = 1; i < weeks; ++i) w->debug_run_premises_cell(*lot);
+    EXPECT_EQ(lot->premises->count, 0);
+    EXPECT_EQ(lot->tile_skip_mask, 0);
 }
 
 // ---- case 3: the business weekly 0x6272B0 then the money tick 0x626DC0 ----------------
@@ -592,7 +597,7 @@ GOC_TEST(s43_save_keeps_the_whole_flag_word) {
     const std::size_t ci = w->grid()->cell_index_of(*c);
     c->order_flags = fw(0x340);
     const std::string path =
-        (std::filesystem::temp_directory_path() / "s43_v86.gocs").string();
+        goctest::temp_fixture("s43_v86");
     EXPECT(goc::core::save_world_state(*w, "Scene1", path));
     auto w2 = scene1();
     EXPECT(w2.has_value());

@@ -72,7 +72,7 @@ Probes probes_of(const World& w) {
 bool same_walk(const MovementSystem::WalkProbe& a, const MovementSystem::WalkProbe& b) {
     return a.has_agent == b.has_agent && a.walking == b.walking && a.directed == b.directed &&
            a.done == b.done && a.arrived == b.arrived && a.controlled == b.controlled &&
-           a.stop_bit == b.stop_bit && a.held == b.held && a.dest_col == b.dest_col &&
+           a.held == b.held && a.dest_col == b.dest_col &&
            a.dest_row == b.dest_row && a.path_len == b.path_len &&
            a.idle_ticks == b.idle_ticks;
 }
@@ -196,8 +196,12 @@ X1B5Checks x1_b5_stream(int burn) {
     EXPECT(self0[1] >= goc::core::kStanceCeaseFire);
     EXPECT(self0[2] >= goc::core::kStanceCeaseFire);
     EXPECT(self0[3] < goc::core::kStanceCeaseFire);
-    // One sighting is the proof (the rng's case 1 is one in three; a gang with no lawyer
-    // takes the Bomb wave instead).
+    // The rules, on every stream: 59's Kill on the planner's own lawyer is the mayor arm's
+    // case 1 (0x73F0F0 f.435 rand(0x135) % 3 == 1, f.533-f.545 +0x48C), so each sighting
+    // names the lawyer (checked above); g3's self byte is 1 (< 2), so 0x73A130 never
+    // picks its own slot.
+    // Whether case 1 comes up on a stream is the draw alone, so it is counted, not required.
+    EXPECT_EQ(own[3], 0);
     out.ran = true;
     out.ok[0] = own[1] + own[2] >= 1;
     out.ok[1] = own[3] == 0;
@@ -235,11 +239,16 @@ GOC_TEST(x1_b5_tasks_23_26_59_plant_on_the_planner_itself) {
             if (r.ok[static_cast<std::size_t>(i)]) ++pass[static_cast<std::size_t>(i)];
     }
     EXPECT(ran * 2 > n);
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 2; ++i)
         std::printf("  check %-34s %d / %d streams\n", kNames[i],
                     pass[static_cast<std::size_t>(i)], ran);
-        EXPECT(pass[static_cast<std::size_t>(i)] * 2 > ran);
-    }
+    // User ruling 2026-12-06: the rule, not a rate. 0x73F0F0's mayor arm draws rand(0x135) % 3
+    // when the target campaigns (f.435), so how many streams see case 1 is luck (40 / 81 at
+    // merge 55, m55reds); the per-sighting lawyer target and g3's never-on-itself hold on every
+    // stream (x1_b5_stream). The chain must still have been seen once, or the lawyer check
+    // never ran.
+    EXPECT(pass[0] >= 1);
+    EXPECT_EQ(pass[1], ran);
 }
 
 // ---- the rebinds --------------------------------------------------

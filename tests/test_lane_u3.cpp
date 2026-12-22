@@ -143,6 +143,9 @@ struct Walked {
     int wrong_at_load = 0, wrong_at_end = 0;
     long long strides = 0;          // cell changes made by a stride
     long long strides_in = 0;       // ... onto a cell nobody can walk
+    // ... onto a built cell on a door-point leg (0x564060 L72 / L74's 0x565120: the walk onto
+    // a building cell from its door point and out again; gaps1to1 r5)
+    long long strides_door = 0;
     long long set_in = 0;           // set from the street onto a built cell
     long long set_out = 0;          // set from a built cell onto the street
     long long hops = 0;             // set from one pavement cell to another
@@ -160,22 +163,32 @@ inline Walked walk_and_watch(World& w, int ticks_wanted) {
     w.scheduler().set_speed_level(1);
     const int stride_px = 12 * w.scheduler().tick_scale() + 4;
     struct Spot {
-        bool on = false, walk = false, built = false;
+        bool on = false, walk = false, built = false, indoor = false;
         int col = 0, row = 0, wx = 0, wy = 0;
     };
     std::vector<Spot> prev;
+    // kind-7 act detours do no walk test in retail (0x5DDDC0, 0x565120); lane civilians,
+    // merge 67. A civilian in one (act_kind == 7, any stage) is left out of the stride and
+    // green-cell counts; every other walker stays under the same checks.
+    std::vector<char> detour;
     while (r.ticks < ticks_wanted) {
         r.ticks += w.advance(w.scheduler().tick_seconds());
         const auto& all = w.entities().all();
+        detour.assign(all.size(), 0);
+        for (std::size_t k = 0; k < w.civilians().civilian_count(); ++k) {
+            const auto p = w.civilians().probe(k);
+            if (p.act_kind == 7 && p.entity < detour.size()) detour[p.entity] = 1;
+        }
         if (prev.size() != all.size()) prev.assign(all.size(), Spot{});
         int indoors = 0, on_green = 0, walkers = 0;
         for (std::size_t i = 0; i < all.size(); ++i) {
             const Entity& e = all[i];
             Spot now;
-            if (e.kind == EntityKind::Person && e.on_map() &&
-                w.movement().walk_probe(i).has_agent) {
+            const auto wp = w.movement().walk_probe(i);
+            if (e.kind == EntityKind::Person && e.on_map() && wp.has_agent) {
                 if (const Cell* c = w.grid()->at(e.fine_col, e.fine_row)) {
                     now.on = true;
+                    now.indoor = wp.indoor;
                     now.walk = city_walkable(w, *c);
                     now.built = c->type != 0;
                     now.col = e.fine_col;
@@ -189,7 +202,8 @@ inline Walked walk_and_watch(World& w, int ticks_wanted) {
             if (!now.on) continue;
             ++walkers;
             if (now.built) ++indoors;
-            if (!now.walk && !now.built) ++on_green;
+            if (detour[i]) continue;
+            if (!now.walk && !now.built && !now.indoor) ++on_green;
             if (!was.on) continue;
             const int ax = now.wx > was.wx ? now.wx - was.wx : was.wx - now.wx;
             const int ay = now.wy > was.wy ? now.wy - was.wy : was.wy - now.wy;
@@ -201,7 +215,11 @@ inline Walked walk_and_watch(World& w, int ticks_wanted) {
             }
             if (stride) {
                 ++r.strides;
-                if (!now.walk) ++r.strides_in;
+                // The only stride onto a cell nobody can walk is a door-point leg's (0x565120 from
+                // 0x564060 L72 / L74: onto the building cell, or out onto the door point, which
+                // Scene1 can place on a green cell).
+                if (!now.walk && (now.indoor || was.indoor)) ++r.strides_door;
+                else if (!now.walk) ++r.strides_in;
             } else if (now.built && !was.built) {
                 ++r.set_in;
             } else if (!now.built && was.built) {
@@ -223,8 +241,9 @@ inline void expect_walks_keep_to_the_street(World& w, const char* label) {
     const Walked r = walk_and_watch(w, 2000);
     std::printf("  [%s] %d ticks, %d walkers: cells read wrong %d at load, %d at the end\n", label,
                 r.ticks, r.walkers, r.wrong_at_load, r.wrong_at_end);
-    std::printf("    strides across a cell edge %lld, onto a cell nobody can walk %lld\n", r.strides,
-                r.strides_in);
+    std::printf("    strides across a cell edge %lld, onto a cell nobody can walk %lld (door-point "
+                "legs onto a building %lld)\n",
+                r.strides, r.strides_in, r.strides_door);
     std::printf("    set indoors %lld, set outdoors %lld, pavement hops %lld, strides inside a "
                 "built cell %lld\n",
                 r.set_in, r.set_out, r.hops, r.indoor_strides);

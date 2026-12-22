@@ -105,6 +105,48 @@ inline bool downgrade_gocs_image(ByteVec& bytes, std::uint32_t version) {
     if (bytes.size() < 12) return false;
     std::uint32_t cur = 0;
     std::memcpy(&cur, bytes.data() + 4, 4);
+    if ((cur >= 193 && version < 193) || (cur >= 300 && version < 300)) {
+        // (GOCS v193): the garage-rule byte right after the victory block.
+        const std::size_t slen = static_cast<unsigned char>(bytes[12]);
+        const std::size_t ofs = 12 + 1 + slen + 4 + 8 + 1 + 20;
+        if (bytes.size() < ofs + 5) return false;
+        const std::size_t ilen = static_cast<unsigned char>(bytes[ofs]);
+        std::size_t end = ofs + 1 + ilen + 4 + 9;
+        for (int k = 0; k < 3; ++k) {
+            if (bytes.size() < end + 1) return false;
+            end += 1 + static_cast<unsigned char>(bytes[end]);
+        }
+        end += 2;
+        if (bytes.size() < end + 14) return false;
+        const auto layout = static_cast<unsigned char>(bytes[end + 13]);
+        if (cur >= 300 && (layout & 4)) {
+            if (bytes.size() < end + 16) return false;
+            bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(end + 14),
+                        bytes.begin() + static_cast<std::ptrdiff_t>(end + 16));
+        }
+        if (version < 193)
+            bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(end + 13),
+                        bytes.begin() + static_cast<std::ptrdiff_t>(end + 14));
+        else
+            bytes[end + 13] = layout & 1;
+    }
+    if (cur >= 189 && version < 189) {
+        // (GOCS v189): the victory block {u8 type, i32 x3} = 13 bytes right after the
+        // v88 identity ({u8 len, chars} x 3, u8, u8).
+        const std::size_t slen = static_cast<unsigned char>(bytes[12]);
+        const std::size_t ofs = 12 + 1 + slen + 4 + 8 + 1 + 20;
+        if (bytes.size() < ofs + 5) return false;
+        const std::size_t ilen = static_cast<unsigned char>(bytes[ofs]);
+        std::size_t end = ofs + 1 + ilen + 4 + 9;
+        for (int k = 0; k < 3; ++k) {
+            if (bytes.size() < end + 1) return false;
+            end += 1 + static_cast<unsigned char>(bytes[end]);
+        }
+        end += 2;
+        if (bytes.size() < end + 13) return false;
+        bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(end),
+                    bytes.begin() + static_cast<std::ptrdiff_t>(end + 13));
+    }
     if (cur >= 88 && version < 88) {
         // G2B (GOCS v88): the human command's blob identity after the v62 block
         // ({u8 len, chars} x 3, u8 female, u8 ethnic).

@@ -28,11 +28,14 @@
 #include "core/sim/command_tabs.h"
 #include "core/sim/meetings.h"
 #include "core/sim/world.h"
+#include "game/ui/book/book_state.h"
+#include "game/ui/book/hire_page.h"
 #include "data/codec/dat_codec.h"
 #include "data/xtx/combat_tables.h"
 #include "game/ui/book/gang_page.h"
 #include "game/ui/book_layout.h"
 #include "rev3_rig.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace book = goc::game::ui::book;
@@ -157,6 +160,7 @@ GOC_TEST(u7_human_recruit_order_lists_the_man_not_the_roster) {
     }
     EXPECT(rec != SIZE_MAX);
     if (rec == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(*w, rec));
     // The nearest type-3 hood site (kind 91 / 57 / 124, its master cell).
     int dc = -1, dr = -1, best = 1 << 30;
     const int rc = w->entities().all()[rec].fine_col, rr = w->entities().all()[rec].fine_row;
@@ -189,8 +193,10 @@ GOC_TEST(u7_human_recruit_order_lists_the_man_not_the_roster) {
     }
     EXPECT_EQ(listed, 2);
     EXPECT_EQ(u7_members(*w, h), members);
-    // The page's list (0x602230 walks playerGang+636).
-    const std::vector<std::size_t> page = w->human_listed();
+    // The page's list (0x602230 walks playerGang+636): carry r16 re-stage, the cards are the SNAPSHOT lists a book
+    // panel built (BookState::pers_lists, rebuilt while the flag +14084 is set), the hood type tab (tag 29).
+    goc::game::ui::book::BookState page_st;   // a fresh panel: 0x5FC8F0 L75 sets the flag
+    const std::vector<std::size_t> page = goc::game::ui::book::personnel_rows(page_st, *w, 2);
     for (const std::size_t i : men)
         EXPECT(std::find(page.begin(), page.end(), i) != page.end());
     if (listed < 2) return;
@@ -372,12 +378,9 @@ GOC_TEST(u7_meeting_prune_reads_the_authored_manpower) {
             std::move(captured), ents, w.orders(), w.movement(), rng);
         EXPECT(mid != 0);
         if (mid == 0) return nullptr;
-        const goc::core::Meeting& m = w.meetings().meetings().back();
-        ents.all_mutable()[host].fine_col = m.anchor_col;
-        ents.all_mutable()[host].fine_row = m.anchor_row;
+        w.orders().clear(host);   // P2: his meeting GoTo has gone; he checks in
         for (int i = 0; i < 64 && !w.meetings().meetings().empty(); ++i)
-            w.meetings().tick(ents, w.orders(), w.movement(), gangs, w.grid(),
-                              w.ticks_per_week());
+            w.meetings().tick(ents, w.orders(), w.movement(), gangs, w.grid());
         const goc::core::OrderQueue* q = w.orders().queue(host);
         return (q && q->has_current() && static_cast<int>(q->current()->kind) == kind)
                    ? q->current()
@@ -418,4 +421,36 @@ GOC_TEST(u7_widget107_with_the_list_shows_the_skills_sheet) {
     // With the skills sheet up neither the list nor a hood sheet is shown, so
     // 0x58F810 tests 107 no more (rec+62 and the row flag both down).
     EXPECT(!u7_laid_out(gang, ps, book::kSheetBackId));
+}
+
+// 0x681460 and 0x681980 take the listed man without testing
+// life / arrest. 0x6D8D10 replaces the faction bits alone.
+GOC_TEST(u7_stale_personnel_hires_keep_life_and_hold_6D8D10) {
+    auto w = u7_scene1();
+    if (!w) { std::printf("  (skipped: no install)\n"); return; }
+    const int h = u7_human(*w);
+    EXPECT(h >= 0);
+    if (h < 0) return;
+    const auto g = static_cast<std::size_t>(h);
+    const auto dead = w->debug_mint_free_person(29);
+    const auto held = w->debug_mint_free_person(29);
+    if (dead == SIZE_MAX || held == SIZE_MAX) { EXPECT(false); return; }
+    auto& all = w->entities_mutable().all_mutable();
+    w->debug_list_recruit(g, static_cast<std::uint32_t>(dead + 1));
+    w->debug_list_recruit(g, static_cast<std::uint32_t>(held + 1));
+    all[dead].alive = false;
+    all[held].arrested = true;
+    EXPECT(w->hire_listed(dead, World::ListedHire::Pool));
+    EXPECT(!w->hire_listed(dead, World::ListedHire::Pool));  // already unlinked
+    EXPECT_EQ(w->hire_listed_all_to_pool(), 1);
+    EXPECT_EQ(all[dead].gang, h);
+    EXPECT(!all[dead].alive);
+    EXPECT_EQ(all[held].gang, h);
+    EXPECT(all[held].arrested);
+    EXPECT(!u7_listed(*w, g, dead) && !u7_listed(*w, g, held));
+    // +0x13C weekly: nonzero life removed, arrested alone is not death
+    // (0x6CFB30 0x6DF710).
+    const auto reset = w->weekly_reset_order(g);
+    EXPECT(std::find(reset.begin(), reset.end(), dead) == reset.end());
+    EXPECT(std::find(reset.begin(), reset.end(), held) != reset.end());
 }

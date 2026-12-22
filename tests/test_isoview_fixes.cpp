@@ -37,6 +37,7 @@
 #include "assets/spr/spr.h"
 #include "assets/tyl/tyl.h"
 #include "core/entity/entity.h"
+#include "core/fire/fire_system.h"
 #include "core/map/city_grid.h"
 #include "data/codec/dat_codec.h"
 #include "data/xtx/actions_table.h"
@@ -412,20 +413,23 @@ GOC_TEST(isoview_fire_decal_draws) {
     }
     auto grid_cold =
         goc::core::CityGrid::from_generated(2, 2, std::move(cells), {}, {});
-    auto cells_hot = grid_cold.cells();   // copy
-    for (auto& c : cells_hot)
-        if (c.fine_col == 5 && c.fine_row == 5) {
-            c.fire_flags = 0x04;
-            c.works_state = 2;
-            c.works_weeks = 2;
-        }
-    auto grid_hot = goc::core::CityGrid::from_generated(
-        2, 2, std::move(cells_hot), {}, {});
+    // (re-staged: the decals are the FireVisual's particles now, not a cell's
+    // fire_flags): a state-3 visual of the cell east of the focus (6, 5), its block 1 on (5, 5), row 9
+    // of track 1 spawned at update 9 and seen at update 10 (a 29-particle row, 0x51D1A0).
+    std::vector<goc::core::FireVisualTimer> visuals(1);
+    visuals[0].col = 6;
+    visuals[0].row = 5;
+    visuals[0].frame = 10;
+    visuals[0].flag_frame = 15;
+    visuals[0].track = 1;
+    visuals[0].blocks = 1;
+    visuals[0].calls = 1;
 
     goc::present::IsoView cold(grid_cold, *banks.atlas, *banks.tpl);
     cold.set_damage(&*banks.damage);
-    goc::present::IsoView hot(grid_hot, *banks.atlas, *banks.tpl);
+    goc::present::IsoView hot(grid_cold, *banks.atlas, *banks.tpl);
     hot.set_damage(&*banks.damage);
+    hot.set_fire_visuals(&visuals);
     hot.set_anim_time(120);
     const auto fb_cold = render_view(cold, 5, 5, 1.0f, 256, 256);
     const auto fb_hot1 = render_view(hot, 5, 5, 1.0f, 256, 256);

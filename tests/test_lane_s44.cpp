@@ -383,21 +383,18 @@ GOC_TEST(s44_meeting_lieutenant_record_takes_over_and_the_boss_is_not_summoned) 
     if (mid == 0) return;
     const goc::core::Meeting& m = w.meetings().meetings().back();
     EXPECT(std::find(m.en_route.begin(), m.en_route.end(), i1(boss)) == m.en_route.end());
-    // Host first, then the hood, then the lieutenant arrive.
+    // P2: the host checks in first on his own update (his meeting GoTo gone) and his
+    // +0x114 man (the hood, +0xBC = the host) leaves list A with him (@0x522D72); then the
+    // lieutenant, staged in mode 2 with his GoTo gone, checks in and takes the meeting.
+    all[hood].head_index1 = i1(host);
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w.gangs());
     const auto pump = [&](std::size_t who) {
-        all[who].fine_col = m.anchor_col;
-        all[who].fine_row = m.anchor_row;
+        all[who].week_order_mode = goc::core::kModeGoingToMeeting;
+        w.orders().clear(who);
         for (int k = 0; k < 64; ++k)
-            w.meetings().tick(w.entities_mutable(), w.orders(), w.movement(), gangs, w.grid(),
-                              w.ticks_per_week());
+            w.meetings().tick(w.entities_mutable(), w.orders(), w.movement(), gangs, w.grid());
     };
-    for (std::size_t who : {host, hood, lieut}) {
-        all[who].fine_col = static_cast<std::uint16_t>(m.anchor_col + 30);
-        all[who].fine_row = m.anchor_row;
-    }
     pump(host);
-    pump(hood);
     pump(lieut);
     EXPECT_EQ(static_cast<int>(all[host].raw_tag), 29);           // rebuilt as a hood
     EXPECT_EQ(all[host].head_index1, i1(lieut));
@@ -466,7 +463,13 @@ struct S44StreetRig {
                 hq_row = g.hq_row;
             }
     }
-    goc::game::FrameContext frame() { return {fb, cam, 1, sel}; }
+    // 0x5C6010 reads the compose's hit-rect list - the rig composes (build_pick) so
+    // the list holds what the view drew for the world and camera as they stand now.
+    goc::game::FrameContext frame() {
+        goc::game::FrameContext fc{fb, cam, 1, sel};
+        street.build_pick(fc);
+        return fc;
+    }
     const std::vector<Entity>& all() const { return book.world.entities().all(); }
     bool flat_cell(int n, int& col, int& row) const {
         const goc::core::CityGrid& g = *book.world.grid();
@@ -571,9 +574,65 @@ GOC_TEST(s44_the_dispatch_arming_does_not_arm_the_boss) {
     EXPECT(rg != SIZE_MAX && hood != SIZE_MAX);
     if (rg == SIZE_MAX || hood == SIZE_MAX) return;
     const std::size_t boss = w.designated_boss_index1(rg) - 1;
-    all[boss].weapon = 0;
-    all[hood].weapon = 0;
+    // (lane gaps1to1): only the listed men are armed, so the gang is unarmed
+    // first and some list man must come back armed (was: the first hood, who may be on no list).
+    for (auto& e : all)
+        if (e.kind == goc::core::EntityKind::Person && e.gang == static_cast<int>(rg)) e.weapon = 0;
     w.debug_arm_dispatched(rg, {});
     EXPECT_EQ(static_cast<int>(all[boss].weapon), 0);
-    EXPECT(all[hood].weapon != 0);   // a list man is armed
+    bool armed = false;
+    for (const auto& e : all)
+        if (e.kind == goc::core::EntityKind::Person && e.gang == static_cast<int>(rg) &&
+            e.weapon != 0)
+            armed = true;
+    EXPECT(armed);   // a list man is armed
+}
+
+// 0x4D2950 L162, 0x721AC0,151, 0x721DD0: kind 3
+// retains the planter at +40. 0x524820,156-166,287-318,383-387
+// tests him with everyone on the cell. Equality survives. L359 gates
+// retaliation only, so even a survivor never retaliates against himself.
+GOC_TEST(ext_plant_own_blast_524820_uses_stealth_at_detonation) {
+    if (!install_present()) return;
+    for (int mode = 0; mode < 3; ++mode) {
+        auto ctx = scene1();
+        EXPECT(ctx != nullptr);
+        if (!ctx) return;
+        auto& w = ctx->w;
+        auto& all = store(w);
+        const auto i = member_of(w, human_of(w), 28);
+        EXPECT(i != SIZE_MAX);
+        if (i == SIZE_MAX) return;
+        auto& e = all[i];
+        auto* grid = const_cast<goc::core::CityGrid*>(w.grid());
+        const auto& cells = grid->cells();
+        const auto shop = std::find_if(cells.begin(), cells.end(), [](const auto& c) {
+            return c.type == 3 && c.master_col == 0xffff && c.master_row == 0xffff &&
+                   !c.works_weeks && c.runner_gang < 0 && c.fine_col > 5;
+        });
+        EXPECT(shop != cells.end());
+        if (shop == cells.end()) return;
+        e.fine_col = shop->fine_col;
+        e.fine_row = shop->fine_row;
+        e.skills_aux[3] = 53;
+        e.stealth = mode == 1 ? 93 : 92;
+        goc::core::FireContext fc;
+        fc.grid = grid;
+        fc.entities = &w.entities_mutable();
+        fc.justice = &w.justice();
+        fc.econ = const_cast<goc::data::EconState*>(w.econ_state());
+        fc.economy = w.economy();
+        std::vector<goc::core::WorksDressingEvent> effects;
+        fc.dressing = &effects;
+        goc::core::DefaultRng rng(7);
+        w.fire().spawn_projectile(3, e.fine_col, e.fine_row, static_cast<std::uint32_t>(i + 1), rng);
+        w.fire().tick(fc, rng, 165);
+        EXPECT(all[i].alive);
+        if (mode == 2) e.fine_col -= 5;
+        w.fire().tick(fc, rng, 1);
+        EXPECT_EQ(all[i].alive, mode != 0);
+        for (const auto& effect : effects)
+            if (effect.kind == goc::core::WorksDressingEvent::Kind::ToughReaction)
+                EXPECT(effect.perp_index1 != i + 1 || effect.person_index1 != i + 1);
+    }
 }

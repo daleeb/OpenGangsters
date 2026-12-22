@@ -69,6 +69,15 @@ inline long long territory_lv_sum(const CityGrid& grid, std::size_t g) {
     return sum;
 }
 
+// gapai: 0x6C6C60 (thunk 0x4085BC), the Launch campaign job card's quote (0x5B1D70 case 0x1C,
+// page 28: +12612 := it, "Cost $%i" on record +226). Over every block (x outer, y inner) whose
+// claim byte +0x6A+g of the city+0x210 person's gang (+0xF8) is set, the block's LV byte +0x68
+// is summed; the sum >> 2 (a fixed 4, not the Constants divisor dword_902814 the weekly upkeep
+// reads). The claim bytes and the +0x54C bits are one set (territory_lv_sum).
+inline int campaign_card_cost(const CityGrid& grid, std::size_t g) {
+    return static_cast<int>(territory_lv_sum(grid, g)) >> 2;
+}
+
 // The lawyer's Run for Office order gate, 0x760880 case 0x28 ('('):
 // no race running (city+0x2555 phase byte 0) -> -9; a gang NOT yet standing
 // also needs phase <= 4 (-1), the Constants min-blocks territory (-8,

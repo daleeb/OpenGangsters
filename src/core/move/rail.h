@@ -39,12 +39,9 @@
 //     the recode derives it from the terminal cells (grid query — identical
 //     on both map families).
 //
-// The run-start draws (0x1D direction, 0x20 carriages, 0x1C brake jitter)
-// ride a PRIVATE LCG (seeded deterministically, serialized in the GOCS v30
-// tail): the mover's tick seam carries no World RNG, and the world stream
-// must not shift under the rail model (the snitch lesson). Mid-route
-// agent state rides the GOCS v26 + v30 tails; run geometry re-derives from
-// the grid at bind.
+// World advances the singleton train before the car and tram lists.
+// Its restart and flicker draws use the live stream. Standalone fleet
+// fixtures and old generator replays retain the legacy LCG slots.
 #pragma once
 
 #include <array>
@@ -54,6 +51,7 @@
 
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/rng/rng.h"
 
 namespace goc::core {
 
@@ -61,6 +59,12 @@ class RailSystem {
 public:
     // Retail tuning: tram speed = typeRec 4 byte[4]; the train
     // constants are the 0x52B680 / 0x52B940 immediates.
+    // Lane GAPMISC: the tram weekly 0x622790 (vt+0x34, rollover list city+0x21C) rebuilds the
+    // stride +0x48 / +0x49 / +0x50 := this byte + (+0x158 bit 2), and clears the rider list
+    // +0x164 (never filled, driving.h), the vehicle ahead +0x148, the junction words +0x128 /
+    // +0x134 / +0x138, the lane bits +0x140 and +0x144 := 12, and pops kind-4 way-points: none of
+    // them is state the rail model keeps (0x621020 writes no stride byte), and no stock tram has
+    // +0x158 bit 2 (test gapmisc_tram_weekly_stride_is_the_type_record_byte_in_every_stock_scene).
     static constexpr int kTramSpeed = 3;         // px/tick (typeRec 4)
     static constexpr int kTramGapCols = 40;      // E-W re-entry spacing
     static constexpr int kTramGapRows = 32;      // N-S re-entry spacing
@@ -149,10 +153,24 @@ public:
     void bind(EntityStore& entities, const CityGrid& grid,
               const std::vector<std::uint8_t>& el_lines);
 
-    // Move the fleet (small-family cadence: every tick, scaled).
+    void scenario_start(int count, IRng& rng);
+    void step_train(EntityStore& entities, const CityGrid& grid, IRng* rng);
+    void step_trams(EntityStore& entities, const CityGrid& grid, int tick_scale);
+    // Standalone rail fixtures advance without a world.
+
     void tick(EntityStore& entities, const CityGrid& grid, int tick_scale = 1);
 
     std::size_t tram_count() const { return trams_.size(); }
+    // checks14 (GOCS v223, test view): tram k's run geometry; false = no such tram or no run.
+    bool debug_tram_run(std::size_t k, std::uint32_t& entity_index, bool& vertical, int& fixed,
+                        int& rail) const {
+        if (k >= trams_.size() || !trams_[k].valid) return false;
+        entity_index = trams_[k].entity_index;
+        vertical = trams_[k].vertical;
+        fixed = trams_[k].fixed;
+        rail = trams_[k].rail;
+        return true;
+    }
     bool train_active() const { return train_.entity_index1 != 0; }
     // Test/telemetry: the train head's 0x52B940 state (TrainState) and the
     // per-run consist / stop bookkeeping.
@@ -212,7 +230,7 @@ private:
         std::int32_t stop_v = 0;   // this+360
         // The train's +0x54 flicker bits (0x52B8C0): bit 0 = the
         // draw bob (iso +1 px), bit 7 = set / cleared on
-        // alternate ticks (its reader is unread). Cosmetic, not serialized.
+        // alternate ticks. Both latch bits are serialized.
         std::uint8_t flags54 = 0;
         // The 4 carriages' own +0x54 bits 0 / 7 (0x725DB0: the same
         // latch on their own draws; the street draw 0x5C8F80 adds bit 0 to the
@@ -227,22 +245,22 @@ private:
     void resolve_tram_run(Tram& t, const Entity& e, const CityGrid& grid) const;
     void resolve_line(const CityGrid& grid);
     // 0x52B680: start a through-run from the top (south=true) or bottom edge.
-    void start_run(EntityStore& entities, bool south);
+    void start_run(EntityStore& entities, bool south, IRng* rng);
     // The per-run stop/brake words (0x52B680 tail) for the current consist.
-    void set_run_words(bool south);
+    void set_run_words(bool south, int jitter);
     // The private LCG (sub_712500 recurrence; 15-bit draws).
     std::uint32_t draw() {
         rng_ = rng_ * 214013u + 2531011u;
         return (rng_ >> 16) & 0x7FFFu;
     }
-    // The flicker draw (a private LCG moves it to the world stream).
+    // Standalone fixtures only.
     std::uint32_t flicker_draw() {
         flicker_rng_ = flicker_rng_ * 214013u + 2531011u;
         return (flicker_rng_ >> 16) & 0x7FFFu;
     }
     const Tram* queue_pred(const Tram& t) const;
     void tick_tram(Tram& t, std::vector<Entity>& ents);
-    void tick_train(EntityStore& entities);
+    void tick_train(EntityStore& entities, IRng* rng);
     // Pre-v30 loads (save_state.cpp): directions from the rail each tram is
     // on and queues in store order — the fresh-bind rules, re-applied so an
     // in-session load agrees with a fresh process.
@@ -252,9 +270,7 @@ private:
     Train train_;
     std::uint32_t tram_seq_ = 0;   // queue-entry counter (serialized, v30)
     std::uint32_t rng_ = 1;        // private run-start LCG (serialized, v30)
-    // The flicker draws (retail rand(0x2E7) / rand(0x2E8) on the
-    // shared stream). Reduction: a third private LCG, so neither the sim
-    // stream nor the run-start roll moves; not serialized (cosmetic).
+    // Old save slot and fallback for standalone rail fixtures.
     std::uint32_t flicker_rng_ = 1;
     std::uint8_t seed_head_flags54_ = 0;
     std::vector<std::uint8_t> seed_headings_;

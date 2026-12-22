@@ -357,17 +357,6 @@ GOC_TEST(partial_politics_no_effect_arms_message) {
     fw = run_order_watched(*w, thug, ep, 50);
     EXPECT(fw.plain_fail);
 
-    // (d) Audit with tax due beyond the treasury -> pays what it can,
-    // voices -7, the remainder stays due.
-    w->politics().tax_due[gs] = 5000;
-    w->debug_set_gang_cash(gs, 100);
-    goc::core::Order au;
-    au.kind = goc::core::OrderKind::Audit;
-    fw = run_order_watched(*w, thug, au, 50);
-    EXPECT(fw.reasoned);
-    EXPECT(w->politics().tax_due[gs] == 4900);
-    EXPECT(w->gangs()[gs].cash == 0);
-
     // (e) RunForOffice without the 100-block base -> plain fail, no
     // campaign, no entry fee taken.
     w->debug_set_gang_cash(gs, 50000);

@@ -14,6 +14,7 @@
 #include "data/codec/dat_codec.h"
 #include "data/xtx/combat_tables.h"
 #include "data/xtx/gen_tables.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -68,6 +69,9 @@ std::size_t find_gangster(goc::core::World& w, std::size_t skip = SIZE_MAX) {
                 if (all[i].raw_tag != tag) continue;
                 if (outdoor && !mv.walkable(all[i].fine_col, all[i].fine_row))
                     continue;
+                // Stage this field man with an employer. The gang number alone
+                // does not put a Scene1 extra on the 0x663EF0 walk.
+                if (!goctest::link_test_man(w, i)) continue;
                 return i;
             }
         }
@@ -186,6 +190,7 @@ GOC_TEST(violence_sabotage_damage_models) {
     o2.kind = goc::core::OrderKind::TorchBusiness;
     o2.dest_col = t2->fine_col;
     o2.dest_row = t2->fine_row;
+    mv.cancel_goto(thug);   // r11b: the teleport above cuts the auto walk home he was on
     w.orders().clear(thug);
     w.orders().assign(thug, o2);
     bool saw_molotov = false, saw_incendiary = false;
@@ -260,6 +265,12 @@ GOC_TEST(violence_bomb_phase_machines) {
             }
     EXPECT(placed);
 
+    // gapmisc r11b: a man whose order ends now gets 0x4C3DD0's auto order home (kind 0x10, a
+    // ReturnToBase) at once, so "the order is over" is "no Bomb order is current".
+    const auto bombing = [&](std::size_t who) {
+        const auto* q = w.orders().queue(who);
+        return q && q->has_current() && q->current()->kind == goc::core::OrderKind::BombBusiness;
+    };
     // No bombs in the rack: the exec refuses with NotEnoughBombs (-6).
     // (Zero the slot first — the authored sections 6-9 budget dwords now
     // stock the load-time armories, so gangs may START with bombs.)
@@ -273,7 +284,7 @@ GOC_TEST(violence_bomb_phase_machines) {
     w.orders().clear_feedback();
     w.orders().clear(thug);
     w.orders().assign(thug, o);
-    for (int t = 0; t < 100 && w.orders().queue(thug)->has_current(); ++t)
+    for (int t = 0; t < 100 && bombing(thug); ++t)
         w.debug_run_ticks(1);
     bool refused = false;
     for (const auto& fb : w.orders().feedback())
@@ -296,14 +307,14 @@ GOC_TEST(violence_bomb_phase_machines) {
     w.orders().assign(thug, o);
     bool saw_fuse = false;
     int t = 0;
-    for (; t < 4000 && w.orders().queue(thug)->has_current(); ++t) {
+    for (; t < 4000 && bombing(thug); ++t) {
         w.debug_run_ticks(1);
         for (const auto& p : w.fire().projectiles())
             if (p.kind == 3 && p.col == target->fine_col &&
                 p.row == target->fine_row)
                 saw_fuse = true;
     }
-    EXPECT(!w.orders().queue(thug)->has_current());
+    EXPECT(!bombing(thug));
     EXPECT(saw_fuse);
     // S28 (main's approval): the bomb stock is the +0x340 word, kArmoryBomb (0x4D2950 @0x4D2CE1;
     // the -6 bump 0x6D4690); slot 4 was the recode's, which no retail word fills.
@@ -315,9 +326,10 @@ GOC_TEST(violence_bomb_phase_machines) {
     EXPECT_EQ(static_cast<int>(target->works_state), 3);      // blazing
     EXPECT(target->fire_flags & 1);
     EXPECT(w.justice().crimes().size() >= 1u);                // crime(25)
-    // Round-8 soak obs-1b: the leave leg must clear the struck cell before
-    // the 166-tick fuse — the planter SURVIVES his own blast (the blast
-    // kill zone is the bomb cell's occupants, 0x524820).
+    // Round-8 soak obs-1b: the planter must clear the struck cell before the 166-tick fuse - he
+    // SURVIVES his own blast (the blast kill zone is the bomb cell's occupants, 0x524820). gapmisc
+    // r11b: no leave leg any more; retail's 0x4C3DD0 gives the man with nothing queued an auto
+    // order home at once (the capture's "next order 6 frames after the free"), which walks him off.
     EXPECT(all[thug].alive);
     EXPECT(all[thug].fine_col != target->fine_col ||
            all[thug].fine_row != target->fine_row);
@@ -359,7 +371,7 @@ GOC_TEST(violence_bomb_phase_machines) {
     int t3 = 0;
     int released = -1;   // the tick the Throw goal let the bomb fly
     bool saw_flight = false;
-    for (; t3 < 600 && w.orders().queue(thug)->has_current(); ++t3) {
+    for (; t3 < 1500 && bombing(thug); ++t3) {   // r11b: 600 before; the walk from the staged cell is slower now
         w.debug_run_ticks(1);
         // The order now ends after the throw row, when the bomb has landed, so the armed
         // projectile in flight is watched while the order runs.
@@ -369,7 +381,7 @@ GOC_TEST(violence_bomb_phase_machines) {
                 if (released < 0) released = t3;
             }
     }
-    EXPECT(!w.orders().queue(thug)->has_current());
+    EXPECT(!bombing(thug));
     // (main's approval 2026-11-19): the throw arm walks before it
     // throws. 0x4D2950 converts the dest with 0x402333 = 0x60B5C0, which leaves this
     // interior dest as it is, so 0x4C5810 walks to the building and 0x564060's arm ends the walk
@@ -429,6 +441,8 @@ GOC_TEST(violence_kidnap_phase_machine) {
     if (vict == SIZE_MAX) return;
     const int vg = (all[thug].gang + 1) % 4;
     all[vict].gang = vg;
+    all[vict].raw_tag = 26;   // lane squads r13: retail never kidnaps a civilian; an accountant (0x462DB0)
+    all[vict].type_index = 26;
     auto& mv = w.movement();
     bool placed = false;
     for (int r = 1; r <= 4 && !placed; ++r)
@@ -468,7 +482,7 @@ GOC_TEST(violence_kidnap_phase_machine) {
     // The order completed AT custody registration — the captive is
     // STILL HELD (the retail prisoner record), not released by a timer.
     EXPECT_EQ(w.orders().abductions().size(), 1u);
-    EXPECT(w.orders().abductions()[0].held);
+    EXPECT(!w.orders().abductions().empty() && w.orders().abductions()[0].held);
     EXPECT(all[vict].arrested);
     // Retail has no ransom - neither treasury moves at custody.
     EXPECT_EQ(w.gangs()[static_cast<std::size_t>(vg)].cash, vcash0);
@@ -494,7 +508,8 @@ GOC_TEST(violence_kidnap_phase_machine) {
                                  static_cast<std::size_t>(bg)));
     w.debug_run_weekly_knowledge();   // the prisoner pass
     EXPECT_EQ(w.orders().abductions().size(), 1u);
-    EXPECT_EQ(static_cast<int>(w.orders().abductions()[0].status), 1);
+    EXPECT(!w.orders().abductions().empty() &&
+           static_cast<int>(w.orders().abductions()[0].status) == 1);
     w.debug_run_week_planners();
     EXPECT(w.orders().abductions().empty());
     EXPECT(!all[vict].arrested);
@@ -536,6 +551,8 @@ GOC_TEST(violence_kidnap_interior_target_resolves) {
     if (vict == SIZE_MAX) return;
     const int vg = (all[thug].gang + 1) % 4;
     all[vict].gang = vg;
+    all[vict].raw_tag = 26;   // lane squads r13: retail never kidnaps a civilian; an accountant (0x462DB0)
+    all[vict].type_index = 26;
     auto& mv = w.movement();
     bool placed = false;
     for (int r = 1; r <= 6 && !placed; ++r)
@@ -584,7 +601,7 @@ GOC_TEST(violence_kidnap_interior_target_resolves) {
     EXPECT(listed);
     // Custody registered — captive held past order completion.
     EXPECT_EQ(w.orders().abductions().size(), 1u);
-    EXPECT(w.orders().abductions()[0].held);
+    EXPECT(!w.orders().abductions().empty() && w.orders().abductions()[0].held);
     EXPECT(all[vict].arrested);
     EXPECT_EQ(w.gangs()[static_cast<std::size_t>(vg)].cash, vcash0);
     EXPECT_EQ(w.gangs()[static_cast<std::size_t>(all[thug].gang)].cash,
@@ -762,6 +779,18 @@ GOC_TEST(violence_assault_never_kills_ord3) {
     int landed = 0;
     for (const std::size_t v : plan) {
         EXPECT(park_beside_thug(v));
+        // gaptraffic r27: a civilian who is on no errand. A tag-16 civilian under a live order yields his
+        // errand walk (civilian_director: the order start empties the goal stack, 0x5DBF30 / 0x5631B0) and
+        // the Stand order is the Stop goal (0x462B10, wait-forever), so he stands where he was put and the
+        // thug's own chase and swing are what the window measures. Without it the victim's errand walk
+        // (luck-bound on the rand stream: red at merge 207 when rand(0x2EB) moved the stream, green at 206)
+        // carried him off at the thug's own pace for the whole 6,000 ticks (0x4D6060 closes on < 48 px only).
+        w.orders().clear(v);
+        {
+            goc::core::Order stand;
+            stand.kind = goc::core::OrderKind::Stand;
+            w.orders().assign(v, stand);
+        }
         goc::core::Order o;
         o.kind = goc::core::OrderKind::AssaultPerson;
         o.target_index1 = static_cast<std::uint32_t>(v) + 1;
@@ -770,9 +799,18 @@ GOC_TEST(violence_assault_never_kills_ord3) {
         w.orders().assign(thug, o);
         int t = 0;
         // S32: 6,000 ticks (Person_Tick 0x4C3DD0 runs on the heavy tick only; a victim who
-        // wanders off took 4,100).
-        for (; t < 6000 && w.orders().queue(thug)->has_current(); ++t)
+        // wanders off took 4,100). gaps1to1 r14: the victim does not wander off - a civilian's own
+        // errand walk (0x5D2740 / 0x5D25A0) carries him across the city on a luck-bound route and
+        // the beating then lands (or not) inside 6,000 ticks by that luck (red at merge 180, green
+        // at 183, no change to the rule); he is stood beside the thug again whenever he is more
+        // than six cells from him, so the order's own chase and swing are what the window measures.
+        for (; t < 6000 && w.orders().queue(thug)->has_current(); ++t) {
+            if (t % 25 == 0 && all[v].on_map() &&
+                std::max(std::abs(static_cast<int>(all[v].fine_col) - static_cast<int>(all[thug].fine_col)),
+                         std::abs(static_cast<int>(all[v].fine_row) - static_cast<int>(all[thug].fine_row))) > 6)
+                park_beside_thug(v);
             w.debug_run_ticks(1);
+        }
         // The order completes only on a landed beating (or a lost target);
         // the victim stayed on the map, so completion == landed.
         if (!w.orders().queue(thug)->has_current() && all[v].on_map())
@@ -1219,6 +1257,8 @@ GOC_TEST(violence_ai8_direct_hostility_per_incident) {
     EXPECT(vict != SIZE_MAX);
     if (vict == SIZE_MAX) return;
     all[vict].gang = vg;
+    all[vict].raw_tag = 26;   // lane squads r13: retail never kidnaps a civilian; an accountant (0x462DB0)
+    all[vict].type_index = 26;
     all[vict].fine_col = all[thug].fine_col;
     all[vict].fine_row = all[thug].fine_row;
     gangs[V].hostility[P] = 120;
@@ -1237,13 +1277,11 @@ GOC_TEST(violence_ai8_direct_hostility_per_incident) {
     EXPECT_EQ(static_cast<int>(gangs[V].hostility[P]), 136);
     EXPECT_EQ(w.orders().abductions().size(), 1u);
     if (w.orders().abductions().size() != 1u) return;
-    EXPECT(w.orders().abductions()[0].held);
+    EXPECT(!w.orders().abductions().empty() && w.orders().abductions()[0].held);
 
-    // Prisoner record weekly tick: a civilian (tag 16) carries no record
-    // (0x4D45B0 registers tags 26/27/28/31 only) — no weekly bump...
+    // (Lane squads r13: the civilian "no record" pin is gone with the civilian victim; a kidnapped
+    // civilian does not exist in retail, 0x4D45B0 L477 / 0x7803C0.)
     gangs[V].hostility[P] = 120;
-    w.debug_run_weekly_knowledge();
-    EXPECT_EQ(static_cast<int>(gangs[V].hostility[P]), 120);
     // ...a tag-28 captive's gang books +16 for each of the record's first
     // four weeks (the count is tested BEFORE its step), then nothing.
     all[vict].raw_tag = 28;
@@ -1254,7 +1292,8 @@ GOC_TEST(violence_ai8_direct_hostility_per_incident) {
     }
     w.debug_run_weekly_knowledge();
     EXPECT_EQ(static_cast<int>(gangs[V].hostility[P]), 184);
-    EXPECT_EQ(static_cast<int>(w.orders().abductions()[0].weeks_held), 5);
+    EXPECT(!w.orders().abductions().empty() &&
+           static_cast<int>(w.orders().abductions()[0].weeks_held) == 5);
     std::printf("  assault +16, kidnap debrief +16, prisoner weeks 0-3 +16 "
                 "each (week 4: none)\n");
 }

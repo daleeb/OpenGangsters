@@ -276,13 +276,18 @@ namespace {
 
 // Hold men `ids` on the host cell (orders dropped) and tick until the squad
 // leaves phase 3 (the site work ran). Returns false on a timeout.
-bool run_site_work(goc::core::World& w, const Cell& host, const std::vector<std::size_t>& ids) {
+bool run_site_work(goc::core::World& w, const Cell& host, const std::vector<std::size_t>& ids,
+                   std::vector<std::size_t>* chain_out = nullptr) {
     auto& all = w.entities_mutable().all_mutable();
     for (int t = 0; t < 3000; ++t) {
         for (const std::size_t i : ids) {
             all[i].fine_col = static_cast<std::uint16_t>(host.fine_col);
             all[i].fine_row = static_cast<std::uint16_t>(host.fine_row);
             w.orders().clear(i);
+        }
+        if (chain_out) {
+            *chain_out = ids;
+            w.entities().chain_sort(*chain_out);
         }
         w.debug_run_ticks(1);
         const auto& sqs = w.raid_squads().squads();
@@ -358,7 +363,8 @@ GOC_TEST(x6_raid_takes_one_captive) {
     if (heads.size() != 2) return;
     auto& all = w->entities_mutable().all_mutable();
     for (const std::size_t i : heads) all[i].weapon = 0;
-    EXPECT(run_site_work(*w, *host, heads));
+    std::vector<std::size_t> chain;
+    EXPECT(run_site_work(*w, *host, heads, &chain));
     int escorts = 0;
     std::uint32_t target1 = 0;
     for (std::size_t i = 0; i < all.size(); ++i) {
@@ -371,17 +377,21 @@ GOC_TEST(x6_raid_takes_one_captive) {
     std::printf("  escorts %d\n", escorts);
     EXPECT_EQ(escorts, 1);
     // 0x585CB0 walks the cell's occupant chain head first (@0x585CF9 via 0x61EF40), the
-    // newest placement first: both heads are set down each tick in store order, so the later one
-    // (heads[1]) is the chain's head and the captive (was heads[0] with the store-order walk).
-    EXPECT_EQ(target1, static_cast<std::uint32_t>(heads[1]) + 1);
+    // newest placement first, and the first occupant who accepts is the captive. Merge 195
+    // 0x4C3DD0's idle arm (class 28 / 31 only) walks the orderless men
+    // set down here and so re-places them between the set-downs, which changes who is newest; the
+    // test pins the rule, not the store order: the captive is the head of the chain the two men
+    // held at the last set-down (entities().chain_sort, the walk's own order).
+    EXPECT_EQ(chain.size(), 2u);
+    if (chain.size() == 2) EXPECT_EQ(target1, static_cast<std::uint32_t>(chain[0]) + 1);
 }
 
 // (X6.1): an armed head facing a larger detail scores 64 +
 // Intelligence + (rand & 31) - 16 (0x4D9FB0 case 0x14); at Intelligence 44
-// that is 92..123, inside 20..128, so he refuses and runs to his gang's HQ
+// that is 92..123, inside 20..128, so he refuses and runs to his gang's hideaway
 // (at Intelligence 60 it was 108..139, and a draw over 20 submitted)
 // (goal 13 to gang +726 / +730). Nobody is taken. At base he was arrested.
-GOC_TEST(x6_raid_armed_head_runs_to_his_hq) {
+GOC_TEST(x6_raid_armed_head_runs_to_his_hideaway) {
     if (!install_present()) { std::printf("%s", kSkipX6); return; }
     auto w = load_world("Scene1");
     EXPECT(w.has_value());
@@ -400,15 +410,19 @@ GOC_TEST(x6_raid_armed_head_runs_to_his_hq) {
     const std::size_t agents = w->raid_squads().squads().front().members.size();
     std::printf("  agents %zu\n", agents);
     EXPECT(agents >= 3);   // v4 - 2 > v5: +64
+    // Separate the two records even on a map where they coincide.
+    auto& gd = const_cast<goc::core::GangDef&>(w->gangs()[static_cast<std::size_t>(hg)]);
+    gd.hideaway_col = gd.hq_col + 1;
+    gd.hideaway_row = gd.hq_row;
     EXPECT(run_site_work(*w, *host, heads));
     const goc::core::OrderQueue* q = w->orders().queue(h);
     EXPECT(q != nullptr && q->has_current());
     if (q && q->has_current()) {
-        EXPECT(q->current()->kind == OrderKind::GoTo);
-        EXPECT_EQ(static_cast<int>(q->current()->dest_col),
-                  w->gangs()[static_cast<std::size_t>(hg)].hq_col);
-        EXPECT_EQ(static_cast<int>(q->current()->dest_row),
-                  w->gangs()[static_cast<std::size_t>(hg)].hq_row);
+        EXPECT(q->current()->kind == OrderKind::WorkAtBusiness);
+        EXPECT((q->current()->flags & goc::core::kOrderPlanned) != 0);
+        EXPECT(q->pending().empty());
+        EXPECT_EQ(static_cast<int>(q->current()->dest_col), gd.hideaway_col);
+        EXPECT_EQ(static_cast<int>(q->current()->dest_row), gd.hideaway_row);
     }
     EXPECT(!all[h].arrested);
     for (std::size_t i = 0; i < all.size(); ++i) {
@@ -472,6 +486,9 @@ GOC_TEST(x6_raid_low_score_head_fights_the_squad) {
     // Keep only the leader of the squad alive at the site's count.
     auto& sq = const_cast<goc::core::RaidSquad&>(w->raid_squads().squads().front());
     if (sq.members.size() > 1) sq.members.resize(1);
+    // The surrender test reads the detail's men (+0xA0, c): one man left.
+    for (auto& d : w->justice().fbi().details)
+        if (d.raid && d.crime_serial == sq.case_serial && d.men.size() > 1) d.men.resize(1);
     // The leader stands in the site cell with him, in sight (0x4C8520's
     // candidates pass vt+0x44: within 10 cells and a clear line).
     const std::size_t lead = sq.members.front().index1 - 1;

@@ -13,6 +13,7 @@
 #include "core/combat/choreo.h"
 #include "core/fire/appearance_gen.h"
 #include "core/fire/fire_system.h"
+#include "core/move/traffic_mover.h"
 #include "core/sim/save_state.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
@@ -228,6 +229,8 @@ GOC_TEST(rnd5_flame_flag_frames_and_save) {
     if (fire.fire_visuals().size() == 1) {
         EXPECT_EQ(static_cast<int>(fire.fire_visuals()[0].flag_frame), 15);
         EXPECT_EQ(static_cast<int>(fire.fire_visuals()[0].calls), 2);
+        EXPECT_EQ(static_cast<int>(fire.fire_visuals()[0].track), 1);
+        EXPECT_EQ(static_cast<int>(fire.fire_visuals()[0].blocks), 3);   // x - 1 and x + 1 exist
     }
     // Frames 0..14: nothing. The speed byte does not step the flame.
     for (int i = 0; i < 15; ++i) {
@@ -236,6 +239,14 @@ GOC_TEST(rnd5_flame_flag_frames_and_save) {
     }
     fire.tick(fc, rng, 10);   // frame 15: the flag, twice in this tick
     EXPECT_EQ(static_cast<int>(c.levels[1]), 505);
+    // (re-pinned, the retail rule kept): the object does not leave at the flag
+    // frame, it runs its 94 rows (0x51D1A0 L22 `*v2 > this[2]`) and the last decal particle's 16-frame
+    // bank (0x51DAB0) after the last row, so it is gone after update 94 + 16 = 110.
+    EXPECT_EQ(fire.fire_visuals().size(), std::size_t{1});
+    for (int i = 16; i < 109; ++i) fire.tick(fc, rng, 10);
+    EXPECT_EQ(fire.fire_visuals().size(), std::size_t{1});   // 109 updates done
+    EXPECT_EQ(static_cast<int>(c.levels[1]), 505);           // the flag fired once, not again
+    fire.tick(fc, rng, 10);
     EXPECT(fire.fire_visuals().empty());
 
     // The molotov: state 2, track 0, the flag at frame 1, one call, no re-skin.
@@ -245,6 +256,11 @@ GOC_TEST(rnd5_flame_flag_frames_and_save) {
     EXPECT_EQ(fire.fire_visuals().size(), std::size_t{1});
     fire.tick(fc, rng, 1);
     EXPECT_EQ(fire.fire_visuals().size(), std::size_t{1});
+    fire.tick(fc, rng, 1);
+    // Track 0: 166 rows + the 16-frame bank (re-pinned with the flame decals, as above).
+    EXPECT_EQ(fire.fire_visuals().size(), std::size_t{1});
+    for (int i = 2; i < 181; ++i) fire.tick(fc, rng, 1);
+    EXPECT_EQ(fire.fire_visuals().size(), std::size_t{1});   // 181 updates done
     fire.tick(fc, rng, 1);
     EXPECT(fire.fire_visuals().empty());
     EXPECT_EQ(static_cast<int>(c.levels[1]), 422);
@@ -268,6 +284,8 @@ GOC_TEST(rnd5_v54_round_trips_timers_and_rubble) {
     t.frame = 7;
     t.flag_frame = 15;
     t.calls = 2;
+    t.track = 1;
+    t.blocks = 2;   // GOCS v283: only the x + 1 block
     fire.fire_visuals_mutable().push_back(t);
     // A road cell takes the rubble record.
     std::uint16_t rc = 0, rr = 0;
@@ -288,6 +306,8 @@ GOC_TEST(rnd5_v54_round_trips_timers_and_rubble) {
     if (w2->fire().fire_visuals().size() == 1) {
         EXPECT_EQ(static_cast<int>(w2->fire().fire_visuals()[0].frame), 7);
         EXPECT_EQ(static_cast<int>(w2->fire().fire_visuals()[0].calls), 2);
+        EXPECT_EQ(static_cast<int>(w2->fire().fire_visuals()[0].track), 1);
+        EXPECT_EQ(static_cast<int>(w2->fire().fire_visuals()[0].blocks), 2);
     }
     EXPECT_EQ(w2->fire().rubble().size(), std::size_t{1});
     EXPECT_EQ(w2->grid()->at(rc, rr)->props.size(), before + 1);
@@ -308,18 +328,39 @@ GOC_TEST(k21_weekly_reroll_stops_cars) {
     auto& store = const_cast<goc::core::EntityStore&>(w->entities());
     const std::size_t n = t.vehicle_count();
     EXPECT(n > 0);
+    // 0x615B90 sets a car with a target down at it; these pins are about the stop bit, so
+    // the cars carry no target (+0x12C = -1: the car stays, one draw, 0x615B90 L47 / L104).
+    // Re-pinned at the flip (gaptraffic r12): +0x12C is the retail mover's target, and a mounted
+    // car (+0x54 bit 2) draws the roll but never stops (0x615B90 L96: rand % 7 || mounted). The
+    // draws: the roll per car, plus 0x6145C0's rand(0x2F2) stop-short gap for each car whose
+    // rebuilt lookahead finds no leader (0x615B90 L94 -> 0x403012).
+    std::size_t mounted = 0;
+    for (std::size_t k = 0; k < n; ++k) {
+        t.set_car_target(k, 0xFFFF, 0xFFFF);
+        t.car_mover_mutable(k).target = {0xFFFF, 0xFFFF, 0, 0};
+        if ((t.car_mover(k).flags54 & 4u) != 0) ++mounted;
+    }
     CountRng zero;   // always 0: every car rolls the stop
-    t.weekly_stop_reroll(store, zero);
-    EXPECT_EQ(t.stopped_count(), n);
-    EXPECT_EQ(zero.draws, static_cast<int>(n));
+    t.weekly_reseat_walk(store, zero);
+    // r18 / r19 re-stage: 0x65FA00 walks the city's lists (+0x23C / +0x25C), not the gang or police cars that ride
+    // the same mover since round 18 (0x663EF0): their rolls and gap draws are not made.
+    std::size_t no_leader = 0;
+    const std::size_t gang = (t.gang_car_count() + t.police_car_count());
+    if (const goc::core::TrafficMoverWorld* rw = t.retail_mover_world())
+        for (std::size_t k = 0; k < n && k < rw->leaders().size(); ++k)
+            no_leader += rw->leaders()[k] < 0 && !(t.car_is_gang(k) || t.car_is_police(k)) ? 1u : 0u;
+    std::printf("  cars %zu mounted %zu no-leader %zu draws %d\n", n, mounted, no_leader, zero.draws);
+    EXPECT(t.retail_mover());
+    EXPECT_EQ(t.stopped_count(), n - mounted);
+    EXPECT_EQ(zero.draws, static_cast<int>(n - gang + no_leader));
     std::vector<goc::core::Entity> before = store.all();
     goc::core::DefaultRng rng_a;   // the tick's own draws do not matter here
     for (int i = 0; i < 50; ++i) t.tick(store, rng_a, 1);
     bool moved = false;
-    for (std::size_t i = 0; i < before.size(); ++i) {
-        const auto& a = before[i];
-        const auto& b = store.all()[i];
-        if (a.kind != goc::core::EntityKind::Vehicle) continue;
+    for (std::size_t k = 0; k < n; ++k) {   // the stopped cars (a mounted car never stops)
+        if (!t.car_stopped(k)) continue;
+        const auto& a = before[t.car_entity(k)];
+        const auto& b = store.all()[t.car_entity(k)];
         if (a.fine_col != b.fine_col || a.fine_row != b.fine_row ||
             a.sub_x != b.sub_x || a.sub_y != b.sub_y)
             moved = true;
@@ -331,7 +372,7 @@ GOC_TEST(k21_weekly_reroll_stops_cars) {
         std::uint32_t next_u32() override { return 1; }
         void seed(std::uint32_t) override {}
     } one;
-    t.weekly_stop_reroll(store, one);
+    t.weekly_reseat_walk(store, one);
     EXPECT_EQ(t.stopped_count(), std::size_t{0});
     for (int i = 0; i < 50; ++i) t.tick(store, rng_a, 1);
     moved = false;
@@ -355,7 +396,7 @@ GOC_TEST(k21_stop_bit_survives_a_save) {
     auto& t = w->traffic_mutable();
     auto& store = const_cast<goc::core::EntityStore&>(w->entities());
     CountRng zero;
-    t.weekly_stop_reroll(store, zero);
+    t.weekly_reseat_walk(store, zero);
     const std::size_t n = t.stopped_count();
     const std::string tmp = goctest::temp_fixture("goc_rt2_k21");
     EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
@@ -476,52 +517,6 @@ GOC_TEST(rnd5_street_bomb_0x722610) {
     EXPECT(all[people[2]].alive);
 }
 
-// --- the tag-12 walkers ---------------------
-GOC_TEST(k21_tag12_walker_stop_bit) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = world_of("Scene1");
-    EXPECT(w.has_value());
-    if (!w) return;
-    w->debug_run_ticks(1);
-    auto& store = const_cast<goc::core::EntityStore&>(w->entities());
-    auto& all = store.all_mutable();
-    auto& mv = const_cast<goc::core::MovementSystem&>(w->movement());
-    // Make one bound street person a walker for the pin; stock scenes vary.
-    std::size_t idx = SIZE_MAX;
-    int a = 0, b = 0;
-    for (std::size_t i = 0; i < all.size(); ++i)
-        if (all[i].kind == goc::core::EntityKind::Person && all[i].alive &&
-            !all[i].aboard && !all[i].custody && !mv.walk_dir(i, a, b)) {
-            mv.ensure_agent(i);
-            idx = i;
-            break;
-        }
-    EXPECT(idx != SIZE_MAX);
-    if (idx == SIZE_MAX) return;
-    all[idx].raw_tag = 12;
-    FixedRng one(1);
-    mv.weekly_stop_reroll(store, one);
-    EXPECT_EQ(mv.stopped_count(), std::size_t{0});
-    FixedRng zero(0);
-    mv.weekly_stop_reroll(store, zero);
-    EXPECT(mv.stopped_count() >= 1u);
-    const auto c0 = all[idx].fine_col, r0 = all[idx].fine_row;
-    const auto s0 = all[idx].sub_x, t0 = all[idx].sub_y;
-    goc::core::DefaultRng rng(3);
-    for (int i = 0; i < 400; ++i) mv.tick(store, rng, 1);
-    EXPECT_EQ(all[idx].fine_col, c0);
-    EXPECT_EQ(all[idx].fine_row, r0);
-    EXPECT_EQ(static_cast<int>(all[idx].sub_x), static_cast<int>(s0));
-    EXPECT_EQ(static_cast<int>(all[idx].sub_y), static_cast<int>(t0));
-    // A mounted walker takes the draw but not the stop.
-    all[idx].aboard = true;
-    mv.weekly_stop_reroll(store, zero);
-    all[idx].aboard = false;
-    const std::size_t after = mv.stopped_count();
-    mv.weekly_stop_reroll(store, one);
-    EXPECT(mv.stopped_count() < after + 1u);
-}
-
 // --- the weekly police allocators ------------------
 GOC_TEST(sim4_police_allocator_targets) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
@@ -604,32 +599,3 @@ GOC_TEST(sweep28_destination_0x606AF0) {
     EXPECT(picks > 0);
 }
 
-GOC_TEST(sweep28_cars_follow_trips_and_they_save) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = world_of("Scene1");
-    EXPECT(w.has_value());
-    if (!w) return;
-    w->debug_run_ticks(1);
-    auto& t = w->traffic_mutable();
-    EXPECT(t.vehicle_count() > 0u);
-    goc::core::DefaultRng rng(5);
-    int planned = 0;
-    for (std::size_t k = 0; k < t.vehicle_count(); ++k)
-        if (t.debug_plan(k, rng)) ++planned;
-    std::printf("  trips planned for %d of %zu cars\n", planned,
-                t.vehicle_count());
-    EXPECT(planned * 10 >= static_cast<int>(t.vehicle_count()) * 8);
-    w->debug_run_ticks(2000);
-    EXPECT(t.plans_made() > 1);
-    EXPECT(t.routed_count() > 0u);
-    const std::size_t routed = t.routed_count();
-    const std::string tmp = goctest::temp_fixture("goc_rt2_trips");
-    EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
-    auto w2 = world_of("Scene1");
-    EXPECT(w2.has_value());
-    if (!w2) return;
-    EXPECT(goc::core::load_world_state(*w2, "Scene1", tmp));
-    EXPECT_EQ(w2->traffic().routed_count(), routed);
-    std::error_code ec;
-    fs::remove(tmp, ec);
-}

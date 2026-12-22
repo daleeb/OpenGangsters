@@ -1,6 +1,10 @@
 #include "data/scenario/section15.h"
 
+#include "data/scenario/crew_fixups.h"
+
+#include <algorithm>
 #include <cstring>
+#include <memory>
 
 // Byte-exact port of (which mirrors the engine's
 // sub_450F80/sub_657D90 tag dispatch and the per-class deserializers).
@@ -14,6 +18,8 @@ namespace {
 // dword_7C4750 = 720000 / (60 * (12000/24)) — fixed for scenario loads.
 constexpr int kTimeSlots = 24;
 
+using FieldKind = CrewFixups::Kind;
+
 struct Cur {
     const std::uint8_t* p;
     std::size_t n;
@@ -21,6 +27,16 @@ struct Cur {
     bool ok = true;
     bool save = false;   // save dialect (deltas)
 
+    CrewFixups::List* fields = nullptr;
+    void field(FieldKind kind, std::uint32_t value = 0) {
+        if (fields && ok) fields->push_back({kind, value});
+    }
+    void opt(std::uint32_t count = 1) { if (count) field(FieldKind::Opt, count); }
+    void vehicle() { field(FieldKind::Ids); opt(3); }
+    std::size_t mark() const { return fields ? fields->size() : 0; }
+    void swap_groups(std::size_t first, std::size_t middle) {
+        if (fields) std::rotate(fields->begin() + first, fields->begin() + middle, fields->end());
+    }
     bool has(std::size_t k) const { return c + k <= n; }
     std::uint8_t u8() { if (!has(1)) { ok = false; return 0; } return p[c++]; }
     std::uint16_t u16() {
@@ -52,6 +68,7 @@ struct Place13 {
     std::int8_t sub_x = 0;
     std::int8_t sub_y = 0;
     std::uint8_t facing = 0;      // b0 -> +0x0E
+    std::uint8_t facing_flip = 0; // b1 -> +0x10 (keeps it)
     std::uint8_t frame = 0;       // b2 -> +0x0F
     std::uint8_t detail = 0;      // b3 -> +0x11
     std::uint16_t w0 = 0;         // -> +0x0C (appearance-type row / template word)
@@ -76,7 +93,12 @@ struct Place13 {
     // gender (stream 44), 0x44CC60.
     std::uint32_t face_bits = 0;
     std::uint8_t gender_bit = 0;
+    bool has_m = false;   // The rd_m48 base ran (the gender bit is the record's)
+    // Lane GAPMISC r2: the M base's last stream byte, +0x24 bits 27..29 (0x5A3140 L86:
+    // `+0x24 ^= (+0x24 ^ (b << 27)) & 0x38000000`), the life state (2 = dead, 0x10000000).
+    std::uint8_t life_state = 0;
     std::uint8_t home_col = 0, home_row = 0;
+    std::uint8_t tick44 = 0;   // +0x44 (stream +13)
     std::uint8_t intelligence = 0;
     std::uint8_t age = 0;     // +0x9D
     std::uint8_t loyalty = 128;   // +0x9C (AO2 byte 14; 128 without the block)
@@ -91,6 +113,9 @@ struct Place13 {
     // The tag-31 armory +0x184..+0x198.
     std::array<std::int32_t, 6> lt_armory{};
     std::string team_name;        // The tag-31 +352 blob
+    // Teamsched r21: a saved class-28 / 31 person's car slot +0x154 (0x4D82A0): the car's id +0x80,
+    // 0 = none (and a pre-r21 reader's 0 for a save with no car).
+    std::uint32_t car_id = 0;
     // The PCORE packed flag bytes (0x610430): +96 bit 0
     // -> flags96 bit 7 (suppressed), +84 bit 5 -> flags84 bit 2 (mounted).
     bool suppressed = false;
@@ -99,12 +124,25 @@ struct Place13 {
     // object's +0x54 flicker bits: packed b0 -> +0x54 bit 7, packed b7 -> bit 0.
     std::uint8_t flags54 = 0;     // +0x54 bits 0 and 7 only
     std::uint8_t heading = 0;     // A: +0x4A, the 3rd of the 9 movement bytes (0x610060)
+    std::int8_t heading_off = 0;  // A: +0x4B, the 4th movement byte
+    // C: the PCORE part block (+0x18 count, phases *(+0x1C), dirs *(+0x20), cursor +0x24).
+    bool has_aux = false;
+    std::uint8_t aux_n = 0, aux_cursor = 0;
+    std::array<std::int8_t, 8> aux_phase{}, aux_dir{};
+    // +0x12C, the persistent trip target (0xFFFF = none).
+    std::uint16_t target_col = 0xFFFF, target_row = 0xFFFF;
+    // S2: the PCORE mover image (rd_pcore only; null on every other family).
+    std::shared_ptr<goc::core::VehicleMoverState> mover;
+    // Lane GAPMISC: the +0x48 speed byte and the vehicle tail's last packed byte (0x610430: bit 5
+    // -> +0x158 bit 2), the two inputs of the tram weekly 0x622790's stride.
+    std::uint8_t speed48 = 0;
+    std::uint8_t pk158 = 0;
 };
 
 Place13 rd_place13(Cur& r) {
     Place13 p;
     p.facing = r.u8();            // b0
-    r.skip(1);                    // b1 (flipped facing)
+    p.facing_flip = r.u8();       // b1 (flipped facing)
     p.frame = r.u8();             // b2
     p.w0 = r.u16();
     p.detail = r.u8();            // b3
@@ -122,43 +160,124 @@ void rd_pos6(Cur& r) { r.skip(6); }
 // the high byte of the first +88 word (inputs).
 Place13 rd_pcore(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr) {
     Place13 p = rd_place13(r);
-    r.skip(2);                    // +72, +73
+    // S2: every field the mover 0x611300 reads is kept (decoded as 0x610430 stores it).
+    p.mover = std::make_shared<goc::core::VehicleMoverState>();
+    goc::core::VehicleMoverState& mv = *p.mover;
+    mv.speed_target = r.u8();     // +72 (+0x48)
+    p.speed48 = mv.speed_target;  // lane GAPMISC: the tram stride input (same byte)
+    mv.speed = r.u8();            // +73 (+0x49)
     p.heading = r.u8();           // +74 (A: the tram's heading byte)
-    r.skip(6);                    // +75..80
+    mv.heading = p.heading;
+    p.heading_off = static_cast<std::int8_t>(r.u8());   // +75 (A: +0x4B)
+    mv.bias = static_cast<std::uint8_t>(p.heading_off);
+    mv.b4c = r.u8();              // +76..+80
+    mv.b4d = r.u8();
+    mv.b4e = r.u8();
+    mv.state = r.u8();            // +0x4F
+    mv.rate = r.u8();             // +0x50
     {
         const std::uint8_t pk = r.u8();        // the +84 packed +0x54 byte
+        mv.flags54 = goc::core::mover_unpack54(0, pk);
         p.mounted = ((pk >> 5) & 1) != 0;      // +84 pack: bit 5 -> bit 2
         // 0x610060 L66 packs +0x54 bit 7 -> b0 and bit 0 -> b7.
         p.flags54 = static_cast<std::uint8_t>(((pk & 1u) << 7) | ((pk >> 7) & 1u));
     }
     const std::uint16_t w88 = r.u16();
     if (anim_id) *anim_id = static_cast<std::uint8_t>(w88 >> 8);
-    r.skip(4);                    // +90, +92
-    r.skip(1);                    // +94
-    p.suppressed = (r.u8() & 1) != 0;          // +96 pack: bit 0 -> bit 7
-    r.skip(28);                   // +100..+124
-    id = r.u32();                 // +128 global id
-    r.skip(48);                   // 12 x 4-byte job slots
-    r.skip(4);                    // +296
-    const std::uint8_t nn = r.u8();
-    r.skip(2u * nn);
-    r.skip(1);                    // +36
-    rd_pos6(r);                   // +300
-    if (r.u8()) {                 // optional errand record
-        const std::uint8_t t = r.u8();
-        if (t == 2) { rd_pos6(r); r.skip(2); }
+    mv.script_id = w88;           // +0x58
+    mv.script_step = r.u16();     // +0x5A
+    mv.script_sub = r.u16();      // +0x5C
+    mv.wait = r.u8();             // +0x5E
+    {
+        const std::uint8_t pk96 = r.u8();
+        p.suppressed = (pk96 & 1) != 0;        // +96 pack: bit 0 -> bit 7
+        mv.flags60 = goc::core::mover_unpack60(pk96);
     }
-    r.skip(1 + 1);                // +320, +324
+    for (auto& v : mv.vec) v = static_cast<std::int32_t>(r.u32());   // +100..+124
+    id = r.u32();                 // +128 global id
+    for (auto& s : mv.slots) {    // 12 x {x, y, pack, pack} (0x610430)
+        s.x = r.u8();
+        s.y = r.u8();
+        const std::uint8_t b1 = r.u8();
+        const std::uint8_t b2 = r.u8();
+        s.flags = goc::core::mover_unpack_slot(b1, b2);
+    }
+    mv.vertex = static_cast<std::int32_t>(r.u32());   // +296 (+0x128)
+    // C: the vehicle's part block, 0x610430: +0x18 count, n phase bytes *(+0x1C),
+    // n direction bytes *(+0x20), then the +0x24 cursor. Every vehicle kind carries it.
+    const std::uint8_t nn = r.u8();
+    p.aux_n = nn;
+    for (std::uint8_t k = 0; k < nn; ++k) {
+        const std::uint8_t b = r.u8();
+        if (k < p.aux_phase.size()) p.aux_phase[k] = static_cast<std::int8_t>(b);
+    }
+    for (std::uint8_t k = 0; k < nn; ++k) {
+        const std::uint8_t b = r.u8();
+        if (k < p.aux_dir.size()) p.aux_dir[k] = static_cast<std::int8_t>(b);
+    }
+    p.aux_cursor = r.u8();        // +0x24
+    p.has_aux = true;
+    // +0x12C, the persistent trip target (col, row, subs); col or row 0xFFFF = none.
+    p.target_col = r.u16();
+    p.target_row = r.u16();
+    mv.target.col = p.target_col;
+    mv.target.row = p.target_row;
+    mv.target.sx = static_cast<std::int8_t>(r.u8());     // +0x130 the seat subs
+    mv.target.sy = static_cast<std::int8_t>(r.u8());
+    if (r.u8()) {                 // optional errand record
+        mv.errand_present = true;
+        const std::uint8_t t = r.u8();
+        mv.errand_tag = t;
+        if (t == 2) {
+            mv.errand_pos.col = r.u16();
+            mv.errand_pos.row = r.u16();
+            mv.errand_pos.sx = static_cast<std::int8_t>(r.u8());
+            mv.errand_pos.sy = static_cast<std::int8_t>(r.u8());
+            mv.errand_b0 = r.u8();
+            mv.errand_b1 = r.u8();
+        }
+    }
+    mv.flags140 = goc::core::mover_unpack140(r.u8());    // +320
+    mv.b144 = r.u8();                                    // +324
     std::uint32_t m = r.u32();
     if (m > 1000000) { r.ok = false; return p; }
     while (r.ok && m--) {
-        rd_pos6(r);
-        const std::uint8_t k = r.u8();
-        r.skip(1 + 1 + 4);
-        if (k <= 2) r.skip(2);
+        goc::core::MoverNode nd;
+        nd.pos.col = r.u16();
+        nd.pos.row = r.u16();
+        nd.pos.sx = static_cast<std::int8_t>(r.u8());
+        nd.pos.sy = static_cast<std::int8_t>(r.u8());
+        nd.kind = r.u8();
+        nd.dx = r.u8();
+        nd.dy = r.u8();
+        nd.d12 = r.u32();
+        if (nd.kind == 1) {
+            nd.word8 = r.u16();
+        } else if (nd.kind <= 2) {   // kind 0 / 2: the bytes +8 / +9
+            const std::uint8_t lo = r.u8();
+            const std::uint8_t hi = r.u8();
+            nd.word8 = static_cast<std::uint16_t>(lo | (hi << 8));
+        }
+        if (mv.nodes.size() < 4096) mv.nodes.push_back(nd);
     }
-    r.skip(1);                    // +344
+    p.pk158 = r.u8();             // +344: the packed +0x158 byte (0x610430)
+    mv.flags158 = goc::core::mover_unpack158(p.pk158);
     return p;
+}
+
+// A / C and the PCORE bytes the vehicle record keeps beyond its place.
+void take_pcore_vehicle_bytes(MobileRecord& e, const Place13& p) {
+    e.heading_off = p.heading_off;
+    e.has_aux = p.has_aux;
+    e.aux_n = p.aux_n;
+    e.aux_cursor = p.aux_cursor;
+    e.aux_phase = p.aux_phase;
+    e.aux_dir = p.aux_dir;
+    e.target_col = p.target_col;
+    e.target_row = p.target_row;
+    e.mover = p.mover;
+    e.speed48 = p.speed48;
+    e.pk158 = p.pk158;
 }
 
 void rd_blob12(Cur& r) {
@@ -198,8 +317,10 @@ void person_bytes_onto(MobileRecord& e, const Place13& p) {
     e.ethnic = p.ethnic;
     e.face_bits = p.face_bits;
     e.gender_bit = p.gender_bit;
+    e.has_m = p.has_m;
     e.home_col = p.home_col;
     e.home_row = p.home_row;
+    e.tick44 = p.tick44;
     e.intelligence = p.intelligence;
     e.wage = p.wage;
     e.wage_demand = p.wage_demand;
@@ -210,6 +331,7 @@ void person_bytes_onto(MobileRecord& e, const Place13& p) {
     e.has_ao2 = p.has_ao2;
     e.lt_armory = p.lt_armory;              // (tag 31)
     e.team_name = p.team_name;              // (tag 31 +352)
+    e.car_id = p.car_id;                    // teamsched r21: +0x154 as saved
     if (p.has_skills) {                     // The five unnamed
         e.skills_aux = {p.skills[0], p.skills[1], p.skills[2], p.skills[5],
                         p.skills[8]};
@@ -238,6 +360,7 @@ MobileRecord mob_from(std::uint8_t tag, const Place13& p, std::uint32_t id,
         e.crime[g] = p.crime[g];
     }
     person_bytes_onto(e, p);
+    e.life_state = p.life_state;
     e.gang = (gang >= 0 && gang <= 3) ? gang : -1;
     return e;
 }
@@ -279,6 +402,9 @@ void rd_goalstack(Cur& r, int depth = 0);
 // stream of "01 00 06 ...." otherwise recursed until the stack ran out).
 void rd_goal(Cur& r, int depth) {
     const std::uint8_t t = r.u8();
+    // Only top-level goals have reference slots in an order.
+    if (!depth && (t == 3 || t == 5 || t == 6 || (t >= 10 && t <= 13) || t == 15))
+        r.opt();
     switch (t) {
         case 1: case 0xC: case 0xF: r.skip(2); break;
         case 2: r.skip(10); break;
@@ -304,6 +430,7 @@ void rd_goalstack(Cur& r, int depth) {
 void rd_order(Cur& r, OrderArea* area = nullptr) {
     rd_otgt(r, area);
     rd_goalstack(r);
+    r.opt();
 }
 
 // The first order's area bitmap is the record's patrol beat (police).
@@ -322,8 +449,10 @@ void rd_orderlist(Cur& r, OrderArea* area = nullptr) {
 // stream byte 40 = racket-owner bits (0 none / 1..4 gang+1).
 Place13 rd_m48(Cur& r, std::uint32_t& id, std::uint8_t* hostility = nullptr,
                std::uint8_t* fear = nullptr, std::uint8_t* racket = nullptr) {
+    r.opt();
+    r.field(FieldKind::Mask);
     Place13 p = rd_place13(r);
-    r.skip(1);                    // +68 (stream +13)
+    p.tick44 = r.u8();            // +68 = +0x44 (stream +13: 0x5A3140 f.46)
     for (int i = 0; i < 4; ++i) {         // stream +14..17
         const std::uint8_t v = r.u8();
         p.hostility[i] = v;
@@ -359,10 +488,12 @@ Place13 rd_m48(Cur& r, std::uint32_t& id, std::uint8_t* hostility = nullptr,
     }
     r.skip(3);                    // rest of the +0x24 pack
     p.gender_bit = r.u8() & 1u;   // +0x28 bit 0 = gender (stream 44)
+    p.has_m = true;
     p.ethnic = static_cast<std::uint8_t>(r.u8() & 0x0F);   // bits 1-4 (stream
                                   // 45; 0x44CC60 L87 `(2*b) & 0x1E`)
     if (r.save) r.skip(1);        // +0x28 pack — DELTA D1 (save = 3 bytes)
-    r.skip(1 + 1);                // +76; +0x24 state bits
+    r.skip(1);                    // +76
+    p.life_state = static_cast<std::uint8_t>(r.u8() & 7u);   // +0x24 bits 27..29 (0x5A3140 L86)
     return p;
 }
 
@@ -391,6 +522,7 @@ Place13 rd_actor(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr,
     std::uint32_t f = 0;
     for (int i = 0; i < 12; ++i)
         f |= (static_cast<std::uint32_t>(r.u8()) << kShift[i]) & kMask[i];
+    r.opt();
     if (flags64) *flags64 = f;
     return p;
 }
@@ -412,6 +544,7 @@ Place13 rd_ao2(Cur& r, std::uint32_t& id, std::uint32_t& flags84,
     r.skip(1);                    // +0xA8
     p.has_ao2 = true;
     rd_orderlist(r);
+    r.opt(3);
     return p;
 }
 
@@ -434,6 +567,7 @@ Place13 rd_hood(Cur& r, std::uint32_t& id, std::uint32_t& flags84,
         if (i == 9 && organisation) *organisation = v;   // +0xB5
         p.skills[static_cast<std::size_t>(i)] = v;        // All ten
     }
+    r.field(FieldKind::Hood, id);   // 0x42FB90, +BC followed by +C0
     p.has_skills = true;
     r.skip(1);                    // +0xB8 bit 0
     // +0xB8 bit 1 := this byte's bit 0 (0x449F00: `(2 * v11) & 2`): the switch
@@ -475,6 +609,9 @@ void rd_tagged_vehicle(Cur& r, std::size_t& embedded, MobileRecord* out = nullpt
         *out = mob_from(t, p, id, -1);
         out->kind = (t == 13) ? type_idx : t;
         out->anim_id = anim;
+        // 0x4474A0 loads the embedded gang car's
+        // PCORE too. 0x610430 replaces its gap bits.
+        take_pcore_vehicle_bytes(*out, p);
     }
 }
 
@@ -487,6 +624,7 @@ Place13 rd_tag17(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr,
         if (stats) stats[i] = v;
     }
     rd_orderlist(r, area);
+    r.opt(2);
     r.skip(1);
     return p;
 }
@@ -500,6 +638,7 @@ Place13 rd_tag19(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr,
     }
     r.skip(3);                      // +144 nibble packs
     rd_orderlist(r);
+    r.opt(2);
     return p;
 }
 
@@ -539,7 +678,24 @@ Place13 rd_team(Cur& r, std::uint32_t& id, std::uint32_t& flags84, std::size_t& 
     std::uint32_t nn = r.u32();
     if (nn > 100000) { r.ok = false; return p; }
     while (r.ok && nn--) rd_crew_hood(r, embedded, crew);
-    rd_orderlist(r);
+    r.opt();
+    // Teamsched r21: what follows the +0x114 men in a save is 0x4D82A0's car slot (u32 flag, then the car's
+    // u32 id +0x80 when the flag is 1), then the +0x140 list's nodes (0x5695A0 writes no count, and no
+    // person's +0x140 holds a record at a save). The old reader took this flag dword as that
+    // list's count, which only held while the flag was 0 (all 577 teams of Week 7 / Week 8 and Tutorial
+    // 1 / 3 are 0) and desynced the whole walk on a team that had a car. A scenario file keeps the
+    // count reading (no authored team has a car).
+    if (r.save) {
+        const std::uint32_t has_car = r.u32();
+        if (has_car == 1) {
+            p.car_id = r.u32();
+        } else if (has_car != 0 && r.ok) {
+            r.c -= 4;   // not a flag: the old count reading
+            rd_orderlist(r);
+        }
+    } else {
+        rd_orderlist(r);
+    }
     r.skip(1);                    // +336 bitpack
     return p;
 }
@@ -590,8 +746,10 @@ Place13 rd_scheduled_org(Cur& r, std::uint32_t& id, std::uint32_t& flags84,
     for (int lst = 0; lst < 2; ++lst) {       // two 0x74 schedule-order lists
         std::uint32_t nn = r.u32();
         if (nn > 100000) { r.ok = false; return p; }
+        r.opt(nn * (lst == 0 ? 3u : 2u));
         while (r.ok && nn--) { rd_otgt(r); r.skip(6 * 4); }
     }
+    r.opt(2 * n_slots);
     for (int lst = 0; lst < 2; ++lst) {       // two hood lists
         std::uint32_t nn = r.u32();
         if (nn > 100000) { r.ok = false; return p; }
@@ -601,15 +759,32 @@ Place13 rd_scheduled_org(Cur& r, std::uint32_t& id, std::uint32_t& flags84,
         std::uint32_t nn = r.u32();
         if (nn > 100000) { r.ok = false; return p; }
         while (r.ok && nn--) {
-            std::uint32_t d1, d2;
-            (void)rd_team(r, d1, d2, embedded);
+            // 0x49A470 and 0x4D93B0 search +1C0 heads
+            // and their own +114. Preserve both, in list order.
+            std::uint32_t member = 0, flags = 0;
+            std::uint8_t anim = 0, st = 128, in = 128, fi = 128, bu = 128, og = 128;
+            std::vector<MobileRecord> followers;
+            const auto head = rd_team(r, member, flags, embedded, &anim, &st, &in,
+                                      &fi, &bu, &og, crew ? &followers : nullptr);
             ++embedded;
+            if (crew && r.ok) {
+                auto m = mob_from(28, head, member, static_cast<int>(flags & 0x1F));
+                m.kind = 28;
+                m.anim_id = anim;
+                m.stealth = st;
+                m.intimidation = in;
+                m.firearms = fi;
+                m.business = bu;
+                m.organisation = og;
+                crew->push_back(std::move(m));
+                for (auto& follower : followers) crew->push_back(std::move(follower));
+            }
         }
     }
     {                                          // tagged 12/13 list
         std::uint32_t nn = r.u32();
         if (nn > 100000) { r.ok = false; return p; }
-        while (r.ok && nn--) rd_tagged_vehicle(r, embedded);
+        while (r.ok && nn--) { r.vehicle(); rd_tagged_vehicle(r, embedded); }
     }
     r.skip(4 + 4 + 4);                         // +380, +384, dword_79BE28
     return p;
@@ -633,6 +808,7 @@ void rd_spec26(Cur& r, std::size_t& embedded,
     const std::uint8_t evade = r.u8();   // +0xF8, the Evade Tax toggle
     if (out) out->evade_tax = evade;
     rd_orderlist(r);
+    r.opt();
     if (r.u32()) rd_tagged_vehicle(r, embedded);
 }
 
@@ -650,9 +826,13 @@ void rd_spec27(Cur& r, std::size_t& embedded,
     r.skip(8);
     std::uint32_t n1 = r.u32();
     if (n1 > 100000) { r.ok = false; return; }
+    r.field(FieldKind::Ids);
+    if (!r.save && n1) r.field(FieldKind::Unsupported);
+    r.opt(n1);
     while (r.ok && n1--) { r.skip(4); rd_otgt(r); }
     std::uint32_t n2 = r.u32();
     if (n2 > 100000) { r.ok = false; return; }
+    r.field(FieldKind::Raw, n2);
     r.skip(8ull * n2);
     rd_orderlist(r);
     if (r.u32()) rd_tagged_vehicle(r, embedded);
@@ -677,10 +857,15 @@ void rd_rec5c(Cur& r) {           // gang tail 0x5C record — DELTA D5
 
 void rd_orgtree(Cur& r, int depth = 0, std::size_t* nodes = nullptr) {
     if (depth > 64) { r.ok = false; return; }
-    r.skip(12 + 3 + 8);
+    r.skip(8);
+    const auto type = r.u32();
+    r.skip(3 + 8);
+    r.opt();
     const std::uint8_t nk = r.u8();
     if (nodes) ++*nodes;
     for (std::uint8_t i = 0; r.ok && i < nk; ++i) rd_orgtree(r, depth + 1, nodes);
+    r.field(FieldKind::Ids);
+    if (type == 36 || (r.save && type == 40)) r.opt();
 }
 
 // Nested law-enforcement walks. `out` (optional) collects the flattened
@@ -769,7 +954,9 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
     {                             // HQ tile records (2 x Pos6)
         const std::int16_t hc = r.s16();
         const std::int16_t hr = r.s16();
-        r.skip(2);
+        // 0x4474A0: the two single-byte reads after the HQ words.
+        const auto hx = static_cast<std::int8_t>(r.u8());
+        const auto hy = static_cast<std::int8_t>(r.u8());
         // The second record's words 0 / 1, the hideaway +0x2D6 / +0x2D8.
         const std::int16_t sc = r.s16();
         const std::int16_t sr = r.s16();
@@ -777,6 +964,8 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
         if (d) {
             d->hq_col = hc;
             d->hq_row = hr;
+            d->hq_sub_x = hx;
+            d->hq_sub_y = hy;
             d->hideaway_col = sc;
             d->hideaway_row = sr;
         }
@@ -812,6 +1001,7 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
         if (d) d->straight_weeks = sw;
     }
     r.skip(16);                   // +1428
+    const auto specialists = r.mark();
     {
         const bool acct = r.u32() != 0;           // accountant (0x110)
         if (d) d->has_accountant = acct;
@@ -862,6 +1052,7 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
         if (d) d->display_name = r.strz(20);
         else r.skip(20);
     }
+    const auto command = r.mark();
     rd_roster(r, embedded);
     {
         std::uint32_t id, f84;    // boss person (AO2)
@@ -874,6 +1065,10 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
             d->boss.anim_id = anim;
         }
     }
+    // 0x6CF120 and 0x6CF840 fix the command before specialists, +13C
+    // before +15C, and vehicles before the reserve (opposite body order).
+    for (int i = 0; i < 3; ++i) r.field(FieldKind::Pairs);
+    r.swap_groups(specialists, command);
     {                             // +248 the gang-index byte (0x61FCA0
         const std::uint8_t gi = r.u8();   // "protected by g" compares it)
         if (d) d->gang_index = gi;
@@ -913,8 +1108,9 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
             std::uint32_t id, f84;
             std::uint8_t anim = 0, st = 128, in = 128, fi = 128;
             std::uint8_t bu = 128, og = 128;
+            std::vector<MobileRecord> followers;
             const Place13 p = rd_team(r, id, f84, embedded, &anim, &st, &in,
-                                      &fi, &bu, &og);
+                                      &fi, &bu, &og, d ? &followers : nullptr);
             ++embedded;
             if (d && r.ok) {
                 MobileRecord e = mob_from(28, p, id, static_cast<int>(f84 & 0x1F));
@@ -925,10 +1121,15 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
                 e.business = bu;
                 e.organisation = og;
                 d->owners.push_back(std::move(e));
+                for (auto& follower : followers)
+                    d->crew_hoods.push_back({d->lieutenants.size(), std::move(follower)});
             }
         }
     }
+    const auto hoods = r.mark();
+    auto second = hoods;
     for (int lst = 0; lst < 2 && r.ok; ++lst) {   // hood lists
+        if (lst == 1) second = r.mark();
         std::uint32_t nn = r.u32();
         if (nn > 100000) { r.ok = false; return; }
         while (r.ok && nn--) {
@@ -950,6 +1151,8 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
             }
         }
     }
+    r.swap_groups(hoods, second);
+    const auto reserve = r.mark();
     {
         std::uint32_t nn = r.u32();               // mixed reserve — DELTA D4
         if (nn > 100000) { r.ok = false; return; }
@@ -995,11 +1198,13 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
             if (got && r.ok) d->reserve.push_back(std::move(rec));
         }
     }
+    const auto vehicles = r.mark();
     {
         std::uint32_t nn = r.u32();               // vehicles
         if (nn > 100000) { r.ok = false; return; }
         while (r.ok && nn--) {
             MobileRecord v;
+            r.vehicle();
             rd_tagged_vehicle(r, embedded, d ? &v : nullptr);
             if (d && r.ok) d->vehicles.push_back(std::move(v));
         }
@@ -1013,9 +1218,14 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
     {
         std::uint32_t nn = r.u32();               // 0x5C records — DELTA D5
         if (nn > 100000) { r.ok = false; return; }
-        while (r.ok && nn--) rd_rec5c(r);
+        r.swap_groups(reserve, vehicles);
+        if (!r.save && nn) r.field(FieldKind::Unsupported);
+        while (r.ok && nn--) { r.opt(); r.field(FieldKind::Ids); rd_rec5c(r); }
     }
+    r.opt();
     if (r.u32()) rd_orgtree(r, 0, d ? &d->org_tree_nodes : nullptr);
+    r.field(FieldKind::Pairs);
+    r.field(FieldKind::Pairs);
     r.skip(61 + 4);               // @+848; +844
 }
 
@@ -1029,6 +1239,7 @@ void rd_gang_stats(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
     std::uint32_t n = r.u32();
     if (n > 100000) { r.ok = false; return; }
     if (d) d->stats_people = n;
+    if (r.save) for (std::uint32_t i = 0; i < n; ++i) r.vehicle();
     while (r.ok && n--) {
         const std::uint8_t k = r.u8();
         std::uint32_t id;
@@ -1066,7 +1277,15 @@ void rd_police33(Cur& r, std::size_t& embedded, Section10Force* cap = nullptr) {
             cap->police_head.anim_id = anim;
         }
     }
-    rd_pos6(r);
+    {   // the department's Pos6 +3816 (0x44D4F0): col, row, two sub bytes
+        const std::uint16_t hc = r.u16();
+        const std::uint16_t hr = r.u16();
+        r.skip(2);
+        if (cap && r.ok) {
+            cap->police_hq_col = hc;
+            cap->police_hq_row = hr;
+        }
+    }
     r.skip(16);                   // name
     {
         std::uint32_t nn = r.u32();
@@ -1112,7 +1331,15 @@ void rd_fbi34(Cur& r, std::size_t& embedded, Section10Force* cap = nullptr) {
             cap->fbi_head.anim_id = anim;
         }
     }
-    rd_pos6(r);
+    {   // the department's Pos6 +0x158 (0x4467F0): col, row, two sub bytes
+        const std::uint16_t hc = r.u16();
+        const std::uint16_t hr = r.u16();
+        r.skip(2);
+        if (cap && r.ok) {
+            cap->fbi_hq_col = hc;
+            cap->fbi_hq_row = hr;
+        }
+    }
     r.skip(12 + 16 + 32 + 4);
     {
         std::uint32_t nn = r.u32();
@@ -1127,6 +1354,7 @@ void rd_fbi34(Cur& r, std::size_t& embedded, Section10Force* cap = nullptr) {
     {
         std::uint32_t nn = r.u32();   // loose staff (tag-19)
         if (nn > 100000) { r.ok = false; return; }
+        if (cap) cap->fbi_pool_from = cap->fbi_staff.size();
         while (r.ok && nn--)
             rd_tag19_nested(r, embedded, cap ? &cap->fbi_staff : nullptr);
     }
@@ -1140,10 +1368,66 @@ void rd_fbi34(Cur& r, std::size_t& embedded, Section10Force* cap = nullptr) {
 
 }  // namespace
 
-Section15 parse_section15(const Bytes& payload, bool save_dialect) {
+CrewLinks CrewFixups::read(const Bytes& data, std::size_t start) const {
+    if (start > data.size() || after_spies > city.size()) return {};
+    Cur r{data.data(), data.size()};
+    r.c = start;
+    CrewLinks result;
+    const auto opt = [&](std::uint32_t& id) {
+        const auto flag = r.u32();
+        if (flag > 1) r.ok = false;
+        id = flag == 1 ? r.u32() : 0;
+        return flag == 1;
+    };
+    const auto masked = [&] {
+        std::uint32_t ignored;
+        opt(ignored);
+        r.skip(4u * (r.u8() & 3u));
+    };
+    const auto walk = [&](const List& list, std::size_t begin, std::size_t end) {
+        for (auto i = begin; r.ok && i < end; ++i) {
+            const auto [kind, value] = list[i];
+            switch (kind) {
+                case Kind::Opt: {
+                    std::uint32_t ignored;
+                    for (std::uint32_t j = 0; r.ok && j < value; ++j) opt(ignored);
+                    break;
+                }
+                case Kind::Raw: r.skip(4ull * value); break;
+                case Kind::Mask: r.skip(4u * (r.u8() & 3u)); break;
+                case Kind::Pairs: r.skip(2ull * r.u32()); break;
+                case Kind::Ids: r.skip(4ull * r.u32()); break;
+                case Kind::Depot: r.skip(8ull * r.u32()); break;
+                case Kind::Hood: {
+                    HoodLink link{};
+                    link.id = value;
+                    link.has_head = opt(link.head);
+                    link.has_lieutenant = opt(link.lieutenant);
+                    if (r.ok) result.records.push_back(link);
+                    break;
+                }
+                case Kind::Unsupported: r.ok = false; break;
+            }
+        }
+    };
+    // 0x432780 / 0x65EBC0. No partial crew on a truncated or unknown prefix.
+    walk(city, 0, after_spies);
+    for (std::size_t i = 0; i < occupiers && r.ok; ++i) masked();
+    walk(doors, 0, doors.size());
+    walk(city, after_spies, city.size());
+    walk(master, 0, master.size());
+    walk(gangs, 0, gangs.size());
+    if (!r.ok) return {};
+    result.ok = true;
+    result.cursor = r.c;
+    return result;
+}
+
+Section15 parse_section15(const Bytes& payload, bool save_dialect, CrewFixups* fixups) {
     Section15 out;
     Cur r{payload.data(), payload.size()};
     r.save = save_dialect;
+    if (fixups) r.fields = &fixups->master;
     std::uint32_t n = r.u32();
     // The count is checked against what the payload can hold
     // before anything is reserved. The shortest top-level record is a tag
@@ -1181,7 +1465,11 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                 p = rd_m48(r, e.id, e.hostility, e.fear, &e.racket_owner);
                 break;
             case 16: case 25:
-                p = rd_actor(r, e.id, &e.anim_id); break;
+                p = rd_actor(r, e.id, &e.anim_id);
+                if (tag == 25) {
+                    if (r.save) r.opt(); else r.field(FieldKind::Raw, 1);
+                }
+                break;
             case 17: {
                 OrderArea area;
                 p = rd_tag17(r, e.id, &e.anim_id, &area, e.police_stats.data(), &e.anim_set);
@@ -1201,7 +1489,9 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                     (void)rd_tag17(r, d);
                     ++out.embedded;
                 }
-                if (r.u32()) rd_tagged_vehicle(r, out.embedded);
+                r.opt();
+                if (r.u32()) { r.vehicle(); rd_tagged_vehicle(r, out.embedded); }
+                r.opt();
                 break;
             }
             case 19:
@@ -1216,7 +1506,9 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                     (void)rd_tag19(r, d);
                     ++out.embedded;
                 }
-                if (r.u32()) rd_tagged_vehicle(r, out.embedded);
+                r.opt();
+                if (r.u32()) { r.vehicle(); rd_tagged_vehicle(r, out.embedded); }
+                r.opt();
                 break;
             }
             case 21:
@@ -1230,6 +1522,7 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                 r.skip(64 + 1 + 4);
                 e.evade_tax = r.u8();   // +0xF8
                 rd_orderlist(r);
+                r.opt();
                 if (r.u32()) rd_tagged_vehicle(r, out.embedded);
                 break;
             }
@@ -1238,9 +1531,13 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                 r.skip(8);
                 std::uint32_t n1 = r.u32();
                 if (n1 > 100000) { r.ok = false; break; }
+                r.field(FieldKind::Ids);
+                if (!r.save && n1) r.field(FieldKind::Unsupported);
+                r.opt(n1);
                 while (r.ok && n1--) { r.skip(4); rd_otgt(r); }
                 std::uint32_t n2 = r.u32();
                 if (n2 > 100000) { r.ok = false; break; }
+                r.field(FieldKind::Raw, n2);
                 r.skip(8ull * n2);
                 rd_orderlist(r);
                 if (r.u32()) rd_tagged_vehicle(r, out.embedded);
@@ -1279,15 +1576,19 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
                 while (r.ok && m--) {
                     std::uint32_t d;
                     (void)rd_actor(r, d);
+                    if (r.save) r.opt(); else r.field(FieldKind::Raw, 1);
                     ++out.embedded;
                 }
+                r.field(FieldKind::Depot);
                 r.skip(4);
                 break;
             }
             case 33:                            // police department (save dialect)
+                r.field(FieldKind::Unsupported);
                 rd_police33(r, out.embedded);
                 break;
             case 34:                            // FBI department (save dialect)
+                r.field(FieldKind::Unsupported);
                 rd_fbi34(r, out.embedded);
                 break;
             case 36:
@@ -1307,6 +1608,7 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect) {
             e.crime[g] = p.crime[g];
         }
         e.suppressed = p.suppressed;        // / (PCORE only)
+        take_pcore_vehicle_bytes(e, p);
         e.mounted = p.mounted;
         // (sweep): the person bytes of the record's own walk. The
         // readers are the nested records' (M base 0x44CC60, AO2 0x44A350,
@@ -1358,15 +1660,34 @@ void rd_prop_chain(Cur& r, int depth = 0) {
     if (r.u32()) rd_prop_chain(r, depth + 1);
 }
 
+// One bird part's base + +0x1C / +0x20 (0x447230 / 0x623EB0 order).
+Section5::BirdPartRecord rd_bird_part(Cur& r) {
+    const Place13 p = rd_place13(r);
+    Section5::BirdPartRecord b;
+    b.col = p.col;
+    b.row = p.row;
+    b.sub_x = p.sub_x;
+    b.sub_y = p.sub_y;
+    b.facing = p.facing;
+    b.facing_flip = p.facing_flip;
+    b.frame = p.frame;
+    b.detail = p.detail;
+    b.model = p.w0;
+    b.wobble = static_cast<std::int32_t>(r.u32());
+    b.wobble_step = static_cast<std::int32_t>(r.u32());
+    return b;
+}
+
 }  // namespace
 
 // Section-5 full walk (sub-lists 1-8 + mayor tail; 18_scenario_files §5).
 // Same walkers as section 15 — the sub-list records ARE the section-15 record
 // classes stored on the city's own lists instead of the master mobile list.
-Section5 parse_section5(const Bytes& payload, bool save_dialect) {
+Section5 parse_section5(const Bytes& payload, bool save_dialect, CrewFixups* fixups) {
     Section5 out;
     Cur r{payload.data(), payload.size()};
     r.save = save_dialect;
+    if (fixups) r.fields = &fixups->city;
 
     // L1: tagged {16 walker / 24 civic building} actors (2000 per stock file),
     // kept in FILE ORDER (the entity store is positional for the save format).
@@ -1430,13 +1751,26 @@ Section5 parse_section5(const Bytes& payload, bool save_dialect) {
     // L3: street props (chained records; visual only — counted, not kept).
     std::uint32_t n3 = r.u32();
     if (n3 > 100000) r.ok = false;
+    // Kept as the flocks (0x447300: base, +0x1C / +0x20, the +0x18 part, +0x24 /
+    // +0x28, the +0x2C / +0x30 parts). The +0x18 chain is walked and dropped: no ctor sets it
+    // (0x6240C0 / 0x624220 write 0) and nothing in the flight reads it.
     for (std::uint32_t i = 0; r.ok && i < n3; ++i) {
-        (void)rd_place13(r);
-        r.skip(8);
+        Section5::BirdRecord b;
+        b.lead = rd_bird_part(r);
         if (r.u32()) rd_prop_chain(r);
-        r.skip(8);
-        if (r.u32()) rd_prop_chain(r);
-        if (r.u32()) rd_prop_chain(r);
+        b.dx = static_cast<std::int32_t>(r.u32());
+        b.dy = static_cast<std::int32_t>(r.u32());
+        if (r.u32()) {
+            b.has_a = true;
+            b.a = rd_bird_part(r);
+            if (r.u32()) rd_prop_chain(r);
+        }
+        if (r.u32()) {
+            b.has_b = true;
+            b.b = rd_bird_part(r);
+            if (r.u32()) rd_prop_chain(r);
+        }
+        if (r.ok) out.birds.push_back(b);
         ++out.props;
     }
 
@@ -1444,6 +1778,7 @@ Section5 parse_section5(const Bytes& payload, bool save_dialect) {
     // ctor 0x6EF0A0, reader 0x6EF380 — the city+0x44 list; NOT gang supply
     // depots): ACTOR + BLOB12 (+0xBC quadrant BitGrid) + Pos6 (+0xCC..+0xD1
     // = the office's fine cell, 0x6EF3CA) + n x tag-25 sub-entities + u32.
+    if (fixups) fixups->after_spies = r.mark();
     std::uint32_t n4 = r.u32();
     if (n4 > 100000) r.ok = false;
     for (std::uint32_t i = 0; r.ok && i < n4; ++i) {
@@ -1461,11 +1796,13 @@ Section5 parse_section5(const Bytes& payload, bool save_dialect) {
             std::uint32_t d = 0;
             std::uint8_t anim = 0;
             const Place13 wp = rd_actor(r, d, &anim);
+            if (r.save) r.opt(); else r.field(FieldKind::Raw, 1);
             MobileRecord w = mob_from(25, wp, d, -1);
             w.anim_id = anim;
             walkers.push_back(std::move(w));
         }
         r.skip(4);
+        r.field(FieldKind::Depot);
         MobileRecord org = mob_from(35, p, id, gang_of_flags64(f64));
         org.office_col = ox;
         org.office_row = oy;
@@ -1554,6 +1891,9 @@ Section5 parse_section5(const Bytes& payload, bool save_dialect) {
     std::uint32_t n8 = r.u32();
     // One marker is the 48-byte M base (49 in the save dialect).
     if (n8 > 2000000 || !r.ok || n8 > (payload.size() - r.c) / 48) r.ok = false;
+    // L8 precedes the doors on the fixup walk. The mayor is after the gangs.
+    if (fixups) fixups->occupiers = n8;
+    r.fields = nullptr;
     out.occupiers.reserve(r.ok ? n8 : 0);
     for (std::uint32_t i = 0; r.ok && i < n8; ++i) {
         MobileRecord e;
@@ -1561,6 +1901,7 @@ Section5 parse_section5(const Bytes& payload, bool save_dialect) {
         e.kind = 15;
         const Place13 p = rd_m48(r, e.id, e.hostility, e.fear, &e.racket_owner);
         for (int g = 0; g < 4; ++g) e.crime[g] = p.crime[g];   // Stream +22..25 (+0x20)
+        e.tick44 = p.tick44;   // r13: the keeper's +0x44 (stream +13; 0x44CC60 reads it first)
         e.fine_col = p.col;
         e.fine_row = p.row;
         e.sub_x = p.sub_x;
@@ -1610,7 +1951,9 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
         e.sprite_row = p.w0; e.facing = p.facing;
         e.frame = p.frame; e.detail = p.detail;
         e.flags54 = p.flags54;
-        r.skip(12 + 4 + 3 + 8 + 1);
+        take_pcore_vehicle_bytes(e, p);
+        r.skip(12 + 4 + 3 + 8);
+        out.train_count = r.u8();   // 0x44FED0 / 0x52B570: +190
         for (int k = 0; k < 4 && r.ok; ++k) {      // the 4 PCORE carriages
             MobileRecord c;
             c.tag = 9;
@@ -1621,6 +1964,7 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
             c.sprite_row = cp.w0; c.facing = cp.facing;
             c.frame = cp.frame; c.detail = cp.detail;
             c.flags54 = cp.flags54;
+            take_pcore_vehicle_bytes(c, cp);
             out.carriages.push_back(std::move(c));
         }
         out.street_train = std::move(e);
@@ -1640,6 +1984,7 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
             e.sprite_row = p.w0; e.facing = p.facing;
             e.frame = p.frame; e.detail = p.detail;
             e.heading = p.heading;
+            take_pcore_vehicle_bytes(e, p);
             e.line = r.u8();
             out.el_trains.push_back(std::move(e));
         }
@@ -1659,6 +2004,7 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
             e.sprite_row = p.w0; e.facing = p.facing;
             e.frame = p.frame; e.detail = p.detail;
             e.suppressed = p.suppressed; e.mounted = p.mounted;
+            take_pcore_vehicle_bytes(e, p);
             out.civilians.push_back(std::move(e));
         }
     }
@@ -1677,6 +2023,7 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
             e.sprite_row = p.w0; e.facing = p.facing;
             e.frame = p.frame; e.detail = p.detail;
             e.suppressed = p.suppressed; e.mounted = p.mounted;
+            take_pcore_vehicle_bytes(e, p);
             out.vehicles.push_back(std::move(e));
         }
     }
@@ -1687,10 +2034,11 @@ Section14Traffic parse_section14(const Bytes& payload, bool save_dialect) {
 }
 
 // Section 22 — door/guard-post entities (D1/D2 ripple through the ACTOR walk).
-Section22Doors parse_section22(const Bytes& payload, bool save_dialect) {
+Section22Doors parse_section22(const Bytes& payload, bool save_dialect, CrewFixups* fixups) {
     Section22Doors out;
     Cur r{payload.data(), payload.size()};
     r.save = save_dialect;
+    if (fixups) r.fields = &fixups->doors;
 
     std::uint32_t n1 = r.u32();
     if (n1 > 100000) r.ok = false;
@@ -1742,7 +2090,7 @@ Section10Force parse_section10(const Bytes& payload, bool save_dialect) {
 // Sections 6-9 — the exact GangCommand walk (framing per 18_scenario_files
 // §6-9: section 6 carries the 9-byte preamble; section 9 a save-only D6 tail).
 GangSections parse_gang_sections(const std::vector<Section>& sections,
-                                 bool save_dialect) {
+                                 bool save_dialect, CrewFixups* fixups) {
     GangSections out;
     const Section* secs[4] = {};
     for (const auto& s : sections)
@@ -1762,11 +2110,13 @@ GangSections parse_gang_sections(const std::vector<Section>& sections,
     for (int i = 0; i < 4; ++i) {
         Cur r{secs[i]->data.data(), secs[i]->data.size()};
         r.save = save_dialect;
+        if (fixups) r.fields = &fixups->gangs;
         if (i == 0) r.skip(9);                    // preamble (section 6 only)
         std::size_t embedded = 0;
         GangDetail& d = out.gangs[static_cast<std::size_t>(i)];
         rd_gangcommand(r, embedded, &d);
         rd_gang_stats(r, embedded, &d);
+        r.opt();
         if (i == 3 && r.save) r.skip(4);          // D6: packed FBI flags
         all_ok = all_ok && r.ok && (r.c == secs[i]->data.size());
     }

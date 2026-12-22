@@ -114,7 +114,43 @@ struct SetupSites {
     // +13228, Assault +13156, Kill +13236), as entity indices in the arm's walk order.
     // 0x5AB150 enters the ones standing on a lit cell into the row table the click reads.
     std::vector<std::size_t> bribe_men, intimidate_men, kidnap_men, assault_men, kill_men;
+    // (lane econ2): the rest of Bribe's list, after the city+0x4 walkers in
+    // the arm's walk order: the tip-marked tag-15 keepers (city+0x27C, at their cell) and every
+    // city+0x44 newspaper org (at its +0x3E / +0x3F cell), as core::Order place targets.
+    struct PlaceRow {
+        std::uint8_t place = 0;   // core::Order::kTargetKeeper / kTargetOrg
+        std::uint8_t org = 0;
+        int col = -1, row = -1;
+        // econ2: the page list's interleave - the row stands before the person list's entry
+        // `before` (0x5AB500 adds a cell's occupier, then the men of its chain, cell by cell).
+        // Bribe's places follow the whole walker list (SIZE_MAX).
+        std::size_t before = SIZE_MAX;
+    };
+    std::vector<PlaceRow> bribe_places;
+    // Squealers (lane econ2): the lit cell's tag-15 keeper on the Intimidate (+0x1CC), Assault
+    // (+0x1BC) and Kill (+0x31C) lists (0x5AB500 adds the occupier, 0x407A13(vt+0xA8), for each
+    // cell its terms light), in the walk's cell order.
+    std::vector<PlaceRow> intimidate_places, assault_places, kill_places;
+    // (lane simrest r3): the three person pages econ2 left. Page 7 Deliver
+    // Money: plane +0x29C (churches and orphanages) and its occupier list; page 0x19 Bribe
+    // Officials: plane +0x2BC (civic sub-kinds 0 / 1 / 7) and the class 0x15 / 0x16 / 0x20 /
+    // 0x21 men on their chains; page 0x18 Audit: the `held` plane and the class-28 occupiers of
+    // the held masters. Entity indices, in each arm's walk order (page_person_list).
+    SiteMask deliver, officials;
+    std::vector<std::size_t> deliver_men, official_men, audit_men;
 };
+
+// (lane econ2): 0x5AB150's row-table entry at (fc, fr) for the page of
+// `kind` over the whole list, places included (page_row_person's rule: the last entry standing
+// on the cell, else the first whose 0x528C00 footprint fills it). `ent` = the entity row, or
+// SIZE_MAX with `place` != 0 for a keeper / org row; both empty = no entry.
+struct PageRow {
+    std::size_t ent = SIZE_MAX;
+    SetupSites::PlaceRow place;
+};
+PageRow page_row_entry(const SetupSites& s, int kind, const core::CityGrid& grid,
+                       const std::vector<core::Entity>& ents, int fc, int fr,
+                       const data::EconState* econ = nullptr);
 
 // 0x5B05E0: (fc, fr)'s block, or a block up to two away in a row / column or
 // one away diagonally, is in the human command's +0x54C block mask (the
@@ -156,6 +192,13 @@ const SiteMask* target_page_plane(const SetupSites& s, int kind);
 // 0x13, Kidnap 0x14, Assault 0x18, Kill 0x1A); nullptr for every other kind.
 const std::vector<std::size_t>* target_page_list(const SetupSites& s, int kind);
 
+// By 0x5B1D70 page number, the list and plane that page hands to
+// 0x5AB150 (0x405407): 7 -> (+13172, +12360), 0x18 -> (+13260, +12168), 0x19 -> (+13188,
+// +12392); nullptr for any other page. Pages 7 and 0x19 also hand theirs to the Clipboard
+// (0x5BB010 / 0x5BB0F0 -> 0x50B600); page 0x18 hands it none (0x50B600({4, 0, 0, 0}, 0, 0)).
+const std::vector<std::size_t>* page_person_list(const SetupSites& s, int page);
+const SiteMask* page_person_plane(const SetupSites& s, int page);
+
 // (person click): the 0x5AB150 row table's entry at fine cell (fc, fr) for the
 // page of `kind` (entity index; SIZE_MAX = none). 0x5AB150 walks the page list in order:
 // an entry standing on a cell set in the page plane is stored at its own cell
@@ -179,6 +222,33 @@ std::size_t page_row_person(const SetupSites& s, int kind, const core::CityGrid&
 // row, 0. The record's size is the Economics "Size" column (stock: 8 / 9 / 1 ...), NOT a
 // cell count.
 int size_class(const core::CityGrid& grid, const data::EconState& econ, int x, int y);
+
+// The footprint of the cell at (x, y) - vt+0x70 = 0x528660 (set) and
+// 0x528930 (clear) share one switch on the cell's type (00528930.txt): 3 / 5 / 9
+// every type 3 / 5 / 9 cell of the 5x5 block whose master equals the cell's master (the cell
+// itself when it has none), then the master's own cell; 6 / 8 / 10 every cell of that type in
+// the block; 7 the same only when size_class (0x528500) == 9; 1 / 2 / 4 and anything else
+// nothing. `plane` is a fine-grid mask (fine_width x fine_height, row-major); `on` sets the
+// cells, else clears them. With `econ == nullptr` a type-7 cell fills nothing.
+void footprint_paint(const core::CityGrid& grid, const data::EconState* econ, int x, int y,
+                     bool on, std::vector<std::uint8_t>& plane);
+
+// (lane police2): 0x5BB630 (T:0x407969; from the lawyer page's refresh
+// 0x600940 and 0x5B5340), the Employ Police card's eleven crime-type planes panel+12184 + 16t and
+// their strip states +14632 + t. Every type starts dim (state 2) with a clear plane; each order
+// on the gang page's member rows' lists (panel+344, n +312; the member's +0x200 list) lights its
+// type (state 0) and marks its plane: Bribe Officials 0x29 (t0) the target's cell (+0x1C);
+// Extort 0x12 (t1) its cell bitmap OR'd (0x4122E0); Intimidate 0x13 (t2) the target's cell, else
+// its bitmap; Kidnap 0x14 (t3) / Assault 0x18 (t6) / Kill 0x1A (t8) the dest when set; Raid 0x15
+// (t4) / Bomb 0x19 (t7) / Smash 0x1B (t9) / Torch 0x1C (t10) the dest; Ambush 0x17 (t5) the
+// inner 3x3 cells of each block of its block bitmap (0x5B0E10). Then 0x688BA0 paints each set
+// cell's footprint (vt+0x70, footprint_paint). Reduction (named): the member rows' lists are the
+// gang's held WeekPlan entries of everyone but the lawyer and the accountant.
+struct EmployPoliceTypes {
+    std::array<std::vector<std::uint8_t>, 11> plane;   // fine masks (fine_width x fine_height)
+    std::array<bool, 11> live{};                        // state 0; false = state 2 (dim)
+};
+EmployPoliceTypes employ_police_types(const core::World& w, std::size_t g);
 
 // 0x5AB220's outputs this rule owns.
 struct StripCover {
@@ -245,14 +315,23 @@ bool strip_item_covered(const StripCover& c, int cat, int item);
 // 0x411F60 sets every bit); an illegal row (mode 2) then takes +0x10C.
 const SiteMask* setup_row_mask(const SetupSites& s, int mode, int size);
 
-// 0x69DAB0: the front of an illegal site at (fc, fr), the neighbour the
-// premises sits "Behind". The eight neighbours in retail's order (N, NE, E,
-// SE, S, SW, W, NW = bits 1..0x80) that pass vt+0x5C; with exactly one of
-// them, or exactly one type 3 / 9 master among them, the highest set bit wins
-// (the 0x69DAB0 cascade; 0x69D920 maps it to the cell). With several, retail
-// opens a chooser (0x69DAB0 else-arm, buttons 199 / 200, 0x69DF70): REDUCTION
-// (named, main's ruling), the first passing neighbour in scan order. False
-// when none passes.
+// 0x69DAB0: compact held neighbours in direction order N, NE, E, SE, S, SW, W, NW.
+// +13564 is a direction, not a compact row. Highlighting adjacent parts
+// (+13580) never changes the one front cell committed at +12632 / +12636.
+struct SetupFront {
+    struct Row { int dir = -1, x = 0, y = 0, highlights = 0; };
+    std::array<Row, 8> rows{};
+    int count = 0;
+    int selected = -1;
+    int held = -1;
+    bool open = false;
+    const Row* picked() const {
+        return !open && selected >= 0 && selected < count ? &rows[selected] : nullptr;
+    }
+};
+SetupFront setup_front_choices(const core::CityGrid& grid, const std::vector<core::Entity>& ents,
+                               int human, int fc, int fr, const data::EconState* econ);
+// True only for an automatic pick (one candidate or exactly one master).
 bool setup_front(const core::CityGrid& grid, const std::vector<core::Entity>& ents,
                  int human, int fc, int fr, int* out_fc, int* out_fr);
 

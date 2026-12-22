@@ -106,6 +106,9 @@ bool load_scene1(goc::core::World& w) {
 // close box the arrow, the client the crosshair; the title arms the 4-px
 // quantised drag; the close box tears the page down and drops the
 // selection (a staged wage page would commit first — §8.2).
+template <class T>
+constexpr bool biz_popup_has_status = requires(T t) { t.status; };
+
 GOC_TEST(biz_popup_chrome_routing) {
     PopRig r(false);
     BizPopupWindow pop = r.make();
@@ -139,11 +142,10 @@ GOC_TEST(biz_popup_chrome_routing) {
     EXPECT(!pop.state.dragging);
     // The close box: the confirm page dies unanswered, the selection drops.
     pop.state.mode = 3;
-    pop.state.status = "x";
     pop.state.confirm_text = "q";
     EXPECT(pop.click(fc, pop.state.x + 8.0f, pop.state.y + 5.0f));
     EXPECT(!r.sel.active && pop.state.mode == 1);
-    EXPECT(pop.state.status.empty() && pop.state.confirm_text.empty());
+    EXPECT(pop.state.confirm_text.empty());
     EXPECT(r.cues.rows.size() == 1 &&
            // Cues carry no per-call gain any more (the
            // old 0.6f pin); the level is the retail buffer volume.
@@ -234,7 +236,8 @@ GOC_TEST(biz_popup_strip_on_a_human_racket) {
     EXPECT_EQ(pop.hit(fc, cx0 + 100.0f, cy0 + 10.0f), 9);   // filler: dead
     EXPECT_EQ(pop.widget_at(r.sel, cx0 + 12.0f, cy0 + 10.0f, 1), 100);
     EXPECT(pop.click(fc, cx0 + 12.0f, cy0 + 10.0f));
-    EXPECT(pop.state.status.empty());   // Retail prints nothing
+    // Retail prints nothing - the panel has no status member at all (0x6B3DE0).
+    static_assert(!biz_popup_has_status<decltype(pop.state)>);
     EXPECT_EQ(static_cast<int>(r.wq->biz_cell(fc0, fr0)->order_flags & 0x140), 0x40);  // Cease
     EXPECT_EQ(static_cast<int>(r.wq->biz_cell(fc0, fr0)->racket_gang), human);          // racket kept
     EXPECT(r.cues.rows.back().first == UiCue::Click);
@@ -242,4 +245,84 @@ GOC_TEST(biz_popup_strip_on_a_human_racket) {
     EXPECT_EQ(pop.hit(fc, cx0 + 12.0f, cy0 + 10.0f), 8);   // state 0: still live
     EXPECT(pop.click(fc, cx0 + 12.0f, cy0 + 10.0f));        // Commence
     EXPECT((r.wq->biz_cell(fc0, fr0)->order_flags & 0x100) != 0);
+}
+
+// The Scene1 Tenement Block's coloured wage used to spill into the
+// street. Keep each row inside the two 4 px margins, including the
+// continuation, and measure the spinner from the last rendered row.
+GOC_TEST(biz_popup_manager_pay_wraps_above_rate_controls) {
+    PopRig r(true);
+    if (!r.assets_ok || !r.assets.econ || !load_scene1(r.world)) {
+        std::puts("  (no install - skip)");
+        return;
+    }
+    const auto& grid = *r.world.grid();
+    const auto* part = grid.at(98, 82);
+    const auto* cell = part ? goc::game::resolve_master(grid, *part) : nullptr;
+    auto info = goc::game::make_cell_info(grid, *r.assets.econ, 98, 82, r.world.economy());
+    EXPECT(cell && info && r.assets.ui_font);
+    if (!cell || !info || !r.assets.ui_font) return;
+    // Match --popup-rate, which binds the first live human gangster.
+    const int human = goc::game::human_gang_idx(r.world);
+    const auto& people = r.world.entities().all();
+    std::size_t i = 0;
+    for (; i < people.size(); ++i)
+        if (people[i].kind == goc::core::EntityKind::Person &&
+            people[i].alive && people[i].gang == human) break;
+    EXPECT(i < people.size());
+    if (i == people.size()) return;
+    auto* owner = const_cast<goc::core::Cell*>(cell);
+    owner->runner_gang = static_cast<std::int8_t>(human);
+    owner->runner_entity = static_cast<std::uint32_t>(i + 1);
+    r.sel.active = true;
+    r.sel.fc = 98;
+    r.sel.fr = 82;
+    r.sel.info = *info;
+    auto pop = r.make();
+    FrameContext fc{r.fb, r.cam, 1, r.sel};
+    pop.draw(fc);
+    const float cx = pop.state.x + 4.0f;
+    const float cy = pop.state.y + 21.0f;
+    const float rate_y = cy + goc::game::ui::kBizStripH + goc::game::ui::kBizBtnY + 12.0f;
+    const auto original = people[i].wage;
+    const int rate = people[i].paid_wage();
+    EXPECT(pop.click(fc, cx + 135, rate_y));
+    EXPECT_EQ(pop.state.mode, 4);
+    EXPECT_EQ(pop.state.wage, rate);
+    const auto rows = pop.body_rows_for(r.sel, cell);
+    const auto layout = pop.layout_for(r.sel, cell);
+    EXPECT(layout.strip);
+    EXPECT_EQ(layout.body_y, goc::game::ui::kBizStripH + 75);
+    EXPECT_EQ(layout.body_rows, static_cast<int>(rows.size()));
+    EXPECT_EQ(layout.cluster_y, layout.body_y + layout.body_rows * pop.row_h() + 4);
+    int lines = 0, wages = 0;
+    std::string sentence;
+    for (const auto& l : rows) {
+        std::string text = l.text;
+        for (const auto& [run, ink] : l.runs) {
+            if (run.starts_with("$")) {
+                ++wages;
+                EXPECT(ink.r == 49 || ink.r == 158);
+            }
+            text += run;
+        }
+        EXPECT(r.assets.ui_font->text_width(text, 1) <= goc::game::ui::kBizW - 8);
+        if (lines++) sentence += " ";
+        sentence += text;
+        if (sentence.ends_with(" a week.")) break;
+    }
+    EXPECT_EQ(lines, 2);
+    EXPECT_EQ(wages, 1);
+    EXPECT(sentence.starts_with("You're paying "));
+    EXPECT(sentence.ends_with(" $" + std::to_string(people[i].paid_wage()) + " a week."));
+
+    pop.close_window(r.sel);
+    EXPECT_EQ(people[i].wage, original);
+    r.sel.active = true;
+    EXPECT(pop.click(fc, cx + 135, rate_y));
+    EXPECT_EQ(pop.state.mode, 4);
+    EXPECT(pop.click(fc, cx + 82, cy + layout.cluster_y + 26));
+    EXPECT_EQ(pop.state.wage, rate + 1);
+    pop.close_window(r.sel);
+    EXPECT_EQ(people[i].paid_wage(), rate + 1);
 }

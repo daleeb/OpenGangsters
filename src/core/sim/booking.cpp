@@ -1,6 +1,7 @@
 // The planning book's order-cost refusal gates â€” World glue
 // over core/orders/group_time (0x4917D0 GroupTime for team orders) and the
 // lawyer's 0x760880 order gate.
+#include "core/entity/crew_list.h"
 #include "core/orders/group_time.h"
 #include "core/sim/election.h"
 #include "core/sim/pool_pick.h"
@@ -11,8 +12,10 @@ namespace goc::core {
 namespace {
 
 bool is_crew_head(const Entity& e) {
+    // B: a class-28 head (type 28) books under his team (top_crew_head on his crew link);
+    // the team records are the command (31) and the lieutenants (raw 28, class 31).
     return e.kind == EntityKind::Person && e.alive &&
-           (e.raw_tag == 28 || e.raw_tag == 31);
+           (e.raw_tag == 31 || (e.raw_tag == 28 && e.type_index == 31));
 }
 
 bool money_kind(OrderKind k) {
@@ -21,6 +24,22 @@ bool money_kind(OrderKind k) {
 }
 
 }  // namespace
+
+// 0x499820's inputs. HQ = gang +0x2D0 including its sub bytes
+// (0x6E1350), then every Office premises (+0x54 == 10) on the gang's +0x1FC list, in
+// list order (the cell's col / row, premises bytes +4 / +5).
+void World::fill_team_start(std::size_t g, GroupTimeTeam& team) const {
+    team.route_start = true;
+    team.offices.clear();
+    if (g >= gangs_.size()) return;
+    team.hq_col = gangs_[g].hq_col;
+    team.hq_row = gangs_[g].hq_row;
+    team.hq_sub_x = gangs_[g].hq_sub_x;
+    team.hq_sub_y = gangs_[g].hq_sub_y;
+    for (const Cell* c : ai_premises_view(g))
+        if (c->premises && c->premises->ill_type == 10)
+            team.offices.emplace_back(static_cast<int>(c->fine_col), static_cast<int>(c->fine_row));
+}
 
 bool World::group_time_team(std::size_t g, std::size_t unit_index, GroupTimeTeam& team,
                             std::vector<Order>& held, std::size_t skip_entry) const {
@@ -41,24 +60,17 @@ bool World::group_time_team(std::size_t g, std::size_t unit_index, GroupTimeTeam
     team.bombs = head.lt_armory[5];
     // KIT1 (GOCS v109): the team's cars are the car entities on the head's +0x220 list.
     if (held_car_count(all, head1) > 0) team.car = true;
-    // team +0x250: the team's position = the head's fine cell (reduction:
-    // the retail team object's own position word is not modeled; retail's
-    // pass 3 leaves +0x250 at the last packed order's start, the recode
-    // re-reads the head every run).
-    team.from_col = head.fine_col;
-    team.from_row = head.fine_row;
-    team.from_sub_x = head.sub_x;
-    team.from_sub_y = head.sub_y;
-    // (lane DSP1): a posted man is on the posted list +0x1BC (0x6CFB30),
-    // not on the team's +0x1A0, so he is not in the +0x1AC count.
-    std::vector<char> posted(all.size() + 1, 0);
-    if (grid_)
-        for (const Cell& c : grid_->cells())
-            if (c.runner_entity > 0 && c.runner_entity <= all.size()) posted[c.runner_entity] = 1;
+    // team +0x250, 0x499820 - the gang's HQ point or an Office premises, whichever
+    // route over the list is shorter; every group_time_check computes it afresh (left187: replaces
+    // int/55's head-cell reduction; the posted-man vector the lane carried is gone G).
+    fill_team_start(g, team);
+    // G: the +0x1AC count is the team's +0x1A0 list (0x48FF60 @0x491231 / @0x491276
+    // read only it): the class-29 hoods whose crew link is the team, not parked (+0x15C) and not
+    // on his +0x1E0. A class-28 head is on +0x1C0 and a posted one on the command's +0x1BC.
     for (std::size_t i = 0; i < all.size(); ++i) {
         const Entity& m = all[i];
         if (m.kind == EntityKind::Person && m.alive && i + 1 != head1 &&
-            m.crew_leader_index1 == head1 && !posted[i + 1]) {
+            m.crew_leader_index1 == head1 && m.raw_tag == 29 && !m.parked && !m.held_list) {
             ++team.people;   // the +0x1A0 member list count
             team.members.push_back(static_cast<std::uint32_t>(i) + 1);   // 0x407054
         }
@@ -256,6 +268,12 @@ int World::plan_gate_booked(std::size_t g, std::size_t entry, Order* trimmed) {
 int World::plan_assign(std::size_t g, std::size_t unit_index, const Order& o,
                        Order* trimmed) {
     if (g >= week_plans_.size()) return kRefusalNone;
+    // The planning book's tabs are the local command's +0xFC team list only (0x5FF5E0
+    // @0x5FF644, fill loop @0x5FF64E-@0x5FF67E) and 0x6D6860 walks that list (@0x6D69D1); the
+    // command (class 30, raw 31) is on none of his own lists, so no planning
+    // entry ever names him. Refused like a man the book cannot hold (-2).
+    if (unit_index < entities_.all().size() && entities_.all()[unit_index].raw_tag == 31)
+        return kRefusalNotEnoughPeople;
     book_team_bomb(g, unit_index, o);   // 0x5B9C00 ahead of 0x4917D0
     Order probe = o;
     const int r = booking_refusal(g, unit_index, probe);
@@ -306,24 +324,34 @@ int World::plan_assign(std::size_t g, std::size_t unit_index, const Order& o,
 //    0x493230, @0x490DCE / @0x490E32 / @0x490E9A / @0x490F02). 0x6D6860 ignores the
 //    return; no bark, Msg or result row is made (the schedule is deleted unreported at
 //    the week's end, 0x4C3AA0), so the player sees only the order not done.
-//    REDUCTION: retail's early return also skips the commit's 0x496310 for the team's other
-//    rows (they wait for a later +0x179); the recode hands those rows as usual.
+//    (lane teamsched): retail's early return also skips the commit's placement, the
+//    arming 0x494410 and the hand-out 0x496310 for the team's other rows; the rows filled so
+//    far keep their man and wait for a later +0x179 (team_handout / pump_team_schedules).
 // REDUCTIONS / CHOICES:
 //  - 0x49B540 scores the pool with the gang's per-tier skill masks (the ctor
 //    0x6CAB20 constants, pool_pick.h) and draws one rand per pick, at the tier of
 //    byte_79D538; a group takes crew - 2 men; the first failed group / whole-week pick, or
 //    the second failed row pick, aborts the commit for the team (@0x4909F7). CHOICE (until)
 //    : the pool's list order is entity order.
-//  - A crew-n order on rows r..r+n-1 goes to the rows' best-class man (the lieutenant over
-//    a class-28 sub-head over a hood, else row r's man); the other row men are his seats
-//    (MeetingSystem::finish makes them his squad). The seat men keep their own row orders
-//    under the squad copy (OrderSystem::clone_to_squad), and the squad lets them go when
-//    the head's next order is his own (hold_for_squad, 0x4C5D70 / 0x495770 / 0x496310).
-//    REDUCTION: a man's crew-n orders go first in his queue (the packer places the largest
-//    crews first, cmp_fit, so they mostly sit at slot 0); retail waits until every row of
-//    the record has reached it.
-void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& planned) {
-    if (g >= gangs_.size() || !gangs_[g].human || planned.empty()) return;
+//  - the row records are no longer pre-queued on the men. They stay in the team's
+//    row table (TeamSchedule) and 0x496310 hands one record per row group: a crew-n record
+//    once its n adjacent rows hold it in one state, the waiting GoTo before that; each
+//    record's end hands back (0x4C5D70 -> 0x495770) and re-runs the hand-out. Not ported
+//    here (named): the 0x49C530 car deal (ported since), and the cut of a record whose rows run past the
+//    team's rows (it is never handed, as retail's group never reaches its crew).
+void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& planned,
+                                 std::vector<CapturedOrder>* arm_view,
+                                 std::vector<std::uint32_t>* aborted_heads) {
+    // A new commit replaces the gang's row tables (0x4C3AA0 deleted last week's).
+    team_scheds_.erase(std::remove_if(team_scheds_.begin(), team_scheds_.end(),
+                                      [&](const TeamSchedule& t) {
+                                          return t.gang == static_cast<int>(g);
+                                      }),
+                       team_scheds_.end());
+    if (g >= gangs_.size() || !gangs_[g].human) return;
+    // (lane choices): each booked record was built by the ctor 0x566900 (its
+    // serial) when it was booked; the team's copies below (0x567220) keep it.
+    for (CapturedOrder& c : planned) orders_.stamp_serial(c.order);
     const auto& all = entities_.all();
     const auto team_head = [&](const CapturedOrder& c) -> std::uint32_t {
         if (c.unit_index1 == 0 || c.unit_index1 > all.size()) return 0;
@@ -331,7 +359,8 @@ void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& plan
         if (h1 == 0 || h1 > all.size()) return 0;
         const Entity& h = all[h1 - 1];
         // The lieutenants' teams (the boss plans directly and holds no muster).
-        if (h.raw_tag != 28 || !h.alive || h.gang != static_cast<int>(g)) return 0;
+        if (h.raw_tag != 28 || h.type_index != 31 || !h.alive || h.gang != static_cast<int>(g))
+            return 0;   // B: a class-31 team record
         return h1;
     };
     std::vector<std::uint32_t> heads;
@@ -341,21 +370,85 @@ void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& plan
         if (head_of[i] != 0 && std::find(heads.begin(), heads.end(), head_of[i]) == heads.end())
             heads.push_back(head_of[i]);
     }
+    // r19: 0x6D6860 runs 0x48FF60 on every team of the +0xFC list
+    // (@0x6D6A18 `0x407ED7` per team, the result unread), booked or not: with an empty book the
+    // copies walk is skipped (L605 -> LABEL_101) and every row group with no record gets the
+    // Return-to-Base (0x496310 fL406). Was: only the teams with an entry committed, so an
+    // orderless lieutenant's men stood where the week left them. The teams with entries keep
+    // their order; the orderless ones follow in entity order (the +0xFC list's own order is not
+    // modelled: CHOICE, named, no draw order is pinned by the stock scenes).
+    const std::size_t booked_heads = heads.size();
+    {
+        const auto& ents = entities_.all();
+        for (std::size_t i = 0; i < ents.size(); ++i) {
+            const Entity& h = ents[i];
+            const auto h1 = static_cast<std::uint32_t>(i) + 1;
+            if (h.kind != EntityKind::Person || h.raw_tag != 28 || h.type_index != 31 || !h.alive ||
+                h.gang != static_cast<int>(g))
+                continue;
+            if (std::find(heads.begin(), heads.end(), h1) == heads.end()) heads.push_back(h1);
+        }
+    }
     std::vector<std::vector<CapturedOrder>> made(heads.size());
     std::vector<bool> dispatched(heads.size(), false);
     for (std::size_t k = 0; k < heads.size(); ++k) {
         const std::uint32_t h1 = heads[k];
         std::vector<std::size_t> idx;    // the team's entries, booking order
-        std::vector<std::size_t> own;    // positions in idx of the head's own bookings
         for (std::size_t i = 0; i < planned.size(); ++i)
-            if (head_of[i] == h1) {
-                if (planned[i].unit_index1 == h1) own.push_back(idx.size());
-                idx.push_back(i);
-            }
-        if (own.empty()) continue;   // every order on a preferred man
+            if (head_of[i] == h1) idx.push_back(i);
+        // 0x6D6860 runs 0x48FF60 on every team (@0x6D6A18), so a team whose
+        // orders all sit on preferred men is committed too: each such man's group takes its
+        // seats off the pool (step 1). Was: skipped here, and the muster then sent the whole
+        // crew to a rendezvous to find the group's men.
+        bool aborted = false;
+        if (!commit_team(g, h1, planned, idx, made[k], arm_view, &aborted)) continue;
+        // (lane teamsched): the rows filled before a second failed pick keep their man
+        // (+0xB8 bit 0); the rows after it have none and 0x496310 skips them.
+        if (aborted && aborted_heads) aborted_heads->push_back(h1);
+        dispatched[k] = true;
+    }
+    std::vector<CapturedOrder> out;
+    out.reserve(planned.size());
+    std::vector<bool> emitted(heads.size(), false);
+    for (std::size_t i = 0; i < planned.size(); ++i) {
+        std::size_t k = heads.size();
+        for (std::size_t j = 0; j < heads.size(); ++j)
+            if (head_of[i] != 0 && heads[j] == head_of[i]) k = j;
+        if (k == heads.size() || !dispatched[k]) {
+            if (arm_view) arm_view->push_back(planned[i]);
+            out.push_back(std::move(planned[i]));
+            continue;
+        }
+        if (emitted[k]) continue;
+        emitted[k] = true;
+        for (CapturedOrder& c : made[k]) out.push_back(std::move(c));
+    }
+    // The orderless teams' hands (their Return-to-Base records) have no booked entry to ride on.
+    for (std::size_t k = booked_heads; k < heads.size(); ++k)
+        if (dispatched[k])
+            for (CapturedOrder& c : made[k]) out.push_back(std::move(c));
+    planned = std::move(out);
+}
+
+// Round 6: 0x48FF60 (thunk 0x407ED7) for one team, split out of
+// dispatch_team_orders so the AI planner's commit runs the same body: 0x6D4690 books each of
+// a team's orders with 0x48F860(order, 0, 0) - no preferred man (+0x58 := a3 = 0, 048/
+// 0048F860.txt L77; record +12 |= 0x20) - prices it with 0x4917D0 (@0x6D4C8D) and commits the
+// team with 0x48FF60 (@0x6D4F97; the recruit wave's quota teams @0x6D5480). So an AI team's
+// records are all the team's own: the packer bins them over the team's rows, one pool man a
+// row by 0x49B540, the whole-week records take their crews first, as for a human team.
+bool World::commit_team(std::size_t g, std::uint32_t h1, std::vector<CapturedOrder>& planned,
+                        const std::vector<std::size_t>& idx, std::vector<CapturedOrder>& made,
+                        std::vector<CapturedOrder>* arm_view, bool* aborted_out) {
+    const auto& all = entities_.all();
+    if (h1 == 0 || h1 > all.size()) return false;
+    std::vector<std::size_t> own;    // positions in idx of the head's own bookings
+    for (std::size_t n = 0; n < idx.size(); ++n)
+        if (planned[idx[n]].unit_index1 == h1) own.push_back(n);
+    {
         GroupTimeTeam team;
         std::vector<Order> held;
-        if (!group_time_team(g, h1 - 1, team, held)) continue;
+        if (!group_time_team(g, h1 - 1, team, held)) return false;
         // The preferred men's groups (pass 2): each man's largest crew.
         std::vector<std::pair<std::uint32_t, int>> groups;
         for (std::size_t n = 0; n < idx.size(); ++n) {
@@ -380,23 +473,62 @@ void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& plan
         team.ai_gang = true;       // nor the guns test
         OrderTimeEnv env;
         group_time_env(env, true);   // 0x48FF60's sorts draw the shared LCG, as the booking
+        // 0x48FF60 L597 / L601: the sort and 0x499820 run over the team's WHOLE list
+        // (+0x258: the head's own records and the preferred men's), newest booking first; the
+        // group sorts reset +0x250 to that snapshot, so the packer starts there (team.commit).
+        TeamStart st;   // v195 (L616) / v167: the start the re-park (L1245) puts the cars at
+        {
+            std::vector<const Order*> whole;
+            for (std::size_t n = idx.size(); n-- > 0;) whole.push_back(&planned[idx[n]].order);
+            st = team_start(team, whole, env);
+            team.route_start = false;
+            team.from_col = st.col;
+            team.from_row = st.row;
+            team.from_sub_x = st.sub_x;
+            team.from_sub_y = st.sub_y;
+            team.commit = true;
+        }
         std::vector<GroupTimePlacement> pl;
         group_time_check(team, env, &pl);
         pl.resize(own.size());
-        // The pool: the team's men in list order, less the preferred men (0x4A1740) and
-        // the posted men (retail's posted class-28 heads are on +0x1BC, not +0x1A0).
-        std::vector<char> posted(all.size() + 1, 0);
-        if (grid_)
-            for (const Cell& c : grid_->cells())
-                if (c.runner_entity > 0 && c.runner_entity <= all.size())
-                    posted[c.runner_entity] = 1;
+        // 0x48FF60's walk over the sorted copies (@0x4907CE, newest booking
+        // first as above), after the route start and the expansion, before the pool picks: a
+        // copy with no men ends it (never a booked order); an Export (0x1F) runs the export
+        // pass on its tile (@0x490805-@0x490872). The bomb cap (type 0x19) is not run here.
+        // r19: the same walk's two return-0 exits (loc_4909F7, no pick, no
+        // placement, no hand): a copy with crew byte +0x11 == 0 (@0x4907D4-@0x4907D6; 0x48F860
+        // fills a zero crew from Crime.xtx, so only a hand-built order reaches it) and a Bomb
+        // (kind 0x19) past the team's allowance: team +0x19C := 0 at @0x4902DC, ++ per Bomb
+        // (@0x4907E7-@0x4907EE), `cmp [+0x198], count; jl` (@0x4907F4-@0x4907FA). +0x198 is the
+        // head's armory held count (lt_armory[5], book_team_bomb's `held`).
+        bool early_abort = false;
+        {
+            int bomb_count = 0;
+            for (std::size_t n = idx.size(); n-- > 0;) {
+                const Order& eo = planned[idx[n]].order;
+                if (eo.crew == 0) {
+                    early_abort = true;
+                    break;
+                }
+                if (eo.kind == OrderKind::BombBusiness) {
+                    ++bomb_count;
+                    if (all[h1 - 1].lt_armory[5] < bomb_count) {
+                        early_abort = true;
+                        break;
+                    }
+                }
+                if (eo.kind == OrderKind::ExportGoods && eo.dest_col != 0xFFFF)
+                    export_week_start(g, eo.dest_col, eo.dest_row);
+            }
+        }
+        // The pool: the team's +0x1A0 men in list order (G: the class-29 hoods, not the
+        // class-28 heads on +0x1C0 nor the posted men on +0x1BC), less the preferred men (0x4A1740).
         std::vector<std::uint32_t> pool;
         for (std::size_t m = 0; m < all.size(); ++m) {
             const Entity& p = all[m];
             const auto m1 = static_cast<std::uint32_t>(m) + 1;
             if (m1 == h1 || p.kind != EntityKind::Person || !p.alive ||
-                p.crew_leader_index1 != h1 || p.raw_tag == 26 || p.raw_tag == 27 ||
-                posted[m1])
+                p.crew_leader_index1 != h1 || p.raw_tag != 29 || p.parked || p.held_list)
                 continue;
             if (std::find_if(groups.begin(), groups.end(), [m1](const auto& gr) {
                     return gr.first == m1;
@@ -404,7 +536,7 @@ void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& plan
                 pool.push_back(m1);
         }
         bool latch = false;   // v208: the team record has taken a place
-        bool aborted = false;   // loc_4909F7: the commit returns 0 (a)
+        bool aborted = early_abort;   // loc_4909F7: the commit returns 0 (a)
         // 0x49B540 - the pool man by the skill-mask score of the tier, one draw a call.
         const auto pool_pick = [&](int tier) -> std::uint32_t {
             const int at = pool_pick_position(all[h1 - 1], tier, pool, all, *rng_);
@@ -482,7 +614,12 @@ void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& plan
             const int tier = kind_tier(n);
             // the leader by the kind's tier, else the team record once. The
             // leader pick has no null test in retail (it crashes); the recode aborts.
-            if (crew <= team.people || latch) {
+            // Round 6: the count is the live +0x1AC (`cmp ecx, [eax+1ACh]`
+            // @0x491231, read per record): every pick before it was unlinked from +0x1A0 by
+            // 0x4A1740 (@0x491276, `--this[3]`), so it is the pool left, not the count at the start.
+            // Was: team.people (the start count), which aborted a team with a second whole-week
+            // record once its pool was spent instead of letting the team record lead it.
+            if (crew <= static_cast<int>(pool.size()) || latch) {
                 const std::uint32_t m1 = pool_pick(tier);
                 if (m1 == 0) {
                     aborted = true;
@@ -504,6 +641,10 @@ void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& plan
             seat_group(n, men);
             slot[n] = -1;
         }
+        if (aborted)
+            sim_log("team commit: g%zu team #%u aborts at a whole-week pick (crew sum %d, pool %zu "
+                    "left, +0x1AC %d at the start, latch %d)", g, h1 - 1, whole_crew, pool.size(),
+                    team.people, latch ? 1 : 0);
         // 3. One man per row (the tier of the row's records), the team itself once when a
         //    pick fails (v208), a second failure aborts (@0x49145C: no placement, arming,
         //    cars or hand-out for the team, so no row order is handed).
@@ -529,66 +670,709 @@ void World::dispatch_team_orders(std::size_t g, std::vector<CapturedOrder>& plan
             }
             row_man.push_back(m1);
         }
-        if (aborted) row_man.clear();
-        for (std::size_t q = 0; q < own.size(); ++q) {
-            const std::size_t n = own[q];
-            if (aborted) break;
-            if (pl[q].row < 0 || pl[q].row >= rows) continue;
-            const int crew = std::max<int>(1, planned[idx[n]].order.crew);
-            std::vector<std::uint32_t> men;
-            for (int r = pl[q].row; r < pl[q].row + crew && r < rows; ++r)
-                men.push_back(row_man[static_cast<std::size_t>(r)]);
-            // A row with no man: the record is never handed.
-            if (men.empty() || men.front() == 0) continue;
-            seat_group(n, men);
-            slot[n] = pl[q].slot;
-        }
-        // Each man's orders: his crew-n orders first, then slot order.
-        std::vector<std::size_t> order_of(n_ord);
-        for (std::size_t n = 0; n < n_ord; ++n) order_of[n] = n;
-        std::stable_sort(order_of.begin(), order_of.end(), [&](std::size_t a2, std::size_t b2) {
-            const bool ca = !seats[a2].empty(), cb = !seats[b2].empty();
-            if (ca != cb) return ca;
-            return slot[a2] < slot[b2];
-        });
-        for (const std::size_t n : order_of) {
+        // The preferred men's records and the whole-week leaders' records are handed by
+        // 0x48FF60 itself (0x401834 @0x4910CE / @0x491137, @0x4912E6 / @0x4912FD; fL1013 with
+        // +84 := 1, fL1040), in booking order, each with its seats.
+        const auto emit = [&](std::vector<CapturedOrder>& dst, std::size_t n) {
             CapturedOrder c = planned[idx[n]];
-            if (runner[n] == 0) {
-                sim_log("team dispatch: g%zu team #%u '%s' crew %d dropped (no man for its "
-                        "row, or not placed)",
-                        g, h1 - 1, order_name(c.order.kind), static_cast<int>(c.order.crew));
-                continue;
-            }
             c.unit_index1 = runner[n];
-            made[k].push_back(c);
+            dst.push_back(c);
             for (const std::uint32_t s1 : seats[n]) {
                 CapturedOrder seat = c;
                 seat.unit_index1 = s1;
                 seat.order.crew = 0;   // is_squad_seat
-                made[k].push_back(seat);
+                dst.push_back(seat);
             }
-            sim_log("team dispatch: g%zu team #%u '%s' crew %d slot %d -> #%u (%zu seats)",
-                    g, h1 - 1, order_name(c.order.kind), static_cast<int>(c.order.crew),
-                    slot[n], runner[n] - 1, seats[n].size());
+        };
+        // r17: after a preferred man's group records (@0x49112B, `lea eax,
+        // [ebp+var_1C0]` ... `call sub_401834` @0x491137, ecx = the man) and after each whole-
+        // week leader's record (@0x4912EE-@0x4912FD, ecx = the leader), 0x48FF60 hands one more
+        // order through 0x4C8BB0: the local kind-0x10 Return-to-Base built at @0x49024A
+        // (0x403AD0(0, 1): no schedule bit) with its place the gang's +0x2D0 (@0x4902E6-
+        // @0x4902FC). It queues behind the records, so a man whose book ends walks home instead
+        // of standing where the last record left him. Not the row groups' hand (0x496310, which
+        // hands its own at team_handout). `is_last_pref` marks each preferred
+        // man's last record (the group's records are handed first, @0x4910CE, then the RTB).
+        std::vector<bool> is_last_pref(n_ord, false);
+        for (const auto& gr : groups) {
+            std::size_t lastn = n_ord;
+            for (std::size_t n = 0; n < n_ord; ++n)
+                if (planned[idx[n]].unit_index1 == gr.first && slot[n] == -1 && runner[n] == gr.first)
+                    lastn = n;
+            if (lastn != n_ord) is_last_pref[lastn] = true;
         }
-        dispatched[k] = true;
+        const auto rtb_hand = [&](std::vector<CapturedOrder>& dst, std::uint32_t man1) {
+            CapturedOrder r;
+            r.unit_index1 = man1;
+            r.order.kind = OrderKind::ReturnToBase;
+            r.order.flags = kOrderAutoIssued;   // 0x403AD0(0, 1): no schedule bit
+            r.order.crew = 1;
+            if (g < gangs_.size() && gangs_[g].hq_col >= 0) {
+                r.order.dest_col = static_cast<std::uint16_t>(gangs_[g].hq_col);
+                r.order.dest_row = static_cast<std::uint16_t>(gangs_[g].hq_row);
+                r.order.dest_sub_x = gangs_[g].hq_sub_x;
+                r.order.dest_sub_y = gangs_[g].hq_sub_y;
+            }
+            dst.push_back(r);
+        };
+        for (std::size_t n = 0; n < n_ord; ++n) {
+            if (slot[n] != -1 || runner[n] == 0) continue;
+            emit(made, n);
+            const bool pref_rec = planned[idx[n]].unit_index1 != h1;
+            if ((!pref_rec || is_last_pref[n])) rtb_hand(made, runner[n]);
+            if (arm_view) emit(*arm_view, n);
+            sim_log("team dispatch: g%zu team #%u '%s' crew %d (preferred / whole week) -> #%u "
+                    "(%zu seats)",
+                    g, h1 - 1, order_name(planned[idx[n]].order.kind),
+                    static_cast<int>(planned[idx[n]].order.crew), runner[n] - 1,
+                    seats[n].size());
+        }
+        // The row records stay in the team's row table (+0x248 / +0x258) and are handed
+        // one per row group by 0x496310, at the commit (fL1243 / @0x491591, not after the early
+        // return) and again at every +0x179 (the team tick 0x496DF0).
+        TeamSchedule ts;
+        ts.gang = static_cast<int>(g);
+        ts.head1 = h1;
+        ts.rows.resize(static_cast<std::size_t>(rows));
+        for (int r = 0; r < rows; ++r)
+            ts.rows[static_cast<std::size_t>(r)].man1 =
+                static_cast<std::size_t>(r) < row_man.size() ? row_man[static_cast<std::size_t>(r)]
+                                                             : 0;
+        for (std::size_t q = 0; q < own.size(); ++q) {
+            const std::size_t n = own[q];
+            if (pl[q].row < 0 || pl[q].row >= rows) continue;
+            TeamRecord rec;
+            rec.c = planned[idx[n]];
+            ts.recs.push_back(rec);
+            const auto ri = static_cast<std::int16_t>(ts.recs.size());
+            const int crew = std::max<int>(1, planned[idx[n]].order.crew);
+            const int at = std::clamp(pl[q].slot, 0, kTeamSlots - 1);
+            for (int r = pl[q].row; r < pl[q].row + crew && r < rows; ++r) {
+                auto& sl = ts.rows[static_cast<std::size_t>(r)].slot;
+                int s2 = at;
+                while (s2 < kTeamSlots && sl[static_cast<std::size_t>(s2)] != 0) ++s2;
+                if (s2 < kTeamSlots) sl[static_cast<std::size_t>(s2)] = ri;
+            }
+            // 0x494410's workload walk reads the team's whole list (arm_human_gang).
+            if (arm_view && !aborted) {
+                std::vector<std::uint32_t> men;
+                for (int r = pl[q].row; r < pl[q].row + crew && r < rows; ++r)
+                    if (const std::uint32_t m1 = ts.rows[static_cast<std::size_t>(r)].man1)
+                        men.push_back(m1);
+                if (!men.empty()) {
+                    runner[n] = 0;
+                    seats[n].clear();
+                    seat_group(n, men);
+                    emit(*arm_view, n);
+                }
+            }
+        }
+        // 0x48FF60 L1242, the car deal, between the arming and the hand-out (the early
+        // return @0x49145C skips both).
+        if (!aborted) deal_team_cars(ts);
+        if (!aborted) team_handout(ts, made);
+        if (!aborted) repark_team_cars(ts, st.col, st.row);
+        if (!ts.recs.empty()) team_scheds_.push_back(std::move(ts));
+        if (aborted_out) *aborted_out = aborted;
     }
-    std::vector<CapturedOrder> out;
-    out.reserve(planned.size());
-    std::vector<bool> emitted(heads.size(), false);
-    for (std::size_t i = 0; i < planned.size(); ++i) {
-        std::size_t k = heads.size();
-        for (std::size_t j = 0; j < heads.size(); ++j)
-            if (head_of[i] != 0 && heads[j] == head_of[i]) k = j;
-        if (k == heads.size() || !dispatched[k]) {
-            out.push_back(std::move(planned[i]));
+    return true;
+}
+
+// (lane teamsched): 0x496310 (thunk 0x404877), the per-record hand-out of a team's row
+// table (TEAMSCHED round 2; 049/00496310.txt):
+//  - each row with a man: its current record = its first non-empty slot (fL165-fL187); a man
+//    with no order (+0x54) and an empty pending list (0x401E5B = 0x569220, ecx = +0x88:
+//    its count +0xC) -> state 0 (@0x4963F9-@0x49643C);
+//  - adjacent rows with the same current record and the same state 0 / 2 form one group; a
+//    row in state 1 / 3 hands nothing; rows with no man are skipped (LABEL_58);
+//  - no current record: a kind-0x10 Return-to-Base (byte +12 := 16, fL406) to 0x6E1350;
+//    the rows whose man stands on the gang HQ cell (+720 / +722) leave the group, the others
+//    go to state 3; 0x408E90 = 0x495C00 picks the head, 0x401834 = 0x4C8BB0 hands it;
+//  - state 0 and the record's crew (+17) == the group's rows (fL648): the record is copied
+//    (0x4011B3), every row -> 3, the head picked and handed, record +84 := 1 (fL671);
+//  - state 0 and fewer rows: the waiting GoTo (fL690-fL760): byte +12 := 0, dest
+//    0x405326 = 0x5674D0 (the record's start point; the HQ +720 / +724 when 0xFFFF), flags
+//    |= 0x20 | 0x80 | 0x8000 (fL719-fL723), rows -> 1, head picked, handed;
+//  - state 2 and crew == rows (fL569-fL626): the head's current order (the waiting Guard) is
+//    deleted, the record copied and handed, rows -> 3, +84 := 1; fewer rows: nothing.
+// 0x495C00 (the head): class 31 over 28 over 29; each other man is unlinked from his old head's
+// +0x114 (@0x496091 / @0x496273) and listed under the new head (+0xBC := head); the head is
+// unlinked from an old head's list (@0x495EF8-@0x495F0F); a non-head class-28 man is re-made a
+// hood (his +0x114 freed). "Handed" = appended to the man's order list (0x4C8BB0 -> 0x568FE0).
+// The handed records and GoTos go to `out` (each followed by its seats) and take the release
+// path (MeetingSystem); the Return-to-Base is handed here.
+// The car pass runs over the rows first: a row joining the open group
+// takes the group's car v2 (or, after a Block, a car equal to v2 is zeroed); a free row opening
+// a group flushes v2 into every row of the previous group, then takes Block := 1 and car 0 when
+// its car is v2, else v2 := its car; the last group is not flushed. 0x495C00 copies the head
+// row's car (v56, L102) to the head's +0x154 (L150 / L354), 0 included.
+// Reductions (named): the waiting man's Guard and a member's squad copy are dropped before the hand, where retail's
+// 0x4D7B90 copies the head's order over the member's current one (the same net order).
+// Round 19 (STREET-MEETING P5): 0x494D50 (thunk 0x407F68), the team's
+// schedule upkeep, the first call of 0x496310 (@0x496389) and of 0x495770 (@0x49579D).
+//  (a) @0x494DE4-@0x494FD5, per row with a man: a man whose +0x24 & 0x38000000 is set (dead /
+//      gone) is re-found by id (0x4022FC; the recode re-makes in place, so a dead man is gone)
+//      and a man with +0x84 & 0x80 (held: arrested / in custody) is dropped; both leave the row
+//      (+0 := 0; +0x17A / +0x280 := 1 are the team page's refresh bytes, 0x49B700). v82 = the
+//      rows still holding a man.
+//  (b) @0x494FDB-@0x495092, per record of +0x258: 0x404F7F (= 0x567490 on the record's +0x1C
+//      target: life bits set -> rejected) false -> every row slot holding it := 0 and the
+//      record is deleted (0x409066 + the vt+0 destructor).
+//  (c) @0x4950F0 `+0x240 > v82`: v82 <= 0 frees the table (count := 0). Else, per record:
+//      handed (+0x54) and not done (+0x50 clear): kept when a row holding a man has it current
+//      (+8), else its slots := 0 and +0x50 := 1; not handed: every slot holding it := 0 and,
+//      when it had one, `crew +0x11 > v82` cuts it to v82 unless Crime.xtx manpower[kind]
+//      (city +32 * kind + 0x16FC) is above v82 (then it is skipped, left in no slot), and it is
+//      appended (0x4044C1 = 0x4A1AC0, unique) to a local list. The rows with a man are copied
+//      into a table of v82 rows (0x4954AA); then for each slot s = 0..23 and each row r (@0x4954CC
+//      -@0x4956D5) whose slot s is empty, the list's first record with r + crew <= rows is written
+//      into slot s of rows r..r+crew-1 (no test of those rows' slots, so a later record may
+//      overwrite an earlier one) and leaves the list.
+// REDUCTIONS (named): the commit's fill writes one slot per row per record, not retail's
+// +0x5C = cost / slot + 1 slots (0x493230 L151), so a re-placed record takes one slot as well;
+// the +0x114 unlink of a gone class-29 man and the append to the city's +0x1C4 list are the
+// recode's own death handling (nothing reads the list); the page-refresh bytes are not modelled.
+void World::team_upkeep_494D50(TeamSchedule& ts) {
+    const auto& all = entities_.all();
+    // (a)
+    int live = 0;
+    for (TeamRow& row : ts.rows) {
+        if (row.man1 != 0) {
+            const Entity* m = row.man1 <= all.size() ? &all[row.man1 - 1] : nullptr;
+            if (!m || m->kind != EntityKind::Person || !m->alive || m->arrested || m->custody) {
+                sim_log("team upkeep: g%d team #%u row man #%u leaves (alive %d arrested %d custody %d)",
+                        ts.gang, ts.head1 - 1, row.man1 - 1, m ? (m->alive ? 1 : 0) : -1,
+                        m ? (m->arrested ? 1 : 0) : -1, m ? (m->custody ? 1 : 0) : -1);
+                row.man1 = 0;
+            }
+        }
+        if (row.man1 != 0) ++live;
+    }
+    // (b)
+    std::vector<bool> dead(ts.recs.size(), false);
+    bool any_dead = false;
+    for (std::size_t k = 0; k < ts.recs.size(); ++k) {
+        const std::uint32_t t1 = ts.recs[k].c.order.target_index1;
+        if (t1 == 0 || t1 > all.size()) continue;
+        const Entity& t = all[t1 - 1];
+        if (t.kind == EntityKind::Person && !t.alive) {
+            dead[k] = true;
+            any_dead = true;
+        }
+    }
+    if (any_dead) {
+        std::vector<std::int16_t> remap(ts.recs.size() + 1, 0);
+        std::int16_t next = 0;
+        for (std::size_t k = 0; k < ts.recs.size(); ++k)
+            if (!dead[k]) remap[k + 1] = ++next;
+        for (TeamRow& row : ts.rows)
+            for (std::int16_t& sl : row.slot)
+                if (sl > 0) sl = remap[static_cast<std::size_t>(sl)];
+        std::vector<TeamRecord> kept;
+        for (std::size_t k = 0; k < ts.recs.size(); ++k)
+            if (!dead[k]) kept.push_back(std::move(ts.recs[k]));
+        ts.recs = std::move(kept);
+    }
+    // (c)
+    if (static_cast<int>(ts.rows.size()) <= live) return;
+    if (live <= 0) {
+        ts.rows.clear();
+        return;
+    }
+    const auto first_slot = [](const TeamRow& row) -> std::int16_t {
+        for (const std::int16_t sl : row.slot)
+            if (sl != 0) return sl;
+        return 0;
+    };
+    const auto clear_rec = [&](std::int16_t ri) {
+        bool found = false;
+        for (TeamRow& row : ts.rows)
+            for (std::int16_t& sl : row.slot)
+                if (sl == ri) {
+                    sl = 0;
+                    found = true;
+                }
+        return found;
+    };
+    const auto eff_crew = [](const TeamRecord& tr) {
+        return tr.rows != 0 ? static_cast<int>(tr.rows)
+                            : std::max<int>(1, static_cast<int>(tr.c.order.crew));
+    };
+    std::vector<std::int16_t> cut;   // the local list, in encounter order
+    // The rows' current records as the last hand-out left them (+8), read before any slot moves.
+    std::vector<std::int16_t> cur(ts.rows.size(), 0);
+    for (std::size_t r = 0; r < ts.rows.size(); ++r) cur[r] = first_slot(ts.rows[r]);
+    for (std::size_t k = 0; k < ts.recs.size(); ++k) {
+        TeamRecord& tr = ts.recs[k];
+        const auto ri = static_cast<std::int16_t>(k + 1);
+        if (tr.handed) {
+            if (tr.done) continue;
+            bool live_row = false;
+            for (std::size_t r = 0; r < ts.rows.size() && !live_row; ++r)
+                if (ts.rows[r].man1 != 0 && cur[r] == ri) live_row = true;
+            if (!live_row) {
+                clear_rec(ri);
+                tr.done = true;
+            }
             continue;
         }
-        if (emitted[k]) continue;
-        emitted[k] = true;
-        for (CapturedOrder& c : made[k]) out.push_back(std::move(c));
+        if (!clear_rec(ri)) continue;
+        const int crew = eff_crew(tr);
+        if (crew > live) {
+            int authored = 1;
+            const auto kr = static_cast<std::size_t>(tr.c.order.kind);
+            if (crime_table_ && kr < crime_table_->size() && (*crime_table_)[kr].manpower > 0)
+                authored = (*crime_table_)[kr].manpower;
+            if (authored > live) continue;   // LABEL_115: skipped, in no slot
+            if (tr.rows != 0) tr.rows = static_cast<std::uint8_t>(live);
+            tr.c.order.crew = static_cast<std::uint8_t>(live);
+        }
+        cut.push_back(ri);
     }
-    planned = std::move(out);
+    // The rows with a man, in order (@0x4954AA: `*v61 = man; advance when man != 0`).
+    std::vector<TeamRow> rows;
+    for (TeamRow& row : ts.rows)
+        if (row.man1 != 0) rows.push_back(std::move(row));
+    ts.rows = std::move(rows);
+    const int nrows = static_cast<int>(ts.rows.size());
+    for (int s = 0; s < kTeamSlots && !cut.empty(); ++s) {
+        for (int r = 0; r < nrows && !cut.empty(); ++r) {
+            if (ts.rows[static_cast<std::size_t>(r)].slot[static_cast<std::size_t>(s)] != 0)
+                continue;
+            for (std::size_t c = 0; c < cut.size(); ++c) {
+                const TeamRecord& tr = ts.recs[static_cast<std::size_t>(cut[c] - 1)];
+                const int crew = eff_crew(tr);
+                if (r + crew > nrows) continue;   // -2: past the rows
+                for (int k = 0; k < crew; ++k)
+                    ts.rows[static_cast<std::size_t>(r + k)].slot[static_cast<std::size_t>(s)] =
+                        cut[c];
+                cut.erase(cut.begin() + static_cast<std::ptrdiff_t>(c));
+                break;
+            }
+        }
+    }
+}
+
+void World::team_handout(TeamSchedule& ts, std::vector<CapturedOrder>& out) {
+    team_upkeep_494D50(ts);   // 0x496310 @0x496389
+    auto& all = entities_.all_mutable();
+    if (ts.gang < 0 || static_cast<std::size_t>(ts.gang) >= gangs_.size()) return;
+    const GangDef& gd = gangs_[static_cast<std::size_t>(ts.gang)];
+    const auto man_ok = [&](std::uint32_t m1) {
+        return m1 != 0 && m1 <= all.size() && all[m1 - 1].alive &&
+               all[m1 - 1].kind == EntityKind::Person;
+    };
+    std::vector<std::int16_t> cur(ts.rows.size(), 0);
+    for (std::size_t r = 0; r < ts.rows.size(); ++r) {
+        TeamRow& row = ts.rows[r];
+        if (!man_ok(row.man1)) continue;
+        const OrderQueue* q = orders_.queue(row.man1 - 1);
+        const bool orderless = !q || (!q->has_current() && q->pending_count() == 0);
+        // REDUCTION (named): a handed record whose man is orderless again in state 3 was spent
+        // through a recode order end that bypasses 0x4C5D70 (an in-place retype, a queue
+        // clear, a meeting check-in); its row counts it handed back (its slot cleared here),
+        // so it is not handed a second time. In retail every such end reaches 0x495770.
+        if (orderless && row.state == kRowHanded)
+            for (std::int16_t& sl : row.slot)
+                if (sl != 0) {
+                    if (ts.recs[static_cast<std::size_t>(sl - 1)].handed) sl = 0;
+                    break;
+                }
+        for (const std::int16_t sl : row.slot)
+            if (sl != 0) {
+                cur[r] = sl;
+                break;
+            }
+        if (orderless) row.state = kRowOpen;
+    }
+    // 0x496310's car pass (fL163-fL342, `Block` / v2 / the v113 group list).
+    {
+        std::uint32_t v2 = 0;
+        bool block = false;
+        std::int16_t prev_rec = 0;   // v105
+        int prev_state = 100;        // HIBYTE(i)
+        bool have_group = false;
+        std::vector<std::size_t> group;
+        for (std::size_t r = 0; r < ts.rows.size(); ++r) {
+            TeamRow& row = ts.rows[r];
+            if (row.man1 == 0) continue;   // LABEL_58
+            const int st = row.state;
+            if (cur[r] == prev_rec && st == prev_state && (st == kRowOpen || st == kRowGathered)) {
+                group.push_back(r);   // 0x40581C
+                if (block) {
+                    if (v2 == row.car1) row.car1 = 0;
+                    else {
+                        block = false;
+                        v2 = row.car1;
+                    }
+                } else if (v2 != 0) {
+                    row.car1 = v2;
+                } else {
+                    v2 = row.car1;
+                }
+                continue;
+            }
+            if (st == kRowOpen || st == kRowGathered) {
+                if (have_group)
+                    for (const std::size_t gr : group) ts.rows[gr].car1 = v2;
+                group.clear();
+                have_group = true;
+                group.push_back(r);
+                if (v2 == row.car1) {
+                    block = true;
+                    row.car1 = 0;
+                } else {
+                    block = false;
+                    v2 = row.car1;
+                }
+            }
+            prev_rec = cur[r];
+            prev_state = st;
+        }
+    }
+    const auto rank = [&](std::uint32_t m1) {
+        if (m1 == ts.head1 || all[m1 - 1].raw_tag == 31) return 2;
+        return all[m1 - 1].raw_tag == 28 ? 1 : 0;
+    };
+    // 0x495C00: the head and the relinks.
+    const auto pick_head = [&](const std::vector<std::uint32_t>& men) -> std::uint32_t {
+        std::uint32_t best = 0;
+        for (const std::uint32_t m1 : men)
+            if (best == 0 || rank(m1) > rank(best)) best = m1;
+        // v56 = the head row's car (L102), stored to his +0x154 (L150 / L354). A head
+        // who is no row's man (an AI pool seat) takes the group's first row's car.
+        if (best != 0) {
+            std::uint32_t car = 0;
+            bool found = false;
+            for (const TeamRow& row : ts.rows)
+                if (row.man1 == best) {
+                    car = row.car1;
+                    found = true;
+                    break;
+                }
+            for (std::size_t k = 0; !found && k < men.size(); ++k)
+                for (const TeamRow& row : ts.rows)
+                    if (row.man1 == men[k]) {
+                        car = row.car1;
+                        found = true;
+                        break;
+                    }
+            all[best - 1].car_slot1 = car;
+        }
+        for (const std::uint32_t m1 : men) {
+            Entity& m = all[m1 - 1];
+            if (m1 == best) {
+                if (m.squad_leader1 != 0 && m.squad_leader1 <= all.size()) {
+                    auto& l = all[m.squad_leader1 - 1].squad;
+                    l.erase(std::remove(l.begin(), l.end(), m1), l.end());
+                }
+                m.squad_leader1 = 0;
+                if (m.head_index1 != 0 && m.head_index1 != m1) m.head_index1 = 0;
+                continue;
+            }
+            orders_.leave_squads(m1 - 1, entities_);
+            if (m.raw_tag == 28 && m.type_index == 28) {   // A: re-made a 0xCC hood
+                m.raw_tag = 29;
+                m.type_index = 29;
+                m.car_slot1 = 0;   // A 0xCC hood has no +0x154
+            }
+            m.head_index1 = 0;
+        }
+        return best;
+    };
+    const auto drop_waiting = [&](std::uint32_t m1) {
+        const OrderQueue* q = orders_.queue(m1 - 1);
+        if (q && q->has_current() &&
+            (q->current()->flags & (kOrderHandedBack | kOrderAutoIssued)) != 0) {
+            movement_.cancel_goto(m1 - 1);
+            orders_.drop_current(m1 - 1);
+        }
+    };
+    const auto hand = [&](std::vector<std::uint32_t> men, const Order& o,
+                          const std::vector<std::uint32_t>* extra = nullptr) {
+        if (extra)
+            for (const std::uint32_t m1 : *extra)
+                if (man_ok(m1) && std::find(men.begin(), men.end(), m1) == men.end())
+                    men.push_back(m1);
+        const std::uint32_t h = pick_head(men);
+        for (const std::uint32_t m1 : men) drop_waiting(m1);
+        CapturedOrder c;
+        c.unit_index1 = h;
+        c.order = o;
+        c.order.crew = static_cast<std::uint8_t>(std::max<std::size_t>(1, men.size()));
+        out.push_back(c);
+        for (const std::uint32_t m1 : men) {
+            if (m1 == h) continue;
+            CapturedOrder seat = c;
+            seat.unit_index1 = m1;
+            seat.order.crew = 0;   // is_squad_seat
+            out.push_back(seat);
+        }
+        sim_log("team handout: g%d team #%u '%s' -> #%u (%zu men)", ts.gang, ts.head1 - 1,
+                order_name(o.kind), h - 1, men.size());
+    };
+    const auto start_point = [&](const Order& o, int& col, int& row) {
+        col = row = -1;
+        switch (static_cast<std::uint8_t>(o.kind)) {
+            case 0x0F: case 0x13:
+                if (o.target_index1 != 0 && o.target_index1 <= all.size()) {
+                    col = all[o.target_index1 - 1].fine_col;
+                    row = all[o.target_index1 - 1].fine_row;
+                    return;
+                }
+                break;
+            case 0x07: case 0x0C: case 0x0E: case 0x17:
+                for (int y = 0; y < o.area.h && col < 0; ++y)
+                    for (int x = 0; x < o.area.w; ++x)
+                        if (o.area.test(x, y)) {
+                            col = x / 5 * 5 + 2;   // the first block's centre
+                            row = y / 5 * 5 + 2;
+                            break;
+                        }
+                if (col >= 0) return;
+                break;
+            default: break;
+        }
+        if (o.dest_col != 0xFFFF) {
+            col = o.dest_col;
+            row = o.dest_row;
+        }
+    };
+    std::size_t r = 0;
+    while (r < ts.rows.size()) {
+        if (!man_ok(ts.rows[r].man1) ||
+            (ts.rows[r].state != kRowOpen && ts.rows[r].state != kRowGathered)) {
+            ++r;
+            continue;
+        }
+        const std::int16_t rec = cur[r];
+        const std::uint8_t st = ts.rows[r].state;
+        std::vector<std::size_t> grp{r};
+        std::size_t n = r + 1;
+        for (; n < ts.rows.size(); ++n) {
+            if (!man_ok(ts.rows[n].man1)) continue;
+            if (cur[n] != rec || ts.rows[n].state != st) break;
+            grp.push_back(n);
+        }
+        r = n;
+        std::vector<std::uint32_t> men;
+        for (const std::size_t g2 : grp) men.push_back(ts.rows[g2].man1);
+        if (rec == 0) {
+            if (st != kRowOpen) continue;
+            std::vector<std::uint32_t> away;
+            for (const std::size_t g2 : grp) {
+                const Entity& m = all[ts.rows[g2].man1 - 1];
+                if (m.fine_col == gd.hq_col && m.fine_row == gd.hq_row) continue;
+                ts.rows[g2].state = kRowHanded;
+                away.push_back(ts.rows[g2].man1);
+            }
+            if (away.empty()) continue;
+            const std::uint32_t h = pick_head(away);
+            for (const std::uint32_t m1 : away) drop_waiting(m1);
+            Order rtb;
+            rtb.kind = OrderKind::ReturnToBase;
+            rtb.flags = kOrderAutoIssued;   // 0x403AD0(0, 1): no schedule bit
+            int bc = -1, br = -1;
+            if (orders_.gang_base_of(all[h - 1], bc, br, &rtb)) {
+                rtb.dest_col = static_cast<std::uint16_t>(bc);
+                rtb.dest_row = static_cast<std::uint16_t>(br);
+            }
+            orders_.assign(h - 1, rtb);
+            std::vector<std::uint32_t> rest;
+            for (const std::uint32_t m1 : away)
+                if (m1 != h) rest.push_back(m1);
+            if (!rest.empty()) orders_.form_squad(h - 1, rest, entities_);
+            sim_log("team handout: g%d team #%u Return to Base -> #%u (%zu men)", ts.gang,
+                    ts.head1 - 1, h - 1, away.size());
+            continue;
+        }
+        TeamRecord& tr = ts.recs[static_cast<std::size_t>(rec - 1)];
+        const int crew = tr.rows != 0 ? tr.rows : std::max<int>(1, tr.c.order.crew);
+        if (static_cast<int>(grp.size()) >= crew) {
+            for (const std::size_t g2 : grp) ts.rows[g2].state = kRowHanded;
+            hand(men, booked_order(tr.c.order), &tr.seats);
+            tr.handed = true;
+            continue;
+        }
+        if (st != kRowOpen) continue;   // state 2, rows short: wait (fL569)
+        Order go;
+        go.kind = OrderKind::GoTo;
+        int sc = -1, sr = -1;
+        start_point(tr.c.order, sc, sr);
+        if (sc < 0) {
+            sc = gd.hq_col;
+            sr = gd.hq_row;
+        }
+        if (sc >= 0) {
+            go.dest_col = static_cast<std::uint16_t>(sc);
+            go.dest_row = static_cast<std::uint16_t>(sr);
+        }
+        go.flags = kOrderReport | kOrderCopy80 | kOrderHandedBack;
+        for (const std::size_t g2 : grp) ts.rows[g2].state = kRowWaiting;
+        hand(men, go);
+    }
+}
+
+// The commit's car deal 0x49C530 (thunk 0x403D32), run by 0x48FF60 at L1242 after the
+// arming (L1241) and before the hand-out (L1243); `this` = the team record (ts.head1), whose
+// +0x220 list (car_list, car_seq order) is walked by one cursor (+0x228):
+//  - the rows in table order: the key is the row's slot-0 record (`**(row+4)`); the
+//    same key as the previous row -> the same car; a new non-zero key -> the cursor's car (0
+//    once the list is spent); key 0 -> no store (the row keeps the 0 its constructor 0x49CCA0
+//    wrote); a row whose man is the team record sets the latch v19;
+//  - the team record, when he is no row's man and cars are left: +0x154 := the next car (L111);
+//  - each +0x1C0 head (this[112], in list order) while both lists last: +0x154 := the next car.
+//The recode's +0x1C0: the class-28 heads (not the 31 record) whose team link
+//    crew_leader_index1 is the team record, in store order.
+void World::deal_team_cars(TeamSchedule& ts) {
+    auto& all = entities_.all_mutable();
+    if (ts.gang < 0 || ts.head1 == 0 || ts.head1 > all.size()) return;
+    const std::vector<std::size_t> cars = car_list(static_cast<std::size_t>(ts.gang), ts.head1);
+    std::size_t k = 0;
+    bool more = !cars.empty();   // v4
+    const auto take = [&]() -> std::uint32_t {
+        const std::uint32_t c = k < cars.size() ? static_cast<std::uint32_t>(cars[k]) + 1 : 0;
+        if (k < cars.size()) ++k;
+        more = k < cars.size();
+        return c;
+    };
+    std::int16_t key_prev = 0;   // v1
+    std::uint32_t car = 0;       // v16
+    bool team_is_row = false;    // v19
+    for (TeamRow& row : ts.rows) {
+        if (row.man1 == ts.head1) team_is_row = true;
+        const std::int16_t key = row.slot[0];
+        if (key != key_prev) {
+            key_prev = key;
+            if (key == 0) continue;
+            car = more ? take() : 0;
+        }
+        if (key_prev != 0) row.car1 = car;
+    }
+    if (!team_is_row && more) all[ts.head1 - 1].car_slot1 = take();
+    for (std::size_t h = 0; h < all.size() && more; ++h) {
+        const Entity& e = all[h];
+        if (h + 1 == ts.head1 || e.kind != EntityKind::Person || e.gang != ts.gang ||
+            e.raw_tag != 28 || e.type_index == 31 || e.crew_leader_index1 != ts.head1)
+            continue;
+        all[h].car_slot1 = take();
+    }
+}
+
+// (round 4): the commit's weekly re-park, 0x48FF60, after the hand-out
+// (L1243): block +0x250 := the team position v195, then every car of the team record's +0x220
+// list (this[136], L1248) takes vt+0x3C(&v195) (L1264) = 0x614E10: the 0x6161E0 parking spiral
+// from that position, one rand(0x2F3) a car (park_new_car_at_hq, KIT1). The early
+// return (@0x49145C) skips it. The team position is v195 = the commit's start (L616, copied from +0x250 after 0x499820 over the whole
+// list at L601: the gang's HQ or the shortest-route Office; the caller passes it). Reduction (named): a
+// car someone is driving keeps its trip (the recode's journey would be torn).
+void World::repark_team_cars(const TeamSchedule& ts, int pc, int pr) {
+    if (!grid_ || ts.gang < 0 || ts.head1 == 0) return;
+    auto& all = entities_.all_mutable();
+    if (ts.head1 > all.size()) return;
+    for (const std::size_t ci : car_list(static_cast<std::size_t>(ts.gang), ts.head1)) {
+        Entity& car = all[ci];
+        if (car.driver_index1 != 0) continue;
+        (void)DrivingSystem::park_new_car_at_hq(entities_, *grid_, pc, pr, car, rng_.get());
+        driving_.note_placed(static_cast<std::uint32_t>(ci), car);
+        traffic_.reseat_gang_car(entities_, ci);   // round 18: 0x614E10's tail on the mover's state
+    }
+}
+
+// 0x495770's rows part (049/00495770.txt), behind the caller's +0xC0 test. The money
+// part (kinds 7 / 0x12 / 0x15, fL41-fL66) is OrderSystem::order_target_handback. The record
+// whose id (+6) is the order's (+2) takes the order's +28 back (+32, fL70-fL100). With 0x20:
+//  - 0x80 clear (a record): every slot of every row holding the record := 0 (fL110-fL122); the
+//    rows of the man and of his +0x114 men -> state 0 (fL124-fL145); the record +80 := 1;
+//  - 0x80 set (the waiting GoTo): those rows -> 0, then 2 when 0x40 is clear (fL172-fL187);
+//  - the team +0x179 := 1 (fL162).
+// The recode's id is the order serial (the copies 0x567220 keep it). A
+// squad member's copy (kOrderAutoIssued, the 0x4D7B90 clone) is run goals-only in retail
+// (0x6F22D0) and never reaches 0x4C5D70, so it hands nothing back here.
+void World::team_handback(std::size_t person, const Order& o) {
+    if ((o.flags & kOrderReport) == 0 || (o.flags & kOrderAutoIssued) != 0) return;
+    const auto& all = entities_.all();
+    if (person >= all.size()) return;
+    const auto p1 = static_cast<std::uint32_t>(person) + 1;
+    const std::uint32_t team = box_head_of(all, p1);
+    TeamSchedule* ts = nullptr;
+    for (TeamSchedule& t : team_scheds_)
+        if (t.gang == all[person].gang && team != 0 && t.head1 == team) ts = &t;
+    if (!ts) return;   // the +0xC0 == 0 gate, or a team with no table this week
+    team_upkeep_494D50(*ts);   // 0x495770 @0x49579D, before the record match
+    std::vector<std::uint32_t> men = crew_list(all, p1);
+    for (const std::uint32_t m1 : all[person].squad)
+        if (std::find(men.begin(), men.end(), m1) == men.end()) men.push_back(m1);
+    men.push_back(p1);
+    const bool goto80 = (o.flags & kOrderCopy80) != 0;
+    std::int16_t ri = 0;
+    for (std::size_t k = 0; k < ts->recs.size() && o.serial != 0; ++k)
+        if (ts->recs[k].c.order.serial == o.serial) {
+            ri = static_cast<std::int16_t>(k + 1);
+            ts->recs[k].c.order.money = o.money;   // +32 := +28
+            break;
+        }
+    for (TeamRow& row : ts->rows) {
+        if (!goto80 && ri != 0)
+            for (std::int16_t& sl : row.slot)
+                if (sl == ri) sl = 0;
+        if (std::find(men.begin(), men.end(), row.man1) == men.end()) continue;
+        row.state = kRowOpen;
+        if (goto80 && (o.flags & kOrderReleased40) == 0) row.state = kRowGathered;
+    }
+    if (!goto80 && ri != 0) ts->recs[static_cast<std::size_t>(ri - 1)].done = true;
+    ts->want_handout = true;
+}
+
+// The waiting Guard 0x4CB0C0 phase 1 with 0x8000 (@0x4CB2D6-@0x4CB2E1): his team
+// (+0xC0) +0x179 := 1, then Stop(0, 32) and the exec again.
+void World::team_poke(std::size_t person) {
+    const auto& all = entities_.all();
+    if (person >= all.size()) return;
+    const std::uint32_t team = box_head_of(all, static_cast<std::uint32_t>(person) + 1);
+    for (TeamSchedule& t : team_scheds_)
+        if (team != 0 && t.head1 == team && t.gang == all[person].gang) t.want_handout = true;
+}
+
+// (round 12): +0xB8 bit 0 of 0x4C3DD0's orderless arm (@0x4C4D33), the recode's
+// "a row man of a team schedule" (the same stand-in the pump below reads).
+bool World::team_row_man(std::size_t person) const {
+    for (const TeamSchedule& ts : team_scheds_)
+        for (const TeamRow& row : ts.rows)
+            if (row.man1 == person + 1) return true;
+    return false;
+}
+
+// The team tick 0x496DF0 (`if (+0x179) { 0x404877; +0x179 := 0 }`) per team,
+// after 0x4C3DD0's orderless arm (fL205-fL209, @0x4C4D33): a class-28 / 31 man with no order
+// (+0x54 == 0), not held (+0x84 & 0x80), with a gang, off the cell 0x6E1350 returns, who is a
+// row man (+0xB8 bit 0) of a team (+0xC0) sets that team's +0x179. (Its other arm, the
+// Return-to-Base of a non-row man, is the idle rule's: not ported here.) The pump runs on the
+// person-update tick, where 0x4C3DD0 and 0x496DF0 run.
+void World::pump_team_schedules() {
+    auto& all = entities_.all_mutable();
+    for (std::size_t k = 0; k < team_scheds_.size(); ++k) {
+        TeamSchedule& ts = team_scheds_[k];
+        for (const TeamRow& row : ts.rows) {
+            if (ts.want_handout) break;
+            const std::uint32_t m1 = row.man1;
+            if (m1 == 0 || m1 > all.size()) continue;
+            const Entity& m = all[m1 - 1];
+            if (!m.alive || !m.on_map() || m.arrested || m.custody || m.gang != ts.gang) continue;
+            if (m.raw_tag != 28 && m.raw_tag != 31) continue;   // 0x4C3DD0 is the 28 / 31 tick
+            const OrderQueue* q = orders_.queue(m1 - 1);
+            if (q && (q->has_current() || q->pending_count() != 0)) continue;
+            int bc = -1, br = -1;
+            if (!orders_.gang_base_of(m, bc, br)) continue;
+            if (m.fine_col == bc && m.fine_row == br) continue;
+            ts.want_handout = true;
+        }
+        if (!ts.want_handout) continue;
+        ts.want_handout = false;
+        std::vector<CapturedOrder> out;
+        team_handout(ts, out);
+        if (!out.empty()) meetings_.release_direct(ts.gang, out, entities_, orders_);
+    }
 }
 
 // 0x760880 â€” the lawyer's order-list gate, per order (the recode's lawyer
@@ -625,6 +1409,47 @@ int World::lawyer_order_refusal(std::size_t g, OrderKind kind,
         default:
             return kRefusalNotEnoughTime;   // default -> -1
     }
+}
+
+// 0x760880 walks the WHOLE list, the new order last. Per order the kind arms
+// (38 / 42 / 43 pass, 41 needs the cash, 39 / 40 the politics gates), and the sum of the Crime
+// table's order times (Crime.xtx rows 38-43: 12000 / 12000 / 12000 / 12000 / 0 / 0) must stay
+// <= 12000 (city+0x86E8) or the verdict is -1. The recode's lawyer list holds only the
+// book-booked lawyer orders, so only those kinds are walked (a stray non-lawyer kind in the queue
+// is not one of retail's list).
+int World::lawyer_list_refusal(std::size_t g, const Order& next) const {
+    if (g >= gangs_.size() || g > 3) return kRefusalNone;
+    const std::uint32_t law1 = gangs_[g].attorney_index1;
+    std::vector<const Order*> list;
+    if (law1 != 0) {
+        if (const OrderQueue* q = orders_.queue(law1 - 1)) {
+            if (const Order* c = q->current()) list.push_back(c);
+            for (const Order& o : q->pending()) list.push_back(&o);
+        }
+        if (planning())
+            for (const CapturedOrder& ce : week_plan(g).entries)
+                if (ce.unit_index1 == law1) list.push_back(&ce.order);
+    }
+    list.push_back(&next);
+    const auto lawyer_kind = [](OrderKind k) {
+        return k == OrderKind::EmployPolice || k == OrderKind::BribeOfficial ||
+               k == OrderKind::ResumeCrime || k == OrderKind::WithdrawCampaign ||
+               k == OrderKind::GoStraight || k == OrderKind::RunForOffice;
+    };
+    std::int64_t sum = 0;
+    for (const Order* o : list) {
+        if (!lawyer_kind(o->kind)) continue;
+        const int r = lawyer_order_refusal(g, o->kind, o->money);
+        if (r != kRefusalNone) return r;
+        const bool long_order = o->kind == OrderKind::EmployPolice ||
+                                o->kind == OrderKind::BribeOfficial ||
+                                o->kind == OrderKind::GoStraight ||
+                                o->kind == OrderKind::RunForOffice;
+        const auto row = static_cast<std::size_t>(o->kind);
+        sum += crime_table_ && row < crime_table_->size() ? (*crime_table_)[row].order_time
+                                                          : (long_order ? 12000 : 0);
+    }
+    return sum > 12000 ? kRefusalNotEnoughTime : kRefusalNone;
 }
 
 }  // namespace goc::core

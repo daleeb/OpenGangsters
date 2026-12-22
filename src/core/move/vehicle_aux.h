@@ -19,13 +19,44 @@
 // rail kinds keep their own draw (their phase writers are unread). The
 // phases, directions and door cursor round-trip in the GOCS v56 tail.
 //
-// The door wait (goal-10 phases 1 and 3, core/move/driving.cpp):
-// the boarding person's update opens his door every tick until 0x615360
-// reads fully open. Only tags 26 / 27 close it behind them (0x4BF5D0 and
-// 0x75E0E0 are the only callers of 0x615260); the gang classes 28 / 29 / 31
-// (0x4C3DD0, 0x6F22D0) ride with it open. Nobody closes it on alighting, so
-// a door stays open until the weekly re-seat 0x615B90 (dirs 0, phases 0xFF)
-// or the next tag-26 / 27 rider.
+// THE DOOR-SLOT API (gaptraffic r20; the car-door model a car goal 10 uses). A door is a part
+// index i of the car's type record; "past the count" means i >= +0x18 (and here also a car
+// whose parts are not set up yet, aux_n == 0xFF). Retail thunks and every caller in the corpus:
+//
+//   retail     thunk     recode               what it does
+//   0x615410   0x403C65  aux_pick_door        the door on the person's side, from the cursor +0x24
+//                                             (moves past the pick). Callers 0x4BFEE0, 0x4C5940,
+//                                             0x582290, 0x744B60, 0x75ED20: the goal setups that
+//                                             store the door in the goal (+0x16) before the walk.
+//   0x615140   0x402F54  door_point_615140    the Pos6 a person stands at / is set down at for door
+//                                             i (the car's Pos6 + the part offset at the facing,
+//                                             normalised); past the count: the car's own Pos6.
+//                                             Callers: the pick sites above and every boarding /
+//                                             alighting goal (0x425A90, 0x4BF5D0, 0x4C3DD0,
+//                                             0x516A70, 0x5815C0, 0x6F22D0, 0x743CE0, 0x75E0E0).
+//   0x615240   0x4050FB  aux_open             dir[i] := +1; past the count: nothing.
+//   0x615360   0x4077DE  aux_fully_open       max - phase == 1; past the count: true (no wait).
+//                                             0x615240 and 0x615360 are called together, every
+//                                             tick of the door wait, by 0x425A90, 0x4BF5D0,
+//                                             0x4C3DD0, 0x516A70, 0x5815C0, 0x6F22D0, 0x743CE0,
+//                                             0x75E0E0.
+//   0x615260   0x4085A8  aux_close            dir[i] := -1. Only 0x4BF5D0 / 0x75E0E0 (tags 26 / 27).
+//   0x6152B0   0x404192  aux_close_all        every dir := -1 (memset +0x20, +0x18 bytes of 0xFF).
+//                                             Only 0x4C3DD0 (L611), 0x5815C0 and
+//                                             0x743CE0: the boarding driver hides and
+//                                             shuts the car (round 19; driving.cpp Board).
+//   0x6153F0   0x408FB7  aux_phase            the phase, -1 past the count. Only the draw 0x5C8F80.
+//
+// The car does not move while any part is open: 0x611300 L245 waits until every phase is
+// 0xFF (vehicle_mover.cpp). Nobody closes a door on alighting, so a door left open by a rider
+// who never shut it stays open until the weekly re-seat 0x615B90 (dirs 0, phases 0xFF) or the
+// next closer. The door wait itself is core/move/driving.cpp (door_wait: goal-10 phases 1 / 3).
+//
+// Not part of this model: the vehicle's +0x14C / +0x150 unit arrays (MoverSeatTimer, 12-byte
+// units, typeRec[10] per side). Retail never arms a unit: the arming routine 0x617840 (thunk
+// 0x403274, side by 0x6179C0) and its helpers 0x617910 / 0x617970 / 0x617B00 are unreferenced
+// So 0x611300
+// always skips them.
 #pragma once
 
 #include <cstdint>
@@ -87,17 +118,34 @@ inline void aux_open(Entity& e, std::size_t i) {    // 0x615240
 inline void aux_close(Entity& e, std::size_t i) {   // 0x615260
     if (e.aux_n != 0xFF && i < e.aux_n) e.aux_dir[i] = -1;
 }
+// 0x6152B0 (thunk 0x404192): every part's direction := -1 (memset +0x20, +0x18 bytes of 0xFF).
+inline void aux_close_all(Entity& e) {
+    if (e.aux_n == 0xFF) return;
+    for (std::size_t i = 0; i < e.aux_n && i < e.aux_dir.size(); ++i) e.aux_dir[i] = -1;
+}
 // 0x615360: past the count reads true.
 inline bool aux_fully_open(const Entity& e, std::size_t i, const VehicleAuxTable& t) {
     if (e.aux_n == 0xFF || i >= e.aux_n) return true;
     return t.max_of(e.sprite_row, i, e.facing) - e.aux_phase[i] == 1;
 }
 
+// A: the heading +0x4A of a road vehicle. Retail derives the facing from it (0x606050 /
+// 0x5FA320 after the step; 0x605FE0 / 0x606100 / 0x5FA3D0 at init / re-seat):
+// facing +0x0E = (heading + (s8)+0x4B) mod n, n = the type record's byte 0. The recode's movers write
+// the facing directly and the +0x4B offset is held in Entity::heading_off, so the heading is the
+// facing taken back through the offset (CHOICE: derived, not stored; the same value, retail's
+// stored byte is the source of both until the VehicleScript player 0x613DC0 writes it).
+inline std::uint8_t vehicle_heading(const Entity& e, std::size_t n) {
+    if (n == 0) n = 16;
+    const int off = static_cast<int>(e.heading_off) % static_cast<int>(n);
+    return static_cast<std::uint8_t>((static_cast<int>(e.facing) - off + static_cast<int>(n)) %
+                                     static_cast<int>(n));
+}
+
 // 0x615410: the part on the person's side of the car, scanning from the
 // door cursor +0x24 (which then moves past the pick). The side axis is x
-// when the heading +0x4A is 0 or half the heading count, else y. Reduction:
-// the recode keeps no +0x4A, so the facing +0x0E stands in for it (the
-// vehicle update derives one from the other).
+// when the heading +0x4A is 0 or half the type record's byte 0 (n >> 1), else y; the
+// part offsets are read at the facing +0x0E.
 inline std::uint8_t aux_pick_door(Entity& car, const Entity& person,
                                   const VehicleAuxTable& t) {
     if (car.aux_n == 0xFF) aux_init(car, t);
@@ -106,8 +154,10 @@ inline std::uint8_t aux_pick_door(Entity& car, const Entity& person,
         car.aux_cursor = 0;
         return 0;
     }
-    const std::size_t half = t.facings(car.sprite_row) / 2;
-    const bool x_axis = car.facing == 0 || car.facing == half;
+    const std::size_t nf = t.facings(car.sprite_row);
+    const std::size_t half = (nf == 0 ? 16 : nf) / 2;
+    const std::uint8_t heading = vehicle_heading(car, nf);
+    const bool x_axis = heading == 0 || heading == half;
     const int dx = 96 * (static_cast<int>(person.fine_col) - car.fine_col) -
                    car.sub_x + person.sub_x;
     const int dy = 96 * (static_cast<int>(person.fine_row) - car.fine_row) -
@@ -123,6 +173,29 @@ inline std::uint8_t aux_pick_door(Entity& car, const Entity& person,
     // No part on that side: LABEL_10 returns the cursor after one more step.
     car.aux_cursor = static_cast<std::uint8_t>((car.aux_cursor + 1) % n);
     return car.aux_cursor;
+}
+
+// B: 0x615140, the point a person is set down at when he alights through door
+// `door`: the car's Pos6, plus (when door < count) the part's offset bytes +0 / +1 at the car's
+// facing +0x0E added to the subs, then 0x609170 normalises each axis:
+// x = (96 * (x + 200) + sub) / 96 - 200, sub = (96 * (x + 200) + sub) % 96. A door at or past the
+// count (or 0xFF, no door picked) leaves the Pos6 as the car's.
+struct DoorPoint {
+    int col = 0, row = 0, sub_x = 0, sub_y = 0;
+};
+inline DoorPoint door_point_615140(const Entity& car, std::size_t door,
+                                   const VehicleAuxTable& t) {
+    DoorPoint o{car.fine_col, car.fine_row, car.sub_x, car.sub_y};
+    if (car.aux_n == 0xFF || door >= car.aux_n) return o;
+    const auto off = t.off_of(car.sprite_row, door, car.facing);
+    const auto norm = [](int cell, int sub, int& cell_out, int& sub_out) {
+        const int total = 96 * (cell + 200) + sub;
+        cell_out = total / 96 - 200;
+        sub_out = total % 96;
+    };
+    norm(car.fine_col, car.sub_x + off.x, o.col, o.sub_x);
+    norm(car.fine_row, car.sub_y + off.y, o.row, o.sub_y);
+    return o;
 }
 
 // 0x615B90: the weekly re-seat closes every part.

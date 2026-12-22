@@ -113,7 +113,7 @@ void WitnessSystem::on_gangster_seen(MarkerWitness& m, std::size_t cell_index,
                                      EntityStore& entities,
                                      std::vector<GangDef>& gangs,
                                      std::uint64_t tick, int human_gang,
-                                     std::vector<WitnessPost>& posts) {
+                                     std::vector<WitnessPost>& posts, IRng* rng) {
     auto& all = entities.all_mutable();
     if (src1 == 0 || src1 > all.size()) return;
     Entity& src = all[src1 - 1];
@@ -124,6 +124,8 @@ void WitnessSystem::on_gangster_seen(MarkerWitness& m, std::size_t cell_index,
     h = fnv(h, static_cast<std::uint32_t>(cell_index));
     h = fnv(h, static_cast<std::uint32_t>(tick));
     h = fnv(h, static_cast<std::uint32_t>(tick >> 32));
+    // 0x5A3C90's roll is the shared stream's rand (tag 0x1C4) & 0xFF.
+    if (rng) h = rng->next_u32();
     if ((h & 255u) <= src.stealth) return;
     const auto post = [&](int owner) {
         WitnessPost p;
@@ -131,7 +133,6 @@ void WitnessSystem::on_gangster_seen(MarkerWitness& m, std::size_t cell_index,
         p.owner_gang = owner;
         p.cell_index = cell_index;
         if (owner == human_gang) posts.push_back(p);
-        else ++posts_ai_;
     };
     const int owner = owner_against(home, src);
     // Arm 1: src stands ON the keeper's home cell (+0x3E/+0x3F) — the
@@ -146,7 +147,7 @@ void WitnessSystem::on_gangster_seen(MarkerWitness& m, std::size_t cell_index,
     m.count = static_cast<std::uint8_t>((m.count + 1) & 3);
     on_witnessed(src, owner, gangs);
     // 1 in 7 (rand % 7, call tag 0x1C5) names src to the owner (0x4615A0).
-    if (fnv(h ^ 0x9E3779B9u, 0x1C5u) % 7u == 0u)
+    if ((rng ? rng->next_u32() : fnv(h ^ 0x9E3779B9u, 0x1C5u)) % 7u == 0u)
         src.identity_known_mask = static_cast<std::uint8_t>(
             src.identity_known_mask | (1u << static_cast<unsigned>(owner)));
     post(owner);
@@ -154,8 +155,22 @@ void WitnessSystem::on_gangster_seen(MarkerWitness& m, std::size_t cell_index,
 
 void WitnessSystem::tick(EntityStore& entities, const CityGrid& grid,
                          std::vector<GangDef>& gangs, int human_gang,
-                         std::vector<WitnessPost>& posts) {
-    const std::uint64_t tick = ++serial_;
+                         std::vector<WitnessPost>& posts, IRng* rng) {
+    // The legacy one-pass form (the pins and the pre-S2 order): the tails of every gangster, then the
+    // keepers. World::run_person_updates runs the two halves where retail does.
+    begin_tick(entities);
+    auto& all = entities.all_mutable();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const std::uint32_t key =
+            (static_cast<std::uint32_t>(all[i].fine_row) << 16) | all[i].fine_col;
+        gangster_tail(i, prev_cell_[i] != key, entities, grid, gangs);
+    }
+    keeper_pass(entities, grid, gangs, human_gang, posts, rng);
+}
+
+// The heavy tick's serial (++ once a heavy update) and the latch seeded for men new to the store.
+void WitnessSystem::begin_tick(EntityStore& entities) {
+    ++serial_;
     auto& all = entities.all_mutable();
     // S25: a man the latch has not seen yet is seeded with his cell, not "none". Retail's
     // broadcast fires only when the gangster's own move step changes his cell inside one
@@ -164,12 +179,22 @@ void WitnessSystem::tick(EntityStore& entities, const CityGrid& grid,
     // not when he first appears in the store. The "none" seed made every gangster on the
     // map broadcast on the first heavy tick, section 5's free men standing on their
     // business cells among them (c5939650; telegram_seen_rival_gate_is_a_byte_ai9).
-    // CHOICE (the tick-latch reduction): a man's move on the very tick he joins the store
-    // is not broadcast.
+    // CHOICE (the tick-latch reduction, tick() only): a man's move on the very tick he joins the
+    // store is not broadcast. The per-actor tail (World::run_person_updates) compares the cell
+    // before and after his own move step, as retail does, and has no latch.
     while (prev_cell_.size() < all.size()) {
         const Entity& e = all[prev_cell_.size()];
         prev_cell_.push_back((static_cast<std::uint32_t>(e.fine_row) << 16) | e.fine_col);
     }
+}
+
+// 1. One gangster's Update tail: the 0x462820 pass on its 64-tick phase, and when his own move step
+// changed his cell the vt+0x88(radius 1, code 9, mask 1) broadcast (setPending on every keeper around him).
+void WitnessSystem::gangster_tail(std::size_t i, bool moved, EntityStore& entities, const CityGrid& grid,
+                                  std::vector<GangDef>& gangs) {
+    auto& all = entities.all_mutable();
+    if (i >= all.size()) return;
+    const std::uint64_t tick = serial_;
     const auto master_index = [&](std::uint32_t c, std::uint32_t r) -> long long {
         const Cell* cell = grid.at(c, r);
         if (!cell) return -1;
@@ -183,40 +208,50 @@ void WitnessSystem::tick(EntityStore& entities, const CityGrid& grid,
         if (cell->type < 1 || cell->type > 11 || !cell->occupied) return -1;
         return static_cast<long long>(cell - grid.cells().data());
     };
-    // 1. The gangsters' Update tails: cell-change broadcast + 0x462820.
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        Entity& e = all[i];
-        if (e.kind != EntityKind::Person || !gangster_tag(e.raw_tag)) continue;
-        if (!e.on_map()) continue;
-        if ((static_cast<std::uint64_t>(i) + tick) % 64 == 0)
-            territory_update(e, grid, gangs);
-        const std::uint32_t key =
-            (static_cast<std::uint32_t>(e.fine_row) << 16) | e.fine_col;
-        if (prev_cell_[i] == key) continue;
-        prev_cell_[i] = key;
-        // vt+0x88(radius 1, code 9, mask 1, now 0): setPending on every
-        // keeper around him (the last writer wins the one slot).
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const int c = static_cast<int>(e.fine_col) + dx;
-                const int r = static_cast<int>(e.fine_row) + dy;
-                if (c < 0 || r < 0) continue;
-                const long long mi = master_index(static_cast<std::uint32_t>(c),
-                                                  static_cast<std::uint32_t>(r));
-                if (mi < 0) continue;
-                set_pending(keeper(static_cast<std::size_t>(mi)),
-                            static_cast<std::uint32_t>(i + 1), 9);
-            }
-    }
-    // 2. Every keeper's 0x5A40A0 Update.
+    Entity& e = all[i];
+    if (e.kind != EntityKind::Person || !gangster_tag(e.raw_tag)) return;
+    if (!e.on_map()) return;
+    if ((static_cast<std::uint64_t>(i) + tick) % 64 == 0)
+        territory_update(e, grid, gangs);
+    const std::uint32_t key =
+        (static_cast<std::uint32_t>(e.fine_row) << 16) | e.fine_col;
+    if (prev_cell_.size() > i) prev_cell_[i] = key;
+    if (!moved) return;
+    // vt+0x88(radius 1, code 9, mask 1, now 0): setPending on every
+    // keeper around him (the last writer wins the one slot).
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int c = static_cast<int>(e.fine_col) + dx;
+            const int r = static_cast<int>(e.fine_row) + dy;
+            if (c < 0 || r < 0) continue;
+            const long long mi = master_index(static_cast<std::uint32_t>(c),
+                                              static_cast<std::uint32_t>(r));
+            if (mi < 0) continue;
+            set_pending(keeper(static_cast<std::size_t>(mi)),
+                        static_cast<std::uint32_t>(i + 1), 9);
+        }
+}
+
+// 2. Every keeper's 0x5A40A0 Update.
+void WitnessSystem::keeper_pass(EntityStore& entities, const CityGrid& grid, std::vector<GangDef>& gangs,
+                                int human_gang, std::vector<WitnessPost>& posts, IRng* rng,
+                                const std::vector<std::size_t>* occupied) {
+    const std::uint64_t tick = serial_;
     const auto& cells = grid.cells();
-    for (std::size_t ci = 0; ci < keepers_.size() && ci < cells.size(); ++ci) {
+    // 0x5A40A0: ascending cell order, with the live occupancy test below.
+    const auto n = occupied ? occupied->size() : cells.size();
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t ci = occupied ? (*occupied)[k] : k;
+        if (ci >= keepers_.size()) break;
         MarkerWitness& m = keepers_[ci];
         const Cell& home = cells[ci];
         if (!home.occupied) continue;   // no keeper on this cell
-        // ++tick; every 64th — the phase (init2's rand & 0xFF stand-in) is
-        // (cell index * 37), so the byte is a pure function of the serial.
-        m.tick = static_cast<std::uint8_t>(ci * 37u + tick);
+        // 0x5A40A0: ++(+0x44), every 64th (&0x3F == 0). The byte is the keeper's own (r13): the make's
+        // roll (0x5A2CD0 rand(0x1B9), or the file's 0x44CC60 / 0x5A3140 byte) plus one
+        // per tick since = occ_phase + serial. A keeper with no byte on record (a pre-v280 save) keeps the
+        // old stand-in phase (cell index * 37), named.
+        const std::uint32_t phase = home.occ_phase_set ? home.occ_phase : static_cast<std::uint32_t>(ci * 37u);
+        m.tick = static_cast<std::uint8_t>(phase + tick);
         if ((m.tick & 0x3F) != 0) continue;
         prune(m, home.fine_col, home.fine_row, entities, gangs);
         if (m.pending1) {   // 0x5A3C70
@@ -224,7 +259,7 @@ void WitnessSystem::tick(EntityStore& entities, const CityGrid& grid,
             const std::uint8_t code = m.pending_code;
             if (code == 9)
                 on_gangster_seen(m, ci, home, s1, entities, gangs, tick,
-                                 human_gang, posts);
+                                 human_gang, posts, rng);
             // Code 22 (squad violence: the 0x480A90 / 0x480C60 message
             // pair) has no producer in the recode yet.
             m.pending1 = 0;

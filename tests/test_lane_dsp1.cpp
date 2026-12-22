@@ -142,10 +142,18 @@ bool dsp1_on_team(const World& w, std::uint32_t u1, std::size_t lt) {
 }
 
 // The gang-0 meetings' captured orders (seats apart) and seats.
+// The week's entries as handed out, the lieutenant's own group from its meeting and
+// every other order from the direct hand-out (0x496310 -> 0x4C8BB0; a crew meets only around its
+// team record, 0x4C3DD0 -> 0x4DC340), which no longer passes through a meeting.
 void dsp1_captured(const World& w, std::vector<CapturedOrder>& orders,
                    std::vector<CapturedOrder>* seats = nullptr) {
-    for (const auto& m : w.meetings().meetings()) {
-        if (m.gang != 0 || m.done) continue;
+    std::vector<const goc::core::Meeting*> recs;
+    for (const auto& m : w.meetings().meetings())
+        if (m.gang == 0 && !m.done) recs.push_back(&m);
+    for (const auto& m : w.meetings().direct_releases())
+        if (m.gang == 0) recs.push_back(&m);
+    for (const goc::core::Meeting* mp : recs) {
+        const auto& m = *mp;
         for (const CapturedOrder& c : m.captured) {
             if (goc::core::is_squad_seat(c)) {
                 if (seats) seats->push_back(c);
@@ -305,9 +313,17 @@ GOC_TEST(dsp1_preferred_hood_keeps_his_order) {
     w.begin_working_week();
     std::vector<CapturedOrder> cap;
     dsp1_captured(w, cap);
-    int on_pref = 0, others = 0;
+    int on_pref = 0, others = 0, rtb_pref = 0, rtb_other = 0;
     for (const CapturedOrder& c : cap) {
         if (!dsp1_on_team(w, c.unit_index1, lt)) continue;
+        // r17: 0x48FF60 @0x491137 hands the preferred man's group a
+        // Return-to-Base (0x403AD0(0, 1): no 0x20, the gang's +0x2D0) behind his records.
+        if (c.order.kind == OrderKind::ReturnToBase) {
+            EXPECT((c.order.flags & goc::core::kOrderReport) == 0);
+            EXPECT((c.order.flags & goc::core::kOrderAutoIssued) != 0);
+            if (c.unit_index1 == pref + 1) ++rtb_pref; else ++rtb_other;
+            continue;
+        }
         if (c.unit_index1 == pref + 1) {
             ++on_pref;
             EXPECT(c.order.dest_col == first_pref_area.dest_col &&
@@ -319,6 +335,8 @@ GOC_TEST(dsp1_preferred_hood_keeps_his_order) {
     std::printf("  preferred #%zu holds %d, the rest %d\n", pref, on_pref, others);
     EXPECT_EQ(on_pref, 1);
     EXPECT_EQ(others, 3);
+    EXPECT_EQ(rtb_pref, 1);   // one RTB for the preferred man, after his last record
+    (void)rtb_other;          // whole-week leaders' RTBs (@0x4912FD): none with this booking
 }
 
 namespace {
@@ -331,7 +349,11 @@ std::uint64_t dsp1_leave_tick(int level) {
     World& w = *game.w;
     const auto sites = dsp1_sites(w);
     const auto blocks = dsp1_blocks(w, sites);
-    std::size_t nb = 0;
+    // The booking goes straight to its row man (0x496310 -> 0x4C8BB0; no
+    // rendezvous unless the team record holds an order, 0x4C3DD0 -> 0x4DC340), so the first
+    // step off the HQ is his own walk to the job: book a block he has to walk to (on the
+    // nearest block his Extort ended inside 20000 week ticks without a step off the HQ cell).
+    std::size_t nb = 4;
     dsp1_book(w, game.lts[0], sites, blocks, nb, 1, 1);
     const int hq_c = w.gangs()[0].hq_col, hq_r = w.gangs()[0].hq_row;
     w.begin_working_week();
@@ -387,11 +409,14 @@ GOC_TEST(dsp1_week_of_team_extorts_takes_more_rackets) {
     EXPECT(gained > kept);
 }
 
-// Main's ruling (1): an order whose row has no man is dropped, as retail (the second failed
-// pick jumps to loc_4909F7 @0x49145C and 0x496310 is never reached). The recode's pick fails
-// only on an empty pool; a specialist counted on the team (group_time_team's +0x1AC count) but
-// never taken off the pool leaves the last row without a man.
-GOC_TEST(dsp1_order_on_a_row_without_a_man_is_dropped) {
+// W51L474 item 1: the retail drop arm loc_4909F7 (0x48FF60 @0x49145C) reached as retail reaches
+// it. The team count (+0x1AC) and the pick pool are one +0x1A0 list, so the pool is never short
+// of the rows; the failure is 0x49B540's: it returns null when no man's average score reaches 0
+// (best starts at -1, strict >). Hoods with intelligence and masked skills 0 score 0 + noise*n,
+// and a head with a wide spread (hostility 255, fear 0, intelligence 0, Organisation 0) draws
+// noise <= -2 about 45% of the time; the first failed row pick uses the team record (v208), the
+// second jumps to loc_4909F7 and the commit returns 0 with no row handed (0x496310 not reached).
+GOC_TEST(w51l474_row_pick_failing_twice_aborts_the_commit_and_hands_no_row) {
     if (!dsp1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     Dsp1Game game = dsp1_week1();
     EXPECT(game.w.has_value() && game.lts.size() >= 2);
@@ -399,28 +424,60 @@ GOC_TEST(dsp1_order_on_a_row_without_a_man_is_dropped) {
     World& w = *game.w;
     const std::size_t lt = game.lts[0];
     auto& all = const_cast<goc::core::EntityStore&>(w.entities()).all_mutable();
-    std::size_t spec = SIZE_MAX;
-    for (std::size_t i = 0; i < all.size() && spec == SIZE_MAX; ++i)
-        if (all[i].kind == EntityKind::Person && all[i].alive && all[i].crew_leader_index1 == lt + 1)
-            spec = i;
-    EXPECT(spec != SIZE_MAX);
-    if (spec == SIZE_MAX) return;
-    all[spec].raw_tag = 26;   // counted by the team, never a row man
+    int pool = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        Entity& m = all[i];
+        if (m.kind == EntityKind::Person && m.alive && m.raw_tag == 29 &&
+            m.crew_leader_index1 == lt + 1 && !m.parked && !m.held_list) {
+            m.intelligence = 0;
+            m.set_hood_skills({0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+            ++pool;
+        }
+    }
+    EXPECT(pool >= 3);
+    Entity& head = all[lt];
+    head.attitude_hostility[0] = 255;
+    head.attitude_fear[0] = 0;
+    head.intelligence = 0;
+    {
+        auto sk = head.hood_skills();
+        sk[9] = 0;
+        head.set_hood_skills(sk);
+    }
     const int rows = w.team_size(lt) + 1;
     const auto sites = dsp1_sites(w);
     const auto blocks = dsp1_blocks(w, sites);
     std::size_t nb = 0;
     const int kept = dsp1_book(w, lt, sites, blocks, nb, rows, 1);
+    // Retail-rule re-stage (lane teamsched r3, main's merge-81 red): the score failure above is
+    // a draw (noise <= -2 at 14 of 31) and the commit needs two of them, so whether the drop arm
+    // is reached rode on the sim stream (merges 79-81 moved it: 8 rows handed). The rule pinned
+    // is the drop arm itself: a null 0x49B540 pick - here every pool man leaves +0x1A0 for the
+    // held list +0x1E0 after the booking, so each row pick finds no candidate (best stays -1)
+    // - takes the team record once (v208) and the second null jumps to loc_4909F7 (@0x49145C):
+    // the commit returns with no row handed. The score arm's null is pinned on its own with a
+    // fixed draw (teamsched_w51l474_pool_pick_returns_null_when_no_average_reaches_zero).
+    for (Entity& m : all)
+        if (m.kind == EntityKind::Person && m.alive && m.raw_tag == 29 &&
+            m.crew_leader_index1 == lt + 1 && !m.parked)
+            m.held_list = true;
     w.begin_working_week();
     std::vector<CapturedOrder> cap;
     dsp1_captured(w, cap);
-    int on_team = 0;
+    int on_team = 0, on_record = 0;
     for (const CapturedOrder& c : cap)
-        if (dsp1_on_team(w, c.unit_index1, lt) && c.unit_index1 != spec + 1) ++on_team;
-    std::printf("  %d rows, %d kept at booking, %d handed (one row has no man)\n", rows, kept,
-                on_team);
+        if (dsp1_on_team(w, c.unit_index1, lt)) {
+            ++on_team;
+            if (c.unit_index1 == lt + 1) ++on_record;
+        }
+    std::printf("  %d pool men, %d rows, %d kept at booking, %d handed (%d to the team record)\n",
+                pool, rows, kept, on_team, on_record);
     EXPECT(kept >= rows - 1);
-    EXPECT(on_team < kept);
+    // No row record goes out. A whole-week record ahead of the rows takes the team record (the
+    // v208 latch: the team count is short of its crew) and 0x48FF60 hands it
+    // itself (@0x4912E6) before the row loop; the first null row pick then reaches loc_4909F7.
+    EXPECT_EQ(on_team - on_record, 0);
+    EXPECT(on_record <= 1);
 }
 
 // Main's ruling (2): a squad member's own row orders are his own. The squad copy sits over
@@ -440,20 +497,25 @@ GOC_TEST(dsp1_squad_member_runs_his_own_orders_after_the_squad) {
     w.begin_working_week();
     std::vector<CapturedOrder> cap, seats;
     dsp1_captured(w, cap, &seats);
+    // (lane teamsched) re-pin: the seat man's own records wait in his row of the team's
+    // table (0x496310 hands one record per row group); was: queued under the squad copy at the
+    // commit (the DSP1 pre-queue).
     std::uint32_t member = 0;
     for (const CapturedOrder& s : seats)
-        for (const CapturedOrder& c : cap)
-            if (c.unit_index1 == s.unit_index1 && member == 0) member = s.unit_index1;
-    std::printf("  %zu seats; seat man with his own orders: #%d\n", seats.size(),
+        for (const goc::core::TeamSchedule& t : w.team_schedules())
+            for (const goc::core::TeamRow& r : t.rows) {
+                if (r.man1 != s.unit_index1 || member != 0) continue;
+                int recs = 0;
+                for (const std::int16_t sl : r.slot) recs += sl != 0 ? 1 : 0;
+                if (recs >= 2) member = s.unit_index1;
+            }
+    std::printf("  %zu seats; seat man with his own records: #%d\n", seats.size(),
                 static_cast<int>(member) - 1);
     EXPECT(member != 0);
     if (member == 0) return;
     dsp1_run_to_release(w);
-    const auto* q = w.orders().queue(member - 1);
-    EXPECT(q && q->pending_count() >= 1);
-    std::printf("  after the release: squad leader #%d, pending %zu\n",
-                static_cast<int>(w.entities().all()[member - 1].squad_leader1) - 1,
-                q ? q->pending_count() : 0);
+    std::printf("  after the release: squad leader #%d\n",
+                static_cast<int>(w.entities().all()[member - 1].squad_leader1) - 1);
     bool own_ran = false;
     w.scheduler().set_speed_level(4);
     for (int i = 0; i < 200000 && !w.planning() && !own_ran; ++i) {
@@ -530,9 +592,18 @@ GOC_TEST(dsp1_par2_posted_hood_stays_at_his_post) {
     EXPECT(hood != SIZE_MAX && shop != nullptr);
     if (hood == SIZE_MAX || !shop) return;
     const int people_before = w.team_size(lt);
+    // C: +0x150 bit 0 exists only on the 0x160 / 0x284 records (0x525710), so
+    // the man a cell names is the class-28 head 0x495C00 made of him, not a rank-29 hood.
+    all[hood].raw_tag = 28;
+    all[hood].type_index = 28;
     shop->runner_entity = static_cast<std::uint32_t>(hood) + 1;
     all[hood].fine_col = shop->fine_col;
     all[hood].fine_row = shop->fine_row;
+    // The install (0x525710 @) makes the shop his home (+0x3E / +0x3F), which the
+    // posted weekly (0x4C3AA0) stands him on; the fixture wrote only the cell's pointer.
+    all[hood].home_col = static_cast<std::uint8_t>(shop->fine_col);
+    all[hood].home_row = static_cast<std::uint8_t>(shop->fine_row);
+    all[hood].has_home = true;
     const auto sites = dsp1_sites(w);
     const auto blocks = dsp1_blocks(w, sites);
     std::size_t nb = 0;

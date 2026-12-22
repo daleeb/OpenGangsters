@@ -114,8 +114,13 @@ GOC_TEST(pt7_hoods_walk_in_set_0_outside_a_bout) {
                 if (b.self == i) fighting = true;
             if (fighting) continue;
             ++hood_samples;
-            if (e.anim_set != 0 && e.anim_set != 7) ++bad_set;
-            if (e.action <= 2 && weapon_row(e.anim_id)) ++bad_anim;
+            // A Shoot executor (goal 3, the shadow of 3.A) plays his weapon set's draw / aim /
+            // fire rows (0x5D7110 case 3, 0x6F65C0 L25 restores 0 / 7 only when the goal pops): the rule is
+            // for a hood who is neither in a bout nor shooting.
+            if (e.anim_set != 0 && e.anim_set != 7 && w->debug_look_goal(i) != 3) ++bad_set;
+            // The same exemption for the rows: a Shoot executor (goal 3) walks / stands in his weapon set
+            // (0x5D7110 case 3) until 0x6F65C0 L25 restores 0 / 7 when the goal pops.
+            if (e.action <= 2 && weapon_row(e.anim_id) && w->debug_look_goal(i) != 3) ++bad_anim;
         }
     }
     std::printf("  samples %d (hood samples outside a bout %d)\n", samples, hood_samples);

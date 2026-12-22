@@ -208,7 +208,7 @@ GOC_TEST(v1_clipboard_colour_lists_are_the_commands_lists) {
     for (auto& e : all)
         if (e.kind == EntityKind::Person && e.gang == g) {
             e.identity_known_mask |= static_cast<std::uint8_t>(1u << h);
-            if (e.alive && !e.convicted && e.source_section != 15 && e.raw_tag >= 28 &&
+            if (e.alive && !e.convicted && !e.held_list && e.source_section != 15 && e.raw_tag >= 28 &&
                 e.raw_tag <= 31)
                 ++members;
         }
@@ -236,8 +236,34 @@ GOC_TEST(v1_clipboard_colour_lists_are_the_commands_lists) {
     boss.burning = true;
     EXPECT(has(rows_of(), b1 - 1));
     boss.burning = false;
+    boss.falling = true;   // state 1 survives both command tests, 0x501C80 L115,160
+    EXPECT(has(rows_of(), b1 - 1));
+    const auto commands = bk::clipboard_people(rig.bx(), 11);
+    EXPECT(std::any_of(commands.begin(), commands.end(),
+                       [&](const auto& row) { return row.ent == b1 - 1; }));
+    boss.falling = false;
     EXPECT(!has(rows_of(), b1 - 1));
     boss.alive = true;
+    // 0x501C80: a dead man on the pool or parked list is
+    // still known, but +0x1E0 is not reached by the team's 0x502240.
+    const auto hood = std::find_if(rows.begin(), rows.end(), [&](std::size_t i) {
+        return i < all.size() && all[i].raw_tag == 29;
+    });
+    EXPECT(hood != rows.end());
+    if (hood != rows.end()) {
+        auto& man = all[*hood];
+        man.alive = false;
+        man.died = true;
+        man.purged = false;
+        man.delisted = false;
+        man.held_list = true;
+        EXPECT(!has(rows_of(), *hood));
+        man.held_list = false;
+        man.parked = true;
+        EXPECT(has(rows_of(), *hood));
+        man.identity_known_mask = 0;
+        EXPECT(!has(rows_of(), *hood));
+    }
     // An unknown member is not listed.
     boss.identity_known_mask &= static_cast<std::uint8_t>(~(1u << h));
     EXPECT(!has(rows_of(), b1 - 1));
@@ -258,8 +284,16 @@ GOC_TEST(v1_vacant_buy_stands_500_ticks) {
     if (!grid) return;
     goc::core::Cell* shop = free_shop(*grid);
     std::size_t man = SIZE_MAX;
+    // (lane people2): the done path books the record on the buyer's +0xC0
+    // (0x4C5D70 @0x4C5E74-@0x4C5E83) and on nobody without one, so the buyer is a team man (the
+    // retail order book plans for teams); the first raw-29 man of Scene1 is on no team.
     for (int tag : {29, 28}) {
-        for (int gg = 0; gg < 4 && man == SIZE_MAX; ++gg) man = live_member(w, gg, tag);
+        const auto& all = w.entities().all();
+        for (std::size_t i = 0; i < all.size() && man == SIZE_MAX; ++i)
+            if (all[i].kind == EntityKind::Person && all[i].alive && all[i].gang >= 0 &&
+                all[i].gang < 4 && all[i].raw_tag == tag &&
+                w.orders().own_team_link(static_cast<std::uint32_t>(i) + 1) != 0)
+                man = i;
         if (man != SIZE_MAX) break;
     }
     EXPECT(shop != nullptr && man != SIZE_MAX);
@@ -272,6 +306,7 @@ GOC_TEST(v1_vacant_buy_stands_500_ticks) {
     EXPECT(park_near(w, man, fc, fr));
     goc::core::Order buy;
     buy.kind = goc::core::OrderKind::BuyPremises;
+    buy.flags = goc::core::kOrderReport;   // 0x48F860 L83 0x20 (0x4C5D70)
     buy.dest_col = fc;
     buy.dest_row = fr;
     buy.money = 800;
@@ -421,4 +456,76 @@ GOC_TEST(v1_blazing_lot_without_occupier_keeps_its_closure) {
     EXPECT_EQ(static_cast<int>(m->known_mask), 3);
     EXPECT((m->order_flags & 0x80) != 0);
     EXPECT_EQ(static_cast<int>(m->works_state), 3);
+}
+
+GOC_TEST(ext_clipboard_juror_fill_502C40) {
+    rev3::BookRig rig{"ext_juror"};
+    if (!rig.load()) { std::puts("  SKIP: no scene"); return; }
+    namespace bk = goc::game::ui::book;
+    auto& grid = *const_cast<goc::core::CityGrid*>(rig.world.grid());
+    auto* shop = free_shop(grid);
+    const int h = rig.human();
+    EXPECT(shop && h >= 0 && h < 4);
+    if (!shop || h < 0 || h >= 4) return;
+    for (auto& c : grid.cells_mutable()) c.occ_juror_mark = 0;
+    shop->occ_juror_mark = static_cast<std::uint8_t>(h + 1);
+    shop->occ_bribed = 0;
+    const auto people = bk::clipboard_people(rig.bx(), 25);
+    EXPECT_EQ(people.size(), std::size_t{1});
+    if (people.empty()) return;
+    EXPECT_EQ(people.front().keeper_col, shop->fine_col);
+    EXPECT_EQ(people.front().keeper_row, shop->fine_row);
+    EXPECT(!people.front().sur.empty() && !people.front().tick);
+    EXPECT(bk::clipboard_people(rig.bx(), 55).empty());
+    shop->occ_bribed = static_cast<std::uint8_t>(1u << h);
+    const auto paid = bk::clipboard_people(rig.bx(), 55);
+    EXPECT_EQ(paid.size(), std::size_t{1});
+    if (!paid.empty()) EXPECT(!paid.front().tick && paid.front().text == people.front().text);
+    shop->occ_juror_mark = static_cast<std::uint8_t>((h + 1) % 4 + 1);
+    EXPECT(bk::clipboard_people(rig.bx(), 25).empty());
+    shop->occ_juror_mark = static_cast<std::uint8_t>(h + 1);
+    shop->type = 7;
+    EXPECT(bk::clipboard_people(rig.bx(), 25).empty());
+    shop->type = 9;
+    EXPECT_EQ(bk::clipboard_people(rig.bx(), 25).size(), std::size_t{1});
+    shop->occupied = 0;
+    EXPECT(bk::clipboard_people(rig.bx(), 25).empty());
+}
+
+GOC_TEST(ext_law_gangless_suspect_faction_460120) {
+    goc::core::EntityStore people;
+    Entity e;
+    e.kind = EntityKind::Person;
+    e.gang = -1;
+    people.add(e);
+    e.gang = 0;
+    people.add(e);
+    goc::core::JusticeSystem justice;
+    auto& crime = justice.crimes_mutable().emplace_back();
+    crime.suspects = {1, 2};
+    (void)justice.held_man_released(3, 15, people);
+    EXPECT(people.all()[0].wanted);
+    EXPECT(!people.all()[1].wanted);
+}
+
+GOC_TEST(ext_economy_raze_default_keeps_the_flag_557AF0) {
+    if (!install_present()) { std::puts("  SKIP: no scene"); return; }
+    World w;
+    EXPECT(load_scene(w));
+    auto* grid = const_cast<goc::core::CityGrid*>(w.grid());
+    if (!grid) return;
+    std::vector<goc::core::Cell*> cells;
+    for (const auto type : {4, 5, 8}) {
+        auto* c = free_master(*grid, 1);
+        EXPECT(c != nullptr);
+        if (!c) return;
+        c->type = c->kind_code = static_cast<std::uint8_t>(type);
+        c->order_flags |= 0x80;
+        cells.push_back(c);
+    }
+    roll_weeks(w, 1);
+    for (const auto* c : cells) {
+        EXPECT(c->type == 4 || c->type == 5 || c->type == 8);
+        EXPECT((c->order_flags & 0x80) != 0);
+    }
 }

@@ -69,6 +69,12 @@ struct SupplyContract {
     std::uint8_t cases = 0;          // +8 case count (1 case = 100 units)
     std::uint16_t col = 0xFFFF;      // +11/+12 target tile (fine coords)
     std::uint16_t row = 0xFFFF;
+    // (GOCS v244): the item's other fields (0x41DB30).
+    std::uint16_t from_col = 0xFFFF; // +9/+0xA the tile it left (fine coords)
+    std::uint16_t from_row = 0xFFFF;
+    std::uint32_t truck1 = 0;        // +0 its truck: a van on the mover (round 21; entity index + 1; 0 none)
+    bool turned = false;             // flags 0x10: the per-good update refused it (0x41E140)
+    bool released = false;           // +0 nulled: 0x41FD70 gave the truck back (0x40300D)
 };
 
 // Per-gang supply depot (the 0x8C record at city+0x84A4+0x8C·g;
@@ -89,8 +95,9 @@ struct GangDepot {
     std::array<std::int32_t, 3> aged{};     // +0x70/74/78 undistributed carry
     std::array<std::int32_t, 3> for_sale{}; // +0x7C/80/84 liquidated this week
     std::int64_t delivered = 0;             // +0x58 contract delivery counter
-    // Queued cart deliveries (transient: created and resolved inside the
-    // same weekly rollover, so never serialized).
+    // The ledger's delivery items (list +0x00): made at the planning end (the supply flows
+    // 0x41A1D0 and, the team commit's export pass 0x48FF60 @0x490805),
+    // resolved and freed by the next rollover's depot pass 0x41E260. Saved (v244).
     std::vector<SupplyContract> contracts;
 };
 
@@ -239,6 +246,9 @@ struct GangDef {
     // Weekly money ledgers + the supply depot (commerce fidelity pass).
     GangLedger ledger;
     GangDepot depot;
+    // 0x4474A0: +0x2D4/5 follow the HQ cell. 0x6DBC70
+    // changes just the two words, so moving the HQ preserves these offsets.
+    std::int8_t hq_sub_x = 48, hq_sub_y = 48;
 };
 
 // Scenario victory objective (section-25 40-byte blob → city+0x25A8;).

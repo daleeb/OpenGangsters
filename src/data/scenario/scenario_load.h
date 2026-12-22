@@ -95,8 +95,8 @@ struct Section23Campaign {
 // cell+0x30 (the RACKET owner, vt+0xB0 0x526560 — the GangCommand whose
 // +248 byte "protected by gang g" 0x61FCA0 compares). Stock: #2 binds
 // 434 cells in Scene1 (oracle
-// --rackets). Save files carry a different s12 (the city-final blob) and
-// are never walked here.
+// --rackets). Saves start with the same two optional IDs (0x524500)
+// before the save-specific fixups. The crew walk starts at the resulting cursor.
 struct Section12CellLink {
     std::uint16_t fine_col = 0;
     std::uint16_t fine_row = 0;
@@ -148,8 +148,8 @@ struct ScenarioExtras {
     GangSections gang_detail;            // sections 6-9 exact-walk capture
     Section18Report report;              // section 18 (graphs-history consumer
                                          // pending; retail-save import capture)
-    Section12Cells cell_links;           // section 12 step 1 (scenario dialect
-                                         // only): the stock racket bindings
+    CrewLinks crew_links;                // section 12 through gang fixups
+    Section12Cells cell_links;           // section 12 step 1, both dialects
     // Section-5 tail: the tag-32 mayor org (city[169]; present in every
     // shipped scene) and its +0x70 election cadence counter.
     bool mayor_org = false;
@@ -179,6 +179,8 @@ struct ScenarioContent {
     std::vector<std::vector<MobileRecord>> newspaper_reporters;   // parallel
     // Section-5 L2, the tag-36 HQ-patrol spies.
     std::vector<SpyRecord> spies;
+    // Section-5 L3, the bird flocks (city list +0xC4).
+    std::vector<Section5::BirdRecord> birds;
     // S24: section-5 L6 (0x450F80 @0x453AEC..0x453BE2 -> city+0x124
     // via 0x434960 @0x453BC8) then L5 (city+0x64 via 0x45C670 @0x453AAC): the free men
     // up for recruitment (tags 26 / 27 / 29, bits 15, no employer) at their file cells.

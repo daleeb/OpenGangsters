@@ -17,6 +17,7 @@
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
 #include "data/xtx/actions_table.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -70,6 +71,11 @@ GOC_TEST(move_directed_far_walk_makes_progress) {
     }
     EXPECT(probe != SIZE_MAX);
     if (probe == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(*w, probe));
+    // An orderless head takes 0x4C3DD0. His trip home can
+    // otherwise report success for (112,92) instead of the parked car.
+    // Use the same actor as a class-29 hood, as in the run-row test.
+    all[probe].raw_tag = 29;
     struct Pair { int sc, sr, dc, dr; };
     const Pair pairs[] = {{85, 47, 100, 47}, {60, 70, 99, 82}};
     for (const Pair& p : pairs) {
@@ -138,6 +144,7 @@ GOC_TEST(move_directed_far_walk_makes_progress) {
                         lvl, arrived_at, reissues, all[probe].fine_col,
                         all[probe].fine_row, d_end);
             EXPECT(arrived_at >= 0);
+            EXPECT_EQ(d_end, 0);
             mv.set_controlled(probe, false);
         }
     }
@@ -694,7 +701,7 @@ GOC_TEST(move_ambient_walkers_stay_on_walkable_cells) {
             p.sub_y = 48;
             probes.push_back(p);
         }
-        EXPECT_EQ(probes.size(), 80u);
+        EXPECT_EQ(probes.size(), 59u);   // 0x450F80 trims Scene1's 80 vans to 59 (T = 111)
         for (const auto& p : probes) store.add(p);
         w->movement().bind(store);
     }

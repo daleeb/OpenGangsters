@@ -325,8 +325,8 @@ GOC_TEST(pt9_booked_card_lines_follow_retail) {
     EXPECT_EQ(book::booked_card_target_line(*r.wq, rc), r.wq->person_rank_name(s.rival));
     // The Recruit's second line: the class of the man it is for.
     EXPECT_EQ(book::booked_card_order_line(r.world, rc), std::string("Recruit a hood"));
-    EXPECT_EQ(book::booked_card_order_line(r.world, k),
-              std::string(goc::core::order_name(OrderKind::KillPerson)));
+    // Re-pin (was core::order_name = "Kill person"): 0x5B3440 L1131 -> 0x5AA9B0 page 22 = "Kill".
+    EXPECT_EQ(book::booked_card_order_line(r.world, k), std::string("Kill"));
     // The open card and the booked card agree.
     EXPECT_EQ(book::booked_card_order_line(r.world, rc),
               std::string(book::recruit_class_caption(29)));

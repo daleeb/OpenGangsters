@@ -1,5 +1,4 @@
-// The MOBILE-layer witness machinery (G18, 9.3): the tag-15 business keeper's
-// witness
+// The MOBILE-layer witness machinery (G18, 9.3): the tag-15 business keeper's witness
 // memory, its one-slot interaction mailbox and the 64-tick prune/deliver
 // cadence, the per-person "seen by gang" bytes and the gang witness
 // counters, plus the vt+0x64 valueScore price pair.
@@ -38,14 +37,19 @@
 //   0x462820 (every 64 ticks from Person_Update 0x460AE0) re-derives +0x98
 //   and moves the +0x524 count when the byte changes and +0x5C+g is set.
 // Reductions (documented, not guessed):
-// - the rand() draws are a pure FNV chain over (src id, marker cell, the
-//   sim tick) — the v0.13.44 no-RNG-draw doctrine keeps save/load replays
-//   lockstep; the keeper's tick phase is (cell index * 37) & 63 instead of
-//   init2's rand & 0xFF (the scenario stream's +0x44 is not parsed);
+// - (round 11): the stealth gate (rand & 0xFF) and the 1-in-7 naming
+//   (rand % 7) are draws on the shared stream when World hands the keepers' pass its rng (a
+//   probe without one keeps the FNV chain over (src id, marker cell, the sim tick)); the
+//   keeper's tick phase is still (cell index * 37) & 63 instead of init2's rand & 0xFF (the
+//   byte is rolled when the keeper is made and read from the scenario's M base: not parsed,
+//   not saved);
 // - the person-side mailboxes are not modeled: code 9 is a no-op on every
 //   person class's onInteraction, so only the keepers' slots matter here;
 // - 0x481000's AI-gang inbox copies are not composed (the TelegramFeed is
-//   the human reader's inbox): posts for an AI owner are counted only;
+//   the human reader's inbox): nothing reads an AI gang's inbox (1d:
+//   every access to city+0x24D4 is a builder, the +0x90 flag, the ctor store,
+//   the 0x24D0 copy or the weekly purge; the record serial is read only by the
+//   builders / 0x47FD80 / the dedupe 0x481E20), so dropping them is no-op;
 // - the 0x462820 cadence uses the entity index as the 64-tick phase.
 #pragma once
 
@@ -55,6 +59,7 @@
 
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/rng/rng.h"
 #include "data/xtx/constants.h"
 
 namespace goc::core {
@@ -97,7 +102,6 @@ public:
     void clear() {
         keepers_.clear();
         prev_cell_.clear();
-        posts_ai_ = 0;
         serial_ = 0;
     }
     // Keeper memory for the master cell `cell_index` (lazily sized).
@@ -118,7 +122,17 @@ public:
     // `human_gang` go to `posts`; AI-owner posts are only counted.
     void tick(EntityStore& entities, const CityGrid& grid,
               std::vector<GangDef>& gangs, int human_gang,
-              std::vector<WitnessPost>& posts);
+              std::vector<WitnessPost>& posts, IRng* rng = nullptr);
+    // S2 / tick() as the three places retail runs it. begin_tick: the
+    // serial. keeper_pass: the keepers' vt+0x4C (list +0x27C, ahead of every person's update). gangster_tail:
+    // one gangster's own update tail (`moved` = his move step changed his cell). With `rng` the stealth gate
+    // (0x5A3C90 rand & 0xFF) and the 1-in-7 naming (rand % 7) are draws on the shared stream.
+    void begin_tick(EntityStore& entities);
+    void keeper_pass(EntityStore& entities, const CityGrid& grid, std::vector<GangDef>& gangs, int human_gang,
+                     std::vector<WitnessPost>& posts, IRng* rng,
+                     const std::vector<std::size_t>* occupied = nullptr);
+    void gangster_tail(std::size_t i, bool moved, EntityStore& entities, const CityGrid& grid,
+                       std::vector<GangDef>& gangs);
     std::uint64_t serial() const { return serial_; }
     void set_serial(std::uint64_t s) { serial_ = s; }
     // 0x5A40E0's witness half on every keeper (the weekly entity sweep's
@@ -140,7 +154,7 @@ public:
                           const Cell& home, std::uint32_t src1,
                           EntityStore& entities, std::vector<GangDef>& gangs,
                           std::uint64_t tick, int human_gang,
-                          std::vector<WitnessPost>& posts);
+                          std::vector<WitnessPost>& posts, IRng* rng = nullptr);
     // The gangster pair 0x462720 / 0x462620 (vt+0x98 / vt+0x94).
     static void on_witnessed(Entity& src, int g, std::vector<GangDef>& gangs);
     static void on_witness_cleared(const Entity& src, int g,
@@ -149,12 +163,9 @@ public:
     static void territory_update(Entity& e, const CityGrid& grid,
                                  std::vector<GangDef>& gangs);
 
-    int ai_posts() const { return posts_ai_; }
-
 private:
     std::vector<MarkerWitness> keepers_;   // by grid cell index
     std::vector<std::uint32_t> prev_cell_; // by entity index
-    int posts_ai_ = 0;
     std::uint64_t serial_ = 0;             // heavy ticks seen (GOCS v47)
 };
 

@@ -20,6 +20,7 @@ Entity person(int gang, std::uint8_t tag, std::uint32_t leader1 = 0,
     e.kind = EntityKind::Person;
     e.gang = gang;
     e.raw_tag = tag;
+    e.type_index = tag;   // person_class; a tag-28 lieutenant is class 31 (set by the caller)
     e.crew_leader_index1 = leader1;
     e.alive = alive;
     return e;
@@ -135,9 +136,15 @@ GOC_TEST(dragpayload_lieutenant_count_gate) {
     all.push_back(person(0, 31));            // boss: NOT a lieutenant slot
     all.push_back(person(0, 29));            // hood
     all.push_back(person(1, 28));            // rival lieutenant: no
+    all.back().type_index = 31;
     all.push_back(person(0, 28, 0, false));  // dead lieutenant: no
+    all.back().type_index = 31;
+    all.push_back(person(0, 28));            // a class-28 manager (+0x1BC): no (B)
     EXPECT_EQ(ui::lieutenant_count(all, 0), 0);
-    for (int i = 0; i < 8; ++i) all.push_back(person(0, 28));
+    for (int i = 0; i < 8; ++i) {
+        all.push_back(person(0, 28));
+        all.back().type_index = 31;
+    }
     EXPECT_EQ(ui::lieutenant_count(all, 0), 8);
     EXPECT(!(ui::lieutenant_count(all, 0) < 8));   // the 9th refuses
 }

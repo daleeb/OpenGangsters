@@ -95,10 +95,7 @@ const CrimeEvent* j1_find(const JusticeSystem& js, std::uint32_t serial) {
 // LAW2 re-stage (triage 50): the city's juror pool. 0x723FC0 case 4 seats 12 jurors from the
 // pool list city+0x27C (LABEL_31-LABEL_51) and, short of 12, drops the crime "couldn't arrest
 // anoyone" with the refund (LABEL_54); the recode no longer pads the bench with default
-// jurors. A live city always holds the pool; these set-ups get twelve civilians.
-void j1_jury_pool(EntityStore& ents) {
-    for (int i = 0; i < 12; ++i) j1_person(ents, 16, -1);
-}
+// jurors. A live city always holds the pool (the keepers); these set-ups rig twelve.
 
 std::optional<goc::core::World> j1_scene1(const goc::data::CrimeTable* ct) {
     std::ifstream f(fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene1.dat", std::ios::binary);
@@ -170,8 +167,8 @@ GOC_TEST(j1_solved_crime_later_in_the_loop_marks_him_again) {
     EntityStore ents;
     const std::size_t a = j1_person(ents, 29, 0);
     ents.all_mutable()[a].wanted = true;
-    j1_jury_pool(ents);
     JusticeSystem js;
+    js.rig_juror_pool(12);   // The jury pool is the keepers (a live city holds them)
     js.set_crime_table(&*ct);
     CrimeEvent dropped = j1_crime(js, 18, CrimeState::Dropped, a);
     dropped.grace = 0;

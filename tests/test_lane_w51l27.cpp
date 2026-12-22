@@ -178,9 +178,14 @@ GOC_TEST(w51l27_donate_site_picks_the_fewest_owned_blocks) {
             for (std::uint32_t x = 1; x <= 3; ++x)
                 for (std::uint32_t y = 1; y <= 3; ++y) {
                     Cell* c = grid.at_mutable(bx * 5 + x, by * 5 + y);
+                    // 0x4B3360 asks 0x6071E0 (via 0x4065F0) on the cell itself: that is
+                    // CivilianDirector::has_door, not the 0x609CF0 site gate. A block-centre cell
+                    // (2, 2) would step west and resolve through 0x5C4610 to its compound's
+                    // anchor (0x6071E0), so the staged sites stay off the centre.
+                    if (x == 2 && y == 2) continue;
                     if (c && c->type == 7 &&
-                        w->debug_site_has_door(static_cast<int>(bx * 5 + x),
-                                               static_cast<int>(by * 5 + y)))
+                        w->civilians().has_door(static_cast<int>(bx * 5 + x),
+                                                static_cast<int>(by * 5 + y), w->movement()))
                         doors.push_back({bx, by, c});
                 }
     // Two sites whose windows do not meet (more than 10 blocks apart).
@@ -195,8 +200,13 @@ GOC_TEST(w51l27_donate_site_picks_the_fewest_owned_blocks) {
     EXPECT(A != nullptr && B != nullptr);
     if (!A || !B) return;
     const Site a = *A, b = *B;
-    for (const Site& s : doors)
-        if (s.c != a.c && s.c != b.c) s.c->type = 1;   // isolate the two
+    // Isolate the two: every other type-7 cell becomes a Lot (a cell that fails the door scan
+    // never competes, a centre cell would resolve to an anchor).
+    for (std::uint32_t y = 0; y < H * 5; ++y)
+        for (std::uint32_t x = 0; x < W * 5; ++x) {
+            Cell* c = grid.at_mutable(x, y);
+            if (c && c->type == 7 && c != a.c && c != b.c) c->type = 1;
+        }
     for (std::uint32_t by = 0; by < H; ++by)
         for (std::uint32_t bx = 0; bx < W; ++bx) {
             for (std::uint32_t k = 0; k < 25; ++k)
@@ -245,7 +255,7 @@ GOC_TEST(w51l27_hire_register_known_bit_and_baseline) {
     if (i == SIZE_MAX) return;
     const auto& e = w->entities().all()[i];
     EXPECT((e.identity_known_mask & (1u << human)) != 0);
-    const int c69 = goc::data::constant_or(w->constants(), 69, 180);
+    const int c69 = goc::data::constant_or(w->constants(), 69, 100);
     for (int k = 0; k < 4; ++k) {
         bool turf = false;
         if (w->gangs()[static_cast<std::size_t>(k)].active)

@@ -43,6 +43,7 @@
 #include "game/ui/order_box.h"
 #include "game/ui/person_chip.h"
 #include "game/ui/screen.h"
+#include "present/views/iso_view.h"   // PickHit
 
 namespace goc::core {
 class World;
@@ -76,10 +77,6 @@ struct StreetHooks {
     std::function<void(bool to_rooftop, int wx, int wy)> leave_city_plan;
     std::function<void()> open_rooftop;                       // id 103
     std::function<void(int wx, int wy)> close_rooftop;
-    // The outcome overlay's R / G (the session's own city fresh /
-    // a new city), each behind the fade.
-    std::function<void()> restart_same;
-    std::function<void()> restart_new;
     // The clock window's rect (dword_7C0020 +0..+12) the Order
     // Box steps aside from (0x70DA90); unset = no clock.
     std::function<OrderBox::ClockRect()> clock_rect;
@@ -160,18 +157,12 @@ public:
     // The street view's client rect this[42..45] (0x736B90: x+4, y+45,
     // x+4+cw, y+21+ch) in framebuffer px.
     static OrderBox::Rect street_client(const FrameContext& fc);
-    void set_restart(std::function<void()> same, std::function<void()> fresh) {
-        hooks_.restart_same = std::move(same);
-        hooks_.restart_new = std::move(fresh);
-    }
     // The street's session keys through the action table — the
     // clock speed step (0x74E2C0, street-only), the LMB+RMB slam
-    // (0x74E470; not in `autoplay`), P pause (0x46AF90), the outcome
-    // restarts (`session_restart_pick` = the play-again target), the
+    // (0x74E470; not in `autoplay`), P pause (0x46AF90), the
     // cheat matcher (0x62D850) and the B cut-away on `view_ptr`.
     void session_keys(const ActionFrame& act, const platform::InputFrame& in,
                       bool book_open, bool autoplay,
-                      const std::string& session_restart_pick,
                       present::IsoView* view_ptr, SimCommands& cmd);
     // An unclaimed city press while a pick is armed — the
     // rotate pivot pick (Rotate -> Glide) or the armed order on the
@@ -204,16 +195,19 @@ public:
     void clear_labels();
     // 0x709380 L119: the deadline; every label goes at once.
     void tick_labels(double dt);
-    // 0x5C6010: the drawn person under a framebuffer point, front-most
-    // first; SIZE_MAX none. "Drawn" = on the map, on a single-level cell
-    // (the view keeps no hit-rect list; a fixed body box stands for the
-    // sprite's rect - recorded reduction).
-    // `skip` = an entity the pick passes over (the armed verbs' actor).
+    // 0x5C6010: the first hit-rect of the compose's pick list holding a framebuffer point
+    // (one rect per blitted layer of each alive man the view drew, front to back,
+    // clipped to the frame); SIZE_MAX none. The list is rebuilt by every street draw; a rig
+    // that never draws calls build_pick first.
+    // `skip` = an entity the pick passes over (no caller passes one).
     std::size_t person_at(const FrameContext& fc, float x, float y,
                           std::size_t skip = SIZE_MAX) const;
-    // The same person's body box in framebuffer px; false when not drawn.
+    // The union of one man's layer rects in framebuffer px; false when he has none.
     bool person_box(const FrameContext& fc, std::size_t ent, int& x0, int& y0,
                     int& x1, int& y1) const;
+    // Rebuild the pick list from a scratch compose at fc's camera (what draw() does each frame).
+    void build_pick(const FrameContext& fc);
+    const std::vector<present::PickHit>& pick_list() const { return pick_; }
     // T1 (0x708470): a press on a drawn person empties the list
     // and labels him. False = no person under the press. `ctrl` = a Ctrl
     // key held (byte_8FCC2D / byte_8FCCAD, DIK 0x1D / 0x9D): the selection
@@ -294,6 +288,9 @@ private:
     int cheat_pos = 0;
     // The label list (view +0x1D0) and its deadline (+0x174).
     std::vector<PersonLabel> labels_;
+    std::vector<present::PickHit> pick_;   // map+0x25D4, front to back
+    std::size_t pick_index(const present::PickHit& h) const;
+    void render_pick(present::Framebuffer& fb, const present::Camera& cam);
     double labels_left_ = 0.0;
     // The team keys' cycle indices (view +0x1F4, one per key).
     int team_cycle_[8] = {0, 0, 0, 0, 0, 0, 0, 0};

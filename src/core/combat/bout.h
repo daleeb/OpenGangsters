@@ -57,11 +57,60 @@ struct BoutRecord {
     std::uint8_t cart_row = 0;
     std::uint32_t word = bout_word::kStaminaMask;
     std::int16_t step_x = 0, step_y = 0;   // px left of the walk on top
-    std::uint16_t age = 0;                 // updates so far (the recode's cap)
-    std::uint8_t prior_anim_set = 0;       // restored when the goal pops (B NOT DONE)
+    std::uint16_t age = 0;                 // updates so far (telemetry, saturating: no cap)
+    // (B: no prior set is kept; the v60 tail's byte is written 0 and read past.)
     std::uint8_t flip = 0;                 // retail person +0x10 (0x5D7FA0's t8f)
     std::uint16_t cued = 0xFFFF;           // action<<8|frame of the last event cue
-    bool top_is_13() const { return step_x == 0 && step_y == 0; }
+    // a: the Stop goal (type 1) 0x565C30 pushes: its signed 16-bit count (+8; the mode
+    // byte +10 is 0 on every push this record takes, 0x5DE580's `0x565C30(0, n)`). stop_over: the
+    // Stop sits ON TOP of a live goal 13 (0x4E1C90's cascade onto a fighting man), which resumes
+    // when it ends; a phase kBoutRecover record is a Stop with no goal 13 under it. GOCS v233.
+    std::int16_t stop_count = 0;
+    bool stop_over = false;
+    // (round 11): 0x466240 L97 pushes Stop(0, 1, *a2) (goal 12,
+    // +8 count 1, +12 the opponent) UNDER the sidestep's walk goal: when the walk is over the
+    // Stop is the top goal (not 13) for its two updates (case 0xC: face + draw, then the pop and
+    // vt+0x80). GOCS v263 tail.
+    bool stop12 = false;
+    std::int16_t stop12_count = 0;
+    std::uint32_t stop12_target1 = 0;
+    // B (carry r13): the walk goal is ON TOP (0x466240's / 0x4653B0's). step_x / step_y are the
+    // px left to its target; a walk that has landed on its target stays on the stack until his next
+    // update (0x5D2740 case 2 L575 `0x408896` false: the pop and vt+0x80), so the flag, not
+    // the counters, says the top goal is not 13. GOCS v286 placeholder tail: the landed walks only.
+    bool walk_live = false;
+    // B round 14 (carry r14): the router's goals 0x407068 -> 0x564060 -> 0x565120 push. An L-shaped
+    // walk is TWO walk goals (the smaller axis first), so `legs` holds the absolute world px targets of the
+    // goals still to run after the current one (step_x / step_y); `back` is the walk 0x466240 arm 2 pushes
+    // UNDER goal 13 (0x405461 after 0x4030D5 pops the 13): it runs when the 13 pops (phase kBoutWalkBack, a
+    // record with no goal 13). GOCS v287 placeholder tail.
+    // +8/+9 are set by the creator and survive an axis reaching
+    // its target before the other (0x5D2740). GOCS v298.
+    std::int8_t gx = 0, gy = 0;
+    void set_step_direction() {
+        gx = static_cast<std::int8_t>((step_x > 0) - (step_x < 0));
+        gy = static_cast<std::int8_t>((step_y > 0) - (step_y < 0));
+    }
+    struct WalkLeg {
+        std::int32_t x = 0, y = 0;
+        std::int8_t gx = 0, gy = 0;
+    };
+    std::vector<WalkLeg> legs;
+    std::vector<WalkLeg> back;
+    // Carry r15 (0x5D2740 case 2): the walk goal on top's speed byte (+16: 0 walk, 1 run). A goal pushed
+    // by the router starts at 0 (bout_load_leg). GOCS v289 placeholder. (The person's +0x64 bit 1 that goes with it
+    // is Entity::walk_bits since carry r16.)
+    bool goal_run = false;
+    // Carry r16 (0x5D2740 LABEL_121): the kerb park, Stop(0, 16) (sub_40124E = 0x565C30) pushed OVER the
+    // walk goal on top. It runs as the record's Stop (stop_over, stop_count = its +8): at its end 0x5E0670 pops it
+    // and vt+0x80 exposes the walk. GOCS v290 tail.
+    bool park = false;
+    // 0x565C30: the previous Stop's count under a beaten
+    // reaction. Zero is a real count waiting to pop. GOCS v298.
+    std::int16_t park_left = -1;
+    bool top_is_13() const {
+        return !stop_over && !stop12 && !walk_live && step_x == 0 && step_y == 0;
+    }
 };
 
 // The Actions + PeopleSprites tables the two functions read. `shapes` is null

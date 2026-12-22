@@ -478,7 +478,7 @@ GOC_TEST(pt5_shoot_frames_dump) {
 // The proposed re-pin of v2_shoot_keeps_a_target_who_rides (test_lane_v2.cpp:136), tried
 // here on the same set-up (v2's tables-only Scene1, a tag-29 pistol hood two cells off a
 // rider): the held target still ends the Shoot, after the put-away (row 69, 2 frames: the
-// update that starts it and two that play it), so 8 ticks where v2 waits 2.
+// update that starts it and two that play it), after the 8th-update drop.
 GOC_TEST(pt5_v2_held_rider_ends_the_shoot_after_the_put_away) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     std::ifstream f(fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene1.dat", std::ios::binary);
@@ -548,14 +548,18 @@ GOC_TEST(pt5_v2_held_rider_ends_the_shoot_after_the_put_away) {
     EXPECT(kept || !all[vic].alive);
     if (!all[vic].alive) return;
     all[vic].custody = true;
-    w.debug_run_ticks(2);   // v2's window: the put-away is playing, the Shoot stands
-    const auto* q1 = w.orders().queue(atk);
-    std::printf("  after 2 ticks: Shoot %d, action %d\n",
-                q1 && q1->has_current() && q1->current()->kind == OrderKind::Shoot ? 1 : 0,
-                all[atk].action);
-    w.debug_run_ticks(6);   // 8 in all (the proposed v2 window)
-    const auto* q2 = w.orders().queue(atk);
-    EXPECT(!(q2 && q2->has_current() && q2->current()->kind == OrderKind::Shoot));
+    // (lane gaps1to1 r3): the held man is dropped at the next update whose
+    // +0x44 is a multiple of 8 (0x6F22D0 L655, at most 8 person updates), then the put-away
+    // (phase 5) plays and the goal pops: within 40 ticks the Shoot has ended standing.
+    int ticks = 0;
+    bool ended = false;
+    for (; ticks < 40 && !ended; ++ticks) {
+        w.debug_run_ticks(1);
+        const auto* q2 = w.orders().queue(atk);
+        ended = !(q2 && q2->has_current() && q2->current()->kind == OrderKind::Shoot);
+    }
+    std::printf("  the Shoot ended after %d ticks, action %d\n", ticks, all[atk].action);
+    EXPECT(ended);
     EXPECT_EQ(static_cast<int>(all[atk].action), 2);
     all[vic].custody = false;
     all[vic].aboard = false;

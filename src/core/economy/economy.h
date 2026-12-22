@@ -144,15 +144,39 @@ public:
 
     // (16b): the owned-charity weekly cost — the pure
     // running-cost sink an owned soup kitchen books "through the model"
-    // (charity weekly 0x55F270; all income columns authored 0). The C
-    // shape without a market-share factor: RC[band][bref] + IC of the
-    // charity record (grp5 sub-kind).
-    int charity_weekly_cost(int subkind, int land_value) const {
+    // (charity weekly 0x55F270; all income columns authored 0), returned
+    // positive. K7 (OpenGOC lead, read in our corpus): the charity vt+0x108
+    // is 0x55F540, `v9 * (v4 + v3) / -100` (i16):
+    //   v4 = RC[band][bref] of record city[628] + sub (the grp5 charity row);
+    //   v3 = IC (+66) of record `sub` itself - no city[628] - and 0 while the
+    //        works / damage state vt+0xC8 is set;
+    //   v9 = MarketShare[owned - 1] (clamped to the table, owned 0 -> row 0)
+    //        with owned = record `sub`'s +112 count of the occupier's gang
+    //        (+0x84 & 0x1F) when the occupier (vt+0xA8) is class 28 or 30,
+    //        else 100.
+    // `occupier_gang` < 0: no class-28 / 30 occupier (factor 100).
+    int charity_weekly_cost(int subkind, int land_value, int occupier_gang = -1,
+                            bool works = false) const {
         const int k = static_cast<int>(st_.group_starts[5]) + subkind;
         if (!valid_kind(k)) return 0;
-        const data::EconRecord& rec = record(k);
-        return table_at(st_.running_costs, band_of(land_value), rec.bref) +
-               rec.inherent_costs;
+        const int v4 = table_at(st_.running_costs, band_of(land_value), record(k).bref);
+        int v3 = 0;
+        int v9 = 100;
+        if (valid_kind(subkind)) {
+            const data::EconRecord& own = record(subkind);
+            if (!works) v3 = own.inherent_costs;
+            if (occupier_gang >= 0 && occupier_gang < 4) {
+                int owned = own.owned_per_gang[static_cast<std::size_t>(occupier_gang)];
+                if (owned) --owned;
+                if (!st_.market_share.empty()) {
+                    if (owned >= static_cast<int>(st_.market_share.size()))
+                        owned = static_cast<int>(st_.market_share.size()) - 1;
+                    v9 = st_.market_share[static_cast<std::size_t>(owned)];
+                }
+            }
+        }
+        return -static_cast<int>(static_cast<std::int16_t>(
+            static_cast<long long>(v9) * (v4 + v3) / -100));
     }
 
     // Illegal weekly income (sub_6ED5C0) — exact i16 truncation chain:

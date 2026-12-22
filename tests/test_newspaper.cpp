@@ -416,11 +416,14 @@ GOC_TEST(sweep7_priest_appeal_row_m) {
     const auto* grid = r.world.grid();
     if (!grid) return;
     auto& all = r.world.entities_mutable().all_mutable();
+    // Re-pin (0x596640 row m @0x596FEF: the class-24 records on the city +0x4 list; the
+    // cell is the record's +0x70 / +0x72 words, @0x59702B / @0x597040): one class-24 record
+    // stays, placed through its anchor words (was: a Person retagged 24 at his live cell).
     std::size_t pi = SIZE_MAX;
     for (std::size_t i = 0; i < all.size(); ++i) {
-        if (all[i].kind != goc::core::EntityKind::Person) continue;
-        if (all[i].raw_tag == 24) all[i].raw_tag = 26;   // one priest only
-        if (pi == SIZE_MAX && all[i].alive && all[i].gang < 0) pi = i;
+        if (!goc::core::World::is_class24_record(all[i])) continue;
+        if (pi == SIZE_MAX) pi = i;
+        else all[i].alive = false;
     }
     EXPECT(pi != SIZE_MAX);
     if (pi == SIZE_MAX) return;
@@ -443,14 +446,13 @@ GOC_TEST(sweep7_priest_appeal_row_m) {
         if (m < 40 && poor < 0) poor = b;
         if (m >= 40 && rich < 0) rich = b;
     }
-    all[pi].raw_tag = 24;
     if (poor >= 0) {
-        all[pi].fine_col = static_cast<std::uint16_t>((poor % bw) * 5 + 2);
-        all[pi].fine_row = static_cast<std::uint16_t>((poor / bw) * 5 + 2);
+        all[pi].anchor_col = static_cast<std::int16_t>((poor % bw) * 5 + 2);
+        all[pi].anchor_row = static_cast<std::int16_t>((poor / bw) * 5 + 2);
         const auto s = r.paper->section_stories(4, NewsDigest{});
         EXPECT_EQ(s.size(), std::size_t{1});
         if (!s.empty()) {
-            const std::string want = r.world.news_person_name(
+            const std::string want = r.world.news_person_name_plain(
                 static_cast<std::uint32_t>(pi) + 1) +
                 " appeals for funds to raise the quality of life around the "
                 "district of ";
@@ -458,8 +460,8 @@ GOC_TEST(sweep7_priest_appeal_row_m) {
         }
     }
     if (rich >= 0) {
-        all[pi].fine_col = static_cast<std::uint16_t>((rich % bw) * 5 + 2);
-        all[pi].fine_row = static_cast<std::uint16_t>((rich / bw) * 5 + 2);
+        all[pi].anchor_col = static_cast<std::int16_t>((rich % bw) * 5 + 2);
+        all[pi].anchor_row = static_cast<std::int16_t>((rich / bw) * 5 + 2);
         EXPECT(r.paper->section_stories(4, NewsDigest{}).empty());
     }
     std::printf("  poor block %d rich block %d\n", poor, rich);

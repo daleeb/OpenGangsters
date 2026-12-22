@@ -194,9 +194,19 @@ GOC_TEST(s15_officials_chief_bribe_chain_plants_extort_through_gainmoney) {
 // within 12,000. Retail's men walk most of their 14-24 cells: counter 1 took 58 unowned
 // for g1 (C4: 61) and 61-82 for g2, 6-22 a man. The recode's fill over candidates sorted
 // by block ring took 27 and 22 (3-11 a man).
-GOC_TEST(s15_extort_week_one_take_as_retail) {
+// Merge 195: the idle arm's 0x296 draw per finished order moved the whole
+// game's stream, and the week-one take COUNT is luck: g1 gained 58 (merge 193), 30 and 59 over
+// the streams below, g2 42-73. It is bimodal on whether g3 also extorts in week one: g3's orders
+// draw from the same unowned pool (g1 59 with g3 at area 0, g1 30 with g3 at 21 cells), and the
+// walk home itself changes nothing (53 / 63 with only the draw off). So the pin is the RULE the
+// count stood for, the one 0x6756F0 fills by: every Extort order's area is a nearest-next chain
+// from the HQ while 0x5679E0 stays within 12,000, retail's 14-24 cells (not the recode's old
+// 3-11 a man), read as the largest area an Extort order of the gang held through week one; it
+// holds on every stream played (23 / 24 for g1 / g2).
+std::array<int, 4> s15_extort_stream_take(int burn, std::array<int, 4>& gained) {
+    std::array<int, 4> maxarea{};
     auto w = s15_scene1();
-    if (!w) { std::printf("  (skipped: no install)\n"); return; }
+    if (!w) { maxarea[0] = -1; return maxarea; }
     w->set_suspicion_table(suspicion_table_for_tests());
     wire_app_combat_tables(*w);
     wire_app_chargen_table(*w);
@@ -205,6 +215,10 @@ GOC_TEST(s15_extort_week_one_take_as_retail) {
     w->set_ticks_per_week(24000);
     w->set_opponents_ai(0);
     w->scheduler().set_speed_level(4);
+    if (burn != 0) {
+        w->advance(0.0);
+        w->debug_burn_rng(burn);
+    }
     const auto rackets = [&](int g) {
         int n = 0;
         for (const goc::core::Cell& c : w->grid()->cells())
@@ -214,10 +228,40 @@ GOC_TEST(s15_extort_week_one_take_as_retail) {
     int guard = 0;
     while (w->week() < 1 && ++guard < 200000) w->advance(0.25);
     const int g1 = rackets(1), g2 = rackets(2);
-    while (w->week() < 2 && ++guard < 400000) w->advance(0.25);
-    std::printf("  week 1 rackets gained: g1 %d, g2 %d\n", rackets(1) - g1, rackets(2) - g2);
-    EXPECT(rackets(1) - g1 >= 40);
-    EXPECT(rackets(2) - g2 >= 40);
+    while (w->week() < 2 && ++guard < 400000) {
+        w->advance(0.25);
+        const auto& all = w->entities().all();
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const goc::core::OrderQueue* q = w->orders().queue(i);
+            if (!q || !q->has_current() ||
+                q->current()->kind != goc::core::OrderKind::ExtortBusiness)
+                continue;
+            if (all[i].gang < 1 || all[i].gang > 3) continue;
+            int n = 0;
+            const goc::core::OrderArea& a = q->current()->area;
+            for (int y = 0; y < a.h; ++y)
+                for (int x = 0; x < a.w; ++x)
+                    if (a.test(x, y)) ++n;
+            maxarea[static_cast<std::size_t>(all[i].gang)] =
+                std::max(maxarea[static_cast<std::size_t>(all[i].gang)], n);
+        }
+    }
+    gained[1] = rackets(1) - g1;
+    gained[2] = rackets(2) - g2;
+    return maxarea;
+}
+
+GOC_TEST(s15_extort_week_one_take_as_retail) {
+    constexpr int kStreams = 3;
+    for (int k = 0; k < kStreams; ++k) {
+        std::array<int, 4> gained{};
+        const std::array<int, 4> area = s15_extort_stream_take(11 * k, gained);
+        if (area[0] < 0) { std::printf("  (skipped: no install)\n"); return; }
+        std::printf("  stream burn %d: week 1 rackets gained g1 %d, g2 %d; largest Extort area g1 %d, "
+                    "g2 %d, g3 %d\n", 11 * k, gained[1], gained[2], area[1], area[2], area[3]);
+        EXPECT(area[1] >= 14);
+        EXPECT(area[2] >= 14);
+    }
 }
 
 // Retail, Scene1 counters 1-3 (C5; C4 the same at counters 1-2): g1 extorts at counter
@@ -231,6 +275,9 @@ GOC_TEST(s15_extort_week_one_take_as_retail) {
 struct S15Checks {
     bool ran = false;
     std::array<bool, 3> ok{};
+    bool gate = false;       // 0x4B0990: some rival's blocks > 120 * g3's / 100 at a counter
+    bool g3_extorts = false; // g3 holds an Extort order by counter 3
+    bool gm15 = false;       // g3's tree held a GainMoney 1 > Extort 15 at a counter (0x695CE0)
 };
 S15Checks s15_extort_stream(int burn) {
     S15Checks out;
@@ -250,12 +297,31 @@ S15Checks s15_extort_stream(int burn) {
     std::array<std::array<int, 4>, 4> held{};   // [week][gang], at the week's first tick
     std::uint32_t last = w->week();
     held[0] = s15_extort_held(*w);
+    bool gate = false, gm15 = false;
+    const auto has_gm15 = [&](const auto& self, const goc::core::GangTask& t) -> bool {
+        if (t.type == 1)
+            for (const auto& c : t.children)
+                if (c->type == 15) return true;
+        for (const auto& c : t.children)
+            if (self(self, *c)) return true;
+        return false;
+    };
+    const auto gate_now = [&] {
+        const int mine = w->grid()->claimed_blocks(3);
+        for (int i = 0; i < 4; ++i)
+            if (i != 3 && 120 * mine / 100 < w->grid()->claimed_blocks(i)) return true;
+        return false;
+    };
     int guard = 0;
     while (w->week() < 4 && ++guard < 200000) {
         w->advance(0.25);
         if (w->week() == last) continue;
         last = w->week();
         if (last < 4) held[last] = s15_extort_held(*w);
+        if (last >= 1 && last <= 3 && gate_now()) gate = true;
+        if (last >= 1 && last <= 3 && w->debug_strategy(3).root &&
+            has_gm15(has_gm15, *w->debug_strategy(3).root))
+            gm15 = true;
         for (std::size_t g = 1; g <= 3; ++g) {
             std::string s;
             if (w->debug_strategy(g).root) s15_tree(*w->debug_strategy(g).root, s);
@@ -268,6 +334,15 @@ S15Checks s15_extort_stream(int burn) {
     out.ok[0] = held[1][1] > 0;                        // g1, counter 1
     out.ok[1] = held[1][2] > 0;                        // g2, counter 1
     out.ok[2] = held[2][3] + held[3][3] > 0;           // g3 again by counter 3
+    out.gate = gate;
+    out.gm15 = gm15;
+    out.g3_extorts = out.ok[2];
+    // The rule, not the luck. g3's Extort 15 is planted by only two retail paths,
+    // Expand 14 (Make me Strong 0x4B0990's gate, pinned in s15pin_*) and a GainMoney 1
+    // (0x695CE0, whose row ends in 15; Buy Vehicles 46 / Buy Weapons 45 plant it when the
+    // budget is short). Whether g2 outgrows 1.2x g3 by counter 3 and whether g3 is short on
+    // cars are the streams' luck; given them, g3 extorts by counter 3 iff one path was open.
+    out.ok[2] = (out.g3_extorts == (gate || gm15));
     return out;
 }
 
@@ -287,7 +362,7 @@ GOC_TEST(s15_rivals_extort_after_the_opening_as_retail) {
 #endif
     }
     static const char* kNames[3] = {"g1 extorts at counter 1", "g2 extorts at counter 1",
-                                    "g3 extorts again by counter 3"};
+                                    "g3 extorts iff a path is open"};
     std::array<int, 3> pass{};
     int ran = 0;
     for (int k = 0; k < n; ++k) {
@@ -297,12 +372,86 @@ GOC_TEST(s15_rivals_extort_after_the_opening_as_retail) {
             return;
         }
         ++ran;
+        std::printf("  stream %d: gate %d, gainmoney>extort %d, g3 extorts %d\n", k,
+                    r.gate ? 1 : 0, r.gm15 ? 1 : 0, r.g3_extorts ? 1 : 0);
         for (int i = 0; i < 3; ++i)
             if (r.ok[static_cast<std::size_t>(i)]) ++pass[static_cast<std::size_t>(i)];
     }
     for (int i = 0; i < 3; ++i) {
         std::printf("  check %-32s %d / %d streams\n", kNames[i],
                     pass[static_cast<std::size_t>(i)], ran);
-        EXPECT(pass[static_cast<std::size_t>(i)] * 2 > ran);
+        if (i == 2)
+            EXPECT_EQ(pass[2], ran);   // the rule given the state: every stream
+        else
+            EXPECT(pass[static_cast<std::size_t>(i)] * 2 > ran);
+    }
+}
+
+namespace {
+
+// Stage every block's claim strengths: all zero, then `blocks[g]` blocks (row-major from
+// the first block) for each gang with a count. Retail reads claim counts only (0x404DD1).
+void s15pin_stage_claims(goc::core::World& w, const std::array<int, 4>& blocks) {
+    auto& grid = const_cast<goc::core::CityGrid&>(*w.grid());
+    for (std::uint32_t r = 0; r < grid.height(); ++r)
+        for (std::uint32_t c = 0; c < grid.width(); ++c)
+            if (auto* b = grid.block_claims_mutable(c, r)) b->fill(0);
+    for (std::size_t g = 0; g < 4; ++g) {
+        int left = blocks[g];
+        for (std::uint32_t r = 0; r < grid.height() && left > 0; ++r)
+            for (std::uint32_t c = 0; c < grid.width() && left > 0; ++c) {
+                auto* b = grid.block_claims_mutable(c, r);
+                if (!b) continue;
+                // one gang per block: a block holds another gang's claim only if still empty
+                if ((*b)[0] || (*b)[1] || (*b)[2] || (*b)[3]) continue;
+                (*b)[g] = 1;
+                --left;
+            }
+    }
+}
+
+// Task 22 Make me Strong's Expand child (14) for gang `g`, or null.
+const goc::core::GangTask* s15pin_expand_under_22(const goc::core::World& w, std::size_t g) {
+    if (!w.debug_strategy(g).root) return nullptr;
+    const goc::core::GangTask* mms = s15_find(*w.debug_strategy(g).root, 22);
+    if (!mms) return nullptr;
+    return s15_find(*mms, 14);
+}
+
+}  // namespace
+
+// 0x4B0990 Make me Strong (C5; sub_4B0990 pseudo-code and): the
+// pass over gangs 0-3 sets v16 = 1 when `120 * mine / 100 < sub_404DD1()` for ANY active
+// gang's block count (integer division, strict <), and the row's task 14 Expand is planted
+// with goal 10 only when v16, else it is deleted at once (`*v7 == 14`, `if (v16) *(WORD*)(v8+8)
+// = 10 else (**v8)(v8, 1)`). Expand's 0x676690 child is the Extort 15 (0x695790): this is the
+// gate that sends g3 (65 blocks) to extort again at counter 3 once g2 holds 86 (> 78). The
+// stream check in s15_rivals_extort_after_the_opening_as_retail reports the same rule over
+// 9 RNG streams; this pin stages the state, so it holds whatever the rand stream does.
+GOC_TEST(s15pin_make_me_strong_plants_expand_only_past_1_2x_a_rival) {
+    for (const std::array<int, 4>& blocks : {
+             std::array<int, 4>{10, 20, 86, 65},    // retail counter 3: g2 86 > 1.2 * 65 = 78
+             std::array<int, 4>{10, 20, 79, 65},    // 79 > 78: the first count that plants
+             std::array<int, 4>{10, 20, 78, 65},    // 78 == 120 * 65 / 100: not strictly past
+             std::array<int, 4>{10, 20, 70, 65}}) { // under
+        const bool want = blocks[2] > 120 * blocks[3] / 100;
+        auto w = s15_scene1();
+        if (!w) { std::printf("  (skipped: no install)\n"); return; }
+        w->set_suspicion_table(suspicion_table_for_tests());
+        wire_app_combat_tables(*w);
+        wire_app_chargen_table(*w);
+        wire_app_crime_table(*w);
+        wire_app_economics_table(*w);
+        w->set_ticks_per_week(24000);
+        w->set_opponents_ai(0);
+        s15pin_stage_claims(*w, blocks);
+        w->advance(0.0);   // the opening plan: 22 Make me Strong under g3's Win Game
+        const goc::core::GangTask* ex = s15pin_expand_under_22(*w, 3);
+        std::string s;
+        if (w->debug_strategy(3).root) s15_tree(*w->debug_strategy(3).root, s);
+        std::printf("  g2 %d vs g3 %d (limit %d): g3 tree %s\n", blocks[2], blocks[3],
+                    120 * blocks[3] / 100, s.c_str());
+        EXPECT(s15_find(*w->debug_strategy(3).root, 22) != nullptr);
+        EXPECT_EQ(ex != nullptr, want);
     }
 }

@@ -6,11 +6,14 @@
 // / probe_citygen_cells.py) + the
 // ContentTable_Generate (0x726C40) level-array machinery.
 #include "core/map/city_gen.h"
+#include "core/sim/recruit_site.h"
+#include "core/move/traffic.h"
 #include "data/xtx/data_file.h"
 
 #include <algorithm>
 #include <sstream>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 
@@ -18,10 +21,14 @@
 #include "core/economy/lot_churn.h"
 #include "core/entity/weapon_pose.h"
 #include "core/map/gang_host.h"   // set_racket_owner
+#include "core/move/civilian_director.h"
+#include "core/move/movement.h"
 #include "core/move/template_exits.h"
 #include "core/move/walk_quads.h"
 #include "core/police/police_roll.h"
+#include "core/police/fbi_pool.h"
 #include "core/sim/keeper_attitudes.h"
+#include "core/sim/keeper_record.h"   // The kitchen's M occupier
 #include "core/sim/name_roll.h"
 #include "core/sim/person_identity.h"
 #include "core/sim/world.h"
@@ -108,14 +115,28 @@ struct Gen {
     const data::EconomyTables& tables;
     const AppearanceTables* app;
     const data::NamesDat* names;
+    // B-KITCHEN-BUILDERS (GOCS v276 placeholder): the Constants the keeper init reads
+    // (owner pairs, Constants 10 / 11 / 36 / 37) and the session's name grids, which the keepers
+    // and the rosters share as in retail (the grids belong to the session object, 0x58DD20).
+    const data::GameConstants* constants = nullptr;
+    NameRoller keeper_names;
     int W, H;
+    std::uint8_t train_count = 0, train_jitter = 0;
     Msvc1998Rng rng;    // layout stream (oracle-checked, doc call order)
-    Msvc1998Rng decor;  // appearance/gameplay stream (see city_gen.h note)
+    const bool split_rng;
+    Msvc1998Rng old_decor;
+    Msvc1998Rng& decor;
 
     std::vector<GenBlock> blocks;                 // W*H
     std::vector<Cell> cells;                      // W*H*25 (block-major)
     // citygen scratch grid {value, district id}; 0xFF free, 0xFE blocked.
     std::vector<std::uint8_t> gval, gid;
+    // Lane gapcity: which of a block's 25 retail cell pointers the retail-form
+    // builders below have filled (bit k = slot k = 5*sx + sy, the block's
+    // column-major pointer array). A content-58 block's pointers are all null,
+    // so the empty-slot tests of 0x54AE60 / 0x54A970 / 0x553C70 / the 0x545A40
+    // park case / 0x552DF0 / 0x552FA0 read these bits.
+    std::vector<std::uint32_t> live;
     // Per-column river records city[1254+2x] (0x5330C0 §3.3): the dword's
     // low byte = 2*row | turned(bit0), the next byte = the signed turn delta.
     // `row` is the row the march stood on when it reached the column (the
@@ -125,15 +146,20 @@ struct Gen {
     std::vector<int> river_delta;                 // signed delta byte
     data::EconState econ;
     CityGenResult out;
+    int warehouse_blocks = 0;   // build_warehouse_cells calls (tests)
 
     std::array<DistrictSeed, 12> seeds{};
     int n_seeds = 0;
+    std::vector<RoadVertexRecord> road_vertices;   // S4: 0x673970's city+0x86FC records
 
     Gen(const CityGenParams& params, const data::EconomyTables& t,
         const AppearanceTables* a, const data::NamesDat* n)
-        : p(params), tables(t), app(a), names(n), W(params.width), H(params.height),
+        : p(params), tables(t), app(a), names(n), keeper_names(n), W(params.width), H(params.height),
           rng(params.seed ? params.seed : 1u),
-          decor(params.seed * 69069u + 12345u) {}
+          split_rng(params.generator_pre_v301 || params.generator_pre_v299 ||
+                    !a || !a->ok() || !params.person_looks || !params.person_looks->ready()),
+          old_decor(params.seed * 69069u + 12345u),
+          decor(split_rng ? old_decor : rng) {}
 
     std::uint32_t R() { return rng.next_u32(); }
     std::uint32_t D() { return decor.next_u32(); }
@@ -167,6 +193,13 @@ struct Gen {
     }
     // 0x726C40 ContentTable_Generate: (category, defId) -> level array.
     void gen_def(Cell& c, int cat, int def_id, int count = 2, int flag = 2) {
+        // Lane gapcity round 3: retail 0x726C40 (gen726: the 0x16A coin first, then the
+        // 0x16B / 0x16C words, 0x16D, the body). The body below is the pre-v204 generator's
+        // model (words first, no attic variant re-roll), kept for those saves' cities.
+        if (!p.generator_pre_v204 && app && app->ok()) {
+            gen726(c, cat, def_id, count, flag, nullptr);
+            return;
+        }
         if (!app || !app->ok() || cat < 0 ||
             cat >= static_cast<int>(app->cat_base.size())) {
             set_flat(c, 54);
@@ -222,7 +255,11 @@ struct Gen {
         c.cls = (attr & 2) ? CellClass::Road : CellClass::EmptyLot;
         c.shape = static_cast<std::uint8_t>(shape);
         c.attr = static_cast<std::uint8_t>(attr);
-        set_flat(c, tpl);
+        // Round 3: the ground cell's look is 0x711AE0's 0x726C40(0, code, 2, 2, 0) - the
+        // coin, the two words, then the category-0 template (stock: every code 0..94 is
+        // one level of itself, no variants). Pre-v204: the old set_flat (no coin).
+        if (!p.generator_pre_v204 && app && app->ok()) gen726(c, 0, tpl, 2, 2, nullptr);
+        else set_flat(c, tpl);   // pre-v204, or no tables: the code itself, flat
     }
     // Simple prop scatter helper (street furniture; decor stream).
     void add_prop(int bx, int by, int sx, int sy, int kind, int type_idx) {
@@ -233,8 +270,29 @@ struct Gen {
         pr.sub_y = static_cast<std::int8_t>(16 + D() % 64u);
         cell(bx, by, sx, sy).props.push_back(pr);
     }
+    // 0x7112C0 EmptyLot_stampRailDecor (thunk 0x4070EA): two kind-3 sprite-24
+    // props (the trestle pylons) at fixed spots, no draw - sub (0, 95)
+    // facings 0 / 1 and sub (95, 95) facings 1 / 0. 071/007112C0.txt. (Was
+    // one add_prop per cell at a decor-rolled spot.)
+    void rail_decor_7112C0(int bx, int by, int sx, int sy) {
+        CellProp a;
+        a.facing = 0; a.facing_flip = 1; a.sub_x = 0; a.sub_y = 95; a.kind = 3; a.type_idx = 24;
+        CellProp b2;
+        b2.facing = 1; b2.facing_flip = 0; b2.kind = 3; b2.sub_x = 95; b2.sub_y = 95; b2.type_idx = 24;
+        cell(bx, by, sx, sy).props.push_back(a);
+        cell(bx, by, sx, sy).props.push_back(b2);
+    }
     // Standard block perimeter street ring (every non-road block).
     void ring(int bx, int by) {
+        // Round 3: every builder that called this opens with 0x54AE60(15) (0x54C090,
+        // 0x54D850, 0x54D3E0, 0x54E450, 0x551CC0, 0x552170 list thunk 0x4067DF), which lays
+        // the ring and no prop. Round 4: the interim corner-lamp CHOICE is
+        // gone - the lamps come from street_furniture_548E50 (0x548E50's corner-code arm)
+        // alone, as in retail. The pre-v204 body below keeps its two lamp rolls.
+        if (!p.generator_pre_v204) {
+            ring_54AE60(bx, by, 15);
+            return;
+        }
         for (int sx = 1; sx <= 3; ++sx) {
             road(bx, by, sx, 0, 3, 3, 3);
             road(bx, by, sx, 4, 2, 2, 3);
@@ -269,8 +327,19 @@ struct Gen {
         c.biz_kind = static_cast<std::uint8_t>(kind);
         c.order_flags = 0x100;   // The 0x6268D0 init's operational bit
         c.biz_trend = 8;
-        c.biz_size = static_cast<std::uint8_t>(D() % 41u + 80);       // rand(0x1A5)
-        const int pct = static_cast<int>(D() % 81u + 10);             // rand(0x1A3)
+        // (GOCS v277 placeholder): retail draws nothing here. 0x6268D0 draws the
+        // look (vt+28), the keeper (new M, vt+12 = 0x5A2CD0, vt+0xAC), then rand(0x1A3) and
+        // rand(0x1A5), in that order; the caller runs finish_master after the look. The ctor
+        // 0x626520 leaves the till 0 and the size 100 (+0x48 / +0x4C). Pre-v277: the old draws
+        // here, 0x1A5 before 0x1A3.
+        const bool old_rolls = p.generator_pre_v277;
+        int pct = 0;
+        if (old_rolls) {
+            c.biz_size = static_cast<std::uint8_t>(D() % 41u + 80);       // rand(0x1A5)
+            pct = static_cast<int>(D() % 81u + 10);                       // rand(0x1A3)
+        } else {
+            c.biz_size = 100;
+        }
         if (kind >= 0 && kind < static_cast<int>(econ.records.size())) {
             c.biz_till = pct * econ.records[static_cast<std::size_t>(kind)].float_max / 100;
             c.biz_prot_demand = static_cast<std::uint32_t>(
@@ -278,6 +347,25 @@ struct Gen {
             econ.records[static_cast<std::size_t>(kind)].number_present += 64;
         }
         return c;
+    }
+    // (GOCS v277 placeholder): the rest of 0x6268D0 / 0x58E9A0 after the look (vt+28):
+    // `vt+0xA8` (an occupier already?) is false on the fresh cell, so new(0x54) 0x40166D, vt+12
+    // (the keeper init 0x5A2CD0), vt+0xAC (the install) and the city list +0x27C; then, for the
+    // business master 0x6268D0, rand(0x1A3) % 81 + 10 sets the till
+    // percentage and rand(0x1A5) % 41 + 80 sets size. The old split
+    // generator skipped the type-9 rolls entirely.
+    void finish_master(Cell& c) {
+        if (p.generator_pre_v277) return;
+        shop_keeper_6268D0(c);
+        if (c.type == 9 && split_rng) return;
+        // 0x58E9A0 also rolls +52, but calls 0x6284B0 for a
+        // separate till percentage before 0x627A00 sets the size.
+        int pct = static_cast<int>(D() % 81u + 10);
+        if (c.type == 9) pct = static_cast<int>(D() % 51u);  // 0x1A4
+        c.biz_size = static_cast<std::uint8_t>(D() % 41u + 80);           // rand(0x1A5)
+        const int kind = c.biz_kind;
+        if (kind >= 0 && kind < static_cast<int>(econ.records.size()))
+            c.biz_till = pct * econ.records[static_cast<std::size_t>(kind)].float_max / 100;
     }
     Cell& secondary(int bx, int by, int sx, int sy, int msx, int msy, int type = 3) {
         Cell& c = cell(bx, by, sx, sy);
@@ -296,7 +384,12 @@ struct Gen {
         c.type = 1;
         c.kind_code = 1;
         c.cls = CellClass::Lot;
-        set_flat(c, 307);
+        // The builders run a new Lot's (ctor 0x523FD0, vtable 0x77F710)
+        // vt+4 0x524660, which opens with the base vt+4 0x61F760: type 13 and 0x726C40(look,
+        // 13, 0, 2, 2, 0) - def(13, 0) = 307 in retail draw order - then vt+36(1) back to a
+        // Lot. Pre-v204 (or no tables): the old flat 307.
+        if (!p.generator_pre_v204 && app && app->ok()) gen726(c, 13, 0, 2, 2, nullptr);
+        else set_flat(c, 307);
     }
     void base_cell(int bx, int by, int sx, int sy, int tpl) {
         Cell& c = cell(bx, by, sx, sy);
@@ -304,7 +397,16 @@ struct Gen {
         c.type = 12;
         c.kind_code = 12;
         c.cls = CellClass::Base;
-        set_flat(c, tpl);
+        // A base cell is a bare 0x61ED70 object (new(0x28)) given vt+4
+        // 0x61F760 (type 13, 0x726C40(look, 13, 0, 2, 2, 0)), vt+36(12) and 0x726C40(look,
+        // 12, 0, 2, 2, 0) = def(12, 0) = 306 (0x54E450). Two looks drawn, the
+        // second kept. Pre-v204 (or no tables): the old flat stamp.
+        if (!p.generator_pre_v204 && app && app->ok() && tpl == 306) {
+            gen726(c, 13, 0, 2, 2, nullptr);
+            gen726(c, 12, 0, 2, 2, nullptr);
+        } else {
+            set_flat(c, tpl);
+        }
     }
     // Type-8 civic/estate cell.
     Cell& civic8(int bx, int by, int sx, int sy) {
@@ -338,9 +440,71 @@ struct Gen {
     // returning false otherwise, exactly like retail.
     bool build(int bx, int by, int id);
 
+    // 0x54C090,727-805. On a low-value block the
+    // centre lot precedes the master. His keeper is selected before
+    // filling the seven remaining cells, in column-major order.
+    void tenements(int bx, int by) {
+        constexpr int styles[] = {2, 1, 3};
+        blk(bx, by).content = styles[D() % 3u];
+        lot(bx, by, 2, 2);
+        const int x = 1 + 2 * static_cast<int>(D() & 1u);
+        Cell& owner = master(bx, by, x, 2, kRecTenement, 9);
+        gen_def(owner, 9, static_cast<int>(D() & 3u));
+        finish_master(owner);
+        for (int col = 1; col < 4; ++col) {
+            for (int row = 1; row < 4; ++row) {
+                if (row == 2 && (col == 2 || col == x)) continue;
+                Cell& piece = secondary(bx, by, col, row, x, 2, 9);
+                gen_def(piece, 9, static_cast<int>(D() & 3u));
+            }
+        }
+    }
+
+    // 0x54C090. Each row is written in the order of
+    // the three columns below. Negative codes repaint a wall with
+    // look 41. The shop cells use 0x5A8AD0 with a category-10 look.
+    void shop_strip(int bx, int by) {
+        constexpr int shop = 100;
+        struct Strip { int columns[3]; int tiles[9]; };
+        static constexpr Strip strips[] = {
+            {{3,2,1}, {102, 56,60, 101,-59,59, 101,-59,63}},
+            {{3,2,1}, {100, 56,60, 100,-59,-59,100, 58,63}},
+            {{3,2,1}, {101, 56,60, 101,-59,-59,101, 58,63}},
+            {{3,2,1}, {102,-59,60, 102,-59,59, 102, 58,63}},
+            {{1,2,3}, {101, 56,61, 101,-59,-59, 63, 58,62}},
+            {{3,2,1}, { 61, 56,60, 100,-59,59, 100,-59,63}},
+            {{2,1,3}, {100, 60,61, 100,-59,-59,100, 63,62}},
+            {{1,2,3}, { 60, 56,61, 102,-59,57, 102,-59,62}},
+        };
+        const int layout = static_cast<int>(D() & 7u);
+        const int variant = layout == 6 ? static_cast<int>(D() % 3u) : 0;
+        const Strip& strip = strips[layout];
+        blk(bx, by).content = 0;
+        for (int k = 0; k < 9; ++k) {
+            const int x = strip.columns[k % 3], y = 1 + k / 3;
+            const int t = strip.tiles[k];
+            Cell& c = cell(bx, by, x, y);
+            if (t >= shop) {
+                c = Cell{};
+                c.type = c.kind_code = 10;
+                c.order_flags = 0x100;
+                c.cls = CellClass::Variant10;
+                gen_def(c, 10, t - shop + variant);
+            } else {
+                wall(bx, by, x, y, std::abs(t));
+                if (t < 0) gen_def(c, 0, 41);
+            }
+        }
+    }
+
     void build_residential(int bx, int by, int id) {
         GenBlock& b = blk(bx, by);
         ring(bx, by);
+        if (!split_rng) {
+            if (b.lv <= 0x42) tenements(bx, by);
+            else shop_strip(bx, by);
+            return;
+        }
         if (b.lv > 0x42 || id == 0) {
             // 0x54C090 shop-strip branch: awning walls + a Variant10 shop run.
             b.content = 0;
@@ -364,7 +528,9 @@ struct Gen {
                     }
                 }
             }
-            if ((D() & 1u) == 0) add_prop(bx, by, 1, 4, 3, 26);
+            // Pre-v204 stand-in bin. 0x54C090 (and its callees) add no prop: a v204 city's
+            // bins are 0x548E50's type-26 / 27 pieces.
+            if (p.generator_pre_v204 && (D() & 1u) == 0) add_prop(bx, by, 1, 4, 3, 26);
         } else {
             // Row-house tenements: type-9 estate, master kind 170. The
             // builder re-rolls the style content 1..3 (stock census: the
@@ -398,11 +564,30 @@ struct Gen {
                 } else {
                     gen_def(c, 11, 22 + static_cast<int>(D() & 3u), 2, 2);
                 }
+                if (is_m) finish_master(c);
             }
         }
     }
-    // Contents 15/17/18: up to 8 independent 1-lot businesses + centre Lot.
+    // B-KITCHEN-BUILDERS (lane simrest round 6, GOCS v272 placeholder): 0x545A40 cases 15 /
+    // 17 / 18 put a new Lot in slot 12, run 0x54D850 (thunk 0x4034DB) and, when it
+    // left this[25] at 58, roll rng(0x187) % 3 -> 15 / 17 / 18. A pre-v272 save's city keeps the
+    // stand-in below (CityGenParams::generator_pre_v272).
     void build_mixed(int bx, int by) {
+        if (p.generator_pre_v272) {
+            build_mixed_pre_v272(bx, by);
+            return;
+        }
+        lot(bx, by, 2, 2);
+        const bool hotel = mixed_54D850(bx, by);
+        if (hotel) {
+            blk(bx, by).content = 55;   // 0x54D850 @0x54DDxx: this[25] := 55 (0x553670)
+            return;
+        }
+        const int r = static_cast<int>(D() % 3u);   // rng(0x187)
+        blk(bx, by).content = (r == 0) ? 15 : 16 + r;
+    }
+    // Contents 15/17/18: up to 8 independent 1-lot businesses + centre Lot (the pre-v272 stand-in).
+    void build_mixed_pre_v272(int bx, int by) {
         GenBlock& b = blk(bx, by);
         const int r = static_cast<int>(D() % 3u);
         b.content = (r == 0) ? 15 : 16 + r;   // {15,17,18} like the stock census
@@ -420,6 +605,7 @@ struct Gen {
                 placed.push_back(kind);
                 Cell& c = master(bx, by, sx, sy, kind);
                 gen_def(c, 3, kind, 2, 2);
+                finish_master(c);
             }
         }
     }
@@ -490,11 +676,510 @@ struct Gen {
             build_warehouse_cells(bx, by);   // the content stays for the roll
         } else {
             const int kind = cand[D() % static_cast<std::uint32_t>(cand.size())];
-            build_estate(bx, by, kind, 3);   // rng(0xDF) pick, 0x552170
+            if (split_rng) build_estate(bx, by, kind, 3);
+            else if (kind == kRecRadio) radio_estate(bx, by);
+            else industrial_estate(bx, by, kind);
         }
         b.content = 11 + static_cast<int>(D() % 4u);   // rand(0x186) % 4 + id
     }
+    // CITYGEN-PREMIUM-0x54E450 (lane simrest round 4, GOCS v258 placeholder): 0x545A40 case 16
+    //puts a new Lot (new(0x44), ctor 0x523FD0, its vt+4 0x524660) in slot 12, the
+    // centre, runs 0x54E450 (thunk 0x403355) and then sets this[25] = 16. The stand-in below
+    // (one business on (2, 1), six type-6 yard cells) is kept for a pre-v258 save's city
+    // (CityGenParams::generator_pre_v258).
     void build_premium(int bx, int by) {
+        if (p.generator_pre_v258) {
+            build_premium_pre_v258(bx, by);
+            return;
+        }
+        lot(bx, by, 2, 2);
+        premium_54E450(bx, by);
+        blk(bx, by).content = kPremium;
+    }
+    // 0x552910 (thunk 0x409205), the size-3 line's look table (0x552956..): the parts' cat-11
+    // def by kind; kinds 15 / 95 carry a second def for the middle part. Any other kind builds
+    // nothing (default `return`). The same table as the churn's line_look (lot_churn.cpp).
+    static bool line_cat_552910(int kind, int& cat, int& cat2) {
+        cat2 = -1;
+        switch (kind) {
+            case 4: cat = 17; return true;
+            case 5: cat = 18; return true;
+            case 15: cat = 26; cat2 = 27; return true;
+            case 19: cat = 19; return true;
+            case 26: cat = 20; return true;
+            case 48: cat = 4; return true;
+            case 71: cat = 30; return true;
+            case 73: cat = 21; return true;
+            case 79: cat = 6; return true;
+            case 95: cat = 28; cat2 = 29; return true;
+            case 96: cat = 7; return true;
+            case 102: cat = 0; return true;
+            case 103: cat = 5; return true;
+            case 110: cat = 9; return true;
+            default: return false;
+        }
+    }
+    // 0x552910(block, code, dir, kind): the three ring positions code, code + dir,
+    // code + 2 * dir (& 7); flip = rng(0xF9) & 1, drawn after the table test. Kinds 15 / 95:
+    // the master (new(0x6C) 0x626520, 0x6268D0(kind, 2, flip)) on the first position, the
+    // second part (new(0x70) 0x6B74D0) 0x726C40(11, cat2, 2, flip, none), the third
+    // (11, cat, 2, flip, none). Others: the master on the middle position, the first and third
+    // parts (11, cat, 2, flip, the master's look). `taken` marks the slots it fills.
+    void line_552910(int bx, int by, int code, int dir, int kind, bool (&taken)[4][4]) {
+        int cat = 0, cat2 = -1;
+        if (!line_cat_552910(kind, cat, cat2)) return;
+        int px[3], py[3];
+        for (int i = 0; i < 3; ++i) ring_pos(code + i * dir, px[i], py[i]);
+        const int flip = static_cast<int>(D() & 1u);   // rng(0xF9)
+        const bool first = kind == 15 || kind == 95;
+        const int mi = first ? 0 : 1;
+        Cell& m = master(bx, by, px[mi], py[mi], kind);
+        gen726(m, 3, kind, 2, flip, nullptr);
+        finish_master(m);
+        taken[px[mi]][py[mi]] = true;
+        for (int i = 0; i < 3; ++i) {
+            if (i == mi) continue;
+            Cell& c = secondary(bx, by, px[i], py[i], px[mi], py[mi]);
+            if (first) gen726(c, 11, i == 1 ? cat2 : cat, 2, flip, nullptr);
+            else gen726(c, 11, cat, 2, flip, &m);
+            taken[px[i]][py[i]] = true;
+        }
+    }
+    // 0x54E450 (054/0054E450.txt), on a content-58 block whose centre already holds the Lot:
+    //  1. pos = rng(0xE5) & 6 (a corner), dir = rng(0xE6) & 1 (0 -> -1); 0x4067DF(15).
+    //  2. The candidates: every commercial record k (city[623] = group 0 start, city[615] its
+    //     count) with (NP + 64 <= CC, or CC == 0 and CCMax >= NP + 64) and LVMin <= LV <=
+    //     LVMax (+0x36 / +0x37 against the block's +0x68), Size (+0x40) <= 3 and k != 102.
+    //  3. None -> eight Lots on the inner ring (row outer, column inner; the centre is kept)
+    //     and return. Else the 3x3 exclusion: a candidate kind standing as a type-3 cell (vt+0x20)
+    //     in the inner 3x3 of any in-map block around (this one included) is struck (vt+0x12C:
+    //     a part answers with its master's kind). All struck -> the same eight Lots.
+    //  4. The list: v74[0] = 102 (the Bank, never a candidate), then up to seven rng(0xE7) %
+    //     n picks, each taken out of the candidates; v74[1..] sorted by Size, largest first.
+    //  5. The layout over ring positions from pos, filled = 0: Size 1 -> a master there,
+    //     0x6268D0(kind, 2, ebx) (ebx is the sort loop's leftover, max(1, picks)),
+    //     pos += dir, filled + 1; Size 3 on a corner -> 0x552910(pos, dir) when filled <= 5
+    //     (filled + 3, pos += 3 dir), the next entry either way; Size 3 on an edge -> skipped
+    //     when filled >= 5, else that edge is left (pos += dir, filled + 1) and the SAME entry
+    //     tried at the next corner; Size 8 with filled 0 -> the eight positions from pos, the
+    //     master (rng(0xE8) & 1 its flag) on the second, parts copying it on the rest, filled
+    //     + 8 and the entry after next; any other Size -> the next entry. Until filled >= 8 or
+    //     the list is done.
+    //  6. The fill pass (row outer, column inner) over the empty inner slots: a base cell (bare
+    //     0x61ED70: vt+4, vt+36(12), 0x726C40(12, 0, 2, 2, 0)) never on a corner and at most
+    //     one, a soup kitchen (new(0x50) 0x55E740, 0x55E8B0(cell, 0), NP[city[628]] += 64) at
+    //     most one, the rest Lots: with no base and no kitchen yet the pick is rng(0xEA) & 1
+    //     (0 base, 1 kitchen), after a kitchen a base, after a base a kitchen then Lots; a base
+    //     picked for a corner is the kitchen (or a Lot once there is one).
+    // Not ported (no recode field, as the churn's charity build): the kitchen's +0x48 := 999
+    // (written, saved, never read) and the block-keyed 0x40694C (the +0x40 LV band cache, read
+    // live). The kitchen's tag-15 occupier record (0x55E8B0) is kitchen_keeper_55E8B0.
+    //
+    // B-KITCHEN-BUILDERS (lane simrest round 8, GOCS v276 placeholder): 0x55E8B0(cell, 0),
+    // for sub 0 only, after the look: new(0x54) 0x40166D = the M ctor 0x5A1580, vt+12 = 0x4095A7 ->
+    // the keeper init 0x5A2CD0 (rng 0x1B9, four 0x1BA / 0x1BB owner pairs, 0x1BC, 0x1BD, the
+    // names, the face), vt+0xAC (the occupier install), the city list +0x27C. The recode's record
+    // is the cell's occupier bytes (keeper_record.h); the draws ride the decor stream, where the
+    // kitchen's own look draws are. The +0x20 channel's baseline is seeded with the grid's, at
+    // the end of generation (the step-28 loop's place). Pre-v276 cities made no record.
+    // (GOCS v277 placeholder): the shop keeper (0x6268D0 L65 / 0x58E9A0 L59) is the same
+    // record: new(0x54) 0x40166D, vt+12 = 0x5A2CD0, the install. Same stream, same name grids.
+    void shop_keeper_6268D0(Cell& c) {
+        PersonInitCtx ctx{decor};
+        ctx.k = PersonInitConsts::from(constants);
+        if (p.person_looks && p.person_looks->ready()) ctx.looks = p.person_looks;
+        if (names && !names->groups().empty()) ctx.names = &keeper_names;
+        make_kitchen_keeper_55E8B0(c, ctx);
+    }
+    void kitchen_keeper_55E8B0(Cell& c) {
+        if (p.generator_pre_v276) return;
+        PersonInitCtx ctx{decor};
+        ctx.k = PersonInitConsts::from(constants);
+        if (p.person_looks && p.person_looks->ready()) ctx.looks = p.person_looks;
+        if (names && !names->groups().empty()) ctx.names = &keeper_names;
+        make_kitchen_keeper_55E8B0(c, ctx);
+    }
+    void premium_54E450(int bx, int by) {
+        const int lv = blk(bx, by).lv;
+        int pos = static_cast<int>(D() & 6u);               // rng(0xE5)
+        const int dir = (D() & 1u) != 0 ? 1 : -1;           // rng(0xE6)
+        ring(bx, by);                                       // 0x4067DF(15)
+        const auto size_of = [&](int k) {
+            return k >= 0 && k < static_cast<int>(econ.records.size())
+                       ? static_cast<int>(static_cast<std::uint8_t>(
+                             econ.records[static_cast<std::size_t>(k)].size))
+                       : 0;
+        };
+        std::vector<int> cand;
+        const int s0 = static_cast<int>(econ.group_starts[0]);
+        const int n0 = static_cast<int>(econ.group_counts[0]);
+        for (int k = s0; k < s0 + n0 && k < static_cast<int>(econ.records.size()); ++k) {
+            const data::EconRecord& r = econ.records[static_cast<std::size_t>(k)];
+            const std::int32_t np64 = r.number_present + 64;
+            const bool in_lv = r.lv_min <= lv && r.lv_max >= lv;
+            if (((np64 <= r.city_capacity && in_lv) ||
+                 (r.city_capacity == 0 && r.cc_max >= np64 && in_lv)) &&
+                size_of(k) <= 3 && k != kRecBank)
+                cand.push_back(k);
+        }
+        bool taken[4][4] = {};   // [sx][sy]: retail's non-null inner slot pointers
+        taken[2][2] = true;      // case 16's Lot
+        const auto eight_lots = [&]() {
+            for (int sy = 1; sy <= 3; ++sy)
+                for (int sx = 1; sx <= 3; ++sx)
+                    if (sx != 2 || sy != 2) lot(bx, by, sx, sy);
+        };
+        if (cand.empty()) {
+            eight_lots();
+            return;
+        }
+        for (int y = by - 1; y <= by + 1; ++y)
+            for (int x = bx - 1; x <= bx + 1; ++x) {
+                if (!in_map(x, y)) continue;
+                for (int sy = 1; sy <= 3; ++sy)
+                    for (int sx = 1; sx <= 3; ++sx) {
+                        const Cell& c = cell(x, y, sx, sy);
+                        if (c.type != 3) continue;
+                        int kind = c.biz_kind;
+                        if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) {
+                            const Cell& m = cell(c.master_col / 5, c.master_row / 5,
+                                                 c.master_col % 5, c.master_row % 5);
+                            kind = m.biz_kind;
+                        }
+                        const auto it = std::find(cand.begin(), cand.end(), kind);
+                        if (it != cand.end()) cand.erase(it);
+                    }
+            }
+        if (cand.empty()) {
+            eight_lots();
+            return;
+        }
+        int list[8] = {kRecBank, 0, 0, 0, 0, 0, 0, 0};
+        int n = 1;
+        while (!cand.empty() && n < 8) {
+            const std::size_t r = D() % static_cast<std::uint32_t>(cand.size());   // rng(0xE7)
+            list[n++] = cand[r];
+            cand.erase(cand.begin() + static_cast<std::ptrdiff_t>(r));
+        }
+        for (int i = 1; i < n - 1; ++i)
+            for (int j = i + 1; j < n; ++j)
+                if (size_of(list[i]) < size_of(list[j])) std::swap(list[i], list[j]);
+        // ORIGINAL BUG: the Size-1 arm pushes ebx as 0x6268D0's look flag (@0x54E9CA),
+        // and ebx still holds the sort's outer index: max(1, n - 1). The Size-8 arm's own flag
+        // (rng(0xE8) & 1, @0x54EB73) is what was presumably meant. Kept as retail.
+        const int stale_flag = n - 1 > 1 ? n - 1 : 1;
+        int filled = 0, idx = 0;
+        do {
+            int sx = 0, sy = 0;
+            ring_pos(pos, sx, sy);
+            const int rec = list[idx];
+            const int sz = size_of(rec);
+            if (sz == 1) {
+                Cell& c = master(bx, by, sx, sy, rec);
+                gen726(c, 3, rec, 2, stale_flag & 0xFF, nullptr);
+                finish_master(c);
+                taken[sx][sy] = true;
+                pos += dir;
+                ++filled;
+                ++idx;
+                continue;
+            }
+            if (sz == 3) {
+                if ((pos & 1) == 0) {
+                    if (filled <= 5) {
+                        line_552910(bx, by, pos, dir, rec, taken);
+                        filled += 3;
+                        pos += 3 * dir;
+                    }
+                    ++idx;
+                    continue;
+                }
+                if (filled >= 5) {
+                    ++idx;
+                    continue;
+                }
+                pos += dir;   // the edge is left; the same entry tries the next corner
+                ++filled;
+                continue;
+            }
+            if (sz == 8 && filled == 0) {
+                int qx[8], qy[8];
+                ring_pos(pos, qx[0], qy[0]);
+                for (int k = 1; k < 8; ++k) {
+                    pos += dir;
+                    ring_pos(pos, qx[k], qy[k]);
+                }
+                const int flag = static_cast<int>(D() & 1u);   // rng(0xE8)
+                Cell& m = master(bx, by, qx[1], qy[1], rec);
+                gen726(m, 3, rec, 2, flag, nullptr);
+                finish_master(m);
+                taken[qx[1]][qy[1]] = true;
+                for (int k = 0; k < 8; ++k) {
+                    if (k == 1) continue;
+                    Cell& c = secondary(bx, by, qx[k], qy[k], qx[1], qy[1]);
+                    gen726(c, 3, rec, 2, flag, &m);
+                    taken[qx[k]][qy[k]] = true;
+                }
+                filled += 8;
+                idx += 2;
+                continue;
+            }
+            ++idx;
+        } while (filled < 8 && idx < n);
+        bool base = false, kitchen = false;
+        for (int sy = 1; sy <= 3; ++sy)
+            for (int sx = 1; sx <= 3; ++sx) {
+                if (taken[sx][sy]) continue;
+                int v = 0;
+                if (base) v = kitchen ? 2 : 1;
+                else if (kitchen) v = 0;
+                else v = static_cast<int>(D() & 1u);   // rng(0xEA)
+                if (v == 0 && sx != 2 && sy != 2) v = kitchen ? 2 : 1;
+                if (v == 1) {
+                    Cell& c = civic7(bx, by, sx, sy);
+                    c.civic_kind = 0;   // 0x55E8B0(cell, 0): +0x44 := 0, the soup kitchen
+                    gen726(c, 7, 0, 2, 2, nullptr);   // 0x726C40(look, 7, 0, 2, 2, 0)
+                    kitchen_keeper_55E8B0(c);         // new M, vt+12, vt+0xAC
+                    const auto g5 = static_cast<std::size_t>(econ.group_starts[5]);
+                    if (g5 < econ.records.size()) econ.records[g5].number_present += 64;
+                    kitchen = true;
+                } else if (v == 2) {
+                    lot(bx, by, sx, sy);
+                } else {
+                    base_cell(bx, by, sx, sy, 306);
+                    base = true;
+                }
+            }
+    }
+    // 0x553670 (Hotel (Large), kind 68; 0x408A8A), run from 0x54D850's Size-8 arm on a block whose
+    // only cell is the centre Lot: (0x54AE60(15) is the no-op names), the master on
+    // one of four edge centres by rng(0x102) & 3 (0 (2,1), 1 (1,2), 2 (2,3), 3 (3,2) as (sx, sy)),
+    // flip = rng(0x103) & 1, 0x6268D0(68, 2, flip); then every empty inner slot, sx outer and
+    // sy inner (slot 5 sx + sy), a part copying it: (3, 68) on the middle column / row, (11, 5)
+    // on a corner.
+    void hotel_553670(int bx, int by, bool (&taken)[4][4]) {
+        static const int kMp[4][2] = {{2, 1}, {1, 2}, {2, 3}, {3, 2}};
+        const int* mp = kMp[D() & 3u];                       // rng(0x102)
+        const int flip = static_cast<int>(D() & 1u);         // rng(0x103)
+        Cell& m = master(bx, by, mp[0], mp[1], 68);
+        gen726(m, 3, 68, 2, flip, nullptr);
+        finish_master(m);
+        taken[mp[0]][mp[1]] = true;
+        for (int sx = 1; sx <= 3; ++sx)
+            for (int sy = 1; sy <= 3; ++sy) {
+                if (taken[sx][sy]) continue;
+                Cell& c = secondary(bx, by, sx, sy, mp[0], mp[1]);
+                if (sx == 2 || sy == 2) gen726(c, 3, 68, 2, flip, &m);
+                else gen726(c, 11, 5, 2, flip, &m);
+                taken[sx][sy] = true;
+            }
+    }
+    // The uninitialised tag byte 0x54D850's candidate list leaves at its first pass-2 / pass-3
+    // entry (see mixed_54D850): a stack slot no code writes. OPEN QUESTION the
+    // recode reads it as 0.
+    static constexpr int kMixedTagUninit = 0;
+    // 0x54D850 (054/0054D850.txt; 3005 bytes), 0x54E450's sibling for the mixed blocks, run on a
+    // content-58 block whose centre already holds the Lot. Returns true when the Size-8 arm built
+    // the Hotel (Large) (this[25] := 55, 0x408A8A -> 0x553670). The differences from premium_54E450:
+    //  1. pos = rng(0xE1) & 6, dir = rng(0xE2) & 1 (0 -> -1); 0x4067DF(15).
+    //  2. Three candidate passes over the commercial records, each excluding kinds 102 / 31 / 67
+    //     (np64 = NP + 64; the CC test is `np64 <= CC || (CC == 0 && CCMax >= np64)` in all three):
+    //     LVMin <= LV <= LVMax (tag 0); then, while fewer than 8, LV <= LVMax (tag 1); then, while
+    //     fewer than 8, LV >= LVMin (tag 2). The later passes do not skip a kind an earlier pass
+    //     took, so the list can hold a kind twice. ORIGINAL BUG: passes 2 and 3 store
+    //     their tag one slot late (@0x54D9xx: the tag byte goes to index count after the
+    //     increment), so an entry's tag is its predecessor's pass, and the first pass-2 / pass-3
+    //     entry reads a tag slot nothing wrote.
+    //  3. No candidate -> the eight Lots (centre kept) and return.
+    //  4. The 3x3 exclusion only when more than 8 are listed (@0x54DBA5 cmp al, 8 / jbe): a kind
+    //     standing as a type-3 cell (a part answers with its master's kind) in the inner 3x3 of any
+    //     in-map block around strikes the FIRST list entry of that kind (tag shifted with it).
+    //     Empty after it -> the eight Lots.
+    //  5. Up to eight rng(0xE3) % count picks, each removed with its tag; the sort (i over 0..n-2,
+    //     j over i+1..n-1) swaps only when Size[j] > Size[i] AND tag[j] < tag[i].
+    //  6. The layout of premium_54E450's step 5, with: Size 1 -> 0x6268D0(kind, 2, 2) (a fixed
+    //     flag); Size 8 with nothing placed -> kind 68 = 0x553670 (31 / 67 are never listed), any
+    //     other kind the generic eight-position arm (the master on the second, rng(0xE4) & 1).
+    //  7. The fill pass (row outer, column inner), with no coin: a corner takes the kitchen (once)
+    //     else a Lot; an edge takes the base cell while there is none (even after a kitchen), then
+    //     as a corner.
+    bool mixed_54D850(int bx, int by) {
+        const int lv = blk(bx, by).lv;
+        int pos = static_cast<int>(D() & 6u);               // rng(0xE1)
+        const int dir = (D() & 1u) != 0 ? 1 : -1;           // rng(0xE2)
+        ring(bx, by);                                       // 0x4067DF(15)
+        const auto size_of = [&](int k) {
+            return k >= 0 && k < static_cast<int>(econ.records.size())
+                       ? static_cast<int>(static_cast<std::uint8_t>(
+                             econ.records[static_cast<std::size_t>(k)].size))
+                       : 0;
+        };
+        const int s0 = static_cast<int>(econ.group_starts[0]);
+        const int n0 = static_cast<int>(econ.group_counts[0]);
+        const int kend = std::min(s0 + n0, static_cast<int>(econ.records.size()));
+        std::vector<int> kinds;
+        std::vector<int> tags(256, kMixedTagUninit);
+        for (int pass = 0; pass < 3; ++pass) {
+            if (pass > 0 && kinds.size() >= 8) break;
+            for (int k = s0; k < kend; ++k) {
+                const data::EconRecord& r = econ.records[static_cast<std::size_t>(k)];
+                const std::int32_t np64 = r.number_present + 64;
+                const bool lo = r.lv_min <= lv, hi = r.lv_max >= lv;
+                const bool band = pass == 0 ? (lo && hi) : pass == 1 ? hi : lo;
+                const bool cc = np64 <= r.city_capacity ||
+                                (r.city_capacity == 0 && r.cc_max >= np64);
+                if (!(cc && band) || k == kRecBank || k == 31 || k == 67) continue;
+                const std::size_t n = kinds.size();
+                kinds.push_back(k);
+                if (pass == 0) tags[n] = 0;
+                else tags[n + 1] = pass;       // Stored after the increment
+            }
+        }
+        bool taken[4][4] = {};   // [sx][sy]: retail's non-null inner slot pointers
+        taken[2][2] = true;      // the centre Lot
+        const auto eight_lots = [&]() {
+            for (int sy = 1; sy <= 3; ++sy)
+                for (int sx = 1; sx <= 3; ++sx)
+                    if (sx != 2 || sy != 2) lot(bx, by, sx, sy);
+        };
+        if (kinds.empty()) {
+            eight_lots();
+            return false;
+        }
+        if (kinds.size() > 8) {
+            for (int y = by - 1; y <= by + 1; ++y)
+                for (int x = bx - 1; x <= bx + 1; ++x) {
+                    if (!in_map(x, y)) continue;
+                    for (int sy = 1; sy <= 3; ++sy)
+                        for (int sx = 1; sx <= 3; ++sx) {
+                            const Cell& c = cell(x, y, sx, sy);
+                            if (c.type != 3) continue;
+                            int kind = c.biz_kind;
+                            if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) {
+                                const Cell& m = cell(c.master_col / 5, c.master_row / 5,
+                                                     c.master_col % 5, c.master_row % 5);
+                                kind = m.biz_kind;
+                            }
+                            // 0x54D850 L275 checks the remaining count for
+                            // each neighbour. The last eight stay eligible.
+                            if (!split_rng && kinds.size() <= 8) continue;
+                            const auto it = std::find(kinds.begin(), kinds.end(), kind);
+                            if (it == kinds.end()) continue;
+                            const std::size_t i = static_cast<std::size_t>(it - kinds.begin());
+                            kinds.erase(it);
+                            for (std::size_t t = i; t + 1 < tags.size(); ++t) tags[t] = tags[t + 1];
+                        }
+                }
+            if (kinds.empty()) {
+                eight_lots();
+                return false;
+            }
+        }
+        std::vector<int> list, ltag;
+        while (!kinds.empty() && list.size() < 8) {
+            const std::size_t r = D() % static_cast<std::uint32_t>(kinds.size());   // rng(0xE3)
+            list.push_back(kinds[r]);
+            ltag.push_back(tags[r]);
+            kinds.erase(kinds.begin() + static_cast<std::ptrdiff_t>(r));
+            for (std::size_t t = r; t + 1 < tags.size(); ++t) tags[t] = tags[t + 1];
+        }
+        const int n = static_cast<int>(list.size());
+        for (int i = 0; i + 1 < n; ++i)
+            for (int j = i + 1; j < n; ++j)
+                if (size_of(list[static_cast<std::size_t>(j)]) >
+                        size_of(list[static_cast<std::size_t>(i)]) &&
+                    ltag[static_cast<std::size_t>(j)] < ltag[static_cast<std::size_t>(i)]) {
+                    std::swap(list[static_cast<std::size_t>(i)], list[static_cast<std::size_t>(j)]);
+                    std::swap(ltag[static_cast<std::size_t>(i)], ltag[static_cast<std::size_t>(j)]);
+                }
+        bool hotel = false;
+        int filled = 0, idx = 0;
+        do {
+            int sx = 0, sy = 0;
+            ring_pos(pos, sx, sy);
+            const int rec = list[static_cast<std::size_t>(idx)];
+            const int sz = size_of(rec);
+            if (sz == 1) {
+                Cell& c = master(bx, by, sx, sy, rec);
+                gen726(c, 3, rec, 2, 2, nullptr);      // 0x6268D0(kind, 2, 2): a fixed flag
+                finish_master(c);
+                taken[sx][sy] = true;
+                pos += dir;
+                ++filled;
+                ++idx;
+                continue;
+            }
+            if (sz == 3) {
+                if ((pos & 1) == 0) {
+                    if (filled <= 5) {
+                        line_552910(bx, by, pos, dir, rec, taken);
+                        filled += 3;
+                        pos += 3 * dir;
+                    }
+                    ++idx;
+                    continue;
+                }
+                if (filled >= 5) {
+                    ++idx;
+                    continue;
+                }
+                pos += dir;   // the edge is left; the same entry tries the next corner
+                ++filled;
+                continue;
+            }
+            if (sz == 8 && filled == 0) {
+                if (rec == 68) {
+                    hotel_553670(bx, by, taken);
+                    hotel = true;
+                } else if (rec != 31 && rec != 67) {
+                    int qx[8], qy[8];
+                    ring_pos(pos, qx[0], qy[0]);
+                    for (int k = 1; k < 8; ++k) {
+                        pos += dir;
+                        ring_pos(pos, qx[k], qy[k]);
+                    }
+                    const int flag = static_cast<int>(D() & 1u);   // rng(0xE4)
+                    Cell& m = master(bx, by, qx[1], qy[1], rec);
+                    gen726(m, 3, rec, 2, flag, nullptr);
+                    finish_master(m);
+                    taken[qx[1]][qy[1]] = true;
+                    for (int k = 0; k < 8; ++k) {
+                        if (k == 1) continue;
+                        Cell& c = secondary(bx, by, qx[k], qy[k], qx[1], qy[1]);
+                        gen726(c, 3, rec, 2, flag, &m);
+                        taken[qx[k]][qy[k]] = true;
+                    }
+                }
+                filled += 8;
+                idx += 2;
+                continue;
+            }
+            ++idx;
+        } while (filled < 8 && idx < n);
+        bool base = false, kitchen = false;
+        for (int sy = 1; sy <= 3; ++sy)
+            for (int sx = 1; sx <= 3; ++sx) {
+                if (taken[sx][sy]) continue;
+                const bool corner = sx != 2 && sy != 2;
+                if (!corner && !base) {
+                    base_cell(bx, by, sx, sy, 306);
+                    base = true;
+                } else if (!kitchen) {
+                    Cell& c = civic7(bx, by, sx, sy);
+                    c.civic_kind = 0;   // 0x55E8B0(cell, 0): +0x44 := 0, the soup kitchen
+                    gen726(c, 7, 0, 2, 2, nullptr);
+                    kitchen_keeper_55E8B0(c);         // new M, vt+12, vt+0xAC
+                    const auto g5 = static_cast<std::size_t>(econ.group_starts[5]);
+                    if (g5 < econ.records.size()) econ.records[g5].number_present += 64;
+                    kitchen = true;
+                } else {
+                    lot(bx, by, sx, sy);
+                }
+            }
+        return hotel;
+    }
+    // The pre-v258 stand-in (one business + yard ring), kept for those saves' cities.
+    void build_premium_pre_v258(int bx, int by) {
         GenBlock& b = blk(bx, by);
         b.content = kPremium;
         ring(bx, by);
@@ -507,6 +1192,7 @@ struct Gen {
                 if (sx == 2 && sy == 1) {
                     Cell& c = master(bx, by, sx, sy, kind);
                     gen_def(c, 3, kind, 2, 2);
+                    finish_master(c);
                 } else if (sx == 2 && sy == 2) {
                     lot(bx, by, sx, sy);
                 } else {
@@ -529,9 +1215,45 @@ struct Gen {
         ring(bx, by);
         build_warehouse_cells(bx, by);
     }
+    // (lane simrest): a fresh type-6 cell (`new(0x70)`, ctor 0x52C210,
+    // vtable 0x77F8B0) given its vt+4 = 0x52C820 (jmp thunk 0x405B91; capstone read in)
+    // :
+    //  - @0x52C825-@0x52C841: 0x401384 = 0x726C40(look, 6, 0, 2, 2, 0): def(6, 0) = 245
+    //    in retail draw order (the 0x16A attic coin, 0x16B / 0x16C, 0x16D, the body);
+    //  - @0x52C864: +0x6C := 0 (the ctor's 0 already: a fresh Cell);
+    //  - @0x52C84C-@0x52C872: NP of record city+0x9C8 (the grp4 first, 152 Warehouse)
+    //    += 64;
+    //  - @0x52C876-@0x52C8A5: 0x40694C = 0x5294A0(block +0x68 >> 4): +0x40 bits 2..5 :=
+    //    the block's LV band. No recode field: its readers take band_of(land_value) live
+    //    and the weekly 0x52D330 refreshes the cache first, so it is the same value.
+    void warehouse6_52C820(int bx, int by, int sx, int sy) {
+        Cell& c = cell(bx, by, sx, sy);
+        c = Cell{};
+        c.type = 6;
+        c.kind_code = 6;
+        c.cls = CellClass::Crossroad;
+        if (app && app->ok()) gen726(c, 6, 0, 2, 2, nullptr);
+        else set_flat(c, 245);   // no tables (tests): the old flat stamp
+        const auto g4 = static_cast<std::size_t>(econ.group_starts[4]);
+        if (g4 < econ.records.size()) econ.records[g4].number_present += 64;
+    }
     // The nine type-6 cells + the grp4 debit (shared with the 0x54D3E0
     // fallbacks, which run after their own perimeter pass).
+    // (lane simrest): 0x545A40 case 10 and both 0x54D3E0
+    // arms build the nine cells j = sy outer, k = sx inner (block
+    // slot 5 * sx + sy: `this[5 * k + j]`, and 0x54D3E0's slot 6 walk `+= 5` inner, `+ 1`
+    // outer), each with its vt+4 (warehouse6_52C820), then NP[city+0x9C8] -= 512: net
+    // +64 per block. The shed / yard looks (one rotation roll) and the bare -512 were the
+    // pre-v254 stand-in, kept for those saves' cities (CityGenParams::generator_pre_v254).
     void build_warehouse_cells(int bx, int by) {
+        ++warehouse_blocks;
+        if (!p.generator_pre_v254) {
+            for (int sy = 1; sy <= 3; ++sy)
+                for (int sx = 1; sx <= 3; ++sx) warehouse6_52C820(bx, by, sx, sy);
+            const auto g4 = static_cast<std::size_t>(econ.group_starts[4]);
+            if (g4 < econ.records.size()) econ.records[g4].number_present -= 512;
+            return;
+        }
         const int rot = static_cast<int>(D() & 1u);
         auto shed = [&](int sx, int sy, int cat, int def_id) {
             crossroad6(bx, by, sx, sy);   // type-6 warehouse subcell
@@ -557,9 +1279,81 @@ struct Gen {
     }
     // 3x3 estate keyed to one economics kind (dept store / bank / docks /
     // radio / newspaper / hotel). Secondary landmark def per kind (§5.1).
+    // 0x552170. The two old orientation rolls still happen before
+    // 0x1D4, 0xF8 and the rejection of plan 1. Each row goes clockwise
+    // from the door, with the courtyard last. 3 and 25 copy the look.
+    void industrial_estate(int bx, int by, int kind) {
+        (void)D();
+        (void)D();
+        int start = static_cast<int>(D() & 4u);
+        const int flip = static_cast<int>(D() & 1u);
+        int plan;
+        do plan = static_cast<int>(D() % 6u); while (plan == 1);
+        const int height = (plan == 2 || plan >= 4) ? 3 : 2;
+        if (plan == 2 || plan == 3 || kind == kRecNewspaper) start += 2;
+        constexpr int wings[][8] = {
+            {24,  3, 25, 23, 24, 23, 25, 13},
+            { 0,  0,  0,  0,  0,  0,  0,  0},
+            {25, 23, 25, 23, 24,  6, 24, 13},
+            {25, 23, 23,  6,  6,  6, 25, 25},
+            {25, 23, 24, 23, 25,  3, 24, 13},
+            {25, 25, 25, 25, 25,  3, 24, 13},
+            {25, 25, 25,  6,  6,  6, 25, 25},  // newspaper
+        };
+        int mx, my;
+        ring_pos(start, mx, my);
+        Cell& m = master(bx, by, mx, my, kind);
+        gen726(m, 3, kind, height, flip, nullptr);
+        finish_master(m);
+        for (int i = 1; i <= 8; ++i) {
+            int x = 2, y = 2;
+            if (i < 8) ring_pos(start + i, x, y);
+            Cell& c = secondary(bx, by, x, y, mx, my);
+            const int t = wings[kind == kRecNewspaper ? 6 : plan][i - 1];
+            switch (t) {
+            case 3: gen726(c, 3, kind, height, flip, &m); break;
+            case 6: case 13: gen726(c, t, 0, 2, 2, nullptr); break;
+            case 23: gen726(c, 11, 23, height, flip, nullptr); break;
+            case 24: gen726(c, 11, 24, 2, 2, nullptr); break;
+            case 25: gen726(c, 11, 25, height, flip, &m); break;
+            }
+        }
+    }
+
+    // 0x551600. The radio station's third wing has an extra
+    // storey. The last wing and courtyard have independent looks.
+    void radio_estate(int bx, int by) {
+        constexpr int kind = kRecRadio;
+        const int start = static_cast<int>(D() & 6u);
+        const int dir = (D() & 1u) ? 1 : -1;
+        const int flip = static_cast<int>(D() & 1u);
+        int mx, my;
+        ring_pos(start, mx, my);
+        Cell& m = master(bx, by, mx, my, kind);
+        gen726(m, 3, kind, 2, flip, nullptr);
+        finish_master(m);
+        for (int i = 1; i <= 7; ++i) {
+            int x, y;
+            ring_pos(start + dir * i, x, y);
+            Cell& c = secondary(bx, by, x, y, mx, my);
+            if (i == 7) gen726(c, 11, 24, 2, 2, nullptr);
+            else if (i == 3) gen726(c, 11, 22, 3, flip, &m);
+            else gen726(c, 11, 25, 2, flip, &m);
+        }
+        gen726(secondary(bx, by, 2, 2, mx, my), 13, 0, 2, 2, nullptr);
+    }
+
     void build_kind_estate(int bx, int by, int content_id, int kind) {
         blk(bx, by).content = content_id;
         ring(bx, by);
+        if (!split_rng && (kind == kRecNewspaper || kind == kRecDocks)) {
+            industrial_estate(bx, by, kind);
+            return;
+        }
+        if (!split_rng && kind == kRecRadio) {
+            radio_estate(bx, by);
+            return;
+        }
         int sdef = 24;
         switch (kind) {
             case kRecDeptStore: sdef = 2; break;
@@ -568,6 +1362,27 @@ struct Gen {
             case kRecRadio: sdef = 22; break;
             case kRecNewspaper: sdef = 24; break;
             default: sdef = 24; break;
+        }
+        // 0x5532D0 / 0x5534A0 / 0x553670. Choose the door, then the
+        // attic flag shared with the seven parts. All copy the master's
+        // upper storeys. 0x54AB00 has already filled the centre lot.
+        if (!split_rng && (kind == kRecBankLarge || kind == kRecDeptStore || kind == 68)) {
+            lot(bx, by, 2, 2);
+            constexpr int x[] = {2, 1, 2, 3}, y[] = {1, 2, 3, 2};
+            const auto door = D() & 3u;
+            const int mx = x[door], my = y[door];
+            const int flip = static_cast<int>(D() & 1u);
+            Cell& m = master(bx, by, mx, my, kind);
+            gen726(m, 3, kind, 2, flip, nullptr);
+            finish_master(m);
+            for (int sx = 1; sx <= 3; ++sx)
+                for (int sy = 1; sy <= 3; ++sy) {
+                    if ((sx == 2 && sy == 2) || (sx == mx && sy == my)) continue;
+                    Cell& c = secondary(bx, by, sx, sy, mx, my);
+                    const bool side = sx == 2 || sy == 2;
+                    gen726(c, side ? 3 : 11, side ? kind : sdef, 2, flip, &m);
+                }
+            return;
         }
         const int msx = 2, msy = 3;   // stock dept-store anchor
         for (int sy = 1; sy <= 3; ++sy)
@@ -586,10 +1401,29 @@ struct Gen {
                 // centre toward the master's side.
                 if (is_m || sx == 2 || sy == 2) gen_def(c, 3, kind, 2, 2);
                 else gen_def(c, 11, sdef, 2, 2);
+                if (is_m) finish_master(c);
             }
     }
-    // §5.2 generic civic ring (+ specials 4/5/8).
+    // §5.2 civics: the retail-form builders (lane gapcity) - 0x545A40 calls
+    // 0x551950 for content 6, 0x552FA0 for 43, 0x552DF0 for 46 and 0x553840
+    // (whose arms 4 / 5 / 8 are those three) for the rest; then the content
+    // and the POI as before.
     void build_civic(int bx, int by, int content_id) {
+        if (p.generator_pre_v204) {
+            build_civic_pre_v204(bx, by, content_id);
+            return;
+        }
+        const int idx = civic_index_of(content_id);
+        if (idx == 4) build_fire_dept_552DF0(bx, by);
+        else if (idx == 5) build_hospital_552FA0(bx, by);
+        else if (idx == 8) build_power_plant_551950(bx, by);
+        else if (idx >= 0 && idx != 10) build_civic_553840(bx, by, idx);
+        blk(bx, by).content = content_id;
+        // POI: door cell fine coords {5bx+2, 5by+1}, offsets 48/48 (§5.9).
+        out.pois.push_back({content_id, bx, by});
+    }
+    // Pre-v204 (GOCS v204 migration, not retail): the old civic stand-in.
+    void build_civic_pre_v204(int bx, int by, int content_id) {
         const int idx = civic_index_of(content_id);
         blk(bx, by).content = content_id;
         ring(bx, by);
@@ -648,7 +1482,10 @@ struct Gen {
         gen_def(b2, 11, 1, 2, 2);
         b2.civic_kind = 1;
         Cell& c = civic7(bx, by, 3, 2);
-        set_flat(c, 247);                        // the church building (0x55E8B0(1))
+        // The church building: 0x55E8B0(cell, 1) opens with 0x726C40(look, vt+32 = type 7,
+        // 1, 2, 2, 0) = def(7, 1) = 247; pre-v204 the flat 247.
+        if (!p.generator_pre_v204 && app && app->ok()) gen726(c, 7, 1, 2, 2, nullptr);
+        else set_flat(c, 247);
         c.civic_kind = 1;
         if (kRecChurch < static_cast<int>(econ.records.size()))
             econ.records[kRecChurch].number_present += 64;
@@ -657,6 +1494,28 @@ struct Gen {
     void build_orphanage(int bx, int by) {
         blk(bx, by).content = kOrphanage;
         ring(bx, by);
+        if (!p.generator_pre_v204) {
+            // 0x545A40 case 56. After 0x54AE60(15) the
+            // building goes into slot 7 = (sx 1, sy 2) and gets 0x55E8B0(cell, 2): civic kind
+            // 2 and 0x726C40(look, 7, 2, 2, 2, 0) = def(7, 2). Then every empty inner slot,
+            // k = sx outer, j = sy inner, takes a 0x55E740 cell, kind 2 (+0x44) and the same
+            // def(7, 2). (The old port put a flat 246 = def(7, 0), the soup kitchen's look,
+            // in the centre and walked row-major.)
+            Cell& h = civic7(bx, by, 1, 2);
+            h.civic_kind = 2;
+            gen_def(h, 7, 2, 2, 2);
+            for (int sx = 1; sx <= 3; ++sx)
+                for (int sy = 1; sy <= 3; ++sy) {
+                    if (sx == 1 && sy == 2) continue;
+                    Cell& c = civic7(bx, by, sx, sy);
+                    c.civic_kind = 2;
+                    gen_def(c, 7, 2, 2, 2);
+                }
+            if (kRecOrphanage < static_cast<int>(econ.records.size()))
+                econ.records[kRecOrphanage].number_present += 64;
+            out.pois.push_back({kOrphanage, bx, by});
+            return;
+        }
         for (int sy = 1; sy <= 3; ++sy)
             for (int sx = 1; sx <= 3; ++sx) {
                 Cell& c = civic7(bx, by, sx, sy);
@@ -671,6 +1530,32 @@ struct Gen {
     void build_warehouse(int bx, int by) {
         blk(bx, by).content = kWarehouse;
         ring(bx, by);
+        if (!split_rng) {
+            // 0x551CC0. Walk from two places before the door and
+            // skip the door. The fourth yard tile goes in the centre.
+            const int start = static_cast<int>(D() & 6u);
+            const int dir = (D() & 1u) ? 1 : -1;
+            const int flip = static_cast<int>(D() & 1u);
+            int sx, sy;
+            ring_pos(start + 2 * dir, sx, sy);
+            Cell& m = civic_obj(bx, by, sx, sy);
+            m.civic_kind = 13;
+            gen726(m, 8, 13, 1, flip, nullptr);
+            for (int i = 0; i <= 8; ++i) {
+                if (i == 2) continue;
+                if (i == 8) sx = sy = 2;
+                else ring_pos(start + i * dir, sx, sy);
+                Cell& c = civic_obj(bx, by, sx, sy);
+                c.civic_kind = 13;
+                if (i < 5) gen726(c, 11, 25, 1, flip, &m);
+                else {
+                    const int tile = 76 + ((1 - start / 2 - dir * (i - 5)) & 3);
+                    gen726(c, 0, tile, 1, flip, nullptr);
+                }
+            }
+            bump_municipal(13);
+            return;
+        }
         // Retail's "warehouse row" (0x551CC0) is
         // the WATER-PLANT civic estate — all nine inner cells are 0x48
         // civic objects (ctor sub_4029B4) stamped municipal sub-kind 13
@@ -712,19 +1597,38 @@ struct Gen {
         // Rail overlay on the crossing street cells (tag-7 chain).
         cell(bx, by, 2, 0).ground_overlay = 1;
         cell(bx, by, 2, 4).ground_overlay = 1;
-        for (int sy = 1; sy <= 3; ++sy) {
-            road(bx, by, 1, sy, 20, 20, 1);      // platforms (tpl 0x14)
-            road(bx, by, 3, sy, 20, 20, 1);
+        if (!split_rng) {
+            // 0x545A40 case 38. The station wings both generate a
+            // terminal first. Retile every road whose shape is 0..7.
+            for (int y = 1; y <= 3; ++y) road(bx, by, 1, y, 20, 20, 1);
+            for (int y = 1; y <= 3; ++y) {
+                Cell& part = civic8(bx, by, 2, y);
+                part.civic_kind = 10;
+                gen_def(part, 8, 10);
+                if (y != 2) gen_def(part, 11, y == 1 ? 12 : 13);
+            }
+            for (int y = 1; y <= 3; ++y) road(bx, by, 3, y, 20, 20, 1);
+            for (int y = 0; y < 5; ++y)
+                for (int x = 0; x < 5; ++x) {
+                    Cell& tile = cell(bx, by, x, y);
+                    if (tile.type == 0 && tile.shape < 8)
+                        gen_def(tile, 0, tile.shape + 8);
+                }
+        } else {
+            for (int sy = 1; sy <= 3; ++sy) {
+                road(bx, by, 1, sy, 20, 20, 1);      // platforms (tpl 0x14)
+                road(bx, by, 3, sy, 20, 20, 1);
+            }
+            Cell& n = civic8(bx, by, 2, 1);
+            n.civic_kind = 10;               // grp6: Railroad Terminal
+            gen_def(n, 11, 12, 1, 0);
+            Cell& m = civic8(bx, by, 2, 2);
+            m.civic_kind = 10;
+            gen_def(m, 8, 10, 1, 0);
+            Cell& s = civic8(bx, by, 2, 3);
+            s.civic_kind = 10;
+            gen_def(s, 11, 13, 1, 0);
         }
-        Cell& n = civic8(bx, by, 2, 1);
-        n.civic_kind = 10;               // grp6: Railroad Terminal
-        gen_def(n, 11, 12, 1, 0);
-        Cell& m = civic8(bx, by, 2, 2);
-        m.civic_kind = 10;
-        gen_def(m, 8, 10, 1, 0);
-        Cell& s = civic8(bx, by, 2, 3);
-        s.civic_kind = 10;
-        gen_def(s, 11, 13, 1, 0);
         if (kRecMunicipalBase + 10 < static_cast<int>(econ.records.size()))
             econ.records[kRecMunicipalBase + 10].number_present += 64;   // 166
         out.pois.push_back({kStation, bx, by});
@@ -733,6 +1637,30 @@ struct Gen {
         // Content 39: tenement base + elevated track column (cells [10..14]).
         GenBlock& b = blk(bx, by);
         const int base = b.content;
+        if (!split_rng) {
+            // 0x545A40 case 39 stamps the existing river or avenue
+            // in place. Only the residential arm builds a new ring.
+            if (base == kRiverH || base == kAveH) {
+                b.content = base == kRiverH ? kRailBridge : kRailOverAve;
+                for (int row = 0; row < 5; ++row)
+                    cell(bx, by, 2, row).ground_overlay = 1;
+                if (base == kAveH) {
+                    rail_decor_7112C0(bx, by, 2, 0);
+                    rail_decor_7112C0(bx, by, 2, 3);
+                }
+            } else if (base != kStation) {
+                if (b.lv > 0x42) b.lv = 65;
+                ring(bx, by);
+                tenements(bx, by);
+                b.content = kRailRes;
+                for (int row = 0; row < 5; ++row) {
+                    Cell& tile = cell(bx, by, 2, row);
+                    if (row & 1) gen_def(tile, 12, 0);
+                    tile.ground_overlay = static_cast<std::uint8_t>((row & 1) == 0);
+                }
+            }
+            return;
+        }
         ring(bx, by);
         b.content = (base == kAveH) ? kRailOverAve
                     : (base == kRiverH || base == kBendDown || base == kBendUp ||
@@ -760,8 +1688,13 @@ struct Gen {
         } else if (b.content == kRailOverAve) {
             build_avenue_h(bx, by, kRailOverAve);
             for (int sy = 0; sy < 5; ++sy) cell(bx, by, 2, sy).ground_overlay = 1;
-            add_prop(bx, by, 2, 0, 3, 24);   // pylons (stock zone 41)
-            add_prop(bx, by, 2, 3, 3, 24);
+            if (p.generator_pre_v204) {   // pre-v204 stand-in (GOCS v204 migration)
+                add_prop(bx, by, 2, 0, 3, 24);
+                add_prop(bx, by, 2, 3, 3, 24);
+            } else {
+                rail_decor_7112C0(bx, by, 2, 0);   // the pylons (0x545A40 case 39 over an avenue)
+                rail_decor_7112C0(bx, by, 2, 3);
+            }
         } else {
             build_river(bx, by, base);
             b.content = kRailBridge;   // build_river stamped the river id
@@ -770,7 +1703,49 @@ struct Gen {
         cell(bx, by, 2, 0).ground_overlay = 1;
         cell(bx, by, 2, 4).ground_overlay = 1;
     }
+    // 0x545A40 cases 34/35. Stamp the side roads before
+    // overlaying their edge looks. Only a plain avenue has corners.
+    void avenue_deck(int bx, int by, int id, bool vertical) {
+        const bool crossing = id == kCrossing;
+        blk(bx, by).content = id;
+        const auto lane = [&](int side, int along, int code, int attr) -> Cell& {
+            const int x = vertical ? side : along;
+            const int y = vertical ? along : side;
+            road(bx, by, x, y, code, code, attr);
+            return cell(bx, by, x, y);
+        };
+        for (int i = 0; i < 5; ++i) {
+            const bool end = i == 0 || i == 4;
+            if (!crossing) {
+                gen_def(lane(0, i, vertical ? 1 : 3, 3), 0, vertical ? 24 : 22);
+                lane(1, i, 54, end ? 3 : 2);
+            }
+            lane(2, i, vertical ? 38 : 37, end ? 11 : 10);
+            if (!crossing) {
+                lane(3, i, 54, end ? 3 : 2);
+                gen_def(lane(4, i, vertical ? 0 : 2, 3), 0, vertical ? 23 : 21);
+            }
+        }
+        if (id == kBridge) return;
+        if (crossing) {
+            for (int side : {1, 3}) {
+                lane(side, 0, 54, 3);
+                lane(side, 4, 54, 3);
+            }
+            lane(2, 2, 39, 0);
+            return;
+        }
+        road(bx, by, 0, 0, 5, 5, 3);
+        road(bx, by, 0, 4, 6, 6, 3);
+        road(bx, by, 4, 0, 4, 4, 3);
+        road(bx, by, 4, 4, 7, 7, 3);
+        gen_def(cell(bx, by, 0, 0), 0, vertical ? 30 : 28);
+        gen_def(cell(bx, by, 0, 4), 0, vertical ? 32 : 27);
+        gen_def(cell(bx, by, 4, 0), 0, vertical ? 29 : 26);
+        gen_def(cell(bx, by, 4, 4), 0, vertical ? 31 : 25);
+    }
     void build_avenue_v(int bx, int by, int content_id) {
+        if (!split_rng) return avenue_deck(bx, by, content_id, true);
         blk(bx, by).content = content_id;
         for (int sy = 0; sy < 5; ++sy) {
             const bool endr = (sy == 0 || sy == 4);
@@ -786,6 +1761,7 @@ struct Gen {
         cell(bx, by, 4, 4).shape = 7;  cell(bx, by, 4, 4).levels[0] = 7;
     }
     void build_avenue_h(int bx, int by, int content_id) {
+        if (!split_rng) return avenue_deck(bx, by, content_id, false);
         blk(bx, by).content = content_id;
         for (int sx = 0; sx < 5; ++sx) {
             const bool endc = (sx == 0 || sx == 4);
@@ -803,10 +1779,16 @@ struct Gen {
         // carry their (2,29) lamps there and NOTHING on the median row
         // (probe_citygen_cells Scene1 34); the old "median lamps" stood in
         // the carriageway between the tram tracks (review4).
-        add_prop(bx, by, 0, 0, 2, 29);
-        add_prop(bx, by, 4, 4, 2, 29);
+        // Pre-v204 only: 0x545A40 case 34 adds no prop; a v204 avenue's corner lamps
+        // are 0x548E50's.
+        if (p.generator_pre_v204) {
+            add_prop(bx, by, 0, 0, 2, 29);
+            add_prop(bx, by, 4, 4, 2, 29);
+        }
     }
     void build_crossing(int bx, int by) {
+        if (!split_rng)
+            return avenue_deck(bx, by, kCrossing, content(bx, by) == kAveH);
         // Observed stock pattern (zone 36).
         blk(bx, by).content = kCrossing;
         static const int T[5][5] = {{15, 49, 38, 54, 14},
@@ -879,10 +1861,8 @@ struct Gen {
         else if (content_id == kBendUp) T = kB22;
         else if (content_id == kBendCapDown) T = kB23;
         else if (content_id == kBendCapUp) T = kB24;
-        for (int sy = 0; sy < 5; ++sy)
-            for (int sx = 0; sx < 5; ++sx) {
-                const int t = T[sy][sx];
-                int shape = t, attr = 0;
+        const auto stamp = [&](int sx, int sy, int t) {
+                int attr = 0, shape = t;
                 if (t == 84) { attr = 16; }                       // water
                 else if (t == 35) { shape = 3; attr = 3; }        // bank street N
                 else if (t == 34) { shape = 2; attr = 3; }        // bank street S
@@ -891,9 +1871,57 @@ struct Gen {
                 else if (t == 20) { attr = 1; }
                 else if (t <= 19) { attr = 3; }                   // corner codes
                 road(bx, by, sx, sy, t, shape, attr);
+        };
+        if (!split_rng) {
+            // 0x54AB00 draws N,E,S,W. A corner that joins the
+            // previous edge replaces the old look and takes another
+            // 0x726C40 roll. Cases 22 and 24 replace two quays too.
+            const auto put = [&](int x, int y) { stamp(x, y, T[y][x]); };
+            const bool v = content_id == kRiverV;
+            const bool h = content_id == kRiverH;
+            const bool down = content_id == kBendDown;
+            const bool up = content_id == kBendUp;
+            const bool cap_down = content_id == kBendCapDown;
+            const bool cap_up = content_id == kBendCapUp;
+            if (h || down || cap_up) for (int x = 0; x < 5; ++x) stamp(x, 0, 35);
+            if (v || down || up)
+                for (int y = 0; y < 5; ++y) stamp(4, y, down && y == 0 ? 4 : 36);
+            if (h || up || cap_down)
+                for (int x = 4; x >= 0; --x) stamp(x, 4, up && x == 4 ? 7 : 34);
+            if (v || cap_down || cap_up) {
+                if (cap_up) stamp(0, 0, 5);
+                if (cap_down) stamp(0, 4, 6);
+                for (int y = cap_up ? 1 : 0; y < (cap_down ? 4 : 5); ++y) stamp(0, y, 33);
             }
-        // riverside benches/trees
-        if ((D() & 1u) == 0) add_prop(bx, by, 2, 0, 2, 28);
+            if (up) put(0, 0);
+            if (down) put(0, 4);
+            if (cap_up) put(4, 4);
+            if (cap_down) put(4, 0);
+            for (int k = 0; k < 5; ++k) {
+                if (v || h) {
+                    for (int j = 1; j <= 3; ++j) put(v ? j : k, v ? k : j);
+                } else if (k >= 1 && k <= 3) {
+                    put(down || cap_down ? 4 - k : k, k);
+                    for (int j = (cap_up ? k + 1 : 0); j < (up ? k : cap_up ? 5 : 4 - k); ++j) {
+                        stamp(cap_down ? 4 - j : j, cap_down ? 4 - k : k,
+                              cap_down ? (k == 1 ? 71 : k == 2 ? 84 : 70)
+                                       : (k == 1 ? 70 : k == 2 ? 84 : 71));
+                        stamp(down ? 4 - k : k, down ? 4 - j : j,
+                              down ? (k == 1 ? 69 : k == 2 ? 84 : 68)
+                                   : (k == 1 ? 68 : k == 2 ? 84 : 69));
+                    }
+                }
+            }
+            if (cap_down) put(0, 4);
+            if (up) { put(1, 0); put(0, 1); }
+            if (cap_up) { put(4, 3); put(3, 4); }
+        } else {
+            for (int sy = 0; sy < 5; ++sy)
+                for (int sx = 0; sx < 5; ++sx) stamp(sx, sy, T[sy][sx]);
+        }
+        // riverside benches/trees. Pre-v204 only: 0x545A40 cases 19..24 add no prop; a
+        // v204 river block's type-28 pieces are 0x548E50's mid-edge arm.
+        if (p.generator_pre_v204 && (D() & 1u) == 0) add_prop(bx, by, 2, 0, 2, 28);
     }
     void build_bridge(int bx, int by) {
         // Content 37: avenue deck over the river + neighbour bank ramps.
@@ -904,21 +1932,25 @@ struct Gen {
         // default arm writes attr 0 - the middle one lands on a water cell
         // and kept its attr 16 (stock Scene1 (16,23) / (36,21): 85 / 86
         // with attr 0).
-        if (in_map(bx - 1, by) && is_river(content(bx - 1, by)))
+        if (in_map(bx - 1, by) && (!split_rng || is_river(content(bx - 1, by))))
             for (int sy = 1; sy <= 3; ++sy) {
                 Cell& c = cell(bx - 1, by, 4, sy);
                 c.levels.assign(1, static_cast<std::uint16_t>(kWest[sy - 1]));
                 c.level_lifts.assign(1, 0);
                 c.word_0c = static_cast<std::uint16_t>(kWest[sy - 1]);
+                if (!p.generator_pre_v204 && app && app->ok())   // round 3: 0x711AE0's 0x726C40(0, code, 2, 2, 0)
+                    gen726(c, 0, kWest[sy - 1], 2, 2, nullptr);
                 c.shape = static_cast<std::uint8_t>(kWest[sy - 1]);
                 c.attr = 0;
             }
-        if (in_map(bx + 1, by) && is_river(content(bx + 1, by)))
+        if (in_map(bx + 1, by) && (!split_rng || is_river(content(bx + 1, by))))
             for (int sy = 1; sy <= 3; ++sy) {
                 Cell& c = cell(bx + 1, by, 0, sy);
                 c.levels.assign(1, static_cast<std::uint16_t>(kEast[sy - 1]));
                 c.level_lifts.assign(1, 0);
                 c.word_0c = static_cast<std::uint16_t>(kEast[sy - 1]);
+                if (!p.generator_pre_v204 && app && app->ok())   // round 3: 0x711AE0's 0x726C40(0, code, 2, 2, 0)
+                    gen726(c, 0, kEast[sy - 1], 2, 2, nullptr);
                 c.shape = static_cast<std::uint8_t>(kEast[sy - 1]);
                 c.attr = 0;
             }
@@ -927,7 +1959,636 @@ struct Gen {
     static bool is_park(int c) {
         return (c >= 25 && c <= 33) || (c >= 62 && c <= 67);
     }
-    void build_park_block(int bx, int by, int content_id, int mask) {
+    // ------------------------------------------- lane gapcity: retail-form lot builders
+    // Retail block slot k = 5*sx + sy (the block's 25 cell pointers are
+    // column-major: 0x545A40 case 24 sets this[23] = 0x53 at sx 4 / sy 3, the
+    // stock (34,21) cap shows 0x53 there; 0x664D50 reads slot rem_y + 5*rem_x).
+    bool slot_live(int bx, int by, int k) const {
+        return ((live[static_cast<std::size_t>(by) * W + bx] >> k) & 1u) != 0;
+    }
+    void mark_live(int bx, int by, int k) {
+        live[static_cast<std::size_t>(by) * W + bx] |= 1u << k;
+    }
+    // 0x711AE0's +0x28 byte by lane code (after its 0x21..0x24 -> 1/2/3/0 remap).
+    static int code_attr_711(int code) {
+        if (code <= 0x13) return 3;
+        switch (code) {
+            case 0x14: case 0x29: return 1;
+            case 0x25: case 0x26: return 10;
+            case 0x28: return 15;
+            case 0x36: return 2;
+            case 0x37: return 4;
+            case 0x54: return 16;
+            default: return 0;
+        }
+    }
+    // `new(0x30)` + 0x710F10 + 0x4046B0 -> 0x711AE0(code) into slot k: the
+    // ground template is the code as given (0x726C40 reads it before the
+    // remap), the lane code +0x29 the remapped one ('!'..'$' -> 1, 2, 3, 0).
+    // The template roll is the port's set_flat model (road()), as everywhere
+    // else in this generator.
+    void put_code(int bx, int by, int k, int code) {
+        int lane = code;
+        if (code == 0x21) lane = 1;
+        else if (code == 0x22) lane = 2;
+        else if (code == 0x23) lane = 3;
+        else if (code == 0x24) lane = 0;
+        road(bx, by, k / 5, k % 5, code, lane, code_attr_711(lane));
+        mark_live(bx, by, k);
+    }
+    void put_code_if_empty(int bx, int by, int k, int code) {
+        if (!slot_live(bx, by, k)) put_code(bx, by, k, code);
+    }
+    // 0x54AE60 Block_lay_pavement_ring(mask & 0xF): the street edges of the
+    // mask into EMPTY slots, in its order (one case per mask: north row kind
+    // 3, west column 1, south row 2, east column 0; the corners where two
+    // laid edges meet, 5 / 4 / 6 / 7, after the loop). An edge whose
+    // neighbour edge is absent runs the full five slots. 054/0054AE60.txt.
+    void ring_54AE60(int bx, int by, int mask) {
+        auto e = [&](int k, int code) { put_code_if_empty(bx, by, k, code); };
+        switch (mask & 0xF) {
+            case 1: for (int i = 0; i < 5; ++i) e(5 * i, 3); break;
+            case 2: for (int i = 0; i < 5; ++i) e(i, 1); break;
+            case 3:
+                for (int i = 1; i < 5; ++i) { e(5 * i, 3); e(i, 1); }
+                e(0, 5);
+                break;
+            case 4: for (int i = 0; i < 5; ++i) e(5 * i + 4, 2); break;
+            case 5: for (int i = 0; i < 5; ++i) { e(5 * i, 3); e(5 * i + 4, 2); } break;
+            case 6:
+                for (int i = 1; i < 5; ++i) { e(5 * i + 4, 2); e(i - 1, 1); }
+                e(4, 6);
+                break;
+            case 7:
+                for (int i = 1; i < 5; ++i) {
+                    e(5 * i, 3);
+                    e(5 * i + 4, 2);
+                    if (i < 4) e(i, 1);
+                }
+                e(0, 5);
+                e(4, 6);
+                break;
+            case 8: for (int i = 0; i < 5; ++i) e(20 + i, 0); break;
+            case 9:
+                for (int i = 0; i < 4; ++i) { e(5 * i, 3); e(21 + i, 0); }
+                e(20, 4);
+                break;
+            case 0xA: for (int i = 0; i < 5; ++i) { e(i, 1); e(20 + i, 0); } break;
+            case 0xB:
+                for (int i = 1; i < 5; ++i) {
+                    e(i, 1);
+                    e(20 + i, 0);
+                    if (i < 4) e(5 * i, 3);
+                }
+                e(0, 5);
+                e(20, 4);
+                break;
+            case 0xC:
+                for (int i = 0; i < 4; ++i) { e(20 + i, 0); e(5 * i + 4, 2); }
+                e(24, 7);
+                break;
+            case 0xD:
+                for (int i = 0; i < 4; ++i) {
+                    e(5 * i, 3);
+                    e(5 * i + 4, 2);
+                    if (i) e(20 + i, 0);
+                }
+                e(20, 4);
+                e(24, 7);
+                break;
+            case 0xE:
+                for (int i = 0; i < 4; ++i) {
+                    e(i, 1);
+                    e(20 + i, 0);
+                    if (i) e(5 * i + 4, 2);
+                }
+                e(4, 6);
+                e(24, 7);
+                break;
+            case 0xF:
+                for (int i = 1; i < 4; ++i) {
+                    e(5 * i, 3);
+                    e(5 * i + 4, 2);
+                    e(i, 1);
+                    e(20 + i, 0);
+                }
+                e(0, 5);
+                e(20, 4);
+                e(4, 6);
+                e(24, 7);
+                break;
+            default: break;   // case 0: nothing
+        }
+        // The 0x10 high bit (the caller passes mask & 0xF, so never here):
+        // corner kinds 0x11 / 0x10 / 0x12 / 0x13 into slots 0 / 20 / 4 / 24.
+        if (mask & 0x10) { e(0, 0x11); e(20, 0x10); e(4, 0x12); e(24, 0x13); }
+    }
+    // 0x554D50 (mini-park, 0x539F60) and 0x554070 (big park, 0x5394A0): the
+    // lot fences of mask & 0xF, OVERWRITING (no empty-slot test): top 0x38 on
+    // row 1, left 0x3B on column 1, bottom 0x3A on row 3, right 0x39 on
+    // column 3, inner corners 0x3C / 0x3D / 0x3E / 0x3F. 0x554070 is the same
+    // walk with the loop step whose counter is 2 left out and fewer corner
+    // pieces (055/00554D50.txt, 055/00554070.txt).
+    void fences_554D50(int bx, int by, int mask) {
+        auto f = [&](int k, int code) { put_code(bx, by, k, code); };
+        switch (mask & 0xF) {
+            case 1: for (int i = 0; i < 5; ++i) f(5 * i + 1, 0x38); break;
+            case 2: for (int i = 0; i < 5; ++i) f(5 + i, 0x3B); break;
+            case 3:
+                for (int i = 2; i < 5; ++i) { f(5 * i + 1, 0x38); f(i + 5, 0x3B); }
+                f(6, 0x3C);
+                break;
+            case 4: for (int i = 0; i < 5; ++i) f(5 * i + 3, 0x3A); break;
+            case 5: for (int i = 0; i < 5; ++i) { f(5 * i + 1, 0x38); f(5 * i + 3, 0x3A); } break;
+            case 6:
+                for (int i = 2; i < 5; ++i) { f(5 * i + 3, 0x3A); f(9 - i, 0x3B); }
+                f(8, 0x3F);
+                break;
+            case 7:
+                for (int i = 2; i < 5; ++i) { f(5 * i + 1, 0x38); f(5 * i + 3, 0x3A); }
+                f(6, 0x3C);
+                f(7, 0x3B);
+                f(8, 0x3F);
+                break;
+            case 8: for (int i = 0; i < 5; ++i) f(15 + i, 0x39); break;
+            case 9:
+                for (int i = 0; i < 3; ++i) { f(5 * i + 1, 0x38); f(19 - i, 0x39); }
+                f(16, 0x3D);
+                break;
+            case 0xA: for (int i = 0; i < 5; ++i) { f(5 + i, 0x3B); f(15 + i, 0x39); } break;
+            case 0xB:
+                for (int i = 2; i < 5; ++i) { f(5 + i, 0x3B); f(15 + i, 0x39); }
+                f(6, 0x3C);
+                f(11, 0x38);
+                f(16, 0x3D);
+                break;
+            case 0xC:
+                for (int i = 0; i < 3; ++i) { f(15 + i, 0x39); f(5 * i + 3, 0x3A); }
+                f(18, 0x3E);
+                break;
+            case 0xD:
+                for (int i = 0; i < 3; ++i) { f(5 * i + 1, 0x38); f(5 * i + 3, 0x3A); }
+                f(16, 0x3D);
+                f(17, 0x39);
+                f(18, 0x3E);
+                break;
+            case 0xE:
+                for (int i = 0; i < 3; ++i) { f(5 + i, 0x3B); f(15 + i, 0x39); }
+                f(8, 0x3F);
+                f(13, 0x3A);
+                f(18, 0x3E);
+                break;
+            case 0xF:
+                f(6, 0x3C); f(11, 0x38); f(16, 0x3D); f(17, 0x39);
+                f(18, 0x3E); f(13, 0x3A); f(8, 0x3F); f(7, 0x3B);
+                break;
+            default: break;
+        }
+    }
+    void fences_554070(int bx, int by, int mask) {
+        auto f = [&](int k, int code) { put_code(bx, by, k, code); };
+        switch (mask & 0xF) {
+            case 1: for (int i = 0; i < 5; ++i) if (i != 2) f(5 * i + 1, 0x38); break;
+            case 2: for (int i = 0; i < 5; ++i) if (i != 2) f(5 + i, 0x3B); break;
+            case 3:
+                for (int i = 3; i < 5; ++i) { f(5 * i + 1, 0x38); f(i + 5, 0x3B); }
+                f(6, 0x3C);
+                break;
+            case 4: for (int i = 0; i < 5; ++i) if (i != 2) f(5 * i + 3, 0x3A); break;
+            case 5:
+                for (int i = 0; i < 5; ++i)
+                    if (i != 2) { f(5 * i + 1, 0x38); f(5 * i + 3, 0x3A); }
+                break;
+            case 6:
+                for (int i = 3; i < 5; ++i) { f(5 * i + 3, 0x3A); f(9 - i, 0x3B); }
+                f(8, 0x3F);
+                break;
+            case 7:
+                for (int i = 3; i < 5; ++i) { f(5 * i + 1, 0x38); f(5 * i + 3, 0x3A); }
+                f(6, 0x3C);
+                f(8, 0x3F);
+                break;
+            case 8: for (int i = 0; i < 5; ++i) if (i != 2) f(15 + i, 0x39); break;
+            case 9:
+                for (int i = 0; i < 2; ++i) { f(5 * i + 1, 0x38); f(19 - i, 0x39); }
+                f(16, 0x3D);
+                break;
+            case 0xA:
+                for (int i = 0; i < 5; ++i)
+                    if (i != 2) { f(5 + i, 0x3B); f(15 + i, 0x39); }
+                break;
+            case 0xB:
+                for (int i = 3; i < 5; ++i) { f(5 + i, 0x3B); f(15 + i, 0x39); }
+                f(6, 0x3C);
+                f(16, 0x3D);
+                break;
+            case 0xC:
+                for (int i = 0; i < 2; ++i) { f(15 + i, 0x39); f(5 * i + 3, 0x3A); }
+                f(18, 0x3E);
+                break;
+            case 0xD:
+                for (int i = 0; i < 2; ++i) { f(5 * i + 1, 0x38); f(5 * i + 3, 0x3A); }
+                f(16, 0x3D);
+                f(18, 0x3E);
+                break;
+            case 0xE:
+                for (int i = 0; i < 2; ++i) { f(5 + i, 0x3B); f(15 + i, 0x39); }
+                f(8, 0x3F);
+                f(18, 0x3E);
+                break;
+            case 0xF:
+                f(6, 0x3C); f(16, 0x3D); f(8, 0x3F); f(18, 0x3E);
+                break;
+            default: break;
+        }
+    }
+    // 0x54A970(mask >> 4): outer corner street tiles into empty slots (bit 1
+    // slot 0 kind 0x11, 2 slot 4 0x12, 4 slot 24 0x13, 8 slot 20 0x10).
+    // 054/0054A970.txt.
+    void corners_54A970(int bx, int by, int diag) {
+        if (diag & 1) put_code_if_empty(bx, by, 0, 0x11);
+        if (diag & 2) put_code_if_empty(bx, by, 4, 0x12);
+        if (diag & 4) put_code_if_empty(bx, by, 24, 0x13);
+        if (diag & 8) put_code_if_empty(bx, by, 20, 0x10);
+    }
+    // 0x553C70(mask >> 4): inner corner fences into empty slots (bit 1 slots
+    // 6 / 5 / 1 = 0x40 / 0x3B / 0x38; 2: 8 / 9 / 3 = 0x43 / 0x3B / 0x3A;
+    // 4: 18 / 19 / 23 = 0x42 / 0x39 / 0x3A; 8: 16 / 15 / 21 = 0x41 / 0x39 /
+    // 0x38). 055/00553C70.txt.
+    void corners_553C70(int bx, int by, int diag) {
+        auto e = [&](int k, int code) { put_code_if_empty(bx, by, k, code); };
+        if (diag & 1) { e(6, 0x40); e(5, 0x3B); e(1, 0x38); }
+        if (diag & 2) { e(8, 0x43); e(9, 0x3B); e(3, 0x3A); }
+        if (diag & 4) { e(18, 0x42); e(19, 0x39); e(23, 0x3A); }
+        if (diag & 8) { e(16, 0x41); e(15, 0x39); e(21, 0x38); }
+    }
+    // The park mask both pickers build (0x5394A0 / 0x539F60, identical code):
+    // low nibble 1 top / 2 left / 4 bottom / 8 right edge; high nibble the
+    // corner whose diagonal neighbour is outside while both sides are in
+    // (0x10 top-left, 0x80 top-right, 0x20 bottom-left, 0x40 bottom-right),
+    // each cleared again by an edge on its side. Every park is a full w x h
+    // rectangle of free blocks, so the high nibble is always 0 and the two
+    // corner builders above add nothing; the mask keeps retail's form.
+    static int park_mask(int i, int j, int w, int h) {
+        auto in = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h; };
+        int m = 0;
+        if (i && j && !in(i - 1, j - 1)) m |= 0x10;
+        if (i < w - 1 && j && !in(i + 1, j - 1)) m |= 0x80;
+        if (i && j < h - 1 && !in(i - 1, j + 1)) m |= 0x20;
+        if (i < w - 1 && j < h - 1 && !in(i + 1, j + 1)) m |= 0x40;
+        if (!i || !in(i - 1, j)) m = (m | 2) & 0xCF;
+        if ((i < w - 1 && !in(i + 1, j)) || w - i == 1) m = (m | 8) & 0x3F;
+        if (!j || !in(i, j - 1)) m = (m | 1) & 0x6F;
+        if ((j < h - 1 && !in(i, j + 1)) || h - j == 1) m = (m | 4) & 0x9F;
+        return m;
+    }
+    // 0x545A40 cases 25..33 / 62..67 (the ✱ guard passed): every EMPTY slot,
+    // sx outer / sy inner, takes 0x29 (park ground, 0x711AE0 attr 1); the
+    // content is set. 054/00545A40.txt:806-843.
+    void park_fill_545A40(int bx, int by, int content_id) {
+        for (int k = 0; k < 25; ++k) put_code_if_empty(bx, by, k, 0x29);
+        blk(bx, by).content = content_id;
+    }
+    // 0x5487C0 Block_decorate_lot(chance) on a big-park block: a rectangle
+    // of slots keyed by the content (sy in [y0, y1), sx in [x0, x1), sy outer)
+    // the fences leave clear; each slot takes a tree when chance > rand(0x188)
+    // % 100: sub y rand(0x189) % 33 + 32 (+9), sub x rand(0x18A) % 33 + 32
+    // (+8), kind 1 (+0x0A), sprite 38 / 39 / 40 by rand(0x18B) % 3 (+0x0C),
+    // facings 0 (+0x0E / +0x10). 054/005487C0.txt.
+    // 0x548BB0. The grass types are per column even if a column
+    // has no grass. Each grass cell tests all four corners.
+    void scatter_grass(int bx, int by) {
+        for (int x = 0; x < 5; ++x) {
+            const int types[2] = {21 + static_cast<int>(D() % 10u) / 3,
+                                  21 + static_cast<int>(D() % 10u) / 3};
+            for (int y = 0; y < 5; ++y) {
+                Cell& c = cell(bx, by, x, y);
+                if (c.type != 0 || c.shape != 41) continue;
+                for (int j = 0; j < 4; ++j) {
+                    const int type = types[j & 1];
+                    if (!(D() & 3u) || type == 24) continue;
+                    CellProp pr{};
+                    pr.sub_x = static_cast<std::int8_t>(16 + 48 * (j & 1));
+                    pr.sub_y = static_cast<std::int8_t>(16 + 48 * (j >> 1));
+                    pr.kind = 3;
+                    pr.type_idx = static_cast<std::uint16_t>(type);
+                    (void)D();  // 0x186: types 21..23 have one facing
+                    pr.facing = pr.facing_flip = 0;
+                    c.props.push_back(pr);
+                }
+            }
+        }
+    }
+
+    void decorate_lot_5487C0(int bx, int by, int chance) {
+        int y0 = 0, y1 = 0, x0 = 0, x1 = 0;
+        switch (blk(bx, by).content) {
+            case 0x19: y0 = 0; y1 = 5; x0 = 3; x1 = 5; break;
+            case 0x1A: y0 = 0; y1 = 5; x0 = 0; x1 = 5; break;
+            case 0x1B: y0 = 3; y1 = 5; x0 = 0; x1 = 2; break;
+            case 0x1C: y0 = 3; y1 = 5; x0 = 3; x1 = 5; break;
+            case 0x1D: y0 = 0; y1 = 2; x0 = 0; x1 = 5; break;
+            case 0x1E: y0 = 0; y1 = 2; x0 = 0; x1 = 2; break;
+            case 0x1F: y0 = 0; y1 = 2; x0 = 3; x1 = 5; break;
+            case 0x20: y0 = 0; y1 = 5; x0 = 0; x1 = 2; break;
+            case 0x21: y0 = 3; y1 = 5; x0 = 0; x1 = 5; break;
+            case 0x3E: y0 = 3; y1 = 2; x0 = 3; x1 = 5; break;
+            case 0x3F: y0 = 3; y1 = 2; x0 = 0; x1 = 2; break;
+            case 0x40: y0 = 3; y1 = 5; x0 = 3; x1 = 2; break;
+            case 0x41: y0 = 0; y1 = 2; x0 = 3; x1 = 2; break;
+            case 0x42: y0 = 3; y1 = 2; x0 = 0; x1 = 5; break;
+            case 0x43: y0 = 0; y1 = 5; x0 = 3; x1 = 2; break;
+            default: return;   // retail reads stale locals; parks never get here
+        }
+        for (int sy = y0; sy < y1; ++sy)
+            for (int sx = x0; sx < x1; ++sx) {
+                if (!(chance > static_cast<int>(D() % 100u))) continue;   // 0x188
+                CellProp pr;
+                pr.sub_y = static_cast<std::int8_t>(D() % 33u + 32);   // 0x189 -> +9
+                pr.sub_x = static_cast<std::int8_t>(D() % 33u + 32);   // 0x18A -> +8
+                const int t = static_cast<int>(D() % 3u);              // 0x18B
+                pr.type_idx = static_cast<std::uint16_t>(t == 0 ? 38 : t == 1 ? 39 : 40);
+                pr.kind = 1;
+                pr.facing = 0;
+                pr.facing_flip = 0;
+                cell(bx, by, sx, sy).props.push_back(pr);
+            }
+    }
+    // 0x5394A0 tail: the park fence props, four runs (top 0x17B, bottom
+    // 0x17C, left 0x17D, right 0x17E). Per seam a count rand & 3 (1 -> 2);
+    // that many kind-3 sprite-5 props spaced 384 / n px from (384 / n) / 2,
+    // each position carried through 0x609A00 (a sub >= 96 moves into the
+    // next fine cell) and placed only on a type-0 cell (0x664D50 + vt+0x20).
+    void fence_prop(int& fx, int& fy, int& subx, int& suby, int facing, int flip) {
+        auto carry = [](int& f, int& s) {   // 0x408D69 -> 0x609A00
+            if (static_cast<std::uint16_t>(s) >= 0x60u) {
+                const int t = 96 * (f + 200) + static_cast<std::int16_t>(s);
+                f = t / 96 - 200;
+                s = t % 96;
+            }
+        };
+        carry(fx, subx);
+        carry(fy, suby);
+        if (fx < 0 || fy < 0 || fx >= 5 * W || fy >= 5 * H) return;
+        Cell& c = cell(fx / 5, fy / 5, fx % 5, fy % 5);
+        if (c.type != 0) return;
+        CellProp pr;
+        pr.kind = 3;
+        pr.type_idx = 5;
+        pr.facing = static_cast<std::uint8_t>(facing);
+        pr.facing_flip = static_cast<std::uint8_t>(flip);
+        pr.sub_x = static_cast<std::int8_t>(subx & 0xFF);
+        pr.sub_y = static_cast<std::int8_t>(suby & 0xFF);
+        c.props.push_back(pr);
+    }
+    void park_fences_5394A0(int ox, int oy, int w, int h) {
+        auto count = [&]() {
+            int n = static_cast<int>(D() & 3u);
+            return n == 1 ? 2 : n;
+        };
+        for (int j = 0; j < w - 1; ++j) {               // top, rand 0x17B
+            const int n = count();
+            if (!n) continue;
+            int fx = 5 * (ox + j) + 3, fy = 5 * oy + 2, sx = (384 / n) >> 1, sy = 3;
+            for (int k = 0; k < n; ++k, sx += 384 / n) fence_prop(fx, fy, sx, sy, 1, 3);
+        }
+        for (int j = 0; j < w - 1; ++j) {               // bottom, rand 0x17C
+            const int n = count();
+            if (!n) continue;
+            int fx = 5 * (ox + j) + 3, fy = 5 * (h + oy) - 3, sx = (384 / n) >> 1, sy = 92;
+            for (int k = 0; k < n; ++k, sx += 384 / n) fence_prop(fx, fy, sx, sy, 3, 1);
+        }
+        for (int j = 0; j < h - 1; ++j) {               // left, rand 0x17D
+            const int n = count();
+            if (!n) continue;
+            int fx = 5 * ox + 2, fy = 5 * oy + 3 + 5 * j, sx = 3, sy = (384 / n) >> 1;
+            for (int k = 0; k < n; ++k, sy += 384 / n) fence_prop(fx, fy, sx, sy, 2, 0);
+        }
+        for (int j = 0; j < h - 1; ++j) {               // right, rand 0x17E
+            const int n = count();
+            if (!n) continue;
+            int fx = 5 * (w + ox) - 3, fy = 5 * oy + 3 + 5 * j, sx = 92, sy = (384 / n) >> 1;
+            for (int k = 0; k < n; ++k, sy += 384 / n) fence_prop(fx, fy, sx, sy, 0, 2);
+        }
+    }
+    // 0x726C40 ContentTable_Generate in retail draw order - 0x16A attic coin
+    // (flag == 2), 0x16B / 0x16C cut-away words, 0x16D variant, then the body
+    // - with its copy source a7 (`ref`: a part copies the master's middles and
+    // roof when the master holds >= count + 2 levels). The same routine as
+    // core/fire/appearance_gen.cpp generate_level_stack, on this generator's
+    // tables and decor stream; the retail-form civic builders below use it.
+    // (gen_def above keeps the older generator model; see the lane hand-back.)
+    void gen726(Cell& c, int cat, int def_id, int count, int flag, const Cell* ref) {
+        if (flag == 2) flag = static_cast<int>(D() & 1u);   // 0x16A
+        if (!app || !app->ok()) {   // no tables (tests): the flat 54 stamp, as gen_def's
+            c.levels.assign(1, 54);
+            c.level_lifts.assign(1, 0);
+            c.word_0c = 54;
+            return;
+        }
+        const int start = (cat >= 0 && cat < static_cast<int>(app->cat_base.size()))
+                              ? app->cat_base[static_cast<std::size_t>(cat)]
+                              : 0;
+        const int tpl = start + def_id;
+        if (tpl < 0 || tpl >= static_cast<int>(app->defs.size())) return;
+        c.word_0c = static_cast<std::uint16_t>(tpl);
+        c.def_tile_lo = app->table_d[1 + D() % (app->table_d.size() - 1)];   // 0x16B
+        c.def_tile_hi = app->table_e[1 + D() % (app->table_e.size() - 1)];   // 0x16C
+        const BuildDefRecipe& rec = app->defs[static_cast<std::size_t>(tpl)];
+        if (rec.variants.empty()) {
+            c.levels.assign(1, rec.base_tile);
+            c.level_lifts.assign(1, 0);
+            return;
+        }
+        const std::uint8_t g = rec.variants[D() % rec.variants.size()];      // 0x16D
+        if (g >= app->groups.size()) return;
+        const TileChoiceLists& G = app->groups[g];
+        const int a5 = count < 0 ? 0 : count;
+        auto pick = [&](const std::vector<std::uint16_t>& t) -> std::uint16_t {
+            return t.empty() ? rec.base_tile : t[D() % t.size()];
+        };
+        auto put = [&](std::size_t i, std::uint16_t lv, int lift) {
+            c.levels[i] = lv;
+            c.level_lifts[i] = static_cast<std::uint8_t>(lift);
+        };
+        const bool attic = flag != 0 && !G.t1.empty();
+        const std::size_t n = static_cast<std::size_t>(a5) + (attic ? 3 : 2);
+        c.levels.assign(n, rec.base_tile);
+        c.level_lifts.assign(n, 0);
+        if (ref && ref->levels.size() >= static_cast<std::size_t>(a5) + 2) {
+            const auto& ml = ref->levels;
+            for (int i = 1; i <= a5; ++i)
+                put(static_cast<std::size_t>(i), ml[static_cast<std::size_t>(i)], 2 * i);
+            if (attic) {
+                if (ml.size() == n) {
+                    put(n - 2, ml[n - 2], static_cast<int>(2 * n - 4));
+                } else {
+                    put(n - 2, pick(G.t1), static_cast<int>(2 * n - 4));    // 0x176
+                }
+                put(n - 1, ml[ml.size() - 1], static_cast<int>(2 * n - 3));
+            } else {
+                put(n - 1, ml[ml.size() - 1], static_cast<int>(2 * n - 2));
+            }
+            return;
+        }
+        for (int i = 1; i <= a5; ++i)   // 0x170 / 0x174 / 0x16E
+            put(static_cast<std::size_t>(i), pick(G.t0), 2 * i);
+        if (attic) {
+            put(n - 2, pick(G.t1), static_cast<int>(2 * n - 4));            // 0x171
+            const std::uint8_t g2 = rec.variants[D() % rec.variants.size()]; // 0x172
+            const TileChoiceLists& G2 =
+                (g2 < app->groups.size() && !app->groups[g2].t2.empty()) ? app->groups[g2] : G;
+            put(n - 1, pick(G2.t2), static_cast<int>(2 * n - 3));           // 0x173
+        } else {
+            put(n - 1, pick(G.t2), static_cast<int>(2 * n - 2));            // 0x175 / 0x16F
+        }
+    }
+    // `new(0x48)` + 0x4029B4 -> 0x6FD6B0 into slot (sx, sy): a type-8 civic
+    // object, +0x44 (municipal kind) = 4 until set.
+    Cell& civic_obj(int bx, int by, int sx, int sy) {
+        Cell& c = civic8(bx, by, sx, sy);
+        c.civic_kind = 4;
+        mark_live(bx, by, 5 * sx + sy);
+        return c;
+    }
+    // 0x406901 -> 0x6FD7F0(kind, count, flag): +0x44 = kind, then
+    // 0x726C40(8, kind, count, flag, no copy source).
+    void civic_init(Cell& c, int kind, int count, int flag) {
+        c.civic_kind = static_cast<std::uint8_t>(kind);
+        gen726(c, 8, kind, count, flag, nullptr);
+    }
+    // Ring position p (0..7, clockwise from the top-left) -> (sx, sy), the
+    // switch 0x553840 and 0x551950 share.
+    static void ring_pos(int p, int& sx, int& sy) {
+        static const int kX[8] = {1, 2, 3, 3, 3, 2, 1, 1};
+        static const int kY[8] = {1, 1, 1, 2, 3, 3, 3, 2};
+        sx = kX[p & 7];
+        sy = kY[p & 7];
+    }
+    void bump_municipal(int idx) {
+        const int rec = static_cast<int>(econ.group_starts[6]) + idx;
+        if (rec >= 0 && rec < static_cast<int>(econ.records.size()))
+            econ.records[static_cast<std::size_t>(rec)].number_present += 64;
+    }
+    // 0x553840 (default arm): the generic civic. Only when the municipal row's
+    // CC (+0x58) exceeds its NP (+0x64): NP += 64, 0x54AE60(15), the master
+    // on an edge centre (rand 0x104 & 6) + 1, walk direction rand 0x105 & 1
+    // (0 -> -1), attic flag rand 0x106 & 1; the master 0x6FD7F0(idx), the
+    // centre (2,2) def(8, idx) copying the master, then the seven other ring
+    // cells in walk order: odd positions (edge centres) def(8, idx), corners
+    // def(11, civic_def_id(idx)), all copying the master. 055/00553840.txt.
+    void build_civic_553840(int bx, int by, int idx) {
+        const int rec = static_cast<int>(econ.group_starts[6]) + idx;
+        if (rec < 0 || rec >= static_cast<int>(econ.records.size())) return;
+        data::EconRecord& r = econ.records[static_cast<std::size_t>(rec)];
+        if (!(r.city_capacity > r.number_present)) return;
+        r.number_present += 64;
+        ring_54AE60(bx, by, 15);
+        int pos = static_cast<int>(D() & 6u) + 1;              // 0x104
+        const int dir = (D() & 1u) ? 1 : -1;                   // 0x105
+        int sx = 0, sy = 0;
+        ring_pos(pos, sx, sy);
+        const int flag = static_cast<int>(D() & 1u);           // 0x106
+        Cell& m = civic_obj(bx, by, sx, sy);
+        civic_init(m, idx, 2, flag);
+        Cell& centre = civic_obj(bx, by, 2, 2);
+        centre.civic_kind = static_cast<std::uint8_t>(idx);    // 0x403A8A
+        gen726(centre, 8, idx, 2, flag, &m);
+        const int def_id = civic_def_id(idx);
+        for (int n = 1; n < 8; ++n) {
+            pos = (pos + dir) & 0xFF;
+            ring_pos(pos, sx, sy);
+            Cell& c = civic_obj(bx, by, sx, sy);
+            c.civic_kind = static_cast<std::uint8_t>(idx);
+            if (pos & 1) gen726(c, 8, idx, 2, flag, &m);
+            else gen726(c, 11, def_id, 2, flag, &m);
+        }
+    }
+    // 0x552DF0 Fire Dept (civic 4): 0x54AE60(15); the master at (1 or 3, 2)
+    // by rand 0xFA & 1, flag rand 0xFB & 1, 0x6FD7F0(4); every other EMPTY
+    // inner slot (sx outer, sy inner): the middle row def(8, 4), else
+    // def(11, 3), copying the master; NP[municipal 4] += 64 (no CC test).
+    // 055/00552DF0.txt.
+    void build_fire_dept_552DF0(int bx, int by) {
+        ring_54AE60(bx, by, 15);
+        const int col = 2 * static_cast<int>(D() & 1u) + 1;     // 0xFA
+        Cell& m = civic_obj(bx, by, col, 2);
+        const int flag = static_cast<int>(D() & 1u);            // 0xFB
+        civic_init(m, 4, 2, flag);
+        for (int sx = 1; sx < 4; ++sx)
+            for (int sy = 1; sy < 4; ++sy) {
+                if (slot_live(bx, by, 5 * sx + sy)) continue;
+                Cell& c = civic_obj(bx, by, sx, sy);
+                c.civic_kind = 4;
+                if (sy == 2) gen726(c, 8, 4, 2, flag, &m);
+                else gen726(c, 11, 3, 2, flag, &m);
+            }
+        bump_municipal(4);
+    }
+    // 0x552FA0 Hospital (civic 5): 0x54AE60(15); the master on edge centre
+    // rand 0xFC & 3 (0 (2,1), 1 (1,2), 2 (2,3), 3 (3,2)), flag rand 0xFD & 1,
+    // 0x6FD7F0(5); the centre def(8, 5); then per corner (1,1), (1,3), (3,1),
+    // (3,3) when empty def(11, 14) and its edge (2,1), (2,3), (1,2), (3,2)
+    // when empty def(8, 5), all copying the master; NP[municipal 5] += 64.
+    // 055/00552FA0.txt.
+    void build_hospital_552FA0(int bx, int by) {
+        ring_54AE60(bx, by, 15);
+        const int r = static_cast<int>(D() & 3u);               // 0xFC
+        static const int kMX[4] = {2, 1, 2, 3};
+        static const int kMY[4] = {1, 2, 3, 2};
+        Cell& m = civic_obj(bx, by, kMX[r], kMY[r]);
+        const int flag = static_cast<int>(D() & 1u);            // 0xFD
+        civic_init(m, 5, 2, flag);
+        Cell& centre = civic_obj(bx, by, 2, 2);
+        centre.civic_kind = 5;
+        gen726(centre, 8, 5, 2, flag, &m);
+        static const int kCX[4] = {1, 1, 3, 3}, kCY[4] = {1, 3, 1, 3};
+        static const int kEX[4] = {2, 2, 1, 3}, kEY[4] = {1, 3, 2, 2};
+        for (int k = 0; k < 4; ++k) {
+            if (slot_live(bx, by, 5 * kCX[k] + kCY[k])) continue;
+            Cell& c = civic_obj(bx, by, kCX[k], kCY[k]);
+            c.civic_kind = 5;
+            gen726(c, 11, 14, 2, flag, &m);
+            if (!slot_live(bx, by, 5 * kEX[k] + kEY[k])) {
+                Cell& e = civic_obj(bx, by, kEX[k], kEY[k]);
+                e.civic_kind = 5;
+                gen726(e, 8, 5, 2, flag, &m);
+            }
+        }
+        bump_municipal(5);
+    }
+    // 0x551950 Power Plant (civic 8, content 6): 0x54AE60(15); the master on
+    // a corner rand 0xEF & 6, walk direction rand 0xF0 & 1 (0 -> -1), flag
+    // rand 0xF1 & 1, 0x6FD7F0(8); the seven other ring cells in walk order:
+    // steps 1 / 7 def(11, 25) copying the master, 2..4 def(6, 0) with the
+    // attic coin and no copy, 5 / 6 def(11, 23) no copy; then the centre
+    // def(11, 25) copying the master; NP[municipal 8] += 64. 055/00551950.txt.
+    void build_power_plant_551950(int bx, int by) {
+        ring_54AE60(bx, by, 15);
+        int pos = static_cast<int>(D() & 6u);                   // 0xEF
+        const int dir = (D() & 1u) ? 1 : -1;                    // 0xF0
+        const int flag = static_cast<int>(D() & 1u);            // 0xF1
+        int sx = 0, sy = 0;
+        ring_pos(pos, sx, sy);
+        Cell& m = civic_obj(bx, by, sx, sy);
+        civic_init(m, 8, 2, flag);
+        for (int i = 1; i < 8; ++i) {
+            pos = (pos + dir) & 0xFF;
+            ring_pos(pos, sx, sy);
+            Cell& c = civic_obj(bx, by, sx, sy);
+            c.civic_kind = 8;
+            if (i == 1 || i == 7) gen726(c, 11, 25, 2, flag, &m);
+            else if (i <= 4) gen726(c, 6, 0, 2, 2, nullptr);
+            else gen726(c, 11, 23, 2, flag, nullptr);
+        }
+        Cell& centre = civic_obj(bx, by, 2, 2);
+        centre.civic_kind = 8;
+        gen726(centre, 11, 25, 2, flag, &m);
+        bump_municipal(8);
+    }
+
+    // Pre-v204 (GOCS v204 migration, not retail): the old park-block stand-in.
+    void build_park_block_pre_v204(int bx, int by, int content_id, int mask) {
         blk(bx, by).content = content_id;
         ring(bx, by);
         for (int sy = 1; sy <= 3; ++sy)
@@ -1002,6 +2663,7 @@ struct Gen {
     void phase_parks();
     void phase_fill();
     void phase_seams_and_vertices();
+    void street_furniture_548E50(int bx, int by);
 
     std::uint8_t docks_lv = 150;   // seed-11 land value (rolled with the docks)
     // POI words city+9200.. of the six downtown civics (City Hall,
@@ -1058,6 +2720,12 @@ bool Gen::build(int bx, int by, int id) {
                 build_avenue_h(bx, by, kRailOverAve);
                 for (int sy = 0; sy < 5; ++sy)
                     cell(bx, by, 2, sy).ground_overlay = 1;
+                // 0x545A40 case 34 over content 39 (00545A40.txt:860-882):
+                // 0x7112C0 on slots 10 / 13, as case 39 over an avenue.
+                if (!p.generator_pre_v204) {
+                    rail_decor_7112C0(bx, by, 2, 0);
+                    rail_decor_7112C0(bx, by, 2, 3);
+                }
             } else if (b.content == kFree) {
                 build_avenue_h(bx, by, kAveH);
             }
@@ -1200,7 +2868,31 @@ void Gen::phase_river(bool has_river) {
 // ---- §3.4 elevated rail column + station ----------------------------------
 void Gen::phase_rail(bool has_rail) {
     out.rail_col = W;   // off-map sentinel like city[183]
-    if (!has_rail) return;
+    // 0x5330C0 builds even the off-map sentinel. The ctor
+    // 0x52B230 draws 20/1C then 1C again and clears the words.
+    // 0x52B820 draws 1C before the final 0x52B680(1) after the buildings.
+    const bool shared = !p.generator_pre_v299 && !p.generator_pre_v294;
+    const auto schedule = [&](bool set_station) {
+        if (!shared) return;
+        // 0x52B230 creates the train and four carriages. Each vehicle
+        // first draws the stop-short gap (0x60FCA0 L64).
+        if (!split_rng)
+            for (auto& gap : out.boot->train_gaps) gap = ctor_gap54_of(D());
+        (void)D();
+        (void)D();
+        (void)D();
+        if (set_station) (void)D();
+    };
+    const auto start_run = [&] {
+        if (!shared) return;
+        train_count = static_cast<std::uint8_t>(D() % 3u + 2u);
+        train_jitter = static_cast<std::uint8_t>(D() & 31u);
+    };
+    if (!has_rail) {
+        schedule(true);
+        start_run();
+        return;
+    }
     // (005330C0.txt:846-860): the SIGN is drawn first — `s =
     // rng(0x173)&1`, offset `s ? 10*s : -16` — then `rng(0x71)%6`: col =
     // offset + W/2 + r%6 -> 30..35 / 4..9 at W=40 (the outer bands, clear of
@@ -1228,6 +2920,7 @@ void Gen::phase_rail(bool has_rail) {
         out.station_row = i;
         break;
     }
+    schedule(out.station_row >= 0);
     // Every other block in the column becomes rail-over-residential.
     for (int y = 0; y < H; ++y) {
         if (content(out.rail_col, y) == kStation) continue;
@@ -1236,6 +2929,7 @@ void Gen::phase_rail(bool has_rail) {
         build(out.rail_col, y, kRailRes);
         claim_grid(out.rail_col, y, v);
     }
+    start_run();
 }
 
 // ---- §3.5 the 4+4 avenues ---------------------------------------------------
@@ -1301,6 +2995,30 @@ void Gen::phase_avenues() {
     for (int i = 0; i < 4; ++i) out.avenue_cols[static_cast<std::size_t>(i)] = roll_col(i);
     for (int i = 0; i < 4; ++i) out.avenue_rows[static_cast<std::size_t>(i)] = roll_row(i);
 
+    if (!split_rng) {
+        // 0x5330C0 lays each vertical and then its
+        // horizontal. The first through an intersection owns its corners.
+        for (std::size_t i = 0; i < 4; ++i) {
+            const int x = out.avenue_cols[i], y = out.avenue_rows[i];
+            if (x >= 0) {
+                for (int r = 0; r < H; ++r) {
+                    const int cur = content(x, r);
+                    if (cur != kFree && cur != kAveH && !is_river(cur)) continue;
+                    build(x, r, kAveV);
+                    claim_grid(x, r, blk(x, r).lv);
+                }
+            }
+            if (y >= 0) {
+                for (int c = 0; c < W; ++c) {
+                    const int cur = content(c, y);
+                    if (cur != kFree && cur != kAveV && cur != kRailRes) continue;
+                    build(c, y, kAveH);
+                    claim_grid(c, y, blk(c, y).lv);
+                }
+            }
+        }
+        return;
+    }
     // Stamp verticals first: contents {34,58,20(+bends)} -> 35 (river -> 37).
     for (int i = 0; i < 4; ++i) {
         const int c = out.avenue_cols[static_cast<std::size_t>(i)];
@@ -1324,6 +3042,11 @@ void Gen::phase_avenues() {
                     build_avenue_h(x, r, kRailOverAve);
                     for (int sy = 0; sy < 5; ++sy)
                         cell(x, r, 2, sy).ground_overlay = 1;
+                    // 0x545A40 case 34 over content 39: 0x7112C0 on slots 10 / 13.
+                    if (!p.generator_pre_v204) {
+                        rail_decor_7112C0(x, r, 2, 0);
+                        rail_decor_7112C0(x, r, 2, 3);
+                    }
                 } else if (cur == kAveV) {
                     build_crossing(x, r);
                 } else {
@@ -1408,7 +3131,10 @@ void Gen::phase_centre_downtown() {
             bool close = false;
             for (const auto& st : stores)
                 if (std::abs(st.first - bx) + std::abs(st.second - by) < 3) close = true;
-            if (close) continue;
+            // 0x5330C0 reads the as-yet unwritten destination pair
+            // rather than the candidate. On a fresh map the zero pair
+            // cannot be within two blocks of an earlier central store.
+            if (split_rng && close) continue;
             const std::uint8_t lv = static_cast<std::uint8_t>(R() % 11u + 195);
             blk(bx, by).lv = lv;
             build(bx, by, kDeptStore);
@@ -1521,15 +3247,38 @@ void Gen::place_quadrant_minipark(int quadrant, int& obx, int& oby) {
     obx = x;
     oby = y;
     if (tries >= 1000) return;
+    // Per block (x outer, 00539F60.txt:226-305): 0x54AE60(mask & 0xF),
+    // 0x554D50(mask & 0xF), 0x54A970 / 0x553C70(mask >> 4), the LV, the
+    // 0x545A40 park case, then every type-0 cell with lane code 0x29 takes
+    // attr (+0x28) 0 (the mini-park's grass is not pavement).
+    if (p.generator_pre_v204) {   // pre-v204 stand-in (GOCS v204 migration)
+        for (int i = 0; i < pw; ++i)
+            for (int j = 0; j < ph; ++j) {
+                int mask = 0;
+                if (j == 0) mask |= 1;
+                if (i == 0) mask |= 2;
+                if (j == ph - 1) mask |= 4;
+                if (i == pw - 1) mask |= 8;
+                blk(x + i, y + j).lv = static_cast<std::uint8_t>(R() % 8u + 67);
+                build_park_block_pre_v204(x + i, y + j, kParkMaskContent[mask & 15], mask);
+            }
+        return;
+    }
     for (int i = 0; i < pw; ++i)
         for (int j = 0; j < ph; ++j) {
-            int mask = 0;
-            if (j == 0) mask |= 1;
-            if (i == 0) mask |= 2;
-            if (j == ph - 1) mask |= 4;
-            if (i == pw - 1) mask |= 8;
-            blk(x + i, y + j).lv = static_cast<std::uint8_t>(R() % 8u + 67);
-            build_park_block(x + i, y + j, kParkMaskContent[mask & 15], mask);
+            const int bx = x + i, by = y + j;
+            const int mask = park_mask(i, j, pw, ph);
+            ring_54AE60(bx, by, mask & 0xF);
+            fences_554D50(bx, by, mask & 0xF);
+            corners_54A970(bx, by, (mask >> 4) & 0xF);
+            corners_553C70(bx, by, (mask >> 4) & 0xF);
+            blk(bx, by).lv = static_cast<std::uint8_t>(R() % 8u + 67);
+            park_fill_545A40(bx, by, kParkMaskContent[mask & 15]);
+            for (int sx = 0; sx < 5; ++sx)
+                for (int sy = 0; sy < 5; ++sy) {
+                    Cell& c = cell(bx, by, sx, sy);
+                    if (c.type == 0 && c.shape == 41) c.attr = 0;
+                }
         }
 }
 
@@ -1601,8 +3350,7 @@ void Gen::phase_corner_pois() {
     // 5*sx + sy): horizontal — (x, y) sx 1..4 sy 1..3 and (x+1, y) sx 0..3
     // sy 1..3; vertical — (x, y) sx 1..3 sy 1..4 and (x, y+1) sx 1..3
     // sy 0..3 (the street between the blocks loses its middle three cells).
-    // The two 0x548BB0 grass-prop re-scatters retail runs first are decor
-    // (tree props, no walk/fence effect) and stay unported.
+    // 0x548BB0 scatters grass props on both blocks before seam suppression.
     const auto suppress_seam = [&](int bx, int by, int sx0, int sx1, int sy0,
                                    int sy1) {
         if (!in_map(bx, by)) return;
@@ -1638,6 +3386,15 @@ void Gen::phase_corner_pois() {
             cid = i ? kChurchA : kChurchB;
         }
         if (in_map(cbx, cby)) build(cbx, cby, cid);
+        if (!split_rng) {
+            if (cid == kChurchH) {
+                scatter_grass(x, y);
+                scatter_grass(x + 1, y);
+            } else {
+                scatter_grass(x, cby);
+                scatter_grass(x, y + 1 - (cby - y));
+            }
+        }
         if (cid == kChurchH) {
             suppress_seam(x, y, 1, 4, 1, 3);
             suppress_seam(x + 1, y, 0, 3, 1, 3);
@@ -1677,6 +3434,9 @@ void Gen::phase_orphanage_inner_civics() {
         const std::uint8_t lv = static_cast<std::uint8_t>(R() % 11u + 70);
         blk(bx, by).lv = lv;
         build(bx, by, kOrphanage);
+        // 0x5330C0 installs the occupier at +24 (slot 6)
+        // after the whole block, separately from the slot 7 door.
+        if (!split_rng) kitchen_keeper_55E8B0(cell(bx, by, 1, 1));
         claim_grid(bx, by, lv);
         break;
     }
@@ -2055,8 +3815,10 @@ void Gen::phase_districts() {
 // y+h; q2/3: maxRow+1 < y); < 1000 tries (QUIRK: a fit on the 1,000th
 // fails). Built x-OUTER: per block its LV rng(0x122)%8+67 and edge-mask
 // content; THEN the tree densities, x-outer again (edge rng(0x17A)%15+35,
-// interior rng(0x179)%25+50) — on the decor stream here like the park-edge
-// prop rolls 0x17B..0x17D (B.24).
+// interior rng(0x179)%25+50) and 0x5487C0, then the park-edge fence props
+// 0x17B..0x17E — on the decor stream (B.24). Lane gapcity: the block tiles,
+// trees and fences are the retail builders (were a stand-in ring + walls +
+// a per-cell tree roll of sprites 30 / 4).
 void Gen::phase_parks() {
     const int qx[4] = {0, W / 2 + 1, 0, W / 2 + 1};
     const int qy[4] = {0, 0, H / 2 + 1, H / 2 + 1};
@@ -2079,34 +3841,61 @@ void Gen::phase_parks() {
             ++tries;
         } while (!ok && tries < 1000);
         if (tries >= 1000) continue;
-        auto mask_of = [&](int i, int j) {
-            int mask = 0;
-            if (j == 0) mask |= 1;
-            if (i == 0) mask |= 2;
-            if (j == h - 1) mask |= 4;
-            if (i == w - 1) mask |= 8;
-            return mask;
-        };
+        if (p.generator_pre_v204) {   // pre-v204 stand-in (GOCS v204 migration)
+            auto mask_of = [&](int i, int j) {
+                int mask = 0;
+                if (j == 0) mask |= 1;
+                if (i == 0) mask |= 2;
+                if (j == h - 1) mask |= 4;
+                if (i == w - 1) mask |= 8;
+                return mask;
+            };
+            for (int i = 0; i < w; ++i)
+                for (int j = 0; j < h; ++j) {
+                    const int mask = mask_of(i, j);
+                    blk(bx + i, by + j).lv = static_cast<std::uint8_t>(R() % 8u + 67);
+                    build_park_block_pre_v204(bx + i, by + j, kParkMaskContent[mask & 15], mask);
+                }
+            for (int i = 0; i < w; ++i)
+                for (int j = 0; j < h; ++j) {
+                    const bool edge = mask_of(i, j) != 0;
+                    const int density = edge ? static_cast<int>(D() % 15u + 35)
+                                             : static_cast<int>(D() % 25u + 50);
+                    for (int sy = 1; sy <= 3; ++sy)
+                        for (int sx = 1; sx <= 3; ++sx)
+                            if (static_cast<int>(D() % 100u) < density)
+                                add_prop(bx + i, by + j, sx, sy, 1, (D() & 1u) ? 30 : 4);
+                }
+            continue;
+        }
+        // Built x-OUTER (005394A0.txt:265-330): per block 0x54AE60(mask &
+        // 0xF), 0x554070(mask & 0xF), 0x54A970 / 0x553C70(mask >> 4), the LV
+        // rng(0x122) (layout stream; no scratch-grid write: the slots
+        // stay 0xFF, so the leftover fill later rewrites the park LVs), the
+        // 0x545A40 park case.
         for (int i = 0; i < w; ++i)
             for (int j = 0; j < h; ++j) {
-                const int mask = mask_of(i, j);
-                // No scratch-grid write: the slots stay 0xFF, so the
-                // leftover fill later rewrites the park LVs.
-                blk(bx + i, by + j).lv = static_cast<std::uint8_t>(R() % 8u + 67);
-                build_park_block(bx + i, by + j, kParkMaskContent[mask & 15], mask);
+                const int x = bx + i, y = by + j;
+                const int mask = park_mask(i, j, w, h);
+                ring_54AE60(x, y, mask & 0xF);
+                fences_554070(x, y, mask & 0xF);
+                corners_54A970(x, y, (mask >> 4) & 0xF);
+                corners_553C70(x, y, (mask >> 4) & 0xF);
+                blk(x, y).lv = static_cast<std::uint8_t>(R() % 8u + 67);
+                park_fill_545A40(x, y, kParkMaskContent[mask & 15]);
             }
+        // Then the trees (005394A0.txt:333-352), x-outer: per block its chance
+        // (edge rng(0x17A) % 15 + 35, interior rng(0x179) % 25 + 50 - the
+        // whole mask byte decides) and 0x5487C0(chance) right after it; then
+        // the four fence-prop runs. On the decor stream (B.24).
         for (int i = 0; i < w; ++i)
             for (int j = 0; j < h; ++j) {
-                // tree scatter (decor stream)
-                const bool edge = mask_of(i, j) != 0;
-                const int density = edge ? static_cast<int>(D() % 15u + 35)
-                                         : static_cast<int>(D() % 25u + 50);
-                for (int sy = 1; sy <= 3; ++sy)
-                    for (int sx = 1; sx <= 3; ++sx)
-                        if (static_cast<int>(D() % 100u) < density)
-                            add_prop(bx + i, by + j, sx, sy, 1,
-                                     (D() & 1u) ? 30 : 4);
+                const int mask = park_mask(i, j, w, h);
+                const int chance = mask ? static_cast<int>(D() % 15u + 35)
+                                        : static_cast<int>(D() % 25u + 50);
+                decorate_lot_5487C0(bx + i, by + j, chance);
             }
+        park_fences_5394A0(bx, by, w, h);
     }
 }
 
@@ -2171,6 +3960,9 @@ void Gen::phase_seams_and_vertices() {
         c.levels.assign(1, static_cast<std::uint16_t>(code));
         c.level_lifts.assign(1, 0);
         c.word_0c = static_cast<std::uint16_t>(code);
+        // Round 3: 0x711AE0 opens with 0x726C40(0, code, 2, 2, 0) (coin + words); pre-v204
+        // kept the flat stamp with no draw.
+        if (!p.generator_pre_v204 && app && app->ok()) gen726(c, 0, code, 2, 2, nullptr);
         c.attr = static_cast<std::uint8_t>(code <= 0x13 ? 3 : code == 0x14 ? 1 : c.attr);
     };
     // pass 1: the four vertical avenue columns (records city[200+17k]),
@@ -2340,8 +4132,28 @@ void Gen::phase_seams_and_vertices() {
             return &cells[(static_cast<std::size_t>(y / 5) * W + x / 5) * 25 +
                           static_cast<std::size_t>(y % 5) * 5 + (x % 5)];
         };
+        // S4: each new junction cell is a 0x6737A0 cell (+0x2C bit 4 set, +0x30 bits 0-15
+        // cleared; 0x673F10 keeps the old +0x2C but bit 4) and runs 0x673970: its +0x30 code and
+        // vertex index, and the vertex record the first cell of each lattice point creates.
+        const int vstride = W <= 40 ? 41 : W + 1;   // As vertex_slots below
+        road_vertices.assign(static_cast<std::size_t>(vstride) * static_cast<std::size_t>(H + 1), RoadVertexRecord{});
         auto gate = [&](int x, int y) {
-            if (Cell* p = at(x, y)) p->vertex_gate = true;
+            Cell* p = at(x, y);
+            if (!p) return;
+            p->vertex_gate = true;
+            p->claims |= 0x10u;
+            const RoadVertexAssign a = road_vertex_assign(x, y, out.avenue_cols, out.avenue_rows, W, H, vstride);
+            p->word30 = (p->word30 & 0xFFFF0000u) | (a.code << 2) | (a.index << 5);
+            if (a.index < road_vertices.size() && !road_vertices[a.index].present) {
+                RoadVertexRecord& v = road_vertices[a.index];   // 0x47C390, then 0x47C7C0
+                v.present = true;
+                if (a.type >= 0) {
+                    v.type = static_cast<std::uint8_t>(a.type);
+                    v.x = static_cast<std::uint8_t>(x);
+                    v.y = static_cast<std::uint8_t>(y);
+                    v.flags = road_vertex_type_flags(a.type);
+                }
+            }
         };
         auto listed = [](const std::array<int, 4>& ave, int q) {
             int i = 0;
@@ -2401,14 +4213,493 @@ void Gen::phase_seams_and_vertices() {
             out.vertex_slots.push_back(static_cast<std::uint32_t>(vc + stride * vr));
         }
     std::sort(out.vertex_slots.begin(), out.vertex_slots.end());
+    // 0x5382B0's tail (LABEL_208, 005382B0.txt) stamps each block's
+    // +112 / +113 with its column / row and runs 0x548E50 (thunk 0x405CAE) on it, rows outer
+    // (this[179] = H), columns inner (this[178] = W). v204 only: a pre-v204 city keeps the
+    // stand-in props its builders laid.
+    if (!p.generator_pre_v204)
+        for (int by = 0; by < H; ++by)
+            for (int bx = 0; bx < W; ++bx) street_furniture_548E50(bx, by);
+}
+
+// ---- 0x548E50 end-of-seams street furniture -------------------
+// Facings per street-furniture type: the first detail item's nFacings, **(map+0x940 +
+// 16 * type + 4), which every 0x548E50 / 0x7113E0 facing roll takes its modulus from.
+// The table is the stock VehicleAndStreetFurnitureSprites.dat's (Sprites2.dat holds the
+// same 41 records); gapcity_548E50_facing_table_
+// is_the_stock_bank pins it against the loaded bank.
+constexpr std::uint8_t kPropFacings[41] = {4, 4, 4, 4, 4, 4, 8, 4, 16, 16, 8, 8, 1, 16,
+                                           16, 8, 16, 16, 16, 4, 8, 1, 1, 1, 2, 1, 3, 4,
+                                           4, 4, 4, 4, 1, 1, 16, 16, 16, 4, 1, 1, 1};
+int prop_facings(int type) {
+    return (type >= 0 && type < 41) ? kPropFacings[type] : 1;
+}
+
+// 0x548E50 (054/00548E50.txt), run by 0x5382B0 on every block once the seams and the
+// junction patches are done. `this` is the block: this[0..24] its cell pointers (slot
+// 5 * sx + sy), +100 the content, +104 the land value, +112 / +113 the column / row.
+// Every prop is a 0x712580 object (0x18 bytes: +8 sub x, +9 sub y, +10 kind, +12 type,
+// +14 facing, +16 the flipped facing) handed to the cell's vt+48 0x61EEA0 (it goes on
+// the head of the cell's list; our vector keeps creation order, as the other ports).
+// Cells are read through vt+32 0x61F7C0 (the type byte: only type-0 ground cells take
+// furniture) and byte +41 (the lane code). The 73 draws 0x187..0x1CF are taken in the
+// order below; 0x7113E0 adds its own 0x2E9.
+void Gen::street_furniture_548E50(int bx, int by) {
+    GenBlock& b = blk(bx, by);
+    const int content = b.content;
+    const int lv = b.lv;
+    const int band = lv / 0x33;
+    auto cl = [&](int sx, int sy) -> Cell& { return cell(bx, by, sx, sy); };
+    auto code_of = [&](int sx, int sy) {   // byte +41, read with no type test (L555 / L681)
+        const Cell& c = cl(sx, sy);
+        return c.type == 0 ? static_cast<int>(c.shape) : -1;
+    };
+    // One 0x712580 prop: facing a % n, the flipped facing ((n >> 1) + facing) % n.
+    auto put = [&](Cell& c, int x, int y, int type, int facing_raw, int kind) {
+        const int n = prop_facings(type);
+        CellProp pr;
+        pr.sub_x = static_cast<std::int8_t>(x);
+        pr.sub_y = static_cast<std::int8_t>(y);
+        pr.kind = static_cast<std::uint8_t>(kind);
+        pr.type_idx = static_cast<std::uint16_t>(type);
+        pr.facing = static_cast<std::uint8_t>(facing_raw % n);
+        pr.facing_flip = static_cast<std::uint8_t>(((n >> 1) + pr.facing) % n);
+        c.props.push_back(pr);
+    };
+
+    int v71 = 0, v74 = 0, v98 = 0, v80 = 0;   // the content flags
+    const int v110 = static_cast<int>(D() & 1u);   // 0x187: the edge trees' type
+    switch (content) {
+        case 4: case 6: case 7: case 8: case 9: case 0xA: case 0xB: case 0xC: case 0xD:
+        case 0xE:
+            v71 = 1;
+            break;
+        case 0x13: case 0x14: case 0x15: case 0x16: case 0x17: case 0x18:
+            v98 = 1;   // the river pieces
+            break;
+        case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F:
+        case 0x20: case 0x21: case 0x26: case 0x3E: case 0x3F: case 0x40: case 0x41:
+        case 0x42: case 0x43:
+            v74 = 1;   // parks and the station: no per-cell pass
+            break;
+        case 0x22: case 0x23: case 0x24:
+            v80 = 1;   // avenues
+            break;
+        case 0x25:
+            v80 = 1;
+            v74 = 1;
+            break;
+        default:
+            break;
+    }
+    // is the river one row off the block (v69 above, v70 below), or does it
+    // span the block's row in the column west (v67) / east (v68)? The record dword's low
+    // byte is 2 * row | turned (city[1254 + 2x]); the delta is city[1255 + 2x]'s byte.
+    int v67 = 0, v68 = 0, v69 = 0, v70 = 0;
+    if (!v98) {
+        auto rrow = [&](int x) { return river_row[static_cast<std::size_t>(x)] & 0x7F; };
+        auto rdel = [&](int x) {
+            return static_cast<int>(static_cast<std::int8_t>(river_delta[static_cast<std::size_t>(x)]));
+        };
+        const int v2 = rrow(bx);
+        if (std::abs(v2 - by) == 1) {
+            if (by > v2) v69 = 1;
+            else v70 = 1;
+        } else {
+            const int v3 = rdel(bx) + v2;
+            if (std::abs(v3 - by) == 1) {
+                if (v3 < by) v69 = 1;
+                else v70 = 1;
+            }
+        }
+        auto spans = [&](int x) {
+            int lo = rrow(x);
+            const int d = rdel(x);
+            int hi = d + lo;
+            if (hi < lo) {
+                hi = lo;
+                lo += d;
+            }
+            return by >= lo && hi >= by;
+        };
+        if (W - 1 > bx && spans(bx + 1)) v68 = 1;   // 0x664E10 = this[178] = W
+        if (bx && spans(bx - 1)) v67 = 1;
+    }
+
+    int v73 = 0;   // the block's one type-3 bench is down
+    // Locals that live across cells (set wherever v10 is set; v99's high byte = y0).
+    int v96 = 0, y0 = 0, v112 = 0, v113 = 0, v119 = 0;
+    for (int sy = 0; sy < 5; ++sy) {        // v79: rows outer
+        for (int sx = 0; sx < 5; ++sx) {    // i: columns inner
+            int v10 = 0, v97 = 0, blockf = 0, v82 = 0, v77 = 0, v91 = -1;
+            int v109 = 0, v118 = 0, v120 = 0, v121 = 0, v111 = 0, v116 = 0, v117 = 0, v93 = 0;
+            int v114 = 0, v115 = 0;
+            if (v74) continue;
+            Cell& c = cl(sx, sy);
+            if (c.type != 0) continue;
+            const int v11 = c.shape;
+            auto lamp28 = [&](int facing) {
+                v118 = facing;
+                blockf = 1;
+                v109 = 28;
+            };
+            // The middle cell of a joined edge (codes 8..0xB, index 2): with both ends the
+            // joined corners, a band draw picks the type-37 piece, the bench or the tree;
+            // else a lamp by the river side; else the tree.
+            // Draws: the % 5 band test, then & 7 (passed) or & 3 (failed).
+            auto edge_mid = [&](bool ends, int x, int y, int f82, int f77, bool river) {
+                if (ends) {
+                    if (static_cast<int>(D() % 5u) >= band) {
+                        switch (D() & 7u) {
+                            case 1: v116 = x; v117 = y; v82 = 1; v93 = f82; break;
+                            case 2: case 3: case 4:
+                                v91 = x; v114 = y; v115 = f77; v77 = 1; break;
+                            case 5: case 6: case 7: v120 = x; v121 = y; v97 = 1; break;
+                            default: break;
+                        }
+                    } else {
+                        switch (D() & 3u) {
+                            case 0: case 1: v116 = x; v117 = y; v82 = 1; v93 = f82; break;
+                            case 2: v91 = x; v114 = y; v115 = f77; v77 = 1; break;
+                            case 3: v120 = x; v121 = y; v97 = 1; break;
+                            default: break;
+                        }
+                    }
+                } else if (river) {
+                    v109 = 28;
+                    blockf = 1;
+                } else {
+                    v120 = x;
+                    v121 = y;
+                    v97 = 1;
+                }
+            };
+            auto lo6 = [&]() { return static_cast<int>(D() & 3u) + 6; };
+            auto hi90 = [&]() { return 90 - static_cast<int>(D() & 3u); };
+            switch (v11) {
+                case 0:
+                    v113 = 1;
+                    switch (sy) {
+                        case 1: v96 = lo6(); y0 = lo6(); v119 = 2; v112 = 1; v10 = !v98; break;   // 0x198 / 0x199
+                        case 2: if (v98) lamp28(2); break;
+                        case 3: v96 = lo6(); y0 = hi90(); v119 = 0; v112 = -1; v10 = !v98; break; // 0x19A / 0x19B
+                        default: break;
+                    }
+                    break;
+                case 1:
+                    v113 = -1;
+                    switch (sy) {
+                        case 1: v96 = hi90(); y0 = lo6(); v119 = 2; v112 = 1; v10 = !v98; break;   // 0x1A6 / 0x1A7
+                        case 2: if (v98) lamp28(0); break;
+                        case 3: v96 = hi90(); y0 = hi90(); v119 = 0; v112 = -1; v10 = !v98; break; // 0x1A8 / 0x1A9
+                        default: break;
+                    }
+                    break;
+                case 2:
+                    v112 = 1;
+                    switch (sx) {
+                        case 1: v96 = lo6(); y0 = lo6(); v119 = 1; v113 = 1; v10 = !v98; break;    // 0x19F / 0x1A0
+                        case 2: if (v98) lamp28(3); break;
+                        case 3: v96 = hi90(); y0 = lo6(); v119 = 3; v113 = -1; v10 = !v98; break;  // 0x1A1 / 0x1A2
+                        default: break;
+                    }
+                    break;
+                case 3:
+                    v112 = -1;
+                    switch (sx) {
+                        case 1: v96 = lo6(); y0 = hi90(); v119 = 1; v113 = 1; v10 = !v98; break;   // 0x1AD / 0x1AE
+                        case 2: if (v98) lamp28(1); break;
+                        case 3: v96 = hi90(); y0 = hi90(); v119 = 3; v113 = -1; v10 = !v98; break; // 0x1AF / 0x1B0
+                        default: break;
+                    }
+                    break;
+                case 4: case 5: case 6: case 7: case 0xC: case 0xD: case 0xE: case 0xF: {
+                    // The corner lamp by the land value: < 0x33 type 29; < 0x66
+                    // 29 or 0 (0x1B4 bit 0); < 0x99 type 0; < 0xCC 28 or 0 (0x1B5); else 28.
+                    if (lv >= 0x33) {
+                        if (lv >= 0x66) {
+                            if (lv >= 0x99) {
+                                if (lv >= 0xCC) v109 = 28;
+                                else v109 = (D() & 1u) == 0 ? 28 : 0;   // 0x1B5
+                            } else {
+                                v109 = 0;
+                            }
+                        } else {
+                            v109 = (D() & 1u) ? 29 : 0;                  // 0x1B4
+                        }
+                    } else {
+                        v109 = 29;
+                    }
+                    if (v109 == 28) {
+                        v118 = static_cast<int>(D() % static_cast<unsigned>(prop_facings(28)));   // 0x1B6
+                    } else {
+                        switch (v11) {
+                            case 4: case 12: v118 = 3; break;
+                            case 5: case 13: v118 = 0; break;
+                            case 6: case 14: v118 = 1; break;
+                            case 7: case 15: v118 = 2; break;
+                            default: break;
+                        }
+                        v118 %= prop_facings(v109);
+                    }
+                    blockf = 1;
+                    break;
+                }
+                case 8:
+                    v121 = 48; v120 = 24; v111 = 2;
+                    switch (sy) {
+                        case 0: v97 = v80; break;
+                        case 1: v97 = 1; break;
+                        case 2:   // 0x19C / 0x19E / 0x19D; the column's ends 12 / 15
+                            edge_mid(code_of(sx, 0) == 12 && code_of(sx, 4) == 15,
+                                     24, 48, 3, 3, v67 != 0);
+                            if (blockf) v118 = 1 % prop_facings(28);
+                            break;
+                        case 3: v97 = 1; break;
+                        case 4: v97 = v80; break;
+                        default: break;
+                    }
+                    break;
+                case 9:
+                    v121 = 48; v120 = 72; v111 = 0;
+                    switch (sy) {
+                        case 0: v97 = v80; break;
+                        case 1: v97 = 1; break;
+                        case 2:   // 0x1AA / 0x1AC / 0x1AB; the column's ends 13 / 14
+                            edge_mid(code_of(sx, 0) == 13 && code_of(sx, 4) == 14,
+                                     72, 48, 1, 1, v68 != 0);
+                            if (blockf) v118 = 1 % prop_facings(28);
+                            break;
+                        case 3: v97 = 1; break;
+                        case 4: v97 = v80; break;
+                        default: break;
+                    }
+                    break;
+                case 0xA:
+                    v121 = 24; v120 = 48; v111 = 1;
+                    switch (sx) {
+                        case 0: v97 = v80; break;
+                        case 1: v97 = 1; break;
+                        case 2:   // 0x1A3 / 0x1A5 / 0x1A4; the row's ends 14 / 15
+                            edge_mid(code_of(0, sy) == 14 && code_of(4, sy) == 15,
+                                     48, 24, 0, 2, v69 != 0);
+                            if (blockf) v118 = 0 % prop_facings(28);
+                            break;
+                        case 3: v97 = 1; break;
+                        case 4: v97 = v80; break;
+                        default: break;
+                    }
+                    break;
+                case 0xB:
+                    v121 = 72; v120 = 48; v111 = 3;
+                    switch (sx) {
+                        case 0: v97 = v80; break;
+                        case 1: v97 = 1; break;
+                        case 2:   // 0x1B1 / 0x1B3 / 0x1B2; the row's ends 13 / 12
+                            edge_mid(code_of(0, sy) == 13 && code_of(4, sy) == 12,
+                                     48, 72, 2, 0, v70 != 0);
+                            if (blockf) v118 = 0 % prop_facings(28);
+                            break;
+                        case 3: v97 = 1; break;
+                        case 4: v97 = v80; break;
+                        default: break;
+                    }
+                    break;
+                case 0x14:   // junction pavement
+                    if (sx) {
+                        if (sx == 4) {
+                            v113 = 1;
+                            switch (sy) {
+                                case 1: v96 = lo6(); y0 = lo6(); v119 = 2; v112 = 1; v10 = !v98; break;   // 0x18C / 0x18D
+                                case 2: if (v98) { v116 = 12; v117 = 48; v82 = 1; v93 = 1; } break;
+                                case 3: v96 = lo6(); y0 = hi90(); v119 = 0; v112 = -1; v10 = !v98; break; // 0x18E / 0x18F
+                                default: break;
+                            }
+                        } else if (sy) {
+                            if (sy == 4) {
+                                v112 = 1;
+                                switch (sx) {
+                                    case 1: v96 = lo6(); y0 = lo6(); v119 = 1; v113 = 1; v10 = !v98; break;    // 0x194 / 0x195
+                                    case 2: if (v98) { v116 = 48; v117 = 12; v82 = 1; v93 = 2; } break;
+                                    case 3: v96 = hi90(); y0 = lo6(); v119 = 3; v113 = -1; v10 = !v98; break;  // 0x196 / 0x197
+                                    default: break;
+                                }
+                            }
+                        } else {
+                            v112 = -1;
+                            switch (sx) {
+                                case 1: v96 = lo6(); y0 = hi90(); v119 = 1; v113 = 1; v10 = !v98; break;       // 0x190 / 0x191
+                                case 2: if (v98) { v116 = 48; v117 = 84; v82 = 1; v93 = 0; } break;
+                                case 3: v96 = hi90(); y0 = hi90(); v119 = 3; v113 = -1; v10 = !v98; break;     // 0x192 / 0x193
+                                default: break;
+                            }
+                        }
+                    } else {
+                        v113 = -1;
+                        switch (sy) {
+                            case 1: v96 = hi90(); y0 = lo6(); v119 = 2; v112 = 1; v10 = !v98; break;           // 0x188 / 0x189
+                            case 2: if (v98) { v116 = 84; v117 = 48; v82 = 1; v93 = 3; } break;
+                            case 3: v96 = hi90(); y0 = hi90(); v119 = 0; v112 = -1; v10 = !v98; break;         // 0x18A / 0x18B
+                            default: break;
+                        }
+                    }
+                    break;
+                default:
+                    break;
+            }
+            // LABEL_198, in this order.
+            if (blockf) {
+                // 0x408BF2 -> 0x7113E0: the kind-2 type-0 lamp at the code's corner spot,
+                // facing rand(0x2E9) % n and flip (n - facing) % n; then 0x61EF40 reads it
+                // back off the list head and rewrites its type and facings.
+                const int n0 = prop_facings(0);
+                CellProp pr;
+                pr.type_idx = 0;
+                pr.facing = static_cast<std::uint8_t>(D() % static_cast<unsigned>(n0));   // 0x2E9
+                pr.facing_flip = static_cast<std::uint8_t>((n0 - pr.facing) % n0);
+                int x = 48, y = 48;
+                switch (v11) {
+                    case 0: case 8: x = 36; break;
+                    case 1: case 9: x = 60; break;
+                    case 2: case 0xA: y = 36; break;
+                    case 3: case 0xB: y = 60; break;
+                    case 4: case 0xC: x = 36; y = 60; break;
+                    case 5: case 0xD: x = 60; y = 60; break;
+                    case 6: case 0xE: x = 60; y = 36; break;
+                    case 7: case 0xF: x = 36; y = 36; break;
+                    default: break;
+                }
+                pr.sub_x = static_cast<std::int8_t>(x);
+                pr.sub_y = static_cast<std::int8_t>(y);
+                pr.kind = 2;
+                c.props.push_back(pr);
+                CellProp& lp = c.props.back();
+                const int n = prop_facings(v109);
+                lp.type_idx = static_cast<std::uint16_t>(v109);
+                lp.facing = static_cast<std::uint8_t>(v118);
+                lp.facing_flip = static_cast<std::uint8_t>(((n >> 1) + v118) % n);
+            }
+            if (v77 && !v73 && v91 != -1) {   // the block's one type-3 bench
+                v73 = 1;
+                put(c, v91, v114, 3, v115, 3);
+            }
+            if (v10) {
+                // Up to two type-26 / 27 pieces (27 only on a v71 block, by 0x1BC bit 0) on
+                // two spots: (v96, y0) and the spot 10..12 px on along the pavement.
+                if (static_cast<int>(D() % 5u) > band) {                    // 0x1B7
+                    int v88 = static_cast<int>(D() % 3u);                   // 0x1B8
+                    if (v88) {
+                        int px[2] = {v96, 0}, py[2] = {y0, 0};
+                        switch (v119) {
+                            case 0: case 2:
+                                px[1] = v96;
+                                py[1] = v112 * (static_cast<int>(D() % 3u) + 10) + y0;   // 0x1B9
+                                break;
+                            case 1: case 3:
+                                px[1] = v113 * (static_cast<int>(D() % 3u) + 10) + v96;  // 0x1BA
+                                py[1] = y0;
+                                break;
+                            default: break;
+                        }
+                        int v29 = 2;
+                        do {
+                            int v30 = static_cast<int>(D() % static_cast<unsigned>(v29));   // 0x1BB
+                            const int x = static_cast<std::int8_t>(px[v30]);
+                            const int y = static_cast<std::int8_t>(py[v30]);
+                            const int type = ((D() & 1u) != 0 || !v71) ? 26 : 27;            // 0x1BC
+                            const int f = static_cast<int>(D() % static_cast<unsigned>(prop_facings(type)));  // 0x1BD
+                            --v29;
+                            put(c, x, y, type, f, 3);
+                            for (; v30 < v29; ++v30) {
+                                px[v30] = px[v30 + 1];
+                                py[v30] = py[v30 + 1];
+                            }
+                            --v88;
+                        } while (v88);
+                    }
+                }
+            }
+            if (v97) put(c, v120, v121, v110 ? 30 : 4, v111, 1);   // the edge tree
+            if (v82) put(c, v116, v117, 37, 3 - v93, 3);            // the type-37 piece
+        }
+    }
+
+    // no bench yet on a plain block (not river / park / avenue): with
+    // 0x1BE & 3, one on a random non-corner edge cell (a ground cell, not code 0x14).
+    if (!v73 && !v98 && !v74 && !v80 && (D() & 3u) != 0) {   // 0x1BE
+        int v46 = 0;
+        Cell* v49 = nullptr;
+        do {
+            if ((D() & 1u) != 0) {                                   // 0x1BF
+                const int ex = 4 * static_cast<int>(D() & 1u);       // 0x1C0
+                int ey;
+                do ey = static_cast<int>(D() & 3u); while (!ey);     // 0x1C1
+                v49 = &cl(ex, ey);
+            } else {
+                const int ey = 4 * static_cast<int>(D() & 1u);       // 0x1C2
+                int ex;
+                do ex = static_cast<int>(D() & 3u); while (!ex);     // 0x1C3
+                v49 = &cl(ex, ey);
+            }
+            ++v46;
+        } while ((v49->type != 0 || v49->shape == 20) && v46 < 1000);
+        if (v46 < 1000) {
+            int x = -1, y = 0, f = 0;
+            switch (v49->shape) {
+                case 0: case 8: y = 48; f = 3; x = 36; break;
+                case 1: case 9: y = 48; f = 1; x = 60; break;
+                case 2: case 0xA: y = 36; f = 2; x = 48; break;
+                case 3: case 0xB: y = 60; f = 0; x = 48; break;
+                default: x = -1; break;
+            }
+            if (x != -1) put(*v49, x, y, 3, f, 3);
+        }
+    }
+
+    // with a code-54 pavement cell in the block and 0x1C4 bit 0 (not on the
+    // river bridge, content 37), one random code-54 cell takes the category-0 look 48..53
+    // through 0x726C40(look, 0, def, 2, 2, 0); the band (5 - LV / 0x34) leans it.
+    int n54 = 0;
+    for (int sx = 0; sx < 5; ++sx)
+        for (int sy = 0; sy < 5; ++sy) {
+            const Cell& c = cl(sx, sy);
+            if (c.type == 0 && c.shape == 54) ++n54;
+        }
+    if (n54) {
+        if ((D() & 1u) != 0 && content != 37) {   // 0x1C4
+            Cell* v62 = nullptr;
+            do {
+                const int rx = static_cast<int>(D() % 5u);   // 0x1C5
+                const int ry = static_cast<int>(D() % 5u);   // 0x1C6
+                v62 = &cl(rx, ry);
+            } while (v62->type == 0 && v62->shape != 54);
+            if (v62->type == 0) {
+                const int v63 = 5 - lv / 0x34;
+                int v64 = 0;
+                switch (static_cast<int>(D() % static_cast<unsigned>(v63))) {   // 0x1C7
+                    case 0: v64 = ((D() & 1u) == 0) + 48; break;                         // 0x1C8
+                    case 1: v64 = (D() & 1u) ? ((D() & 1u) == 0) + 48 : 50; break;       // 0x1C9 / 0x1CA
+                    case 2: v64 = (D() & 1u) ? ((D() & 1u) == 0) + 51 : 50; break;       // 0x1CB / 0x1CC
+                    case 3: v64 = (D() & 3u) ? ((D() & 1u) == 0) + 51 : 50; break;       // 0x1CD / 0x1CE
+                    case 4: v64 = ((D() & 1u) == 0) + 51; break;                         // 0x1CF
+                    default: break;
+                }
+                gen726(*v62, 0, v64, 2, 2, nullptr);
+            }
+        }
+    }
 }
 
 bool Gen::run() {
     if (W < 12 || H < 12 || W > 128 || H > 128) return false;
-    blocks.assign(static_cast<std::size_t>(W) * H, GenBlock{});
+    GenBlock blank;
+    if (!split_rng) out.boot.emplace();
+    if (!split_rng) blank.lv = 1;  // 0x545890 +104, distinct from free content 58
+    blocks.assign(static_cast<std::size_t>(W) * H, blank);
     cells.assign(static_cast<std::size_t>(W) * H * 25, Cell{});
     gval.assign(static_cast<std::size_t>(W) * H, 0);
     gid.assign(static_cast<std::size_t>(W) * H, 0xFF);
+    live.assign(static_cast<std::size_t>(W) * H, 0u);
 
     econ = econ_state_from_tables(tables);
 
@@ -2431,7 +4722,9 @@ bool Gen::run() {
     phase_seams_and_vertices();
     // Kitchens LAST: the phase draws the shared stream, so running it
     // after every oracle-pinned phase keeps their draws byte-stable.
-    phase_soup_kitchens();
+    // B-KITCHEN-BUILDERS (GOCS v272 placeholder): retail has no kitchen phase; the kitchens
+    // are 0x54E450's and 0x54D850's fill passes (one per block at most).
+    if (p.generator_pre_v272) phase_soup_kitchens();
     return true;
 }
 
@@ -2445,6 +4738,11 @@ void Gen::phase_soup_kitchens() {
     const std::size_t grp0_end =
         static_cast<std::size_t>(econ.group_counts[0]);
     for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+        // CITYGEN-PREMIUM-0x54E450 (lane simrest round 4, GOCS v258 placeholder): a premium
+        // corner block's soup kitchen is 0x54E450's own (its fill pass, at most one), so this
+        // stand-in leaves those blocks alone (it turned their Lots, the centre included, into
+        // more kitchens). Pre-v258 cities keep the old walk.
+        if (!p.generator_pre_v258 && blocks[bi].content == kPremium) continue;
         bool commercial = false;
         for (int s = 0; s < 25 && !commercial; ++s) {
             const Cell& c = cells[bi * 25 + static_cast<std::size_t>(s)];
@@ -2479,6 +4777,8 @@ void Gen::phase_soup_kitchens() {
 
 }  // namespace
 
+int citygen_prop_facings(int type) { return prop_facings(type); }
+
 // ---- text tables -> EconState ------------------------------------------------
 data::EconState econ_state_from_tables(const data::EconomyTables& tables) {
     data::EconState st;
@@ -2498,6 +4798,7 @@ data::EconState econ_state_from_tables(const data::EconomyTables& tables) {
         rec.produce = r.produce;
         rec.type = r.type;
         rec.size = r.size;
+        rec.clothes = r.clothes;
         rec.inherent_costs = r.inherent_costs;
         rec.stock_value = r.stock_value;
         rec.inherent_profit = r.inherent_profit;
@@ -2670,16 +4971,20 @@ int premises_crime_row(int ill_type) {
     }
 }
 
-// 0x6EC950's arms off the cell at +0x56 / +0x58, as city_gen.h states them.
+// 0x6EC950, shared with the weekly premises restamp.
 int premises_suspicion_multiplier(const Cell* front, int ill_type,
-                                  const data::IntTable* business_suspicion) {
+                                  const data::IntTable* business_suspicion, bool tutorial) {
     if (front && front->type == 3 && front->works_state == 0) {
-        // The game +0x25F8 + ill + 15 * kind byte (ill and kind both unsigned bytes).
-        const auto kind = static_cast<std::size_t>(front->biz_kind);
-        const auto col = static_cast<std::size_t>(static_cast<std::uint8_t>(ill_type));
-        const int cover = business_suspicion && kind < business_suspicion->rows()
-                              ? business_suspicion->at(kind, col)
-                              : 0;
+        // 0x6EC950 reads one byte with a flat index. 0x650EE0
+        // loads 2250 bytes at +9720. +11970 is the tutorial
+        // flag (0x653560 L747, 0x72BA90 L178). REDUCTION: no image
+        // of the following live city fields. Never index host memory.
+        const std::size_t offset = 15u * front->biz_kind + static_cast<std::uint8_t>(ill_type);
+        int cover = 0;
+        if (offset < 2250 && business_suspicion)
+            cover = static_cast<std::uint8_t>(business_suspicion->at(offset / 15, offset % 15));
+        else if (offset == 2250)
+            cover = tutorial ? 1 : 0;
         if (cover == 0) return 4;
         if (cover == 1) return 2;
         if (cover == 2) return 1;
@@ -2709,6 +5014,48 @@ std::uint8_t premises_base_suspicion(const Cell* front, int ill_type, std::uint8
     return static_cast<std::uint8_t>(mult * s);   // LOBYTE
 }
 
+static void initial_capacity_jitter(data::EconState& econ, IRng& rng) {
+    // initial capacity jitter (0x46F070): groups 0/1/4/7,
+    // CC = clamp(CC * (rand()%21+90)/100, CCMin, CCMax).
+    for (auto& rec : econ.records) {
+        if (rec.group != 0 && rec.group != 1 && rec.group != 4 && rec.group != 7)
+            continue;
+        std::int64_t cc = static_cast<std::int64_t>(rec.city_capacity) *
+                          (rng.next_u32() % 21u + 90) / 100;
+        if (rec.cc_max >= rec.cc_min)
+            cc = std::clamp<std::int64_t>(cc, rec.cc_min, rec.cc_max);
+        rec.city_capacity = static_cast<std::int32_t>(cc);
+    }
+}
+
+void finish_generated_city(CityGrid& grid, data::EconState& econ, const GeneratedBoot& boot,
+                           IRng& rng) {
+    initial_capacity_jitter(econ, rng);
+    std::vector<std::string> vertical, horizontal;
+    // 0x654AD0 -> 0x6548A0. Finish generation before reading
+    // streets. Repeated line numbers retry within this axis only.
+    const auto streets = [&](int count, const std::vector<std::string>& pool,
+                             std::uint32_t limit, const char* fallback,
+                             bool is_vertical, std::vector<std::string>& dest) {
+        std::vector<bool> used(limit);
+        dest.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            std::uint32_t line;
+            do line = rng.next_u32() % limit; while (used[line]);
+            used[line] = true;
+            dest.push_back(line < pool.size() ? pool[line]
+                                               : std::string(fallback) + " " + std::to_string(i));
+        }
+        for (int i = 0; i < 4; ++i) {
+            const auto index = is_vertical ? grid.avenue_col(i) : grid.avenue_row(i);
+            if (index >= 0 && index + 1 < count) dest[index + 1] = dest[index];
+        }
+    };
+    streets(grid.width() + 1, boot.vertical_pool, 509, "AVENUE", true, vertical);
+    streets(grid.height() + 1, boot.horizontal_pool, 448, "STREET", false, horizontal);
+    grid.set_street_names(std::move(vertical), std::move(horizontal));
+}
+
 std::optional<CityGenResult> generate_city(
     const CityGenParams& params, const data::EconomyTables& tables,
     const AppearanceTables* appearance, const data::NamesDat* names,
@@ -2717,8 +5064,12 @@ std::optional<CityGenResult> generate_city(
     const data::GameConstants* constants, const data::CharGenTable* chargen,
     const data::CrimeTable* crime, const data::IntTable* business_suspicion) {
     Gen g(params, tables, appearance, names);
+    g.constants = constants;
     if (!g.run()) return std::nullopt;
     CityGenResult& out = g.out;
+    std::uint64_t state = 0;
+    g.rng.capture_state(state);
+    out.layout_rng_state = static_cast<std::uint32_t>(state);
     const int W = g.W, H = g.H;
 
     // ---- finalize cells: fine coords, land values, block arrays ----------
@@ -2750,15 +5101,18 @@ std::optional<CityGenResult> generate_city(
     // +1072+68i, dword +0) and river band bytes (city+5336 / +5337; 0x5330C0
     // 5 * min row and 5 * max row + 4, the
     // no-river 5H and H + 4), byte-wide as retail stores them.
+    out.grid.set_train_start(g.train_count, g.train_jitter);
     out.grid.set_avenue_records(out.avenue_cols, out.avenue_rows);
+    out.grid.set_road_vertices(std::move(g.road_vertices));   // S4
     out.grid.set_river_band(static_cast<std::uint8_t>(5 * out.river_min_row),
                             static_cast<std::uint8_t>(out.has_river
                                                           ? 5 * out.river_max_row + 4
                                                           : out.river_max_row));
 
-    // ---- occupier fixup (0x654C50 step 28): every business master gets its
-    // shopkeeper occupier; attitudes carry a small roll (approximation — the
-    // original's tag-15 ctor attitude distribution is not RE'd).
+    // ---- occupier fixup (0x654C50 step 28). Retail's step 28 does not make keepers (it only
+    // stamps their coords): the builders do (0x6268D0 L65 / 0x58E9A0 L59 / 0x55E8B0 L12, draws in
+    // build order). Pre-v277 (a migration, not retail): every business master gets its occupier
+    // here, attitudes 96 + rand % 64 (an approximation).
     int masters = 0;
     {
         auto& cs = out.grid.cells_mutable();
@@ -2767,6 +5121,15 @@ std::optional<CityGenResult> generate_city(
                            c.master_col == 0xFFFF && c.master_row == 0xFFFF;
             if (!m) continue;
             ++masters;
+            if (!params.generator_pre_v277) {
+                // The builder made the keeper (finish_master); the +0x20 baseline is the
+                // init's 0x5A2CD0 at block (0, 0), seeded here with the grid's keeper
+                // table (the gangs do not exist yet: 0x6096B0 false for every g, +0x14).
+                if (c.occupied)
+                    for (int i = 0; i < 4; ++i)
+                        c.occ_crime[i] = keeper_crime_baseline(out.grid, c, i, 0, 0, false);
+                continue;
+            }
             c.occupied = 1;
             for (int i = 0; i < 4; ++i) {
                 c.occ_hostility[i] = static_cast<std::uint8_t>(96 + g.D() % 64u);
@@ -2780,10 +5143,41 @@ std::optional<CityGenResult> generate_city(
         }
     }
     out.business_masters = masters;
+    // B-KITCHEN-BUILDERS (GOCS v276 placeholder): the kitchens' keepers (made in the
+    // builders) take the +0x20 channel's baseline the same way, 0x5A2CD0 at the ctor's
+    // Pos (-1, -1) = block (0, 0), no gang yet.
+    if (!params.generator_pre_v276)
+        for (Cell& c : out.grid.cells_mutable())
+            if (c.type == 7 && c.civic_kind == 0 && c.occupied)
+                for (int i = 0; i < 4; ++i)
+                    c.occ_crime[i] = keeper_crime_baseline(out.grid, c, i, 0, 0, false);
+
+    if (out.boot) {
+        // 0x53A520, then 0x53B0A0. The empty store is intentional:
+        // the gang cars do not exist yet. Bind the unmodified map so
+        // doors, vacant lots and search retries match the original.
+        auto& boot = *out.boot;
+        for (auto& gap : boot.tram_gaps) gap = ctor_gap54_of(g.R());
+        EntityStore cars;
+        TrafficSystem traffic;
+        MovementSystem movement;
+        CivilianDirector civilians;
+        movement.set_grid(&out.grid);
+        civilians.set_grid(&out.grid);
+        traffic.set_grid(&out.grid);
+        traffic.set_movement(&movement);
+        traffic.spawn_ambient(cars, g.rng,
+            [&](int& x, int& y, int& sx, int& sy, IRng& rng) {
+                (void)civilians.pos_door_exit(x, y, sx, sy, movement, rng);
+            });
+        boot.ambient = std::move(cars.all_mutable());
+        g.rng.capture_state(state);
+        boot.traffic_rng_state = static_cast<std::uint32_t>(state);
+    }
 
     // ---- street names (§7): W+1 vertical + H+1 horizontal slots; an
     // avenue's two flanking slots share one name.
-    {
+    if (g.split_rng) {
         auto pick = [&](const std::vector<std::string>& pool, const char* fb, int i) {
             if (pool.empty()) return std::string(fb) + " " + std::to_string(i);
             return pool[g.R() % pool.size()];
@@ -2814,11 +5208,194 @@ std::optional<CityGenResult> generate_city(
     auto hq_quadrant_rect = [&](int q, int& x0, int& y0, int& x1, int& y1) {
         x0 = (q == 1 || q == 3) ? W / 2 : 0;
         y0 = (q >= 2) ? H / 2 : 0;
-        x1 = x0 + W / 2;
-        y1 = y0 + H / 2;
+        // 0x413020 fills an inclusive rectangle. The middle block
+        // column and row belong to both adjacent quadrants.
+        x1 = x0 + W / 2 + (g.split_rng ? 0 : 1);
+        y1 = y0 + H / 2 + (g.split_rng ? 0 : 1);
     };
+    const bool late_hosts = params.generator_pre_v294 || params.generator_pre_v288 ||
+                            params.generator_pre_v165 || params.merged_roster_pre_v80;
+    std::array<Entity, 4> hosts;
+    MovementSystem host_movement;
+    CivilianDirector host_picks;
+    host_movement.set_grid(&out.grid);
+    host_picks.set_grid(&out.grid);
+    const auto setup_person = [&](IRng& rng, NameRoller& roller) {
+        PersonInitCtx ctx{rng};
+        ctx.k = PersonInitConsts::from(constants);
+        if (!params.generator_pre_v105 && params.person_looks && params.person_looks->ready())
+            ctx.looks = params.person_looks;
+        if (names && !names->groups().empty()) ctx.names = &roller;
+        ctx.chargen = chargen;
+        if (!late_hosts) {
+            // 0x5D1FB0 inside 0x460640 L30. The HQ and
+            // install overwrite these cells, but both searches consume
+            // draws before the CIV pairs (0x606FF0, 0x606DC0).
+            // Use the grid before the front or office changes.
+            ctx.place_home = [&](Entity& man) {
+                int x = 0, y = 0;
+                if (!host_picks.pick_home(host_movement, rng, 9, x, y)) return;
+                man.home_col = static_cast<std::uint8_t>(x);
+                man.home_row = static_cast<std::uint8_t>(y);
+                man.has_home = true;
+                man.fine_col = static_cast<std::uint16_t>(x);
+                man.fine_row = static_cast<std::uint16_t>(y);
+                if (out.boot) man.sub_x = man.sub_y = 48;
+            };
+            ctx.place_pos = [&](Entity& man) {
+                int x = 0, y = 0;
+                if (man.raw_tag == 36 && params.debug_before_spy_pick)
+                    params.debug_before_spy_pick(rng, host_picks, host_movement);
+                if (!host_picks.pick_redistribute(host_movement, rng, x, y)) return;
+                man.fine_col = static_cast<std::uint16_t>(x);
+                man.fine_row = static_cast<std::uint16_t>(y);
+                if (out.boot) man.sub_x = man.sub_y = 48;
+            };
+        }
+        return ctx;
+    };
+    // 0x654C50 creates people against the city before the HQ offices
+    // replace lots. Preserve the results for the existing store order.
+    std::vector<Entity> residents, officers, church_staff;
+    std::array<std::uint32_t, 4> profiles{};
+    if (out.boot) {
+        using GC = data::GameConstants;
+        auto& boot = *out.boot;
+        auto ctx = setup_person(g.rng, g.keeper_names);
+        const auto draw = [&]() { return g.R(); };
+        const auto count = [&](GC::Index index, int fallback) {
+            return std::max(0, data::constant_or(constants, index, fallback));
+        };
+        const int diff = params.ai_difficulty;
+        const std::array<bool, 4> ai = {false, true, true, true};
+        const auto person = [](int tag) {
+            Entity e;
+            e.kind = EntityKind::Person;
+            e.raw_tag = static_cast<std::uint8_t>(tag);
+            e.gang = -1;
+            e.sub_x = e.sub_y = 48;
+            return e;
+        };
+        for (const auto& poi : out.pois) {
+            if (poi.content != kNewspaper) continue;
+            PressOrgRoll r{};
+            r.bx = poi.bx;
+            r.by = poi.by;
+            for (int j = 0; j < 9; ++j) {
+                auto e = person(j ? 25 : 35);
+                reporter_init2_702710(e, ctx, ai, diff, data::constant_or(constants, 85, 200));
+                if (j == 0) {
+                    r.hostility = e.attitude_hostility;
+                    r.fear = e.attitude_fear;
+                } else {
+                    r.walker_hostility[j - 1] = e.attitude_hostility;
+                    r.walker_fear[j - 1] = e.attitude_fear;
+                }
+                boot.press.push_back(e);
+            }
+            out.press_orgs.push_back(r);
+        }
+        BirdSystem birds;
+        birds.generate(g.rng);
+        boot.birds = std::move(birds.flocks());
+        residents.resize(count(GC::kCiviliansInCity, 2000));
+        for (auto& e : residents) {
+            e = person(16);
+            e.source_section = 15;
+            civ_init2_5D1FB0(e, ctx);
+        }
+        const CourtPos6 court{out.civic_door[1][0], out.civic_door[1][1]};
+        for (int tag : {21, 22}) {
+            const int n = count(tag == 21 ? GC::kJudges : GC::kAttorneys, 12);
+            for (int j = 0; j < n; ++j) {
+                auto e = person(tag);
+                e.type_index = e.raw_tag;
+                e.source_section = 0xFE;
+                if (tag == 21) judge_init2_4870E0(e, ctx, court);
+                else da_init2_4FBDC0(e, ctx, court);
+                boot.court.push_back(e);
+            }
+        }
+        const auto roll = [&](int range) {
+            return static_cast<int>(draw() % static_cast<unsigned>(std::max(1, range)));
+        };
+        const auto pair = [](Entity& e, int slot, int h, int f, int squeal) {
+            e.attitude_hostility[slot] = static_cast<std::uint8_t>(std::clamp(h, 0, 255));
+            e.attitude_fear[slot] = static_cast<std::uint8_t>(std::clamp(f, 0, 255));
+            e.attitude_crime[slot] = static_cast<std::uint8_t>((squeal + h - f) & 255);
+        };
+        // Mayor, 0x4C2FD0. Squeal precedes the difficulty adjustment.
+        boot.mayor = person(33);
+        chief_init_56D040_identity(boot.mayor, ctx);
+        const int mh = data::constant_or(constants, GC::kMayorHostilityBase, 128) +
+                       roll(data::constant_or(constants, GC::kMayorHostilityRange, 128));
+        const int mf = data::constant_or(constants, GC::kMayorFearBase, 0) +
+                       roll(data::constant_or(constants, GC::kMayorFearRange, 128));
+        for (int j = 0; j < 4; ++j) {
+            const int h = std::clamp(mh + roll(64) - 32, 0, 255);
+            const int f = std::clamp(mf + roll(64) - 32, 0, 255);
+            pair(boot.mayor, j, h, f, data::constant_or(constants, GC::kMayorSquealBase, 250));
+            if (j == 0) boot.mayor.attitude_hostility[0] = static_cast<std::uint8_t>(
+                std::clamp(h + (diff == 0 ? -64 : diff == 2 ? 64 : 0), 0, 255));
+        }
+        // 0x56D040 and 0x4F3EA0 bracket each force with the head's
+        // identity and zeal first, then his four pairs after the men.
+        boot.chief = person(33);
+        chief_init_56D040_identity(boot.chief, ctx);
+        boot.police_zeal = static_cast<std::uint8_t>(128 + roll(128));
+        officers.resize(count(GC::kPoliceInCity, 400));
+        for (auto& e : officers) {
+            e = person(17);
+            constable_init_516240_identity(e, ctx);
+            roll_police_officer(e, diff, constants, false, draw, draw);
+            e.source_section = 15;
+            e.has_home = true;
+            e.facing = e.frame = 0;
+        }
+        for (int j = 0; j < 4; ++j) {
+            int h, f;
+            if (ai[j] || diff >= 3) { h = 128 + roll(128); f = roll(128); }
+            else if (diff == 0) { h = roll(128); f = 64 + roll(128); }
+            else if (diff == 1) { h = 128 + roll(64); f = 64 + roll(64); }
+            else { h = (roll(64) - 60) & 255; f = roll(64); }
+            pair(boot.chief, j, h, f, data::constant_or(constants, 73, 250));
+        }
+        boot.fbi_head = person(33);
+        chief_init_56D040_identity(boot.fbi_head, ctx);
+        out.fbi_zeal = static_cast<std::uint8_t>(128 + roll(80));
+        out.fbi_pool.resize(count(GC::kFbiInCity, 100));
+        for (auto& a : out.fbi_pool) {
+            auto e = person(19);
+            constable_init_516240_identity(e, ctx);
+            a.first_name = e.first_name;
+            a.second_name = e.second_name;
+            a.ethnic = e.ethnic;
+            a.gender_bit = 0;
+            a.face_bits = e.face_bits;
+            a.fine_col = a.home_col = static_cast<std::uint8_t>(out.civic_door[2][0]);
+            a.fine_row = a.home_row = static_cast<std::uint8_t>(out.civic_door[2][1]);
+            a.sprite_row = e.sprite_row;
+            a.anim_id = 16;
+            roll_fbi_agent(a, diff, constants, draw, draw);
+        }
+        for (int j = 0; j < 4; ++j) {
+            const int h = data::constant_or(constants, 51, 128) + roll(data::constant_or(constants, 50, 128));
+            const int range = data::constant_or(constants, 24, 128);
+            const int f = range + roll(range);
+            pair(boot.fbi_head, j, h, f, data::constant_or(constants, 77, 250));
+        }
+        for (const auto& poi : out.pois) {
+            if (poi.content != kChurchA && poi.content != kChurchB && poi.content != kChurchH) continue;
+            auto e = person(24);
+            keeper_init2_468C80(e, ctx, ai, diff);
+            church_staff.push_back(e);
+        }
+        for (auto& profile : profiles) profile = draw();  // 0x6CAB20, all four constructors
+        g.rng.capture_state(state);
+        boot.population_rng_state = static_cast<std::uint32_t>(state);
+    }
     // quadrant assignment order starts at rand()%4 (§6.1).
-    int q_start = static_cast<int>(g.R() % 4u);
+    int q_start = g.split_rng ? static_cast<int>(g.R() % 4u) : 0;
     for (int gi = 0; gi < n_gangs; ++gi) {
         GangDef gd;
         gd.human = (gi == 0);
@@ -2840,7 +5417,7 @@ std::optional<CityGenResult> generate_city(
         // wars — the old fixed stock vector [5,0,0,63,126,63,0] (calm 5,
         // drift -0.25/wk) could never leave the Peace floor.
         if (gi > 0) {
-            const std::uint32_t roll = g.D();
+            const std::uint32_t roll = g.split_rng ? g.D() : profiles[gi];
             std::size_t row;
             const int band = params.ai_difficulty;
             if (band == 0) row = roll % 8;            // Passive rows
@@ -2984,6 +5561,37 @@ std::optional<CityGenResult> generate_city(
         }
         return false;
     };
+    // 0x6566A0 runs the host on the same stream as the
+    // occupier bands (L1006), before installing him and the office.
+    // REDUCTION: layout still uses the separate oracle stream (city_gen.h).
+    // Keep the records until the append below so IDs remain stable.
+    // 0x654C50 invokes 0x6CBE10 on all four commands before
+    // 0x6566A0 at L1362, including slots without an active opponent.
+    // 0x6CBE10 L39 -> 0x460640 takes the entire person roll
+    // before either identity arm. Copy the surviving bytes below.
+    std::array<Entity, 4> commands;
+    if (!late_hosts) {
+        auto ctx = setup_person(g.decor, g.keeper_names);
+        for (auto& c : commands) {
+            c.kind = EntityKind::Person;
+            c.raw_tag = 31;
+            c.sprite_row = 3;
+            person_init2_460640(c, ctx);
+            // 0x6DF6C0 writes the command book, handled above.
+            // vt+0x78 is 0x6DA1B0 L12, always zero.
+            c.attitude_hostility.fill(128);
+            c.attitude_crime.fill(0);
+        }
+    }
+    const auto roll_host = [&](Entity& e, IRng& rng, NameRoller& roller) {
+        // 0x4C3D60 -> 0x6F1BE0 before the male override.
+        auto ctx = setup_person(rng, roller);
+        hood_init2_6F1BE0(e, ctx);
+        e.gender = 1;
+        if (ctx.looks) (void)pick_appearance(e, *ctx.looks, rng);
+        if (ctx.names) (void)roller.roll(e.ethnic, false, rng, e.first_name, e.second_name);
+        e.loyalty = static_cast<std::uint8_t>(64 + rng.next_u32() % 128u);
+    };
     std::vector<std::uint8_t> cand_block(static_cast<std::size_t>(W) * H, 0);
     for (std::size_t bi = 0; bi < cand_block.size(); ++bi) {
         const int z = static_cast<int>(out.grid.block_zone(bi));
@@ -2992,6 +5600,7 @@ std::optional<CityGenResult> generate_city(
                           (z >= 15 && z <= 18 && lv > 0x50 && lv < 0x5F))
                              ? 1 : 0;
     }
+    if (out.boot) q_start = static_cast<int>(g.R() % 4u);
     for (int gi = 0; gi < n_gangs; ++gi) {
         const int q = (gi - q_start + 4) & 3;
         int x0, y0, x1, y1;
@@ -3107,6 +5716,13 @@ std::optional<CityGenResult> generate_city(
             const Cell& c = *fcell(hx, hy);
             front = c.type == 9 ? kRecPerfume : kRecBuilders;
         }
+        if (out.boot) {
+            // 0x6566A0 clears a 21 by 21 square on the
+            // candidate mask (0x413090), shared by all four searches.
+            for (int by = std::max(0, hy / 5 - 10); by <= std::min(H - 1, hy / 5 + 10); ++by)
+                for (int bx = std::max(0, hx / 5 - 10); bx <= std::min(W - 1, hx / 5 + 10); ++bx)
+                    cand_block[static_cast<std::size_t>(by) * W + bx] = 0;
+        }
         const std::pair<int, int> pickp{hx, hy};
         Cell& hq = *fcell(hx, hy);
         // G2B (C21 capture): 0x6566A0's vt+0x128(118 / 113 / 108 / 85) on the front is the
@@ -3118,6 +5734,13 @@ std::optional<CityGenResult> generate_city(
             hq.biz_kind = static_cast<std::uint8_t>(front);
         else
             hq.biz_size = static_cast<std::uint8_t>(front);
+        if (!late_hosts) {
+            Entity& host = hosts[static_cast<std::size_t>(gi)];
+            host.kind = EntityKind::Person;
+            host.raw_tag = 28;   // 0x4C3760 L48
+            host.sprite_row = 3;
+            roll_host(host, g.decor, g.keeper_names);
+        }
         hq.runner_gang = static_cast<std::int8_t>(gi);
         hq.occupied = 1;
         // ...and protected by the gang: vt+0xB4(gang, 0) on the front
@@ -3170,6 +5793,12 @@ std::optional<CityGenResult> generate_city(
                            : 255;
         pr.tile_col = static_cast<std::uint16_t>(hx);
         pr.tile_row = static_cast<std::uint16_t>(hy);
+        if (out.boot) {
+            // 0x6EC500 vt+0xF4 installs a fresh lot look, even
+            // though the previous occupant was already a lot.
+            g.gen726(office, 13, 0, 2, 2, nullptr);
+            office.order_flags |= 0x100;
+        }
         office.premises = pr;
         // ...occupied and PROTECTED by the gang (vt+0xAC / vt+0xB4(gang, 0),
         // 006566A0.txt:754-755) — the racket on a type-2 office is the one
@@ -3204,10 +5833,16 @@ std::optional<CityGenResult> generate_city(
         //               fear +0x1C[g] = hostility + kAdd[band] (0x5A42E0,
         //               saturating);
         //   band > 10:  hostility += 2*band (vt+0x6C, saturating), fear kept.
-        // Reductions: the probe's sub-cell bytes are uninitialised stack in
-        // retail (cell centres here), and the origin is the gang's HQ fine
-        // coords (hq_col/hq_row). The tag-15 occupier = an occupied master
-        // without a premises (the office's occupier is the gang, tag 30).
+        // (0x6566A0 f.911-f.1017): the probe Pos is NOT uninitialised stack -
+        // 0x606340 (the ctor at entry, @0x656725) writes sub bytes 48 / 48 and the origin
+        // v135 is {col - col % 5 + 2, row - row % 5 + 2, 48, 48} (@0x6573DE / @0x6573E2),
+        // so the cell-centre distance is retail's exactly. The test on the occupier is
+        // class 15 (f.942-f.946, cmp al,0Fh @0x657927): every front of gangs 0..g is a
+        // class-28 host (f.428-f.431 / f.588) and the office's occupier is the command, so
+        // both are skipped; the walk is the hard-coded 200 x 160 (f.911 / f.913). Remaining
+        // stand-ins: the occupier test reads the recode's master / runner fields (own the
+        // keeper population), 0x5C4610's 6 / 7 / 8 compound resolvers are
+        // the recode's master_col, and the 0x555C10 block cache is derived state.
         // The warm-up churn below re-seats converted cells at 128, as the
         // step-34 churn does after this step in retail.
         {
@@ -3220,8 +5855,11 @@ std::optional<CityGenResult> generate_city(
             const auto G = static_cast<std::size_t>(gi);
             const int gw = static_cast<int>(out.grid.fine_width());
             const int gh = static_cast<int>(out.grid.fine_height());
-            for (int col = 0; G < 4 && col < gw; ++col) {
-                for (int row = 0; row < gh; ++row) {
+            const bool v165 = !params.generator_pre_v165;
+            const int cmax = v165 ? std::min(gw, 200) : gw;
+            const int rmax = v165 ? std::min(gh, 160) : gh;
+            for (int col = 0; G < 4 && col < cmax; ++col) {
+                for (int row = 0; row < rmax; ++row) {
                     Cell* c = out.grid.at_mutable(static_cast<std::uint32_t>(col),
                                                   static_cast<std::uint32_t>(row));
                     if (!c || c->master_col != 0xFFFF || c->master_row != 0xFFFF)
@@ -3229,6 +5867,8 @@ std::optional<CityGenResult> generate_city(
                     if (c->type < 1 || c->type > 10 || !c->occupied ||
                         c->premises)
                         continue;
+                    // A converted front's occupier is the class-28 host, not a keeper.
+                    if (v165 && (c->runner_gang >= 0 || c->runner_entity != 0)) continue;
                     const double dx = 96.0 * (col - hc);
                     const double dy = 96.0 * (row - hr);
                     const int band =
@@ -3249,6 +5889,60 @@ std::optional<CityGenResult> generate_city(
         }
     }
 
+    if (out.boot) {
+        // 0x654C50 calls 0x661160 before 0x6CC190. The ten Hoods.xtx
+        // records overwrite fields after the full initialization. Defer
+        // the table lookup until World owns the record usage bitmap.
+        auto& boot = *out.boot;
+        g.rng.capture_state(state);
+        boot.hq_rng_state = static_cast<std::uint32_t>(state);
+        auto ctx = setup_person(g.rng, g.keeper_names);
+        for (std::size_t k = 0; k < boot.hoods.size(); ++k) {
+            boot.hood_picks[k] = g.R();
+            Entity& e = boot.hoods[k];
+            e.kind = EntityKind::Person;
+            e.raw_tag = 29;
+            e.type_index = 29;
+            e.source_section = 0xFE;
+            e.gang = -1;
+            e.sprite_row = 3;
+            e.sub_x = e.sub_y = 48;
+            hood_init2_6F1BE0(e, ctx);
+        }
+        visit_recruit_sites(out.grid, host_picks, host_movement, g.rng, constants,
+            [&](const Cell& site, std::uint8_t tag, int keep, bool, const auto& install) {
+                // 0x660E60 pass three counts all unassigned men here,
+                // including a Hoods.xtx man placed by the opening ten.
+                // They are not on the reserve so do not roll for decay.
+                int have = 0;
+                for (const auto& man : boot.hoods) {
+                    int x = man.fine_col, y = man.fine_row;
+                    host_picks.resolve_5c4610(x, y, host_movement);
+                    if (x == site.fine_col && y == site.fine_row) ++have;
+                }
+                for (int k = have; k < keep; ++k) {
+                    Entity e;
+                    e.kind = EntityKind::Person;
+                    e.raw_tag = tag;
+                    e.source_section = 0xFE;
+                    e.gang = -1;
+                    e.sprite_row = tag == 29 ? 3 : 4;
+                    if (tag == 29) {
+                        hood_init2_6F1BE0(e, ctx);
+                        e.order_ended = true;
+                    } else {
+                        person_init2_460640(e, ctx);
+                    }
+                    e.fine_col = site.fine_col;
+                    e.fine_row = site.fine_row;
+                    e.sub_x = e.sub_y = 48;
+                    install(e);
+                    boot.reserve.push_back(e);
+                }
+            });
+        g.rng.capture_state(state);
+        boot.supply_rng_state = static_cast<std::uint32_t>(state);
+    }
     // ---- rosters: boss + first lieutenant + typed crew (§6.3) -------------
     auto add_person = [&](int gi, std::uint8_t tag, const CrewStats& st,
                           int fc, int fr, int loy_mod = 128, int loy_add = 64,
@@ -3300,8 +5994,8 @@ std::optional<CityGenResult> generate_city(
     // 0x460A20 quote into +0x9A (sub_404A16) and L34 +0x7E := +0x9A, as World's hire paths
     // do (wage_quote). Before, a generated roster started on a wage and a demand of 0 and
     // its first bill was 0. Not for the pre-v80 roster (merged_roster_pre_v80), whose saves
-    // carry their own words. Reduction: 0x4615A0's attitude step for the gang (L31) is not
-    // run first, as on World's hire paths.
+    // carry their own words. 0x4615A0 ORs the identity bit into
+    // +0x84, with no attitude change before 0x6D8D10 L32's quote.
     // G2B (GOCS v88): after each register, 0x6CC190 runs 0x4615A0 (thunk 0x4077C0)
     // on the man for k = 0..3 (v74 @0x6CC66D.., v73 @0x6CCBDA.., each hood @0x6CCC9E..): +0x84
     // bits 8-11, his identity known to every gang (the register's own L31 call is gang's
@@ -3311,9 +6005,37 @@ std::optional<CityGenResult> generate_city(
     };
     const auto hire_quote = [&](Entity& e) {
         if (params.merged_roster_pre_v80) return;
+        // 0x6D8D10 marks the employer before quoting. 0x4615A0
+        // changes only +0x84, leaving both attitude pairs intact.
+        if (!params.generator_pre_v88)
+            e.identity_known_mask |= static_cast<std::uint8_t>(1u << e.gang);
         const int q = wage_quote(e);
         e.wage_demand = static_cast<std::uint16_t>(q < 0 ? 0 : q);
         e.wage = e.wage_demand;
+    };
+    // (0x6D8D10 f.35, @0x6D8DA1): the hire register ends in vt+0x9C, which refreshes
+    // +0x20[k] = vt+0x78(k) for k = 0..3 from the FINAL hostility / fear pairs, at the man's Pos -
+    // which the register's f.27 vt+4 has just put on the HQ point (gang +0x2D0). 0x49B4A0 (class
+    // 31): h - f + 10; 0x6F9720 (class 29): C69 + h - f; each + 20 when 0x6096B0(k) is false
+    // (gang k's +0x54C plane holds the HQ block, the generator's block claims), as a byte. The
+    // 0x460640 loop's own +0x20 (roll_roster_identity) is overwritten. The Businesses grant is
+    // still the load-time World::grant_starting_businesses (NOT DONE: step 2), so only the
+    // HQ / front claims are in the plane here - the grant's cells are at least 11 blocks from
+    // another gang's HQ, so the tests agree.
+    const auto refresh_crime = [&](Entity& e, int gang, int base) {
+        if (params.generator_pre_v165 || params.generator_pre_v91 || params.merged_roster_pre_v80)
+            return;
+        const GangDef& hq = out.gangs[static_cast<std::size_t>(gang)];
+        const std::array<std::uint8_t, 4>* cl =
+            hq.hq_col >= 0 && hq.hq_row >= 0
+                ? out.grid.block_claims(static_cast<std::uint32_t>(hq.hq_col) / 5u,
+                                        static_cast<std::uint32_t>(hq.hq_row) / 5u)
+                : nullptr;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const bool turf = cl && (*cl)[k] > 0;
+            e.attitude_crime[k] = static_cast<std::uint8_t>(
+                (base + e.attitude_hostility[k] - e.attitude_fear[k] + (turf ? 0 : 20)) & 0xFF);
+        }
     };
     // The roster's identity bytes. Every roster man's
     // randomizer reaches 0x460640 (thunk 0x4054AC; the hood vt+0xC 0x6F1BE0 / 0x6F1CD0, the
@@ -3328,8 +6050,13 @@ std::optional<CityGenResult> generate_city(
     // private LCG seeded from the city seed (seed_official_persons' precedent): a
     // draw on the generator's own stream would move every later generation roll, and the
     // "New City #<seed>" saves replay generation. Retail draws them on the shared stream
-    // between the person's other rolls. The HQ front host and the associates are not rolled.
-    NameRoller name_roller(names);
+    // between the person's other rolls. The associates are not rolled (the HQ front host is,
+    // below).
+    // B-KITCHEN-BUILDERS (GOCS v276 placeholder): the session's name grids are one object in
+    // retail, so the kitchens' keepers (made during the block builders) and the rosters mark the
+    // same used pairs. A pre-v276 city has a roster-only grid.
+    NameRoller name_roller_own(names);
+    NameRoller& name_roller = params.generator_pre_v276 ? name_roller_own : g.keeper_names;
     Msvc1998Rng name_rng((params.seed ? params.seed : 1u) * 1103515245u + 0x4E414D45u);
     // G2B (GOCS v88): 0x460640's per-gang attitude draws on a command
     // (@0x460685-@0x4606D5), between the gender re-roll and the names re-roll: k = 0..3,
@@ -3350,10 +6077,10 @@ std::optional<CityGenResult> generate_city(
     // (v73 and the crew) 0x6F9720 = HOOD_SQUEAL_BASE (Constants[69], byte_9028B8) +
     // hostility - fear, each + 20 when 0x6096B0(k) is false, as a byte. The hood
     // randomizer's HOOD pair (roll_hood_attitudes) then overwrites the hostility and fear;
-    // the +0x20 byte stays. REDUCTION: 0x6096B0 tests gang k's turf plane at the man's Pos,
-    // which the ctor leaves at (-1, -1) (0x606340), i.e. block (0, 0); the generator has no
-    // turf plane at this point, so every k takes the + 20. On the private stream
-    // (its CHOICE); not for the pre-v91 generator.
+    // the +0x20 byte stays only until the register (the hire register's vt+0x9C
+    // refreshes it at the HQ block, refresh_crime below; the pre-v165 generator keeps this
+    // value, whose turf read at the ctor's Pos (block (0, 0)) took the + 20 for every k).
+    // On the private stream (its CHOICE); not for the pre-v91 generator.
     const int hood_squeal_base = data::constant_or(constants, 69, 100);
     // / (GOCS v105, PT3): the roster men's looks.
     // 0x460640 runs the appearance pick 0x666CC0 right after its gender roll (L29: face +0x24
@@ -3479,12 +6206,8 @@ std::optional<CityGenResult> generate_city(
     // the HQ (+0x2D0 / +0x2D2). His name strings +2036 / +2050 are 0x461A90(15) /
     // 0x461AC0(15) of those bytes (0x6CBE10's else arm), and 0x6CC190 (sub_402D8D ->
     // 0x46C010(command, 0)) writes the gang's name +700 from them: "<forename initial>.
-    // <surname>". Reductions: the human's 0x6CBE10 takes his gender, ethnic group and name
-    // strings from the New Game identity blob (unk_902944); the recode keeps the rolled
-    // bytes and names the gang params.player_name, as before. The draws ride the
-    // private stream (its CHOICE), and 0x460640's per-gang attitude draws
-    // (rand 0x18F / 0x190) are not taken, as for every roster man. A pre-v80 "New City"
-    // save replays the merged roster (CityGenParams::merged_roster_pre_v80).
+    // <surname>". 0x6CBE10 takes the named human's blob below.
+    // Before v294 the command ran on. Pre-v80 replays the merged roster.
     const bool merged_roster = params.merged_roster_pre_v80;
     if (!merged_roster) {
         const int loy_range = std::max(
@@ -3493,7 +6216,7 @@ std::optional<CityGenResult> generate_city(
             data::constant_or(constants, data::GameConstants::kLoyaltyBase, 64);
         for (int gi = 0; gi < n_gangs; ++gi) {
             GangDef& gd = out.gangs[static_cast<std::size_t>(gi)];
-            Entity c;
+            Entity c = std::move(commands[static_cast<std::size_t>(gi)]);
             c.id = next_id++;
             c.kind = EntityKind::Person;
             c.raw_tag = 31;
@@ -3504,18 +6227,23 @@ std::optional<CityGenResult> generate_city(
             c.fine_row = static_cast<std::uint16_t>(gd.hq_row >= 0 ? gd.hq_row : H * 5 / 2);
             c.sub_x = 48;
             c.sub_y = 48;
-            c.sprite_row = 3;    // suited appearance row (hire-path convention)
+            if (late_hosts) c.sprite_row = 3;   // legacy appearance fallback
             if (gd.hq_col >= 0 && gd.hq_row >= 0) {   // 0x6CC190
                 c.home_col = static_cast<std::uint8_t>(gd.hq_col);
                 c.home_row = static_cast<std::uint8_t>(gd.hq_row);
                 c.has_home = true;
             }
-            roll_roster_identity(c, false, true, -1, 1);   // 0x460640 (a command is not made male)
-            c.loyalty = static_cast<std::uint8_t>(
-                static_cast<int>(name_rng.next_u32() %
-                                 static_cast<std::uint32_t>(loy_range)) +
-                loy_base);
-            c.intelligence = static_cast<std::uint8_t>(name_rng.next_u32() & 0xFFu);
+            if (late_hosts) {
+                roll_roster_identity(c, false, true, -1, 1);   // 0x460640 (a command is not made male)
+                c.loyalty = static_cast<std::uint8_t>(
+                    static_cast<int>(name_rng.next_u32() %
+                                     static_cast<std::uint32_t>(loy_range)) +
+                    loy_base);
+                c.intelligence = static_cast<std::uint8_t>(name_rng.next_u32() & 0xFFu);
+            }
+            // 0x6CBE10 invokes 0x4615A0 for all four slots on
+            // the command itself, before the optional identity override.
+            known_to_every_gang(c);
             // G2B (GOCS v88): 0x6CBE10's named arm on the human's slot (a blob
             // with a name, a2 + 33): the gender bit and the ethnic group from the blob,
             // +0x3C = +0x3D = +0x70 = 0, and the strings +2036 / +2050 / +2064 (forename /
@@ -3524,13 +6252,16 @@ std::optional<CityGenResult> generate_city(
             // 8-10 / 11 / 12-14 (0x6CBE10, masks 0x3F / 0xC0 / 0x700 / 0x800 /
             // 0x7000), the word's other bits kept. Not for the pre-v91 generator.
             const auto& bl = params.leader;
+            // (0x6CBE10 f.134): the named arm runs iff strlen(a2 + 33), the FORENAME, is
+            // non-zero - a surname-only blob is rolled. (Pre-v165: a name of either part.)
             if (gi == 0 && !params.generator_pre_v88 &&
-                (!bl.first.empty() || !bl.last.empty())) {
+                (!bl.first.empty() || (params.generator_pre_v165 && !bl.last.empty()))) {
                 if (!params.generator_pre_v91)
                     c.face_bits = (c.face_bits & ~0x7FFFu) | (bl.face & 0x7FFFu);
                 c.gender = bl.female ? 2 : 1;
                 if (bl.ethnic >= 0 && bl.ethnic < 256)
-                    c.ethnic = static_cast<std::uint8_t>(bl.ethnic);
+                    // 0x6CBE10 puts only bits 0..3 in +0x28 bits 1..4.
+                    c.ethnic = static_cast<std::uint8_t>(bl.ethnic & 0x0F);
                 c.first_name = 0;
                 c.second_name = 0;
                 c.nick_name = 0;
@@ -3539,7 +6270,10 @@ std::optional<CityGenResult> generate_city(
                 c.name_last = bl.last;
             }
             out.entities.push_back(c);
-            if (gi == 0 && !params.player_name.empty()) {
+            // (0x6CC190 f.255 -> 0x46C010): every gang's name, the human's included, is
+            // built from the command's strings; nothing else writes it in a new city (the
+            // front end has no rename). params.player_name is the pre-v165 regeneration input.
+            if (params.generator_pre_v165 && gi == 0 && !params.player_name.empty()) {
                 gd.name = params.player_name;
             } else {
                 // 0x46C010: wsprintf the forename, ". " over its bytes 1-2, the surname
@@ -3575,23 +6309,50 @@ std::optional<CityGenResult> generate_city(
         for (std::size_t i = 0; i < 10; ++i) r.col[i] = roll(rec.skill_min[i], rec.skill_range[i]);
         return r;
     };
+    // 0x6CC190,465-471,505-531: on the HQ stream the complete
+    // hood initializer, including its temporary placements and CharGen
+    // roll, precedes either fixed template. Only old replays and fixtures
+    // without CharGen split the skill and identity streams.
+    const bool shared_crew = new_fill && !params.generator_pre_v299 && !late_hosts;
+    const auto roll_crew = [&](Entity& man, int archetype, const CrewStats* fixed) {
+        const auto col = man.fine_col, row = man.fine_row;
+        const auto home_col = man.home_col, home_row = man.home_row;
+        const bool has_home = man.has_home;
+        if (fixed) {
+            roll_host(man, g.decor, name_roller);  // male, repeat appearance/name, final loyalty
+            man.stealth = fixed->stealth;
+            man.intimidation = fixed->intimidation;
+            man.firearms = fixed->firearms;
+        } else {
+            auto ctx = setup_person(g.decor, name_roller);
+            hood_init2_6F1BE0(man, ctx, archetype);   // 6F1CD0 for a typed hood
+        }
+        // 0x6D8D10 registers the man at his command's office.
+        man.fine_col = col;
+        man.fine_row = row;
+        man.home_col = home_col;
+        man.home_row = home_row;
+        man.has_home = has_home;
+    };
     for (int gi = 0; gi < n_gangs; ++gi) {
+        if (out.boot) {
+            const int cars = data::constant_or(constants, data::GameConstants::kStartingVehicles, 1);
+            for (int k = 0; k < cars; ++k) {
+                out.boot->garage_gaps[gi].push_back(ctor_gap54_of(g.R()));
+                (void)g.R();   // 0x614E10 L170, placement flag bit 7
+            }
+        }
         GangDef& gd = out.gangs[static_cast<std::size_t>(gi)];
         const int fc = gd.hq_col >= 0 ? gd.hq_col : W * 5 / 2;
         const int fr = gd.hq_row >= 0 ? gd.hq_row : H * 5 / 2;
-        // Legacy identity roll, DRAWS PRESERVED: the pre-alignment generator
-        // consumed three decor draws here for a surname it stitched into the
-        // gang name. The draws stay (result discarded) so a fixed seed still
-        // regenerates the identical entity cohort — the "New City #<seed>"
-        // save topologies (Continue / menu-load / F9) replay generation and
-        // then apply the snapshot positionally.
-        (void)roll_name(names, g.decor, false, nullptr);
+        // The three discarded surname draws are only for replay.
+        if (!shared_crew) (void)roll_name(names, g.decor, false, nullptr);
         // 0x6CC190 builds v74, a new(0x284) (0x48C950, class
         // byte 31), and links it on the command's +0xFC: the gang's first lieutenant, the
         // book's tab (rank 28). The pre-v80 generator merged him with the command into its
         // tag-31 boss (merged_roster).
-        int v74_loy = -1;
-        if (new_fill) {
+        int v74_loy = shared_crew ? 0 : -1;
+        if (new_fill && !shared_crew) {
             (void)g.D();   // 0x460640's loyalty, overwritten
             (void)g.D();   // its Int, overwritten
             (void)fill_draw(chargen->size());   // 0x4F2730 row -1, overwritten
@@ -3601,8 +6362,11 @@ std::optional<CityGenResult> generate_city(
         const std::size_t v74_at = out.entities.size() - 1;
         // v74's vt+0xC 0x495A00 runs the hood randomizer (0x4C3D60 ->
         // 0x6F1BE0), then 0x6CC190 makes him male and rolls his names again.
-        roll_roster_identity(v74, true, false, 10);   // V3: 0x49B4A0's + 10
-        roll_hood_attitudes(v74);           // G2B: 0x6F1BE0's tail
+        if (shared_crew) roll_crew(v74, -1, &kBossStats);
+        else {
+            roll_roster_identity(v74, true, false, 10);
+            roll_hood_attitudes(v74);
+        }
         neutral_toward_assoc_slot(v74);
         // 0x6CC190 L276 (disasm 0x6CC60D) — the 0x284 template's
         // +0x80 Intelligence is a fixed 160.
@@ -3624,6 +6388,7 @@ std::optional<CityGenResult> generate_city(
         v74.team_name = fore.empty() ? std::string()
                                      : fore + (fore.back() == 's' ? "' team" : "'s team");
         hire_quote(v74);   // 0x6D8D10 at L288
+        refresh_crime(v74, gi, 10);   // L288's vt+0x9C: 0x49B4A0
         known_to_every_gang(v74);
         if (merged_roster) {   // pre-v80: the gang's name was the merged boss's team name
             if (gi == 0 && !params.player_name.empty()) {
@@ -3637,14 +6402,20 @@ std::optional<CityGenResult> generate_city(
         // v73 is a new(0xCC) hood (0x6F1AC0, class 29) with +0xBC = 0 and +0xC0 =
         // v74 (@0x6CCBC6 / @0x6CCBD1), on v74's hood list +0x1A0 (@0x6CCC06). The pre-v80
         // generator ranked him 28 with no crew head (the CHOICE).
-        int v73_loy = -1;
-        if (new_fill) {
+        int v73_loy = shared_crew ? 0 : -1;
+        if (new_fill && !shared_crew) {
             (void)g.D();
             (void)g.D();
             (void)fill_draw(chargen->size());   // L452 vt+0xC fill, overwritten
             v73_loy = static_cast<int>(g.D() % 128u) + 64;   // L458
         }
         Entity& v73 = add_person(gi, merged_roster ? 28 : 29, kLieutenantStats, fc, fr, 128, 64, v73_loy);
+        // vt+0xC 0x6F1BE0, then 0x6CC190 makes him male and rolls again.
+        if (shared_crew) roll_crew(v73, -1, &kLieutenantStats);
+        else {
+            roll_roster_identity(v73, true, false, hood_squeal_base);
+            roll_hood_attitudes(v73);
+        }
         v73.intelligence = 112;
         v73.type_index = 29;   // The hood's class byte rides type_index
         if (!merged_roster) v73.crew_leader_index1 = static_cast<std::uint32_t>(v74_at) + 1;
@@ -3654,11 +6425,9 @@ std::optional<CityGenResult> generate_city(
         v73.organisation = 12;
         v73.skills_aux = {12, 32, 32, 12, 20};
         v73.order_ended = true;   // new(0xCC): the hood ctor 0x6F1AC0, +0xB8 |= 2
-        // vt+0xC 0x6F1BE0, then 0x6CC190 makes him male and rolls again.
-        roll_roster_identity(v73, true, false, hood_squeal_base);   // V3: 0x6F9720
-        roll_hood_attitudes(v73);           // G2B: 0x6F1BE0's tail
         neutral_toward_assoc_slot(v73);
         hire_quote(v73);   // 0x6D8D10 at L483
+        refresh_crime(v73, gi, hood_squeal_base);   // vt+0x9C: 0x6F9720
         known_to_every_gang(v73);
         for (int m = 0; m < crew_n - 3; ++m) {
             // The crew come from the hood factories: the first seven
@@ -3676,7 +6445,9 @@ std::optional<CityGenResult> generate_city(
             std::array<std::uint8_t, 5> aux{};
             int crew_loy = -1;
             std::array<std::uint8_t, 10> fill_col{};
-            if (new_fill) {
+            if (shared_crew) {
+                crew_loy = 0;   // roll_crew takes the 0x191 draw at the right point
+            } else if (new_fill) {
                 // 0x460640's loyalty (Constants 88 / 89, byte wrap) and Int
                 // come first, then the fill with its file columns unpermuted.
                 const int lr = std::max(1, std::abs(data::constant_or(
@@ -3727,10 +6498,13 @@ std::optional<CityGenResult> generate_city(
                 data::constant_or(constants, data::GameConstants::kLoyaltyBase, 64),
                 crew_loy >= 0 ? (crew_loy & 0xFF) : -1);   // hoods
             hood.order_ended = true;   // new(0xCC): the hood ctor 0x6F1AC0, +0xB8 |= 2
-            roll_roster_identity(hood, false, false,
-                                 hood_squeal_base);   // 0x6F1CD0 / 0x6F1BE0
-            roll_hood_attitudes(hood);           // G2B: their tail
-            if (new_fill) {
+            if (shared_crew) {
+                roll_crew(hood, m < 7 ? static_cast<int>(kTypedRow[m]) : -1, nullptr);
+            } else {
+                roll_roster_identity(hood, false, false, hood_squeal_base);
+                roll_hood_attitudes(hood);
+            }
+            if (new_fill && !shared_crew) {
                 hood.intelligence = static_cast<std::uint8_t>(intel);
                 hood.set_hood_skills(fill_col);
             } else if (intel >= 0) {
@@ -3740,15 +6514,37 @@ std::optional<CityGenResult> generate_city(
                 hood.skills_aux = aux;
             }
             hire_quote(hood);   // 0x6D8D10 at L531
+            refresh_crime(hood, gi, hood_squeal_base);   // vt+0x9C: 0x6F9720
             known_to_every_gang(hood);
         }
     }
 
+    if (out.boot) {
+        g.rng.capture_state(state);
+        out.boot->roster_rng_state = static_cast<std::uint32_t>(state);
+    }
+    if (out.boot) {
+        for (auto& e : officers) {
+            e.id = next_id++;
+            e.fine_col = e.home_col = static_cast<std::uint8_t>(out.civic_door[3][0]);
+            e.fine_row = e.home_row = static_cast<std::uint8_t>(out.civic_door[3][1]);
+            out.entities.push_back(e);
+        }
+        for (auto& e : residents) {
+            e.id = next_id++;
+            out.entities.push_back(e);
+        }
+        out.civilian_count = static_cast<int>(residents.size());
+    }
     // ---- police roster + civic building anchors ---------------------------
-    {
+    if (g.split_rng) {
         int police_bx = -1, police_by = -1;
         for (const CityGenPoi& q : out.pois)
             if (q.content == kPoliceHQ) { police_bx = q.bx; police_by = q.by; }
+        // The private police stream (CHOICE, PT10): the constables' and, the
+        // F.B.I. agents' attitude draws.
+        Msvc1998Rng police_rng((params.seed ? params.seed : 1u) * 1103515245u +
+                               0x504F4C43u);   // 'POLC' 
         if (police_bx >= 0) {
             const int fc = 5 * police_bx + 2, fr = 5 * police_by + 1;
             // (PT12): the new-game builder 0x654C50 makes the
@@ -3770,16 +6566,10 @@ std::optional<CityGenResult> generate_city(
             // each constable with new(0x98) + vt+0x0C 0x516240 (the sergeant's 0x743C70 runs
             // it too): the quartet by the AI difficulty city+0x25BD, the weapon from +0x70,
             // the four attitude pairs and +0x58 := +0x73 (core/police/police_roll.h). Before
-            // this lane every generated constable carried a pistol with three stand-in
-            // draws. The quartet's three draws stay on the decor stream (the same count, so
-            // no civilian after the roster moves); CHOICE: the eight attitude draws ride a
-            // private police stream for the same reason. Reductions (named): the base
-            // 0x5D1FB0's draws (face, +0x60, the
-            // appearance picks, its civilian attitude pairs) and 0x58DD20's home pair are
-            // not taken; the uniform row is the fixed 1620. A pre-PT10 save of a generated
-            // city regenerates this roll (the quartet of a non-runtime man is not saved).
-            Msvc1998Rng police_rng((params.seed ? params.seed : 1u) * 1103515245u +
-                                   0x504F4C43u);   // 'POLC'
+            // this lane every generated constable carried a pistol. This is the
+            // generation pass only. World::finalize_load runs 0x516240
+            // (0x5D1FB0, names, look), then the quartet and pairs on
+            // the bootstrap stream, then 0x56D040's HQ position and home.
             const int police_difficulty = std::clamp(params.ai_difficulty, 0, 3);
             for (int i = 0; i < force; ++i) {
                 Entity e;
@@ -3790,6 +6580,11 @@ std::optional<CityGenResult> generate_city(
                 e.gang = -1;
                 e.fine_col = static_cast<std::uint16_t>(fc);
                 e.fine_row = static_cast<std::uint16_t>(fr);
+                // 0x56D040: vt+4 on the HQ point (a1+3744, copied from
+                // city+9200), then +0x3E / +0x3F := its low bytes (the chief himself the same at).
+                // Was (0, 0): a kind-41 order on a generated constable walked to (0, 0).
+                e.home_col = static_cast<std::uint8_t>(fc & 0xFF);
+                e.home_row = static_cast<std::uint8_t>(fr & 0xFF);
                 e.sub_x = 48;
                 e.sub_y = 48;
                 e.sprite_row = 1620;    // uniform appearance
@@ -3808,59 +6603,124 @@ std::optional<CityGenResult> generate_city(
         // One draw on the decor stream, directly after the roster, whatever the city holds.
         // The record's own rolls and the agent loop are .
         out.fbi_zeal = static_cast<std::uint8_t>(128 + g.D() % 80);
-        // tag-24 building anchors on the four justice/civic POIs (stock shape)
-        static const int kAnchors[4] = {kCityHall, kCourthouse, kPoliceHQ, kFBI};
-        for (int a = 0; a < 4; ++a)
+        // 0x4F3EA0, the agent loop that follows the zeal and the HQ
+        // cell: Constants[9] (100) class-19 agents, each new(0x94) + vt+0x0C 0x425430
+        // (core/police/fbi_pool.h), set on the F.B.I.'s fine door (+0x158 := city+9206, the tag-24
+        // anchor below), home bytes := its low bytes, appended to the pool +0xD8 in order. The
+        // stat draws ride the decor stream, the attitude draws the private police stream (the
+        // constables' CHOICE, PT10); the base draws (0x5D1FB0 / 0x58DD20 / 0x666CC0) are
+        // not taken; ids are not minted (the pool agent is a record). A pre-v196 save's
+        // regeneration skips the loop (the decor stream stays as it was); the load rolls the pool.
+        if (!params.generator_pre_v196)
             for (const CityGenPoi& q : out.pois)
-                if (q.content == kAnchors[a]) {
-                    Entity e;
-                    e.id = 16281 + static_cast<std::uint32_t>(a);
-                    e.kind = EntityKind::Building;
-                    e.raw_tag = 24;
-                    e.source_section = 5;
-                    e.fine_col = static_cast<std::uint16_t>(5 * q.bx + 2);
-                    e.fine_row = static_cast<std::uint16_t>(5 * q.by + 1);
-                    const int idx = civic_index_of(q.content);
-                    e.type_index =
-                        static_cast<std::uint16_t>(kRecMunicipalBase + idx);
-                    out.entities.push_back(e);
+                if (q.content == kFBI) {
+                    const int cnt = data::constant_or(
+                        constants, data::GameConstants::kFbiInCity, 100);
+                    const int diff = std::clamp(params.ai_difficulty, 0, 3);
+                    for (int i = 0; i < cnt; ++i) {
+                        FbiAgent a;
+                        a.fine_col = static_cast<std::uint16_t>(5 * q.bx + 2);
+                        a.fine_row = static_cast<std::uint16_t>(5 * q.by + 1);
+                        a.home_col = static_cast<std::uint8_t>(a.fine_col & 0xFF);
+                        a.home_row = static_cast<std::uint8_t>(a.fine_row & 0xFF);
+                        a.sprite_row = 1620;
+                        a.anim_id = 16;
+                        roll_fbi_agent(
+                            a, diff, constants,
+                            [&g]() { return static_cast<std::uint32_t>(g.D()); },
+                            [&police_rng]() { return police_rng.next_u32(); });
+                        out.fbi_pool.push_back(a);
+                    }
                     break;
                 }
-        // (step 23, A.22): the four church
-        // keepers — `new(0x8C)` ctor 0x405B14 -> 0x468AB0 (tag byte +0x0A =
-        // 24, the same 0x8C class as the civic anchors) at the +9350 church
-        // records in quadrant order, fine {5bx+1, 5by+2} offsets 48/48, each
-        // attached as its church cell's occupier (cell vt+0xAC). RNG-free.
-        // Reductions: the ids continue the anchors' fixed range (the stock
-        // id of a keeper is not on file); the +9350 record is the built
-        // church block (the build_church POI).
-        int keepers = 0;
-        for (const CityGenPoi& q : out.pois) {
-            if (keepers >= 4) break;
-            if (q.content != kChurchA && q.content != kChurchB &&
-                q.content != kChurchH)
-                continue;
-            Entity e;
-            e.id = 16285 + static_cast<std::uint32_t>(keepers);
-            e.kind = EntityKind::Prop;
-            e.raw_tag = 24;
-            e.source_section = 5;
-            e.fine_col = static_cast<std::uint16_t>(5 * q.bx + 1);
-            e.fine_row = static_cast<std::uint16_t>(5 * q.by + 2);
-            e.sub_x = 48;
-            e.sub_y = 48;
-            out.entities.push_back(e);
-            if (Cell* c = out.grid.at_mutable(e.fine_col, e.fine_row)) {
-                if (c->master_col != 0xFFFF || c->master_row != 0xFFFF)
-                    c = out.grid.at_mutable(c->master_col, c->master_row);
-                if (c) c->occupied = 1;
+        // Lane GAPMISC r2: step 18's newspaper orgs (0x654C50), one per newspaper POI
+        // in POI order, each through its vt+0xC 0x6EFA50: 0x702710 on the org, then on its 8
+        // walkers. PressOrgRoll carries the POI order and the old private pairs
+        // for pre-v288 loads. World::finalize_load runs 0x6EFA50 with
+        // the real placement/name context and 0x7029B0 baseline on a fresh city.
+        {
+            Msvc1998Rng press_rng((params.seed ? params.seed : 1u) * 1103515245u +
+                                  0x50524553u);   // 'PRES'
+            std::array<bool, 4> ai{};
+            for (std::size_t k = 0; k < 4; ++k)
+                ai[k] = !(k < out.gangs.size() && out.gangs[k].human);   // world+0x5FC + g
+            const int diff = params.ai_difficulty;   // city+0x25BD
+            const auto next = [&press_rng]() { return press_rng.next_u32(); };
+            const auto init_702710 = [&](std::array<std::uint8_t, 4>& h,
+                                         std::array<std::uint8_t, 4>& f) {
+                press_pairs_702710(next, ai, diff, h, f);   // core/sim/person_init.h
+            };
+            for (const CityGenPoi& q : out.pois) {
+                if (q.content != kNewspaper) continue;
+                PressOrgRoll r;
+                r.bx = q.bx;
+                r.by = q.by;
+                init_702710(r.hostility, r.fear);
+                for (std::size_t wk = 0; wk < 8; ++wk)
+                    init_702710(r.walker_hostility[wk], r.walker_fear[wk]);
+                out.press_orgs.push_back(r);
             }
-            ++keepers;
+        }
+        // (lane simrest round 5, GOCS v259 placeholder): the pre-v259 generator
+        // kept for an older save's city (CityGenParams::generator_pre_v259; not retail). It made four
+        // EntityKind::Building tag-24 records on the City Hall / Courthouse / police HQ / F.B.I. POIs
+        // and the four church keepers as props, so World::is_class24_record found the civic records.
+        // 0x654C50 has one class-24 site (step 23's church loop, 0x405B14 @L1107): see below.
+        if (params.generator_pre_v259) {
+            // tag-24 building anchors on the four justice/civic POIs (stock shape)
+            static const int kAnchors[4] = {kCityHall, kCourthouse, kPoliceHQ, kFBI};
+            for (int a = 0; a < 4; ++a)
+                for (const CityGenPoi& q : out.pois)
+                    if (q.content == kAnchors[a]) {
+                        Entity e;
+                        e.id = 16281 + static_cast<std::uint32_t>(a);
+                        e.kind = EntityKind::Building;
+                        e.raw_tag = 24;
+                        e.source_section = 5;
+                        e.fine_col = static_cast<std::uint16_t>(5 * q.bx + 2);
+                        e.fine_row = static_cast<std::uint16_t>(5 * q.by + 1);
+                        const int idx = civic_index_of(q.content);
+                        e.type_index =
+                            static_cast<std::uint16_t>(kRecMunicipalBase + idx);
+                        out.entities.push_back(e);
+                        break;
+                    }
+            // (step 23, A.22): the four church
+            // keepers — `new(0x8C)` ctor 0x405B14 -> 0x468AB0 (tag byte +0x0A =
+            // 24, the same 0x8C class as the civic anchors) at the +9350 church
+            // records in quadrant order, fine {5bx+1, 5by+2} offsets 48/48, each
+            // attached as its church cell's occupier (cell vt+0xAC). RNG-free.
+            // Reductions: the ids continue the anchors' fixed range (the stock
+            // id of a keeper is not on file); the +9350 record is the built
+            // church block (the build_church POI).
+            int keepers = 0;
+            for (const CityGenPoi& q : out.pois) {
+                if (keepers >= 4) break;
+                if (q.content != kChurchA && q.content != kChurchB &&
+                    q.content != kChurchH)
+                    continue;
+                Entity e;
+                e.id = 16285 + static_cast<std::uint32_t>(keepers);
+                e.kind = EntityKind::Prop;
+                e.raw_tag = 24;
+                e.source_section = 5;
+                e.fine_col = static_cast<std::uint16_t>(5 * q.bx + 1);
+                e.fine_row = static_cast<std::uint16_t>(5 * q.by + 2);
+                e.sub_x = 48;
+                e.sub_y = 48;
+                out.entities.push_back(e);
+                if (Cell* c = out.grid.at_mutable(e.fine_col, e.fine_row)) {
+                    if (c->master_col != 0xFFFF || c->master_row != 0xFFFF)
+                        c = out.grid.at_mutable(c->master_col, c->master_row);
+                    if (c) c->occupied = 1;
+                }
+                ++keepers;
+            }
         }
     }
 
     // ---- ambient civilians (§5.8 n/5 cap 150 + step 20 Constants target) --
-    {
+    if (g.split_rng) {
         int biz_blocks = 0;
         for (int by = 0; by < H; ++by)
             for (int bx = 0; bx < W; ++bx) {
@@ -3872,7 +6732,15 @@ std::optional<CityGenResult> generate_city(
             }
         const int target = data::constant_or(
             constants, data::GameConstants::kCiviliansInCity, 2000);
-        const int n = std::min({biz_blocks / 5, 150}) + std::max(0, target - 150);
+        // Step 20 makes n = C[0] - [city+0x10] civilians (0x654C50
+        // @0x655989-@0x655996), city+0x10 being the count of the civilian list city+0x04, which
+        // the opening clear 0x653560 zeroes and nothing before step 20 fills (the
+        // cap-150 pass 0x53B0A0 lists its cars and vans on city+0x23C / +0x25C, the trains go
+        // on city+0x21C): n = C[0]. Was min(blocks / 5, 150) + C[0] - 150, short in a city of
+        // fewer than 750 business blocks. A pre-v215 save regenerates the old count.
+        const int n = params.generator_pre_v215
+                          ? std::min({biz_blocks / 5, 150}) + std::max(0, target - 150)
+                          : std::max(0, target);
         // Collect indoor spawn cells (building masters).
         std::vector<std::pair<std::uint16_t, std::uint16_t>> spots;
         for (const Cell& c : out.grid.cells())
@@ -3892,6 +6760,10 @@ std::optional<CityGenResult> generate_city(
             e.sub_y = 48;
             // 0x460640's gender roll + the 0x666CC0 pick on the
             // generator's stream when the tables are present.
+            // Stand-ins only. The load (World::finalize_load) runs each one's
+            // vt+0xC 0x5D1FB0 in full on the bootstrap stream, which rolls his gender, names,
+            // face and look and places him; the cell and these draws stay so a regenerated
+            // store and the decor stream are unchanged (CHOICE), and a failed pick keeps the cell.
             bool picked = false;
             if (params.person_looks && params.person_looks->ready()) {
                 e.gender = static_cast<std::uint8_t>(g.D() % 10u >= 1u ? 1 : 2);
@@ -3905,17 +6777,67 @@ std::optional<CityGenResult> generate_city(
         out.civilian_count = n;
     }
 
+    // ---- step 23: the church keepers (0x654C50) ---------------
+    // (lane simrest round 5): for each of the four city+9350 church records
+    // (6-byte {x, y, ..} blocks, Block += 6 @L1281) retail takes (5x + 1, 5y + 2),
+    // resolved by 0x408AEE = 0x5C4610 -> 0x5C4700 (type 7: the least-x, then least-y cell of the
+    // same charity sub-kind among the slot's 3x3 offsets 0x7A45D0 / 0x7A4718 rows 27-35, the
+    // block's inner 3x3): the church row (1..3, 2) gives (1, 2) itself,
+    // new(0x8C) 0x405B14 -> 0x468AB0 (the class-24 ctor: +0x0A := 24, vtable 0x77E5B8), runs its
+    // vt+0xC (0x468C80: World::finalize_load's bootstrap, person_init.h keeper_init2_468C80), then
+    // +0x70 / +0x72 := the cell, +0x74 / +0x75 := 48 / 48, +0x3E / +0x3F := its low bytes
+    //vt+4 SetPos there (L1125), appends him to city+0x04 (the tail
+    // of the civilian list step 20 filled, so he follows every generated civilian) and installs
+    // him as the cell's occupier (vt+0xAC). These are the city's only class-24
+    // records (no other 0x405B14 site in 0x654C50), so the civic buildings get none. RNG-free
+    // here. CHOICES: the ids are a fixed range (Scene1's priests' 16281..; the id Mobile_init2
+    // mints is not drawn, as the bootstrap's other cohorts); the +9350 record is the built
+    // church block (the build_church POI, in POI order); the occupier is Cell::occupied plus the
+    // anchor cell (the recode keeps no occupier pointer; order_system / setup_cover read the
+    // anchor). Not for a pre-v259 save's city (above).
+    if (!params.generator_pre_v259) {
+        int keepers = 0;
+        for (const CityGenPoi& q : out.pois) {
+            if (keepers >= 4) break;
+            if (q.content != kChurchA && q.content != kChurchB && q.content != kChurchH)
+                continue;
+            Entity e;
+            if (out.boot) e = church_staff[static_cast<std::size_t>(keepers)];
+            e.id = 16281 + static_cast<std::uint32_t>(keepers);
+            e.kind = EntityKind::Building;   // World::is_class24_record
+            e.raw_tag = 24;
+            e.type_index = 24;               // the section-5 L1 class byte, as Scene1's
+            e.source_section = 5;
+            e.gang = -1;
+            e.fine_col = static_cast<std::uint16_t>(5 * q.bx + 1);
+            e.fine_row = static_cast<std::uint16_t>(5 * q.by + 2);
+            e.sub_x = 48;
+            e.sub_y = 48;
+            e.anchor_col = static_cast<std::int16_t>(e.fine_col);   // +0x70 / +0x72
+            e.anchor_row = static_cast<std::int16_t>(e.fine_row);
+            e.home_col = static_cast<std::uint8_t>(e.fine_col & 0xFF);   // +0x3E / +0x3F
+            e.home_row = static_cast<std::uint8_t>(e.fine_row & 0xFF);
+            e.has_home = true;
+            out.entities.push_back(e);
+            if (Cell* c = out.grid.at_mutable(e.fine_col, e.fine_row)) {
+                if (c->master_col != 0xFFFF || c->master_row != 0xFFFF)
+                    c = out.grid.at_mutable(c->master_col, c->master_row);
+                if (c) c->occupied = 1;
+            }
+            ++keepers;
+        }
+    }
+
     // ---- the HQ front's host (0x6566A0 L563) -------------------
     // Each gang's converted front gets a new(0x160) person, ctor 0x4C3760
     // (tag 28, 04C/004C3760.txt L48), with a fixed skill block, as its
     // vt+0xAC occupier. 0x627A20 prices a tag-28 occupier and takes its
     // early-out for tag 30, so this man is what makes the front earn: retail
     // Scene1 reads legal lanes of +786..+3691 a week from such hosts (run 2). Without him
-    // the front books -cost for ever. Reductions: he is
-    // appended after the civilians so no other person's id or index moves (a
-    // seed's identity chain is id-keyed), and his loyalty rand(0)%128+64 is
-    // the range's middle because a new draw here would move every later
-    // generation roll. His home is the front: the register 0x6D8D10 runs before
+    // the front books -cost for ever. REDUCTION: append
+    // after the civilians to keep the id chain. Only pre-v294 hosts
+    // miss the temporary placement picks of 0x5D1FB0. His
+    // home is the front: the register 0x6D8D10 runs before
     // gang +0x2D0 is written, but the install vt+0xAC (L588) sets +0x3E / +0x3F to the cell.
     for (int gi = 0; gi < n_gangs; ++gi) {
         const GangDef& gd = out.gangs[static_cast<std::size_t>(gi)];
@@ -3928,7 +6850,7 @@ std::optional<CityGenResult> generate_city(
                 break;
             }
         if (!host_front) continue;
-        Entity e;
+        Entity e = std::move(hosts[static_cast<std::size_t>(gi)]);
         e.id = next_id++;
         e.kind = EntityKind::Person;
         e.raw_tag = 28;
@@ -3938,15 +6860,20 @@ std::optional<CityGenResult> generate_city(
         e.fine_row = host_front->fine_row;
         e.sub_x = 48;
         e.sub_y = 48;
-        e.sprite_row = 3;
-        // (GOCS v105): after his vt+0xC, 0x6566A0 makes him male
-        // (L434 `+0x28 &= ~1`) and runs 0x666CC0 on him (L435): a male face and the outfit
-        // group with variant 0 (no long gun). On the private stream, which nothing
-        // reads after the rosters; his vt+0xC randomizer draws are not taken (the loyalty
-        // reduction below). Not for the pre-v105 generator, nor without the tables.
-        if (roster_looks) {
-            e.gender = 1;
-            (void)pick_appearance_fn(e, *params.person_looks, name_draw);
+        if (late_hosts) e.sprite_row = 3;
+        if (!params.generator_pre_v288) {
+            if (late_hosts) roll_host(e, name_rng, name_roller);
+            e.attitude_hostility[static_cast<std::size_t>(gi)] = 128;
+            e.attitude_fear[static_cast<std::size_t>(gi)] = 128;
+            e.intelligence = 128;
+            // 0x6566A0 L452 registers the host before the install (L588)
+            // and HQ write (L890). 0x6D8D10 L27,35 refreshes his pairs
+            // at the command's initial (-1,-1) (0x6CAB20 L419 ->
+            // 0x606340). Its block (0,0) has no HQ claim.
+            // 0x4DB6A0 therefore adds 20 in all four slots.
+            for (std::size_t k = 0; k < 4; ++k)
+                e.attitude_crime[k] = static_cast<std::uint8_t>(
+                    50 + e.attitude_hostility[k] - e.attitude_fear[k] + 20);
         }
         // +0xAC..+0xB5 = 4, 8, 0, 40, 20, 8, 16, 4, 8, 40, in
         // Entity::hood_skills() order.
@@ -3956,8 +6883,17 @@ std::optional<CityGenResult> generate_city(
         e.intimidation = 16;
         e.firearms = 4;
         e.organisation = 40;
-        e.loyalty = 128;
-        // G2B: L441 runs the hire register 0x6D8D10 on him (sub_4059C0 on the command) and
+        if (params.generator_pre_v288) {
+            if (roster_looks) {
+                roll_roster_identity(e, /*force_male=*/false);
+                e.gender = 1;
+                (void)pick_appearance_fn(e, *params.person_looks, name_draw);
+                if (names && !names->groups().empty())
+                    (void)name_roller.roll(e.ethnic, false, name_rng, e.first_name, e.second_name);
+            }
+            e.loyalty = 128;
+        }
+        // G2B: L452 runs the hire register 0x6D8D10 on him (sub_4059C0 on the command) and
         // append him to the gang's +0x1BC list, so the bill 0x6D3B20 pays him: +0x9D
         // := 100, +0x9A := 0x460A20 and +0x7E := +0x9A. His hostility and fear
         // toward his own gang are 128 (vt+0x68(gang, 128), 0x405E7F(gang, 128)),
@@ -3966,15 +6902,10 @@ std::optional<CityGenResult> generate_city(
         // before (the install below does write the home). Not for the pre-v80 roster.
         if (!params.merged_roster_pre_v80) {
             e.age_base = 100;
-            const int q = wage_quote(e);
-            e.wage_demand = static_cast<std::uint16_t>(q < 0 ? 0 : q);
-            e.wage = e.wage_demand;
+            hire_quote(e);
         } else {
             e.no_employer = true;   // The pre-v80 host stands on no list (wage 0)
         }
-        // G2B: the register's L31, 0x4615A0(gang): his identity known to his gang.
-        if (!params.generator_pre_v88)
-            e.identity_known_mask = static_cast<std::uint8_t>(1u << static_cast<unsigned>(gi));
         out.entities.push_back(e);
         host_front->runner_entity = static_cast<std::uint32_t>(out.entities.size());
         // 0x6566A0 L588 installs him (vt+0xAC), so 0x525710 sets his home to the
@@ -4009,7 +6940,21 @@ std::optional<CityGenResult> generate_city(
     // No briefing - a New City has no session description (0x654C50 L280 sets city[8630]
     // only from dword_902940, which a mode-2 start never fills); the invented text is gone.
 
+    if (out.boot) {
+        // 0x6633F0: the three F9 spies go through the ordinary keeper.
+        // Rebase their store indices when World installs the records.
+        EntityStore men;
+        auto ctx = setup_person(g.rng, g.keeper_names);
+        out.boot->patrol.keeper(men, out.gangs, out.grid, g.rng, 0,
+                               [&](Entity& e) { civ_init2_5D1FB0(e, ctx); });
+        out.boot->spies = std::move(men.all_mutable());
+    }
     // ---- the hidden week-0 warm-up (0x654C50 steps 13/14 + 33..37) --------
+    // (tests): the warehouse row's count as the builders left it.
+    out.warehouse_blocks_built = g.warehouse_blocks;
+    if (static_cast<std::size_t>(g.econ.group_starts[4]) < g.econ.records.size())
+        out.warehouse_np_built =
+            g.econ.records[static_cast<std::size_t>(g.econ.group_starts[4])].number_present;
     // step 14: random-capacity rows get their generated count as capacity.
     for (auto& rec : g.econ.records)
         if (rec.city_capacity == 0) rec.city_capacity = rec.number_present;
@@ -4024,18 +6969,17 @@ std::optional<CityGenResult> generate_city(
         ChurnStats stats = weekly_lot_churn(out.grid, out.econ, g.rng);
         out.warmup_develops = stats.develops;
     }
-    // initial capacity jitter (0x46F070): groups 0/1/4/7,
-    // CC = clamp(CC * (rand()%21+90)/100, CCMin, CCMax).
-    for (auto& rec : out.econ.records) {
-        if (rec.group != 0 && rec.group != 1 && rec.group != 4 && rec.group != 7)
-            continue;
-        std::int64_t cc = static_cast<std::int64_t>(rec.city_capacity) *
-                          (g.rng.next_u32() % 21u + 90) / 100;
-        if (rec.cc_max >= rec.cc_min)
-            cc = std::clamp<std::int64_t>(cc, rec.cc_min, rec.cc_max);
-        rec.city_capacity = static_cast<std::int32_t>(cc);
+    if (out.boot) {
+        g.rng.capture_state(state);
+        out.boot->warmup_rng_state = static_cast<std::uint32_t>(state);
     }
-
+    if (out.boot) {
+        out.boot->vertical_pool = street_ver_pool;
+        out.boot->horizontal_pool = street_hor_pool;
+    } else {
+        initial_capacity_jitter(out.econ, g.rng);
+    }
+    out.name_grids = std::move(name_roller.grids_mutable());
     return std::move(g.out);
 }
 

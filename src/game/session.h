@@ -55,6 +55,8 @@ public:
 
     // Data-table injection shared by every world-build path.
     void inject_tables();
+    // False (data_fail_file_ set) when a sim table is not loaded.
+    bool require_sim_tables();
     // Post-load view rebuild — shared by the scenario loader and the
     // procedural New Game path (both end in the same in-memory World).
     void rebuild_view(const std::string& name);

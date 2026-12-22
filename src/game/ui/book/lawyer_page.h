@@ -43,6 +43,9 @@ inline constexpr int kLawTypeId0 = 743;     // + crime type 0..10
 
 // A lawyer is retained (gang+0x48C live): the setMode left-8 guard.
 bool lawyer_retained(const core::World& w);
+// GU22: the setMode guard's specialist for a literal left page: the accountant
+// (+14108, gang+0x488) for left 7, the lawyer (+14596) for left 8; true otherwise.
+bool page_specialist_retained(const core::World& w, BookLeft l);
 
 // The open report (+5324): the strip order.
 enum LawReport : int {
@@ -59,28 +62,15 @@ inline constexpr int kLawTypes = 11;
 std::uint8_t law_type_order(int t);
 int law_order_type(std::uint8_t order_type);   // -1 = not a strip type
 
-// One Legal Proceedings record (0x6C7D50's r = panel+15040): state 0
-// wanted / 1 arrested / 2 dropped / 3 in court; the agency by +9.
-struct LegalCase {
-    int state = 0;
-    bool fbi = false;
-    std::size_t person = 0;          // entity index
-    std::uint8_t order_type = 0;
-    std::uint32_t judge1 = 0, attorney1 = 0;
-    int court_state = 0;             // case byte 0 (0 / 1 / 2 / 3)
-    int verdict = 0;                 // case byte +3
-    std::vector<std::size_t> people; // the case's persons (226 / 227)
-};
-
 class LawyerPage {
 public:
     explicit LawyerPage(const BookContext& bx) : bx_(bx) {}
 
     // The Crimes report's records of strip type t: the order-report nodes of the human gang
     // (type 0) of that kind, in log order (0x43A580 over 0x6C6740's codes).
-    // The Legal Proceedings records follow.
     std::vector<const core::OrderResult*> crimes_of_type(int t) const;
-    std::vector<LegalCase> legal_cases() const;
+    // Rebuild the Legal Proceedings list (0x6C6D00) and rewind it: the book's entry.
+    void snapshot_legal() const;
     // (lane PAY1): the six report tabs' states (0 live, 2 disabled), 0x600940
     // in the strip order 719-724.
     std::array<int, 6> report_states() const;
@@ -88,6 +78,14 @@ public:
     // Click precedence: the chips, the Reports strip, the
     // pagers, the right-page crime-type strip.
     void layout(const PageSpace& ps, WidgetList& wl) const;
+    // The click chain's layout with the press point (the Clipboard's
+    // search box puts its caret at the pressed column, 0x5FAAF0).
+    void layout(const PageSpace& ps, WidgetList& wl, float x, float y) const {
+        (void)y;
+        press_x_ = x;
+        layout(ps, wl);
+        press_x_ = -1.0f;
+    }
     void draw(const BookPaint& p) const;
     void draw_card(const BookPaint& p) const;
     // The right pass's crime-type strip (0x471280 psL75-81): left 8 with
@@ -100,6 +98,7 @@ public:
     }
 
 private:
+    mutable float press_x_ = -1.0f;   // The layout's press x (-1 none)
     void confirm_order() const;
     std::function<const assets::Sprite*(std::size_t)> portrait_;
     void open_report(int rep) const;

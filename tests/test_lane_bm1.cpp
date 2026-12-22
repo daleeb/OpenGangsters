@@ -18,6 +18,7 @@
 
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -59,7 +60,7 @@ std::size_t bm1_head(World& w, bool human) {
         if (e.gang < 0 || static_cast<std::size_t>(e.gang) >= w.gangs().size()) continue;
         if (w.gangs()[static_cast<std::size_t>(e.gang)].human != human) continue;
         if (e.crew_leader_index1 != 0 || e.custody || e.arrested || e.aboard) continue;
-        if (!w.orders().queue(i)) continue;
+        if (!w.orders().queue(i) || !goctest::link_test_man(w, i)) continue;
         return i;
     }
     return SIZE_MAX;
@@ -241,6 +242,7 @@ GOC_TEST(bm1_no_dynamite_is_refused_at_booking_not_at_the_exec) {
     const std::size_t lt = bm1_head(*w, true);
     EXPECT(lt != SIZE_MAX);
     if (lt == SIZE_MAX) return;
+    EXPECT(!w->entities().all()[lt].no_employer);
     auto& all = bm1_people(*w);
     const std::size_t g = static_cast<std::size_t>(all[lt].gang);
     w->debug_set_armory(g, World::kArmoryBomb, 0);

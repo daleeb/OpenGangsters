@@ -12,12 +12,17 @@
 // hair, 8-10 eyes, 11 nose, 12-14 mouth = Entity::face_bits).
 // map+0x16E0 is the section-2 header word +20 (CityGrid::appearance_seed;
 // the 0x450F80 load @0x4514E8), passed in as `seed_bias`.
-// Recode reductions: persons whose +0x24 the scenario loader does
-// not carry (face_bits == 0) keep the id-derived synthetic head / parts;
-// the cell is 64 - the recode's book is the 640x480 design space scaled
-// up (retail's 80-px bank serves its 800-px layout); the kind-0x0F class
-// (econ record +65 for a type-3 home) and the 0x1C/0x1D +0x84 bit-22 arm
-// read class 6 / the id parity (no recode source for either flag).
+// (the arms 0x53D690 takes): the outfit class comes from the person's class byte
+// (core::person_class: 30 the command, 31 a 0x284 lieutenant), the kind-0x0F class from the
+// Clothes byte of a type-3 home (EconRecord::clothes), 0x1C / 0x1D from +0x84 bit 22
+// (Entity::hoods_txt -> 3) else the id parity (odd -> 2, even -> 1, @0x53D7B5-@0x53D7BD); the
+// head / hair / eyes / nose / mouth are +0x24 whatever it holds (a zero word is head 0 with
+// every variant 0): no synthetic face. Residue: class 0x17 / an unknown class reads the compose
+// object's heap address as the class in retail (undefined); the recode keeps 6.
+// (the bank per rung): 640 -> Interface\640\Heads.dat + Faces at 64 px
+// (AppAssets::heads_cat_640), 800 / 1024 -> Interface\800\ at 80 px; the front end's Menu art
+// is not the book's. The business popup's plate is always the 640 bank (dword_7C0018,
+// popup_portrait).
 #pragma once
 
 #include <cstdint>
@@ -26,8 +31,13 @@
 #include "assets/heads/heads.h"
 #include "assets/spr/spr.h"
 #include "core/entity/entity.h"
+#include "core/entity/person_class.h"
+#include "core/map/city_grid.h"
+#include "data/scenario/econ_state.h"
 #include "game/app_assets.h"
 #include "game/ui/book/book_state.h"
+
+namespace goc::core { class World; }
 
 namespace goc::game::ui::book {
 
@@ -37,17 +47,30 @@ namespace goc::game::ui::book {
 const assets::Sprite* cached_portrait(BookState& st, const AppAssets& a,
                                       std::uint32_t seed);
 // The 0x53D690 outfit class of a person kind (+0x0A) — the
-// table; `id` feeds the 0x1C/0x1D parity arm.
+// table; `id` feeds the 0x1C/0x1D parity arm (odd -> 2, even -> 1).
+// Context-free form: no home cell (0x0F -> 6), no bit-22 arm.
 int person_outfit_class(std::uint8_t kind, std::uint32_t id);
+// The full 0x53D690 switch: `cls` = the class byte (core::person_class), the home
+// cell's Clothes byte through `grid` / `econ`, +0x84 bit 22 from `e.hoods_txt`.
+int person_outfit_class(const core::Entity& e, int cls, const core::CityGrid* grid,
+                        const data::EconState* econ);
 // The 0x53D690 appearance of a person (see the file notes).
+// `world` supplies the class context (command, home cell); without it the raw tag stands in.
 assets::Appearance person_appearance(const assets::HeadsCatalog& cat,
                                      const core::Entity& e,
-                                     std::uint32_t seed_bias = 0);
+                                     std::uint32_t seed_bias = 0,
+                                     const core::World* world = nullptr);
 // The cached portrait of a person (cache key id+1, the drag ghost / popup
 // seed convention).
 const assets::Sprite* person_portrait(BookState& st, const AppAssets& a,
                                       const core::Entity& e,
-                                      std::uint32_t seed_bias = 0);
+                                      std::uint32_t seed_bias = 0,
+                                      const core::World* world = nullptr);
+// The street business popup's occupier plate (0x6B4BC0: dword_7C0018, the
+// Interface\640 bank at 64 px whatever the screen size); its own cache key space.
+const assets::Sprite* popup_portrait(BookState& st, const AppAssets& a, const core::Entity& e,
+                                     std::uint32_t seed_bias = 0,
+                                     const core::World* world = nullptr);
 // The portrait seed bias of the world as it is NOW (the section-2
 // header word +20, city+0x16E0; 0 without a grid). Read at use: the shell
 // used to capture it once from the boot scene, so every later session's

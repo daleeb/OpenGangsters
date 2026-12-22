@@ -1,4 +1,5 @@
 #include "game/ui/book/saveload_page.h"
+#include "game/ui/book/lawyer_page.h"
 
 #include <algorithm>
 #include <chrono>
@@ -16,7 +17,10 @@
 #include "game/pixel_font.h"
 #include "game/spr_font.h"
 #include "game/ui/book/objectives_page.h"
+#include "game/ui/book/piece_hit.h"
 #include "game/ui/hud_style.h"
+#include "game/ui/chrome.h"
+#include "game/ui/scaled_blit.h"
 #include "platform/short_date.h"
 
 namespace goc::game::ui::book {
@@ -32,6 +36,36 @@ bool ensure_slot_dir(const std::string& slot_path) {
 using assets::Rgba;
 
 namespace {
+
+// 0x5EC440 opens a type-14 window at record +436. 0x704E30 L406
+// builds button set 0 (0x4A5830,186-211): one centred Buttons fr10,
+// four pixels above the client bottom. Use the book's native chrome tier.
+struct ObjectivesBox {
+    int scale, cw, ch;
+    WidgetRect frame, close, ok;
+};
+
+ObjectivesBox objectives_box(const PageSpace& ps, const AppAssets& a, const ObjectivesPage& page) {
+    const int x = ps.BX(kBOptObjWin);
+    const int y = ps.BY(kBOptObjWin);
+    const int scale = std::max(1, static_cast<int>(ps.s));
+    const int cw = static_cast<int>(kOptObjWinW * ps.s) / scale - 8;
+    const auto* button = a.msgbox_buttons && a.msgbox_buttons->size() > 10
+                             ? &(*a.msgbox_buttons)[10] : nullptr;
+    const int bw = button ? button->w : 55, bh = button ? button->h : 30;
+    // 0x4A5480 L37, 0x4A5830,211: start at the button
+    // height plus 32, add one line until the text fits above that.
+    // 0x738520 changes the extent only. 0x736B90
+    // clips the viewport at the screen edge, not the client.
+    const int width = ps.hi ? kOptObjWinW * 4 / 5 : kOptObjWinW;
+    const int text = ps.W(page.height(ps, width - 16));
+    const int step = std::max(1, ps.W(13) / scale);
+    const int ch = bh + 32 + (text + step * scale - 1) / (step * scale) * step;
+    return {scale, cw, ch, {x, y, (cw + 8) * scale, (ch + 25) * scale},
+            {x + 4 * scale, y, 25 * scale, 21 * scale},
+            {x + (4 + (cw - bw) / 2) * scale, y + (21 + ch - 4 - bh) * scale,
+             bw * scale, bh * scale}};
+}
 
 // A SaveAndLoad.spr record's frame rect on the active rung: the frame's
 // pixel size is set-native (the hi rung's 800 art 1:1 at the page scale,
@@ -506,11 +540,22 @@ void SaveLoadPage::layout_slots(const PageSpace& ps, WidgetList& wl) const {
                 bx_.confirm.text = kOptSaveFailed;
             }
         };
+        // The file operation is DEFERRED two vault updates so the busy plate (fr25)
+        // is on screen while it runs: the new-file Accept (0x5EC440 case 0x67 L246 ->
+        // 0x703F60) and the YES of the load / overwrite question (0x5FF120 @0x5FF354 ->
+        // 0x704150) set busy and step 2 (load) / 5 (save); track() steps 2 -> 3 ->
+        // do_load and 5 -> 6 -> do_save (0x5EC440).
+        const auto defer = [this](int step, std::function<void()> fn) {
+            OptionsState& oo = bx_.st.opt;
+            oo.busy = true;
+            oo.step = step;
+            oo.run = std::move(fn);
+        };
         if (s.opt.slot_mode == 1) {
             bx_.confirm = BookConfirm{};
             bx_.confirm.active = true;
             bx_.confirm.text = kOptLoadAsk;
-            bx_.confirm.on_yes = do_load;
+            bx_.confirm.on_yes = [defer, do_load] { defer(2, do_load); };
         } else if (slot_exists(slot)) {
             char ask[160];
             std::snprintf(ask, sizeof(ask),
@@ -520,9 +565,9 @@ void SaveLoadPage::layout_slots(const PageSpace& ps, WidgetList& wl) const {
             bx_.confirm = BookConfirm{};
             bx_.confirm.active = true;
             bx_.confirm.text = ask;
-            bx_.confirm.on_yes = do_save;
+            bx_.confirm.on_yes = [defer, do_save] { defer(5, do_save); };
         } else {
-            do_save();
+            defer(5, do_save);
         }
     };
     latch_press(accept, kVaultAcceptId);
@@ -544,6 +589,30 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
     BookState& st = bx_.st;
     OptionsState& o = st.opt;
     const AppAssets& a = bx_.app.assets;
+    if (o.objectives) {
+        const auto box = objectives_box(ps, a, objectives_);
+        // 0x4A6060,232-252: close on press, OK on release.
+        const auto close = [this] {
+            bx_.st.opt.objectives = false;
+            bx_.st.opt.objectives_enter = false;
+        };
+        wl.add(400, box.close, close);
+        Widget& ok = wl.add(408, box.ok);
+        ok.on_release = close;
+        latch_press(ok, 408);
+        wl.add(9, box.frame);   // absorb client clicks before the controls underneath
+    }
+    // The curls (0x58F100: tested before every page chain) - the retail boxes
+    // through the button record's face (piece_hit.h). The top curl is the Help
+    // toggle (spread chrome's help_click; 0x5E4500 L405 is not page gated) and the bottom curl is
+    // "Hit the streets!" while planning (0x58F100); neither is a way back to the book page
+    // (retail's vault leaves through its tabs).
+    if (bx_.app.world.planning()) {
+        const auto& lr = book_bank(a, ps.hi, a.mg_lr);
+        piece_hit(ps, lr, kBCurlBot, 123, kCurlBotHit).add(wl, kVaultCurlBotId, [this] {
+            if (hooks_.begin_week) hooks_.begin_week();
+        });
+    }
     // The shared top-tab map stays live on the vault (retail dispatches
     // 700-707 in EVERY page handler; the vault previously ate
     // the strip). The tabs are live: (MgmtBook_CursorForHit
@@ -552,7 +621,8 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
     for (int t = 0; t < 4; ++t) {
         wl.add(700 + t, page_widget(ps, tab_rect_l(t)), [this, t] {
             set_pages(bx_.st, bx_.confirm, kLeftTabPages[t].left,
-                      kLeftTabPages[t].right);
+                      kLeftTabPages[t].right,
+                      page_specialist_retained(bx_.app.world, kLeftTabPages[t].left));
             bx_.cues.play(UiCue::Click);
         });
     }
@@ -768,6 +838,7 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
                 OptionsState& s = bx_.st.opt;
                 if (s.objectives) {
                     s.objectives = false;
+                    s.objectives_enter = false;
                 } else {
                     options_reset(bx_.st);
                     s.objectives = true;
@@ -776,28 +847,28 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
             latch_press(w, kOptObjectivesId);
         }
     }
-    // Curl: back to the book page.
-    const auto curl_back = [this] {
-        set_pages(bx_.st, bx_.confirm, BookLeft::Restore, BookRight::Restore);
-        bx_.cues.play(UiCue::Click);
-    };
-    wl.add(kVaultCurlTopId, page_widget(ps, kCurlTopHit), curl_back);
-    // The bottom curl is widget 400 — while planning
-    // it requests the week ("Begin the Working Week?", 0x5EE370); the
-    // recode's mid-week book keeps the return.
-    wl.add(kVaultCurlBotId, page_widget(ps, kCurlBotHit),
-           [this, curl_back] {
-               if (bx_.app.world.planning() && hooks_.begin_week)
-                   hooks_.begin_week();
-               else
-                   curl_back();
-           });
 }
 
 void SaveLoadPage::track(const PageSpace& ps, float mx, float my, bool lmb) {
     BookState& st = bx_.st;
     OptionsState& o = st.opt;
     const bool up = st.open && st.saveload;
+    // (0x5EC440, the head of the vault's update): a pending load / save steps
+    // 2 -> 3 and 5 -> 6 (the busy plate stays up), then runs on the next update. Leaving the
+    // vault resets the step first (0x703A20), so a deferred operation never runs outside it.
+    if (!up) {
+        o.busy = false;
+        o.step = 0;
+        o.run = nullptr;
+    } else if (o.step == 2 || o.step == 5) {
+        ++o.step;
+    } else if (o.step == 3 || o.step == 6) {
+        std::function<void()> fn = std::move(o.run);
+        o.run = nullptr;
+        o.step = 0;
+        o.busy = false;
+        if (fn) fn();
+    }
     // 0x5EC440: a latched panel button. The id under the pointer
     // differing from the press's drops the latch (lit back to 0, no action); the release
     // with the latch still set runs the action of the id under the pointer.
@@ -855,23 +926,82 @@ void SaveLoadPage::track(const PageSpace& ps, float mx, float my, bool lmb) {
 
 void SaveLoadPage::draw_objectives(const BookPaint& p) const {
     const PageSpace& ps = p.ps;
-    // The 140 popup: a factory window at rect @436 (350x300 native px)
-    // filled by 0x704E30. Recorded reduction: the recode paints the
-    // book's parchment plaque for the window chrome.
-    const int wx = ps.BX(kBOptObjWin), wy = ps.BY(kBOptObjWin);
-    const int ww = ps.hi ? static_cast<int>(kOptObjWinW * ps.s)
-                         : ps.W(kOptObjWinW);
-    const int wh = ps.hi ? static_cast<int>(kOptObjWinH * ps.s)
-                         : ps.W(kOptObjWinH);
-    fill_rect_alpha(p.out, wx, wy, ww, wh, Rgba{212, 196, 160, 255}, 245);
-    outline_rect(p.out, wx, wy, ww, wh, std::max(1, ps.W(2)),
-                 Rgba{74, 58, 30, 255});
+    const auto& a = bx_.app.assets;
+    const auto box = objectives_box(ps, a, objectives_);
+    const auto& r = box.frame;
+    // 0x4A5480 L23,35-44: style 2, fill 245. 0x4A5730 calls
+    // 0x736FA0 (style 2 -> cap 17), then the client and button.
+    const auto paper = a.pal ? (*a.pal)[245] : kCream;
+    fill_rect_alpha(p.out, r.x, r.y, r.w, r.h, paper, 255);
+    draw_chrome_frame(p.out, a, box.scale, r.x, r.y, box.cw, box.ch, 17);
+    const std::size_t face = bx_.st.opt.latch == 408 || bx_.st.opt.objectives_enter ? 11u : 10u;
+    const auto& ok = box.ok;
+    if (a.msgbox_buttons && face < a.msgbox_buttons->size())
+        draw_sprite_scaled(p.out, (*a.msgbox_buttons)[face], ok.x, ok.y, ok.w, ok.h);
     // The content in 640-design units (the hi rung's 800 berth / 1.25).
     const int x6 = ps.hi ? kBOptObjWin.x8 * 4 / 5 : kBOptObjWin.x6;
-    const int y6 = ps.hi ? kBOptObjWin.y8 * 4 / 5 : kBOptObjWin.y6;
+    const int y6 = static_cast<int>(static_cast<float>(r.y - ps.oy) / ps.ts);
     const int w6 = ps.hi ? kOptObjWinW * 4 / 5 : kOptObjWinW;
-    const int h6 = ps.hi ? kOptObjWinH * 4 / 5 : kOptObjWinH;
-    objectives_.draw_at(p, x6 + 8, y6 + 6, w6 - 16, y6 + h6 - 14);
+    const int top = static_cast<int>(static_cast<float>(25 * box.scale) / ps.ts);
+    const int limit = static_cast<int>(static_cast<float>(ok.y - ps.oy) / ps.ts) - 16;
+    objectives_.draw_at(p, x6 + 8, y6 + top, w6 - 16, limit);
+}
+
+// . The vault's records (exe 0x7AA38E.. at 640, 0x7AF07E.. at 800):
+//  - a piece button ({x, y, bank 22, three frames, widget, help, tooltip}) is hit by 0x62A6C0, which
+//    stores the record's tooltip id (+5052 = rec +12) and the anchor (record x + 5, record y - 10)
+//    (+260 / +264) BEFORE the state test, so a greyed (state 2) button still names itself;
+//  - a slot row (name @444 + 20i and date @684 + 20i: {x, y, w, h, ..., widget 109 + i, help, tooltip
+//    458}) is hit by 0x62A800, which stores tooltip 458 and the anchor (x, y + h + 5).
+// The tooltip id's caption is Tooltips.dat row id - 1 (452 "Save Game" .. 498 "Test SFX's", 67
+// "Objectives", 457 "Game Slot"). The knobs 133 / 134 are not piece records with a tooltip and the
+// track rows 135-138 carry tooltip 0 (the exe's record bytes), so those show none.
+void SaveLoadPage::post_tips(const PageSpace& ps, float mx, float my) const {
+    BookState& st = bx_.st;
+    if (st.opt.busy) return;   // 0x42B940(0): no tip while a save / load is pending
+    const auto& tips = bx_.app.assets.tooltips;
+    WidgetList wl;
+    layout(ps, wl);
+    const Widget* w = wl.at(mx, my);
+    if (w == nullptr) return;
+    struct Piece {
+        int widget, tip;
+        const B* rec;
+    };
+    static const Piece kPieces[] = {
+        {kVaultSaveId, 453, &kBSaveTag},    {kVaultLoadId, 454, &kBLoadTag},
+        {kVaultAcceptId, 456, &kBOptAccept}, {kVaultRejectId, 457, &kBOptReject},
+        {kOptRestartId, 495, &kBOptRestart}, {kOptNewCityId, 496, &kBOptNewCity},
+        {kOptQuitGameId, 497, &kBOptQuitGame}, {kOptQuitId, 485, &kBOptQuitBtn},
+        {kOptVolumeId, 486, &kBOptVolBtn},  {kOptCdId, 487, &kBOptCdBtn},
+        {kOptRandomId, 488, &kBOptRandom},  {kOptRandomId + 1, 489, &kBOptCont},
+        {kOptRandomId + 2, 490, &kBOptRepeat}, {kOptGameAmbId, 491, &kBOptGameAmb},
+        {kOptIfaceAmbId, 492, &kBOptIfaceAmb}, {kOptMuteSfxId, 493, &kBOptMuteSfx},
+        {kOptMuteCdId, 494, &kBOptMuteCd},  {kOptTestId, 499, &kBOptTest},
+        {kOptObjectivesId, 68, &kBOptObjBtn},
+    };
+    const auto text = [&](int tip) -> const std::string* {
+        const std::size_t row = static_cast<std::size_t>(tip - 1);
+        return row < tips.size() && !tips[row].empty() ? &tips[row] : nullptr;
+    };
+    for (const Piece& pc : kPieces) {
+        if (w->id != pc.widget) continue;
+        const std::string* t = text(pc.tip);
+        if (t == nullptr) return;
+        const int cx = (ps.hi ? pc.rec->x8 : pc.rec->x6) + 5;
+        const int cy = (ps.hi ? pc.rec->y8 : pc.rec->y6) - 10;
+        const int ax = ps.hi ? ps.ox + static_cast<int>(static_cast<float>(cx) * ps.s) : ps.X(cx);
+        const int ay = ps.hi ? ps.oy + static_cast<int>(static_cast<float>(cy) * ps.s) : ps.Y(cy);
+        tip_post(st, pc.widget, ax, ay, *t, BookState::kTipPlate);
+        return;
+    }
+    // 0x592450: the walk covers 10 rows in the save list (mode 4), 12 in the load list.
+    if (w->id >= kVaultSlotId0 && w->id < kVaultSlotId0 + (st.opt.slot_mode == 4 ? 10 : 12)) {
+        const std::string* t = text(kSlotTip);
+        if (t == nullptr) return;
+        const int below = ps.hi ? static_cast<int>(5.0f * ps.s) : ps.W(5);
+        tip_post(st, w->id, w->rect.x, w->rect.y + w->rect.h + below, *t, BookState::kTipPlate);
+    }
 }
 
 void SaveLoadPage::draw(const BookPaint& p, float mx, float my) const {
@@ -1012,8 +1142,14 @@ void SaveLoadPage::draw(const BookPaint& p, float mx, float my) const {
             }
             // Accept's dead face (state 2, U13) is its normal frame 28: the
             // record +62 piece3 triple is 28 / 30 / 28.
-            p.put_hotB(a.sav_bank, 28, kBOptAccept);
-            p.put_hotB(a.sav_bank, 29, kBOptReject);
+            if (o.busy) {
+                // 0x4780F0, record +304 (SaveAndLoad fr25 at the Accept
+                // berth) replaces Accept / Reject while a save or load is pending.
+                p.put_hotB(a.sav_bank, 25, kBOptBusy);
+            } else {
+                p.put_hotB(a.sav_bank, 28, kBOptAccept);
+                p.put_hotB(a.sav_bank, 29, kBOptReject);
+            }
         }
     }
     if (o.objectives) draw_objectives(p);

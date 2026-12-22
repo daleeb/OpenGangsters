@@ -218,6 +218,7 @@ GOC_TEST(pt4_dead_capo_on_a_job_heir_and_men_back_in_the_pool_at_the_rollover) {
     EXPECT_EQ(static_cast<int>(all[heir].raw_tag), 28);
     EXPECT_EQ(static_cast<int>(all[heir].type_index), 28);
     // 0x45C970 on the fallen lieutenant's +0x1C0.
+    EXPECT(all[heir].team_head_seq > 0);
     EXPECT_EQ(all[heir].crew_leader_index1, static_cast<std::uint32_t>(t.lt) + 1);
     EXPECT_EQ(all[heir].squad.size(), 2u);
     for (std::size_t k = 1; k < 3; ++k) {
@@ -392,7 +393,10 @@ GOC_TEST(pt4_dead_lieutenant_keeps_his_tab_until_the_rollover) {
     EXPECT_EQ(w->team_size(t.lt), team0 + 1);
     // The card's verbs that need a live man stay refused (CHOICES, retail not read).
     EXPECT_EQ(w->demote_lieutenant(t.lt), -1);
-    EXPECT(!w->card_kill(t.lt));
+    // Re-pin (0x67C7B0: no life test on the card's Kill): the dead tab's Kill
+    // is accepted and delists him now (was: refused until the rollover).
+    EXPECT(w->card_kill(t.lt));
+    EXPECT(all[t.lt].delisted);
     w->debug_run_weekly_crew_morale();
     EXPECT(!goc::core::is_command_tab(*w, hg, t.lt));
     EXPECT(all[t.lt].delisted);
@@ -424,7 +428,7 @@ GOC_TEST(pt4_v106_delisted_round_trip) {
     w->debug_kill_person(static_cast<std::uint32_t>(tabs[0]) + 1, 2);
     w->debug_kill_person(static_cast<std::uint32_t>(tabs[1]) + 1, 2);
     all[tabs[0]].delisted = true;   // released at a rollover
-    const std::string path = (fs::temp_directory_path() / "pt4_v106.gocs").string();
+    const std::string path = goctest::temp_fixture("pt4_v106");
     EXPECT(goc::core::save_world_state(*w, "Scene1", path));
     auto w2 = pt4_scene1();
     EXPECT(w2 != nullptr);

@@ -71,6 +71,21 @@ inline bool on_payroll_of(const Entity& officer, int g) {
     return g >= 0 && g < 4 && (officer.payroll_flags & (1u << g)) != 0;
 }
 
+// 0x760690 L30/40 -> 0x51B610. Test the occupant before resolving +0x88.
+inline bool police_offer_blocked(const Entity& p, int g) {
+    return g >= 0 && g < 4 && (p.police_offer_mask & (1u << g)) != 0;
+}
+
+// vt+0x104: a direct offer to a constable marks him BEFORE forwarding to
+// his squad, even if no squad answers (0x51B030). The ring search
+// normally returns the head directly (0x760690 L31/42): 0x74A090
+// does not write this byte, even on refusal.
+inline std::uint32_t police_consent_head(Entity& recipient, std::uint32_t self1, int g) {
+    if (recipient.raw_tag != 17) return self1;
+    if (g >= 0 && g < 8) recipient.police_offer_mask |= static_cast<std::uint8_t>(1u << g);
+    return recipient.squad_index1;
+}
+
 // 0x75D3B0: put `officer_index` on `lawyer`'s payroll for the lawyer's
 // gang. Returns false (and changes nothing) when the officer already
 // carries the gang's flag A or the inputs are invalid.

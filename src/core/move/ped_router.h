@@ -17,10 +17,12 @@
 // candidate, because the roll is what keeps a walker on the pavement half of
 // a lane cell: a lane cell is half pavement, half carriageway. Reductions,
 // each named at its site: the crawler's rand % 2 (0x712500, call tag 6) and
-// the lane roll's rand % 12 (call tag 0x14) are pure hashes of the caller's
-// salt (no RNG draw — the v0.13.44 doctrine the street look follows); the
-// 8 px corner cuts of 0x563670 are not ported; a route any part of which
-// fails returns false and the caller keeps its own planner.
+// the lane roll's rand % 12 (call tag 0x14) are draws on the shared stream
+// when the router is given one (drawing(): a walk's push, MovementSystem::
+// ped_path, round 11) and pure hashes of the caller's salt otherwise (a
+// probe, the squad's re-derived prefix route_goals / snap_toward / lane_far);
+// 0x563670 runs at the five callers (MovementSystem::cut_corners) after
+// the route has been built. A route any part of which fails returns false.
 #pragma once
 
 #include <cstdint>
@@ -28,6 +30,7 @@
 
 #include "core/map/city_grid.h"
 #include "core/move/river_course.h"
+#include "core/rng/rng.h"
 
 namespace goc::core {
 
@@ -65,9 +68,17 @@ public:
     PedRouter(const CityGrid& g, const RiverCourse& rc, std::uint32_t salt)
         : g_(g), rc_(rc), salt_(salt) {}
 
-    // 0x564060 between two type-0 cells, a6 = the flags word (0 = road-net
-    // cells crossable too; 1 = pavement only — order flag bit 3 via
-    // 0x568870). The goals in push order (the last pushed walks first).
+    // A router that PUSHES a walk (0x564060 inside the man's update) draws its
+    // rolls (0x712500 call tag 6, rand % 2; tag 0x14, rand % 12) on the shared stream; a router built to
+    // probe (no rng) keeps the salt's hash, so a probe is deterministic and takes no draw.
+    PedRouter& drawing(IRng* rng) {
+        rng_ = rng;
+        return *this;
+    }
+
+    // The last argument to 0x564850 gates road-net cells (0 admits them).
+    // 0x564060 L98 passes 1 through 0x5642C0 for ordinary person routes.
+    // The goals are in push order (the last pushed walks first).
     bool route(int fx, int fy, int tx, int ty, int a6);
     // The same with the real Pos6 ends (a walker's sub bytes, a door point). M4: an end off
     // its walkable quadrant is snapped by 0x608140 towards the other end, a near pair with a
@@ -123,6 +134,7 @@ private:
     const CityGrid& g_;
     const RiverCourse& rc_;
     std::uint32_t salt_ = 0;
+    IRng* rng_ = nullptr;
     std::uint32_t rolls_ = 0;
     std::uint32_t lane_rolls_ = 0;
     std::vector<PedGoal> goals_;

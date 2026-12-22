@@ -66,6 +66,22 @@ struct ChurnMoneyHooks {
     std::function<void(Cell&)> premises_money;
 };
 
+// (GOCS v277 placeholder): the shop keeper of 0x6268D0 L65 / 0x58E9A0 L59. While a scope is
+// alive the churn builders (develops, the size-3 / 8 / 9 families, the Set Up builds) run retail's
+// order for a master: the look, then the keeper (`hook`: new M 0x5A1580, init 0x5A2CD0, install,
+// the +0x20 baseline), then rand(0x1A3) and rand(0x1A5) (the type-9 estate rolls neither). No
+// scope = the pre-v277 order (the two rolls, then the look, no keeper draws), which direct
+// callers (tests, pre-v277 worlds) keep.
+class ShopKeeperScope {
+public:
+    explicit ShopKeeperScope(const std::function<void(Cell&)>* hook);
+    ~ShopKeeperScope();
+    ShopKeeperScope(const ShopKeeperScope&) = delete;
+    ShopKeeperScope& operator=(const ShopKeeperScope&) = delete;
+private:
+    const std::function<void(Cell&)>* prev_;
+};
+
 // The §4 kind picker for one block. Returns the economics kind, or
 // state.empty_land_index() when no candidate qualifies.
 int pick_business_kind(const CityGrid& grid, const data::EconState& st,
@@ -87,8 +103,7 @@ bool demolish_master(CityGrid& grid, data::EconState& st, std::size_t ci, bool c
 // common tail SetOwner(gang) @0x558B1B) with the 4-week churn cooldown
 // (SetTimer(4) @0x558C1F), the occupier is evicted (vt+0xF0). Handles the
 // type-3/9 business masters (NP -= 64 like demolish_master) and the type-6/7
-// warehouse/charity compounds (their retail arm masks the whole type; the
-// recode carries no NP rows for them — documented reduction). Returns false
+// warehouse block or individual charity (one NP debit, floor 32). Returns false
 // when the cell is not a standalone master of those families.
 bool demolish_for_shutdown(CityGrid& grid, data::EconState& st, std::size_t ci,
                            int keep_gang);
@@ -107,9 +122,8 @@ bool build_business_on_lot(CityGrid& grid, data::EconState& st, std::size_t ci,
 // SetOwner @0x558B1B, SetTimer(4) @0x558C1F, the crime
 // rubble). a raid reaches 0x557AF0
 // through 0x584940's window bit 0x80 and the per-block pass 0x557A40
-// (World::weekly_raze_pass calls this after remove_premises). Only a
-// cell on the churn log (one the settle converted); false otherwise or when
-// the cell is not an empty type-2.
+// (World::weekly_raze_pass calls this after remove_premises). The cell must
+// be an empty type-2, whether authored or built during play.
 bool raze_premises_cell(CityGrid& grid, std::size_t ci, int keep_gang);
 
 // (3): the Set Up order's legal build,
@@ -142,8 +156,12 @@ bool churn_line_build(CityGrid& grid, data::EconState& st, std::size_t blk, int 
 // S40: 0x556110 case 7, the charity Set Up: the Lot at `ci` becomes a type-7 cell of
 // sub-kind `sub` (0 soup kitchen / 1 church / 2 orphanage) with the charity row's works
 // stanza; zone 15..18 when outside. False when `ci` is not a Lot.
+// B-KITCHEN-BUILDERS (GOCS v276 placeholder): `keeper`, when set, is 0x55E8B0's sub-0 tail
+// (new M 0x5A1580, its init 0x5A2CD0 on the world stream, the install vt+0xAC); empty = the
+// pre-v276 build, which made no record.
 bool build_charity_order(CityGrid& grid, data::EconState& st, std::size_t ci, int sub,
-                         IRng& rng, const AppearanceRegistry* reg);
+                         IRng& rng, const AppearanceRegistry* reg,
+                         const std::function<void(Cell&)>& keeper = {});
 
 // One weekly churn pass over every block (§3): Lot timer decrements, then
 // the per-cell switch in engine order — Lots develop, premises cells run

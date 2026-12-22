@@ -48,7 +48,11 @@ std::optional<goc::core::World> scene1_world() {
 GOC_TEST(p2_cars_cross_the_avenue_bands_0x5F6880) {
     auto w = scene1_world();
     if (!w) return;
-    constexpr int kPeriod = 200, kGap = 8, kTicks = 4800;   // one retail day
+    // Two retail days (re-staged at gaptraffic r14): Scene1's lists hold 59 vans and 52 cars, and
+    // about 9 cars carry the K21 stop bit (0x610430 / 0x611300 L264), so ~43 cars move per sample
+    // (retail's probe: 42-43 moving of 52 listed, vehicles_retail_scene1.txt):
+    // one day's 24 samples put the tag-13 count at ~1,030, on the 1,000 floor by luck.
+    constexpr int kPeriod = 200, kGap = 8, kTicks = 9600;
     struct V {
         std::size_t idx;
         int tag, x, y, sx, sy;

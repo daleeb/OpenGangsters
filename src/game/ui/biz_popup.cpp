@@ -45,6 +45,100 @@ int trading_slot_state(const core::Cell* cell) {
 
 }  // namespace
 
+int occ_half_stars(int organisation, int business) {
+    static const int kHalfStars[16] = {1, 2, 2, 3, 3, 4, 4, 5, 6, 7, 8, 8, 8, 9, 10, 10};
+    const int idx = static_cast<std::uint8_t>((organisation + business) >> 1) >> 2;
+    if (idx < 16) return kHalfStars[idx];
+    switch (idx) {   // the open path's stack frame past the table (see the header)
+        case 16: return 0x5C;
+        case 17: return 0x09;
+        case 18: return 0x6B;
+        case 19: return 0x00;
+        case 24: return 0x0B;
+        case 25: return 0x2F;
+        case 26: return 0x75;
+        case 27: return 0x00;
+        default: return 10;   // CAPTURE-RESIDUE: heap addresses / untraced frames
+    }
+}
+
+const BizSnap& BizPopupWindow::populate_snap(const core::Cell* cell) const {
+    if (wq_.biz_snap_stale(snap_, cell)) {
+        snap_ = wq_.biz_populate(cell);
+        stars_ = -2;
+    }
+    return snap_;
+}
+
+void BizPopupWindow::close_window(Selection& sel) {
+    if (!sel.active) return;
+    if (state.mode == 4) commit_wage(sel);
+    state.mode = 1;
+    state.confirm_text.clear();
+    sel.active = false;
+}
+
+bool BizPopupWindow::confirm_page(const BizLayout& L) const {
+    return L.strip && (state.mode == 2 || state.mode == 3 || state.mode == 5);
+}
+
+// The rows the body prints: the business / premises text, or on a confirm page the question.
+std::vector<BizLine> BizPopupWindow::body_rows_for(const Selection& s,
+                                                   const core::Cell* cell) const {
+    const bool strip = s.info.is_business && cell != nullptr && wq_.biz_ours(cell);
+    if (strip && (state.mode == 2 || state.mode == 3 || state.mode == 5)) {
+        std::vector<BizLine> q;
+        for (const std::string& l : wrap_text(font_ptr(app_.assets), state.confirm_text, kBizW - 8))
+            q.push_back({l, {10, 10, 10, 255}});
+        return q;
+    }
+    const auto* font = font_ptr(app_.assets);
+    const int width = kBizW - 8;
+    auto rows = wq_.biz_body_lines(s.info, cell, font, width, &populate_snap(cell));
+    // 0x6B1840 L579–591 / 734–746 feeds three colours to the same
+    // cursor. 0x6A3380 L49–95 wraps at word boundaries. Measure the
+    // whole sentence, then put each fragment back in its original ink.
+    std::vector<BizLine> out;
+    for (auto& row : rows) {
+        if (row.runs.empty()) {
+            out.push_back(std::move(row));
+            continue;
+        }
+        std::string text = row.text;
+        for (const auto& run : row.runs) text += run.first;
+        std::size_t pos = 0;
+        for (const auto& line : wrap_text(font, text, width)) {
+            const std::size_t end = pos + line.size();
+            BizLine part{pos < row.text.size() ? row.text.substr(pos, line.size()) : "", row.col};
+            std::size_t offset = row.text.size();
+            for (const auto& [run, colour] : row.runs) {
+                const auto begin = std::max(pos, offset);
+                const auto stop = std::min(end, offset + run.size());
+                if (begin < stop)
+                    part.runs.emplace_back(run.substr(begin - offset, stop - begin), colour);
+                offset += run.size();
+            }
+            out.push_back(std::move(part));
+            pos = end + 1;   // skip the space at the break
+        }
+    }
+    return out;
+}
+
+// GAPBOOK: the confirm button `i` (0 Yes, 1 No) - Buttons.spr frame 6 / 8 at client (10, 120) /
+// (w - 64, 120). False without the bank (asset-less boots keep no buttons).
+bool BizPopupWindow::confirm_btn_rect(int i, int cx0, int cy0, int S, int& x, int& y, int& w,
+                                      int& h) const {
+    const auto& bank = app_.assets.msgbox_buttons;
+    const std::size_t fr = i == 0 ? 6 : 8;
+    if (!bank || bank->size() <= fr + 1) return false;
+    x = cx0 + (i == 0 ? 10 : kBizW - 64) * S;
+    y = cy0 + 120 * S;
+    w = (*bank)[fr].w * S;
+    h = (*bank)[fr].h * S;
+    return true;
+}
+
 BizLayout BizPopupWindow::layout_for(const Selection& s,
                                      const core::Cell* cell) const {
     BizLayout L;
@@ -60,20 +154,21 @@ BizLayout BizPopupWindow::layout_for(const Selection& s,
               s.info.type == 6 || s.info.type == 7;
     L.content_y = L.strip ? kBizStripH : 0;
     L.header_x = L.photo ? 70 : 4;
-    L.body_y = L.content_y + (L.photo ? 68 : 22);
-    L.body_rows = static_cast<int>(
-        wq_.biz_body_lines(s.info, cell, font_ptr(app_.assets), kBizW - 8)
-            .size());
+    // 0x6B1840 L176/579/734 sets the body cursor below the buttons.
+    L.body_y = L.content_y + (L.photo ? 75 : 22);
+    L.body_rows = static_cast<int>(body_rows_for(s, cell).size());
     int bottom = L.body_y + L.body_rows * row_h_;
     if (state.mode == 4 && L.strip) {
         L.cluster_y = bottom + 4;
         bottom = L.cluster_y + kBizClusterH;
     }
-    // The confirm pages (modes 2/3/5) berth their question +
-    // Yes/No pair in the same cluster band the wage page uses.
-    if ((state.mode == 2 || state.mode == 3 || state.mode == 5) && L.strip) {
-        L.cluster_y = bottom + 4;
-        bottom = L.cluster_y + kBizConfirmH;
+    // GAPBOOK: a confirm page (modes 2 / 3 / 5) is the question in place of
+    // the body (0x6B1840) and a client of height 148 (0x405FCE(w, 148) when it is not);
+    // its Yes / No are Buttons.spr frames 6 / 8 at (10, 120) / (w - 64, 120) (0x6B05A0, drawn by
+    // 0x6B09B0 through 0x5F9B10, frame + 1 while pressed).
+    if (confirm_page(L)) {
+        L.ch = kBizConfirmClientH;
+        return L;
     }
     L.ch = std::max(kBizH, bottom + (row_h_ + 4) + 2);
     return L;
@@ -230,8 +325,9 @@ void BizPopupWindow::draw(FrameContext& fc) {
     // "avg(fire, drive)" read with stealth for driving was wrong on both
     // bytes). Skill bytes are authored 0..63 (the 0x627A20 runner formula
     // divides the same two-skill sum by 126), so >>2 is the retail banding;
-    // a band past the 16-entry table (retail reads past its stack copy)
-    // clamps at the top. Occupier = the cell's runner person.
+    // a band past the 16-entry table: occ_half_stars (retail reads its stack frame, no
+    // clamp;).
+    // Occupier = the cell's runner person.
     if (L.photo && intel && cell && cell->runner_entity != 0 && bizwin_bank &&
         bizwin_bank->size() > 11) {
         const auto& all_e = app_.world.entities().all();
@@ -249,11 +345,9 @@ void BizPopupWindow::draw(FrameContext& fc) {
             if (re.kind == core::EntityKind::Person && re.alive && !command &&
                 (re.raw_tag == 28 || re.raw_tag == 29 || re.raw_tag == 31) &&
                 re.identity_known_to(human)) {
-                static const int kHalfStars[16] = {1, 2, 2, 3, 3, 4, 4, 5,
-                                                   6, 7, 8, 8, 8, 9, 10, 10};
-                const int band = std::clamp(
-                    ((re.organisation + re.business) / 2) >> 2, 0, 15);
-                const int hs = kHalfStars[band];
+                // +0x1A8 is the populate's snapshot, with retail's unclamped table read.
+                if (stars_ == -2) stars_ = occ_half_stars(re.organisation, re.business);
+                const int hs = stars_;
                 const goc::assets::Sprite& fst = (*bizwin_bank)[10];
                 const goc::assets::Sprite& hst = (*bizwin_bank)[11];
                 int stx = cx0 + 70 * S;
@@ -324,16 +418,26 @@ void BizPopupWindow::draw(FrameContext& fc) {
         // Body rows: one string per row slot, clamped above the foot.
         const int max_y = cy0 + (ch - kBizStatusH - kBizRowH) * S;
         int ty = cy0 + L.body_y * S;
-        for (const BizLine& l :
-             wq_.biz_body_lines(s.info, cell, font_ptr(A), kBizW - 8)) {
+        for (const BizLine& l : body_rows_for(s, cell)) {
             if (ty > max_y) break;
             ui_font->draw(out, cx0 + 4 * S, ty, l.text, l.col, S);
+            if (!l.runs.empty()) {   // GAPBOOK: the paying row's coloured runs
+                int rx = ui_font->text_width(l.text);
+                for (const auto& [rt, rc] : l.runs) {
+                    ui_font->draw(out, cx0 + (4 + rx) * S, ty, rt, rc, S);
+                    rx += ui_font->text_width(rt);
+                }
+            }
+            if (!l.value.empty()) {
+                // The row's five glyphs (0x6A3380): each steps to the next 16 px column.
+                int tx = ui_font->text_width(l.text);
+                for (int k = 0; k < 5; ++k) tx = (tx / 16 + 1) * 16;
+                ui_font->draw(out, cx0 + (4 + tx) * S, ty, l.value, l.col, S);
+            }
             ty += kBizRowH * S;
         }
-        // Status feedback: its own reserved slot at the panel foot.
-        if (!state.status.empty())
-            ui_font->draw(out, cx0 + 4 * S, cy0 + (ch - kBizStatusH) * S,
-                          state.status, Rgba{158, 23, 29, 255}, S);
+        // No status line - the panel has none in retail (0x6B3DE0 prints nothing; the
+        // foot reservation stays until the layout item).
     }
     // ---- manager-wage page (mode 4, §8.5 widgets 199/200; -1:
     // retail draws the mgmt slider template + two spinner arrows over
@@ -362,35 +466,16 @@ void BizPopupWindow::draw(FrameContext& fc) {
         ui_font->draw_centred(out, cx0 + 50 * S, ry + 22 * S, lv, ink, S);
         ui_font->draw(out, cx0 + 100 * S, ry + 22 * S, "a week", ink, S);
     }
-    // ---- confirm pages (modes 2/3/5 — the retail in-panel confirm with
-    // Yes 411 / No 412; question strings from the body builder 0x6B1840:
-    // "Do you really want to shut down this business?" / "...sell for
-    // $N?" / '...sack "Nick" Surname?').
-    if ((state.mode == 2 || state.mode == 3 || state.mode == 5) &&
-        L.cluster_y > 0 && ui_font) {
-        const int ry = cy0 + L.cluster_y * S;
-        fill_rect(out, cx0 + 2 * S, ry, (kBizW - 8) * S, kBizConfirmH * S,
-                  Rgba{222, 212, 190, 255});
-        outline_rect(out, cx0 + 2 * S, ry, (kBizW - 8) * S,
-                     kBizConfirmH * S, 1, Rgba{60, 50, 30, 255});
-        std::vector<std::string> ql =
-            wrap_text(font_ptr(A), state.confirm_text, kBizW - 20);
-        if (ql.size() > 2) ql.resize(2);
-        int qy = ry + 3 * S;
-        for (const std::string& q : ql) {
-            ui_font->draw(out, cx0 + 8 * S, qy, q, ink, S);
-            qy += kBizRowH * S;
+    // ---- confirm pages (modes 2/3/5): the question is the body (above); the Yes / No buttons are
+    // Buttons.spr frames 6 / 8 (0x6B05A0 / 0x5F9B10; retail draws frame + 1 while held).
+    if (confirm_page(L)) {
+        const auto& bank = A.msgbox_buttons;
+        for (int i = 0; i < 2; ++i) {
+            int bx = 0, by = 0, bw = 0, bh = 0;
+            if (!confirm_btn_rect(i, cx0, cy0, S, bx, by, bw, bh)) break;
+            const std::size_t fr = i == 0 ? 6u : 8u;   // CHOICE: the held frame + 1 is not drawn
+            draw_sprite_scaled(out, (*bank)[fr], bx, by, bw, bh);
         }
-        const auto plate = [&](int bx2, const char* t) {
-            fill_rect(out, bx2, ry + 38 * S, 48 * S, 18 * S,
-                      Rgba{206, 196, 174, 255});
-            outline_rect(out, bx2, ry + 38 * S, 48 * S, 18 * S, 1,
-                         Rgba{60, 50, 30, 255});
-            ui_font->draw_centred(out, bx2 + 24 * S, ry + 38 * S + 4 * S, t,
-                                  ink, S);
-        };
-        plate(cx0 + 36 * S, "YES");    // widget 411
-        plate(cx0 + 132 * S, "NO");    // widget 412
     }
 }
 
@@ -418,6 +503,22 @@ bool BizPopupWindow::btn_mask_hit(int i, float mx, float my, int cx0,
 // Widget under the cursor, mirroring the click path's rects: strip slots
 // -> 100..103, triplet -> 408/409/410 (0 = none). The captions are the
 // retail Tooltips.dat ids (3).
+// GAPBOOK: the popup's vt+0x78 0x6B0FA0 - 100 -> 511, 101..103 ->
+// 512..514, 408..410 -> 515..517, the title 402 and the client 9 -> 507, a disabled button
+// (zone 11) -> 523.
+int BizPopupWindow::help_id_at(const FrameContext& fc, float x, float y) const {
+    if (!fc.sel.active || state.x < 0) return 0;
+    const int S = fc.wnd_scale;
+    const int id = widget_at(fc.sel, x, y, S);
+    if (id == 100) return 511;
+    if (id >= 101 && id <= 103) return 511 + (id - 100);
+    if (id >= 408 && id <= 410) return 515 + (id - 408);
+    const int c = hit(fc, x, y);
+    if (c == 8 && y >= state.y + 21 * S) return 523;   // an arrow over the client: a dead plate
+    if (c == 8) return 0;                              // the close box (400)
+    return 507;
+}
+
 int BizPopupWindow::widget_at(const Selection& s, float mx, float my,
                               int S) const {
     if (!s.active || state.x < 0 || state.dragging) return 0;
@@ -524,7 +625,6 @@ void BizPopupWindow::issue(int kind, const Selection& s, const char* verb) {
     const std::size_t u = wq_.popup_unit(roster_, roster_sel_);
     const core::Cell* cc = wq_.biz_cell(s.fc, s.fr);
     if (u == SIZE_MAX || !cc) {
-        state.status.clear();   // Retail refuses without text
         cues_.play(UiCue::Invalid);
         return;
     }
@@ -537,17 +637,20 @@ void BizPopupWindow::issue(int kind, const Selection& s, const char* verb) {
     // the armed click (the begin-week muster releases it).
     app_.cmd.issue_order({static_cast<std::uint32_t>(human_gang_slot(app_.world)),
                           static_cast<std::uint32_t>(u), o});
-    state.status = std::string(verb) + " ordered.";
+    (void)verb;   // No "<verb> ordered." line
     cues_.play(UiCue::Click);
 }
 
 void BizPopupWindow::commit_wage(const Selection& s) {
     const std::size_t mi = wq_.biz_manager(s.fc, s.fr);
     if (mi == SIZE_MAX) return;
+    // A mobile-list manager can have a zero live word and a nonzero
+    // authored wage. Do not turn an untouched display into a pay change.
+    const auto& manager = app_.world.entities().all()[mi];
+    if (manager.wage == 0 && manager.paid_wage() == state.wage) return;
     const CmdResult r = app_.cmd.set_manager_wage(
         {static_cast<std::uint32_t>(mi), state.wage});
-    state.status = "Wage set: " +
-                   format_money(static_cast<long long>(r.amount)) + "/wk";
+    (void)r;   // No "Wage set" line
 }
 
 std::string BizPopupWindow::header_text(const Selection& s, int& ink_index) const {
@@ -639,6 +742,23 @@ void BizPopupWindow::spin_repeat(const platform::InputFrame& in, double dt,
 // dead zone 11 - into deny 9; enabled widgets keep the arrow 8; the movable
 // title shows the move arrows (402 -> 11). Slot/button liveness mirrors the
 // click path and the draw-side state plates exactly.
+void BizPopupWindow::layout(const FrameContext& fc) {
+    const Selection& s = fc.sel;
+    up_ = s.active;
+    if (!s.active) {
+        last_cell_ = nullptr;
+        last_fc_ = last_fr_ = -1;
+        return;
+    }
+    const core::Cell* cell = wq_.biz_cell(s.fc, s.fr);
+    const bool moved = cell ? cell != last_cell_
+                            : (last_cell_ != nullptr || s.fc != last_fc_ || s.fr != last_fr_);
+    if (moved) stamp_ = next_open_stamp();
+    last_cell_ = cell;
+    last_fc_ = s.fc;
+    last_fr_ = s.fr;
+}
+
 int BizPopupWindow::hit(const FrameContext& fc, float mx3, float my3) const {
     const Selection& sel = fc.sel;
     if (!sel.active || state.x < 0) return -1;
@@ -720,7 +840,6 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
         // 400 closes).
         if (state.mode == 4) commit_wage(sel);
         state.mode = 1;
-        state.status.clear();
         state.confirm_text.clear();
         sel.active = false;
         cues_.play(UiCue::Click);
@@ -736,14 +855,15 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
         const int cx0 = static_cast<int>(state.x) + 4 * S;
         const int cy0 = static_cast<int>(state.y) + 21 * S;
         const core::Cell* cc = wq_.biz_cell(sel.fc, sel.fr);
-        if (L.cluster_y > 0 && cc) {
-            const int ry = cy0 + L.cluster_y * S;
-            const auto plate_hit = [&](int bx2) {
-                return click_x >= bx2 && click_x < bx2 + 48 * S &&
-                       click_y >= ry + 38 * S && click_y < ry + 56 * S;
+        if (confirm_page(L) && cc) {
+            // GAPBOOK: the Buttons.spr frame rects (0x6B05A0), Yes then No.
+            const auto plate_hit = [&](int i) {
+                int bx = 0, by = 0, bw = 0, bh = 0;
+                if (!confirm_btn_rect(i, cx0, cy0, S, bx, by, bw, bh)) return false;
+                return click_x >= bx && click_x < bx + bw && click_y >= by && click_y < by + bh;
             };
             const int human = human_gang_idx(app_.world);
-            if (plate_hit(cx0 + 36 * S)) {   // YES (411)
+            if (plate_hit(0)) {   // YES (411)
                 // The SELECTED cell: the commands resolve its master + the
                 // shared deny lines.
                 const CellGangCmd at{static_cast<std::uint32_t>(sel.fc),
@@ -751,37 +871,20 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
                                      human};
                 if (state.mode == 2) {
                     const CmdResult r = app_.cmd.book_shutdown(at);
-                    state.status =
-                        r.ok ? std::string("Shutdown agreed - closing this "
-                                           "week.")
-                             : r.reason;
+                    (void)r;   // No status text (retail's feedback is the rebuilt body)
                 } else if (state.mode == 3) {
                     const CmdResult r = app_.cmd.book_sale(at);
-                    if (r.ok) {
-                        char line[64];
-                        std::snprintf(line, sizeof(line),
-                                      "Sale agreed: $%d at the week's end.",
-                                      static_cast<int>(r.amount));
-                        state.status = line;
-                    } else {
-                        state.status = r.reason;
-                    }
+                    (void)r;   // No status text
                 } else {
                     const CmdResult r = app_.cmd.sack_manager(at);
-                    if (r.ok) {
-                        state.status.clear();   // Retail prints nothing
-                        std::printf("[popup] sacked entity %zu\n", r.entity);
-                    } else {
-                        state.status = r.reason;
-                    }
+                    if (r.ok) std::printf("[popup] sacked entity %zu\n", r.entity);
                 }
                 state.mode = 1;
                 state.confirm_text.clear();
                 cues_.play(UiCue::Click);
-            } else if (plate_hit(cx0 + 132 * S)) {   // NO
+            } else if (plate_hit(1)) {   // NO
                 state.mode = 1;
                 state.confirm_text.clear();
-                state.status.clear();
                 cues_.play(UiCue::Click);
             }
         }
@@ -820,10 +923,8 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
             if (st != 2) {
                 app_.cmd.set_trading({cell->fine_col, cell->fine_row, st == 0});
                 state.mode = 1;
-                state.status.clear();   // Retail prints nothing
                 cues_.play(UiCue::Click);
             } else {
-                state.status.clear();
                 cues_.play(UiCue::Invalid);
             }
         } else if (slot == 1) {
@@ -837,7 +938,6 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
             if (racket_ours) {
                 issue(0x07, sel, "Collection");
             } else {
-                state.status.clear();   // Retail refuses without text
                 cues_.play(UiCue::Invalid);
             }
         } else if (slot == 2 || slot == 3) {
@@ -853,18 +953,16 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
                         "Do you really want to shut down this business?";
                 } else {
                     // Panel +0x168 = vt+0xE0 (0x626CA0), @0x6B1BFC.
-                    char q[64];
-                    std::snprintf(q, sizeof(q),
-                                  "Do you really want to sell for $%d?",
-                                  app_.world.cell_quote_value(cell->fine_col,
-                                                              cell->fine_row));
+                    // (0x6B1BFC-@0x6B1C47): "...sell for " + money(+0x168) + " " + "?".
+                    const std::string q =
+                        "Do you really want to sell for " +
+                        format_money(app_.world.cell_quote_value(cell->fine_col, cell->fine_row)) +
+                        " ?";
                     state.mode = 3;
                     state.confirm_text = q;
                 }
-                state.status.clear();
                 cues_.play(UiCue::Click);
             } else {
-                state.status = slot == 2 ? ga.shut_deny : ga.sell_deny;
                 cues_.play(UiCue::Invalid);
             }
         } else if (btn(kBizBtnX[0])) {
@@ -877,10 +975,8 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
                 state.confirm_text = "Do you really want to sack " +
                                      wq_.member_label(ga.manager, roster_) +
                                      "?";
-                state.status.clear();
                 cues_.play(UiCue::Click);
             } else {
-                state.status = ga.sack_deny;
                 cues_.play(UiCue::Invalid);
             }
         } else if (btn(kBizBtnX[1])) {
@@ -893,7 +989,6 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
             if (raid_live) {
                 issue(0x15, sel, "Raid");
             } else {
-                state.status.clear();   // Retail refuses without text
                 cues_.play(UiCue::Invalid);
             }
         } else if (btn(kBizBtnX[2])) {
@@ -902,7 +997,6 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
             const std::size_t mi = wq_.biz_manager(sel.fc, sel.fr);
             if (mi == SIZE_MAX) {
                 // Disabled -> the deny cue (retail has no text).
-                state.status.clear();
                 cues_.play(UiCue::Invalid);
             } else if (state.mode == 4) {
                 commit_wage(sel);
@@ -910,9 +1004,9 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
                 cues_.play(UiCue::Click);
             } else {
                 state.mode = 4;
-                const std::uint16_t w0 = app_.world.entities().all()[mi].wage;
-                state.wage = std::clamp<int>(w0 > 0 ? w0 : 24, 1, 999);
-                state.status.clear();
+                // 0x6B10A0 L223 seeds the spinner from the manager's
+                // pay. The 1..999 limits apply when editing the amount.
+                state.wage = app_.world.entities().all()[mi].paid_wage();
                 cues_.play(UiCue::Click);
             }
         } else if (state.mode == 4 && L.cluster_y > 0) {

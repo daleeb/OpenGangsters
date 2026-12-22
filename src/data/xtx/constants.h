@@ -31,6 +31,15 @@ public:
         kStartingMoney = 7,        // (6000)
         kPoliceInCity = 8,         // dword_902804 (400)
         kFbiInCity = 9,            // dword_902760 (100)
+        kIllFearRange = 14,        // dword_902858 (128): 0x460640 L45
+        kIllFearBase = 15,         // dword_902720 (0)
+        kAttorneyFearRange = 26,   // dword_902744 (128): 0x4FBDC0 f.38
+        kAttorneyFearBase = 27,    // dword_9027D4 (0)
+        kIllHostilityRange = 40,   // dword_902850 (256): 0x460640 L43
+        kIllHostilityBase = 41,    // dword_9027C4 (0)
+        kAttorneyHostilityRange = 52,  // dword_902870 (128): 0x4FBDC0 f.36
+        kAttorneyHostilityBase = 53,    // dword_90285C (128)
+        kAttorneySquealBase = 79,      // dword_9027F0 (200): 0x4FBEC0
         kOwnerFearRange = 10,      // (100)
         kOwnerFearBase = 11,       // (-20)
         kCivilianFearRange = 12,   // (100)

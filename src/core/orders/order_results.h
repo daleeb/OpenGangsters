@@ -1,7 +1,7 @@
 // The order-result log and the boss-report text.
 //
-// Producer: every order end that reports runs 0x6D9CA0 (gate gang+8 & 0x20,
-// the human gangs) -> 0x437DC0, which appends ONE type-0 node to the event
+// Producer: every order end that reports runs 0x6D9CA0 L15 (OTGT+8 & 0x20,
+// kOrderReport) -> 0x437DC0, which appends ONE type-0 node to the event
 // log dword_7C0038 (type 7 when the reporter's gang is not the local gang
 // city+1285): node +0 = the reporter's id (+0x40), payload {+0 the order
 // copy, +4 the result code, +8 n, +0xC n x {id, name bytes}} (a5, the
@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/orders/orders.h"
@@ -53,7 +54,61 @@ struct OrderResult {
     std::vector<std::uint32_t> names_index1;   // payload +0xC (a5) persons
     // The order copy's +24 target person (0x4AF560), GOCS v59.
     std::uint32_t target_index1 = 0;
+    // Retail's node holds a COPY OF THE WHOLE ORDER (0x437DC0 runs
+    // 0x4011B3 into the node's block), so 0x6C8710 -> 0x6C8EA0 can put the order's area
+    // (order+0x24) into the map's selection plane. Empty for a cell / person order and for a
+    // node filed before GOCS v192. GOCS v192.
+    OrderArea area;
+    // The node's person list as 0x4AF490 / 0x4AF560 read it (+0x4654 = the
+    // list's count; case 7 re-marks the order's blocks from each listed person's cell /5).
+    // Retail stores {id, +62, +63} per person; the recode's listed keepers are not entities,
+    // so the cell (col, row) of each listed shop / man is kept. GOCS v192; empty for a node
+    // filed before it (Retry stays grey, as before).
+    std::vector<std::pair<std::uint16_t, std::uint16_t>> list_cells;
+    // (lane choices): the order copy's word +0 (Order::serial). 0x437DC0
+    // looks a report up by it alone (node type 0 / 7 and the copy's word +0 equal): a team's
+    // copies of one order meet one node, two distinct orders never do. 0 = an unstamped
+    // order's node (never merged). GOCS v213 tail.
+    std::uint16_t serial = 0;
+    // 0x4D2060 (the Intimidate report): per list_cells entry, the listed
+    // keeper's +0x28 bit 7 as 0x4D2060 left it (1 = never intimidated: 0x439B30 prints line 2
+    // for him, @0x439C3E; 0 = he resisted: the code's own line with his name). Retail reads the
+    // bit live off the keeper at display. log_order_result refreshes earlier
+    // nodes for the same shop whenever a sweep changes it (0x439B30 L86).
+    // Empty / short = 0. GOCS v225 tail.
+    std::vector<std::uint8_t> list_late;
 };
+
+// Two nodes' order copies carry the same area (the merge key's area part).
+inline bool same_order_area(const OrderArea& a, const OrderArea& b) {
+    return a.w == b.w && a.h == b.h && a.bits == b.bits;
+}
+
+// The fine cell Last Week's Orders shows for a node: an area order's area
+// (the centre of its set bits' bounding box: a block bitmap = the block's middle cell, a cell
+// bitmap = that cell; `fw` is the grid's fine width, a bitmap that wide is the cell kind), else
+// the node's one destination. (-1, -1) = none.
+inline std::pair<int, int> order_result_focus(const OrderResult& r, int fw) {
+    if (!r.area.empty()) {
+        int x0 = r.area.w, y0 = r.area.h, x1 = -1, y1 = -1;
+        for (int y = 0; y < r.area.h; ++y)
+            for (int x = 0; x < r.area.w; ++x)
+                if (r.area.test(x, y)) {
+                    x0 = x < x0 ? x : x0;
+                    y0 = y < y0 ? y : y0;
+                    x1 = x > x1 ? x : x1;
+                    y1 = y > y1 ? y : y1;
+                }
+        if (x1 >= 0) {
+            const bool cells = fw > 0 && r.area.w == fw;
+            const int cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+            return cells ? std::pair<int, int>{cx, cy}
+                         : std::pair<int, int>{5 * cx + 2, 5 * cy + 2};
+        }
+    }
+    if (r.dest_col != 0xFFFF) return {r.dest_col, r.dest_row};
+    return {-1, -1};
+}
 
 // 0x437DC0's merge of a second report into an existing node's code
 // (the v10 = payload+4 arm before its LABEL_24): equal -> kept; a completed node takes any later
@@ -82,12 +137,16 @@ inline std::string order_result_fill(const std::string& fmt,
 // empty when the person is gone; `cursor` = the person-list cursor +0x328
 // (clamped to the list like @0x439BC6). Codes 12+ leave the buffer as it
 // was (the default arm): empty here.
-// Recorded reduction: retail's 5/11 arm prints line 2 for a listed person
-// whose +0x28 bit 7 is set; the recode does not model that byte.
+// The 5 / 11 arm: the listed person under the cursor (v4[3][cursor]); a person that is gone
+// prints the code's line with "A DEAD MAN"; else his +0x28 bit 7 set prints line 2 (+1020,
+// @0x439C3E), clear the code's line with his name. A node whose list is shops (list_cells: the
+// recode's keepers are cells, 0x4D2060) names the keeper through `cell_name`
+// (empty = no keeper there any more) and reads the bit from list_late.
 inline std::string format_order_result(
     const OrderResult& r, const std::vector<std::string>& lines,
     const std::function<std::string(std::uint32_t)>& name,
-    std::size_t cursor = 0) {
+    std::size_t cursor = 0,
+    const std::function<std::string(std::uint16_t, std::uint16_t)>& cell_name = {}) {
     const auto line = [&](std::size_t i) -> std::string {
         return i < lines.size() ? lines[i] : std::string();
     };
@@ -98,6 +157,22 @@ inline std::string format_order_result(
             return line(12);   // sprintf(+0x424) = the 13th line, no args
         case 5:
         case 11: {
+            // 0x4D0F90: an Extort list can mix keepers (id
+            // zero, named by their shop) and indexed people in walk order.
+            if (r.kind == OrderKind::ExtortBusiness && !r.list_cells.empty() &&
+                cursor >= r.list_cells.size()) cursor = r.list_cells.size() - 1;
+            if (!r.list_cells.empty() && (r.names_index1.empty() ||
+                (r.kind == OrderKind::ExtortBusiness && cursor < r.names_index1.size() &&
+                 !r.names_index1[cursor]))) {
+                const std::size_t nl = r.list_cells.size();
+                if (cursor >= nl) cursor = nl - 1;
+                const auto [lc, lr] = r.list_cells[cursor];
+                const std::string nm = cell_name ? cell_name(lc, lr) : std::string();
+                if (nm.empty()) return order_result_fill(line(r.code), "A DEAD MAN");
+                if (cursor < r.list_late.size() && r.list_late[cursor] != 0)
+                    return order_result_fill(line(2), nm);
+                return order_result_fill(line(r.code), nm);
+            }
             const std::size_t n = r.names_index1.size();
             if (cursor >= n && n) cursor = n - 1;
             const std::uint32_t who = n ? r.names_index1[cursor] : 0;

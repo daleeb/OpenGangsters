@@ -438,29 +438,30 @@ GOC_TEST(overlays_message_strip_blink_ui5a) {
     EXPECT_EQ(WorldStripWindow::slot_at(2, 1280, 1280.0f - 272, 60.0f), 408);
 }
 
-// The type-18 interstitial: inactive -> transparent; the OK widget (408)
-// arms the advance; the not-movable title denies (9); the body swallows.
+// The type-18 interstitial: inactive -> transparent; retail geometry (0x4A5830 mode 0, centred by
+// 0x4A6010 / 0x736B90), the button 408 is armed by its own update (the advance is the release, see
+// test_lane_w51l57b.cpp), the title is the drag bar (cap fr 18 has no close box: 402 -> cursor 11 over the
+// whole bar, 0x735820); the body swallows.
 GOC_TEST(overlays_week_end_window_routing) {
     Rig r(false);
     goc::game::ui::WeekEndWindow we(r.assets);
     FrameContext fc = r.frame(1);
     we.layout(fc);
-    const goc::game::ui::WidgetRect ok =
-        goc::game::ui::WeekEndWindow::ok_rect(r.fb, 1);
+    const goc::game::ui::WidgetRect ok = we.ok_rect(r.fb, 1);
     const float okx = static_cast<float>(ok.x + 2);
     const float oky = static_cast<float>(ok.y + 2);
     EXPECT_EQ(we.hit(fc, okx, oky), -1);
     EXPECT(!we.click(fc, okx, oky));
     we.state.active = true;
     int ox, oy;
-    goc::game::ui::WeekEndWindow::origin(r.fb, 1, ox, oy);
-    EXPECT(ox == (1024 - 248) / 2 && oy == (768 - 103) / 2 - 60);
+    we.origin(r.fb, 1, ox, oy);
+    EXPECT(ox == ((1024 - 200) >> 1 & ~3) && oy == (768 - 94) / 2);
     EXPECT_EQ(we.hit(fc, okx, oky), 8);
-    EXPECT_EQ(we.hit(fc, ox + 60.0f, oy + 5.0f), 9);    // title: deny
-    EXPECT_EQ(we.hit(fc, ox + 10.0f, oy + 5.0f), 8);    // close box
+    EXPECT_EQ(we.hit(fc, ox + 60.0f, oy + 5.0f), 11);   // title: the drag bar
+    EXPECT_EQ(we.hit(fc, ox + 10.0f, oy + 5.0f), 11);   // no close box
     EXPECT_EQ(we.hit(fc, ox + 20.0f, oy + 40.0f), 10);  // client
     EXPECT(we.click(fc, ox + 20.0f, oy + 40.0f) && !we.state.ok);
-    EXPECT(we.click(fc, okx, oky) && we.state.ok);
+    EXPECT(we.click(fc, okx, oky) && !we.state.ok);     // the press only swallows; update() fires
     EXPECT(!we.click(fc, ox - 1.0f, oy + 40.0f));
 }
 

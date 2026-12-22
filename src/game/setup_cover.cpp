@@ -231,7 +231,7 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
     for (SiteMask* m : {&s.ill, &s.s1, &s.s3, &s.s8, &s.s9, &s.held, &s.exp, &s.buy,
                         &s.adjust, &s.patrol, &s.ambush, &s.go_to, &s.explore, &s.run,
                         &s.collect, &s.guard, &s.extort, &s.bribe, &s.smash, &s.assault,
-                        &s.intimidate, &s.kill, &s.kidnap})
+                        &s.intimidate, &s.kill, &s.kidnap, &s.deliver, &s.officials})
         m->reset(W, H);
     // 0x411F60: the default arm's plane, every bit (whatever the gang).
     s.full.reset(W, H);
@@ -261,14 +261,13 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
     // The city+0x4 walkers at their +0x3E / +0x3F home cell: the witness mark
     // (0x5DDC60), the tip mark (0x5A4720), or a church home (type 7, 0x55EBD0
     // == 1). The city+0x27C occupiers' juror mark (0x5A47E0) is read on the
-    // same walk: the recode's jurors are tag-16 civilians (justice.cpp's pool,
-    // a reduction of retail's tag-15 records). The home is the record's
+    // same walk (the juror mark is Cell::occ_juror_mark, read below with the
+    // keepers' tip mark; the jurors are the class-15 keepers). The home is the record's
     // +0x3E / +0x3F pair (Entity::home_col / home_row, loaded for every person).
     for (const core::Entity& e : ents) {
         if (e.kind != core::EntityKind::Person || e.raw_tag != 16 || !e.alive) continue;
         const int hx = e.home_col, hy = e.home_row;
-        const bool marked = e.case_witness_mark == human + 1 || (e.tip_marks & gbit) != 0 ||
-                            e.case_juror_mark == human + 1;
+        const bool marked = e.case_witness_mark == human + 1 || (e.tip_marks & gbit) != 0;
         const core::Cell* hc = cell_at(grid, hx, hy);
         const bool church = hc && hc->type == 7 &&
                             grid.charity_subkind(static_cast<std::uint32_t>(hx),
@@ -278,16 +277,25 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
             s.bribe_men.push_back(static_cast<std::size_t>(&e - ents.data()));
         }
     }
-    // The tag-15 keepers with the tip mark, at their cell (the recode keeps the
-    // keeper on the cell that carries his attitude pair).
+    // The tag-15 keepers with the tip mark or the D.A. bribe's juror mark (0x5A47E0),
+    // at their cell (the recode keeps the keeper on the cell that carries his attitude pair).
     for (const core::Cell& c : grid.cells())
-        if ((c.occ_tip_marks & gbit) != 0) bribe_hit(c.fine_col, c.fine_row);
+        if ((c.occ_tip_marks & gbit) != 0 || c.occ_juror_mark == human + 1) {
+            bribe_hit(c.fine_col, c.fine_row);
+            s.bribe_places.push_back({core::Order::kTargetKeeper, 0, static_cast<int>(c.fine_col),
+                                      static_cast<int>(c.fine_row)});
+        }
     // Every newspaper org of city+0x44 at its +0x3E / +0x3F cell, no test. On the
     // stock data the actor's +0x3E / +0x3F byte pair equals its +0x04 / +0x06
     // position, which is the office Pos6 +0xCC / +0xCE
     // The recode's office cell.
     if (orgs)
-        for (const core::NewspaperOrg& o : *orgs) bribe_hit(o.office_col, o.office_row);
+        for (std::size_t oi = 0; oi < orgs->size(); ++oi) {
+            const core::NewspaperOrg& o = (*orgs)[oi];
+            bribe_hit(o.office_col, o.office_row);
+            s.bribe_places.push_back({core::Order::kTargetOrg, static_cast<std::uint8_t>(oi),
+                                      o.office_col, o.office_row});
+        }
 
     // The Ground area pages' planes. A master is
     // scanned only inside its block's inner 3x3 (the 0x5AB500 loops start at
@@ -418,10 +426,10 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
     //    command: runner_gang or the premises' owner) or the tag-15 keeper (Cell::occupied).
     //    Its marks: 0x401A2D = 0x5A47E0 (+0x24 & 0x7000000 == (g + 1) << 24, the juror mark)
     //    and 0x405213 = 0x5A4720 (+0x24 bit 20 + g, the tip mark). A keeper carries the tip
-    //    mark on its cell (Cell::occ_tip_marks) and never the juror mark (the recode's jurors
-    //    are tag-16 civilians, as the Bribe arm above); a front reads his own Entity marks.
-    //    REDUCTION: a gang host (the command) reads no mark (the recode keeps no command
-    //    object on the cell; neither mark has a writer on a command);
+    //    mark on its cell (Cell::occ_tip_marks) and the juror mark on its cell
+    //    (Cell::occ_juror_mark); a front reads his own Entity marks.
+    //    0x5AB500,1851-1858,2949-2951 tests the same marks
+    //    on a hosting command, the gang's class-30 record (raw 31).
     //  - vt+0x50 = 0x61FAD0: the occupier is a tag-28 / 29 / 31 man of another command or
     //    a tag-30 command not the human's; vt+0x54 = 0x61FCE0: the racket owner (vt+0xB0)
     //    has a gang (+0xF8) other than the human's (city+0x505);
@@ -431,7 +439,14 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
     //    g); 0x406B68 = 0x5DDC60 (the D.A. witness mark, Entity::case_witness_mark).
     {
         const auto category = [&](const core::Cell& m) { return cell_category(m, human); };
+        std::array<std::size_t, 4> commands{SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
+        for (std::size_t i = 0; i < ents.size(); ++i) {
+            const auto& e = ents[i];
+            if (e.kind == core::EntityKind::Person && e.raw_tag == 31 && e.gang >= 0 && e.gang < 4)
+                commands[static_cast<std::size_t>(e.gang)] = i;
+        }
         struct Occ {
+            std::size_t person = SIZE_MAX;
             bool any = false;      // vt+0xA8 != 0
             bool marked = false;   // 0x401A2D || 0x405213
             bool rival = false;    // vt+0x50
@@ -445,14 +460,19 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
                 const std::size_t i = static_cast<std::size_t>(m.runner_entity) - 1;
                 if (m.runner_entity != 0 && i < ents.size() && ents[i].alive && ents[i].gang >= 0) {
                     const core::Entity& f = ents[i];
-                    o.marked = f.case_juror_mark == human + 1 || ((f.tip_marks >> human) & 1u) != 0;
+                    o.person = i;
                     o.rival = f.gang != human;
                 } else {
                     o.rival = g != human;
+                    if (g < 4) o.person = commands[static_cast<std::size_t>(g)];
+                }
+                if (o.person != SIZE_MAX) {
+                    const auto& host = ents[o.person];
+                    o.marked = host.case_juror_mark == human + 1 || ((host.tip_marks >> human) & 1u);
                 }
             } else if (m.occupied) {
                 o.any = true;
-                o.marked = ((m.occ_tip_marks >> human) & 1u) != 0;
+                o.marked = ((m.occ_tip_marks >> human) & 1u) != 0 || m.occ_juror_mark == human + 1;
             }
             return o;
         };
@@ -518,6 +538,7 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
                 // +0x1BC Assault and +0x31C Kill share the person arm (tags 16 / 36 with the
                 // witness or tip mark; 19..22, 25, 32..35; known rival men 26..31), whose hit
                 // on a type-2 cell needs the cell known (vt+0x90).
+                const std::size_t assault0 = s.assault_men.size(), kill0 = s.kill_men.size();
                 bool men_ak = false;
                 for (const std::size_t i : men) {
                     const core::Entity& e = ents[i];
@@ -531,10 +552,33 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
                     }
                 }
                 if (men_ak && m.type == 2 && !known) men_ak = false;
+                // 0x5AB500 L1700,1891,2993 lists the occupier before
+                // the chain. 0x5AB150 tests his own position. Keep
+                // cell-backed keepers as place rows. REDUCTION: preserve
+                // encounter order for ties (0x5AFFC0 sorts pointers).
+                const auto host_row = [&](std::vector<std::size_t>& list, std::size_t before) {
+                    if (o.person == SIZE_MAX ||
+                        std::find(list.begin(), list.end(), o.person) != list.end()) return;
+                    list.insert(list.begin() + static_cast<std::ptrdiff_t>(before), o.person);
+                };
+                const bool keeper_occ = o.any && (m.type == 3 || m.type == 9) &&
+                                        m.occupied != 0 && m.runner_gang < 0 &&
+                                        !(m.premises && m.premises->ill_type <= 14 &&
+                                          m.premises->owner_gang >= 0);
+                const auto keeper_row = [&](std::vector<SetupSites::PlaceRow>& v,
+                                            std::size_t before) {
+                    if (keeper_occ)
+                        v.push_back({core::Order::kTargetKeeper, 0, static_cast<int>(m.fine_col),
+                                     static_cast<int>(m.fine_row), before});
+                };
                 {   // +0x1BC (pseudocode)
                     bool lit = false;
                     if (c017) lit = (o.any && (o.marked || nib != 0 || paper)) || rr;
                     else if (cat == 6) lit = sub8 == 0 || sub8 == 7 || sub8 == 3;
+                    if (lit) {
+                        keeper_row(s.assault_places, assault0);
+                        host_row(s.assault_men, assault0);
+                    }
                     if (lit || men_ak) paint(s.assault, m);
                 }
                 {   // +0x31C (pseudocode)
@@ -542,6 +586,10 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
                     if (c017 || (cat == 5 && sub7 == 0))
                         lit = (o.any && (o.marked || nib == 2 || paper)) || rr;
                     else if (cat == 6) lit = sub8 == 0 || sub8 == 1 || sub8 == 7 || sub8 == 3;
+                    if (lit) {
+                        keeper_row(s.kill_places, kill0);
+                        host_row(s.kill_men, kill0);
+                    }
                     if (lit || men_ak) paint(s.kill, m);
                 }
                 {   // +0x1CC Intimidate (pseudocode): no knownness term; the
@@ -550,6 +598,10 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
                     bool lit = false;
                     if (c017) lit = o.any && (o.marked || nib != 0 || paper);
                     else if (cat == 5) lit = sub7 != 2;
+                    if (lit) {
+                        keeper_row(s.intimidate_places, s.intimidate_men.size());
+                        host_row(s.intimidate_men, s.intimidate_men.size());
+                    }
                     for (const std::size_t i : men) {
                         const core::Entity& e = ents[i];
                         const int t = e.raw_tag;
@@ -586,6 +638,86 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
                     }
                 }
             }
+        // (lane simrest r3): the person lists of pages 7 / 0x18 / 0x19.
+        // Each 0x5AB500 arm walks every cell (rows outer, columns inner: 0x402851(city, x, y)),
+        // sets the bit of a cell that is its own master (0x408AEE) with its footprint (vt+0x70),
+        // and adds to its +0x564 list through 0x407A13 = 0x5AFFC0 (a non-null entry, once); the
+        // list is copied to its page slot (panel = sub-object + 0x2DAC).
+        const auto add_once = [](std::vector<std::size_t>& v, std::size_t i) {
+            if (std::find(v.begin(), v.end(), i) == v.end()) v.push_back(i);
+        };
+        // 0x5AB500 takes the church / orphanage occupier,
+        // including a command. Audit below separately requires class 28.
+        const auto front_of = [&](const core::Cell& m) { return occupier(m).person; };
+        // The class-24 keepers by their anchor cell (+0x70 / +0x72, the cell the generator's
+        // vt+0xAC took them on; World::is_class24_record's predicate).
+        std::vector<std::size_t> priest_at(static_cast<std::size_t>(W) * static_cast<std::size_t>(H),
+                                           SIZE_MAX);
+        for (std::size_t i = 0; i < ents.size(); ++i) {
+            const core::Entity& e = ents[i];
+            if (e.kind != core::EntityKind::Building || e.raw_tag != 24 || !e.alive ||
+                e.anchor_col < 0 || e.anchor_row < 0 || e.anchor_col >= W || e.anchor_row >= H)
+                continue;
+            const std::size_t k = static_cast<std::size_t>(e.anchor_row) * static_cast<std::size_t>(W) +
+                                  static_cast<std::size_t>(e.anchor_col);
+            if (priest_at[k] == SIZE_MAX) priest_at[k] = i;
+        }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const core::Cell* c = cell_at(grid, x, y);
+                if (!c) continue;
+                const core::Cell* m = master_of(grid, c);
+                if (!m) continue;
+                const bool own = c->master_col == 0xFFFF && c->master_row == 0xFFFF;
+                // Page 7, Deliver Money (0x5AD8A2-0x5AD9C7, pseudocode; list
+                // sub+0x5C8 = panel+13172, plane sub+0x29C = panel+12360): a type-7 cell (vt+0x20)
+                // whose 0x404237 = 0x55EBD0 (+0x44, the charity sub-kind) is 1 or 2 (church,
+                // orphanage); its occupier 0x55ED70 (a part forwards to its master's, which is
+                // 0x525700, cell+0x2C) joins the list from every such cell.
+                if (c->type == 7) {
+                    const int sub = grid.charity_subkind(m->fine_col, m->fine_row);
+                    if (sub == 1 || sub == 2) {
+                        if (own) paint(s.deliver, *m);
+                        const std::size_t f = front_of(*m);
+                        if (f != SIZE_MAX) add_once(s.deliver_men, f);
+                        // (lane simrest round 4): the occupier retail installs
+                        // on a church at generation is its class-24 keeper (0x654C50:
+                        // four new(0x8C) 0x405B14 -> 0x468AB0 records at the city+9350 church
+                        // records, SetPos (5x + 1, 5y + 2) sub 48 / 48, onto the city+0x04 list,
+                        // then that cell's vt+0xAC). The recode holds him as the class-24 record
+                        // anchored on the cell, not as a cell pointer. 0x55E8B0 installs no
+                        // occupier for sub-kinds 1 / 2 (only the kitchen's, sub 0), so an
+                        // orphanage lists nobody.
+                        const std::size_t pr =
+                            priest_at[static_cast<std::size_t>(y) * static_cast<std::size_t>(W) +
+                                      static_cast<std::size_t>(x)];
+                        if (pr != SIZE_MAX) add_once(s.deliver_men, pr);
+                    }
+                }
+                // Page 0x19, Bribe Officials (0x5ADF3x-0x5AE070; list sub+0x5D8 =
+                // panel+13188, plane sub+0x2BC = panel+12392): a type-8 cell whose 0x40475F =
+                // 0x6FD860 (+0x44, the civic sub-kind) is 0, 1 or 7; every person of its occupant
+                // chain (0x4053F8 / 0x407B5D = 0x61EF40 / 0x61EF60) of class 0x15 / 0x16 / 0x20 /
+                // 0x21 (jump table 0x5ADFF2) joins the list. The recode keys the chain by master
+                // (as Y3's arms), so the building's men are walked once, at the master.
+                if (c->type == 8 && own &&
+                    (m->civic_kind == 0 || m->civic_kind == 1 || m->civic_kind == 7)) {
+                    paint(s.officials, *m);
+                    for (const std::size_t i : chain[static_cast<std::size_t>(y) * W + x]) {
+                        const int t = ents[i].raw_tag;
+                        if (t == 0x15 || t == 0x16 || t == 0x20 || t == 0x21)
+                            add_once(s.official_men, i);
+                    }
+                }
+                // Page 0x18, Audit (0x5AF3xx-0x5AF567; list sub+0x620 = panel+13260,
+                // plane +0x1DC = panel+12168, the `held` plane above): a type 1..10 master the
+                // human holds (vt+0x5C); its occupier (vt+0xA8) joins the list when its class
+                // byte +0x0A is 28.
+                if (own && m->type >= 1 && m->type <= 10 && master_held_by(*m, ents, human)) {
+                    const std::size_t f = front_of(*m);
+                    if (f != SIZE_MAX && ents[f].raw_tag == 28) add_once(s.audit_men, f);
+                }
+            }
     }
 
     build_s389(s);
@@ -619,6 +751,27 @@ const SiteMask* target_page_plane(const SetupSites& s, int kind) {
         // and Kidnap (page 17, case 0x11, panel+12472 = +0x30C).
         case 0x11: return &s.bribe;
         case 0x14: return &s.kidnap;
+        // (b) (lane simrest round 5): Deliver Money (page 7, 0x5B1D70 case 7:
+        // 0x405407(+13172, +13176, panel+12360 = +0x29C)).
+        case 0x08: return &s.deliver;
+        default: return nullptr;
+    }
+}
+
+const std::vector<std::size_t>* page_person_list(const SetupSites& s, int page) {
+    switch (page) {
+        case 0x07: return &s.deliver_men;
+        case 0x18: return &s.audit_men;
+        case 0x19: return &s.official_men;
+        default: return nullptr;
+    }
+}
+
+const SiteMask* page_person_plane(const SetupSites& s, int page) {
+    switch (page) {
+        case 0x07: return &s.deliver;
+        case 0x18: return &s.held;
+        case 0x19: return &s.officials;
         default: return nullptr;
     }
 }
@@ -630,6 +783,7 @@ const std::vector<std::size_t>* target_page_list(const SetupSites& s, int kind) 
         case 0x14: return &s.kidnap_men;
         case 0x18: return &s.assault_men;
         case 0x1A: return &s.kill_men;
+        case 0x08: return &s.deliver_men;   // page 7 (simrest round 5): the church keepers
         default: return nullptr;
     }
 }
@@ -668,9 +822,16 @@ int size_class(const core::CityGrid& grid, const data::EconState& econ, int x, i
 std::size_t page_row_person(const SetupSites& s, int kind, const core::CityGrid& grid,
                             const std::vector<core::Entity>& ents, int fc, int fr,
                             const data::EconState* econ) {
+    return page_row_entry(s, kind, grid, ents, fc, fr, econ).ent;
+}
+
+PageRow page_row_entry(const SetupSites& s, int kind, const core::CityGrid& grid,
+                       const std::vector<core::Entity>& ents, int fc, int fr,
+                       const data::EconState* econ) {
+    PageRow none;
     const SiteMask* plane = target_page_plane(s, kind);
     const std::vector<std::size_t>* list = target_page_list(s, kind);
-    if (!plane || !list || !plane->test(fc, fr)) return SIZE_MAX;
+    if (!plane || !list || !plane->test(fc, fr)) return none;
     const core::Cell* tc = cell_at(grid, fc, fr);
     // vt+0x11C: a part's master, else the cell itself.
     const auto master_xy = [&](const core::Cell& c, int x, int y) {
@@ -696,16 +857,185 @@ std::size_t page_row_person(const SetupSites& s, int kind, const core::CityGrid&
         }
         return false;
     };
-    std::size_t own = SIZE_MAX, first_cover = SIZE_MAX;
-    for (const std::size_t i : *list) {
+    PageRow own, first_cover;
+    bool have_own = false, have_cover = false;
+    const auto enter = [&](const PageRow& r, int ex, int ey) {
+        if (!plane->test(ex, ey)) return;   // 0x5AB150: only on a set cell
+        if (ex == fc && ey == fr) {          // stored unconditionally: the last wins
+            own = r;
+            have_own = true;
+        } else if (!have_cover && covers(ex, ey)) {   // fills empties
+            first_cover = r;
+            have_cover = true;
+        }
+    };
+    const std::vector<SetupSites::PlaceRow>* places =
+        kind == 0x11 ? &s.bribe_places        // Keepers and orgs
+        : kind == 0x13 ? &s.intimidate_places   // econ2 squealers: the lit cells' keepers
+        : kind == 0x18 ? &s.assault_places
+        : kind == 0x1A ? &s.kill_places
+                       : nullptr;
+    // The list in 0x5AB500's order: each place row before the person entry it precedes.
+    std::size_t pi = 0;
+    const auto places_until = [&](std::size_t k) {
+        while (places && pi < places->size() && (*places)[pi].before <= k) {
+            PageRow r;
+            r.place = (*places)[pi];
+            enter(r, r.place.col, r.place.row);
+            ++pi;
+        }
+    };
+    for (std::size_t k = 0; k < list->size(); ++k) {
+        places_until(k);
+        const std::size_t i = (*list)[k];
         if (i >= ents.size()) continue;
-        const core::Entity& e = ents[i];
-        const int ex = e.fine_col, ey = e.fine_row;
-        if (!plane->test(ex, ey)) continue;   // 0x5AB150: only on a set cell
-        if (ex == fc && ey == fr) own = i;    // stored unconditionally: the last wins
-        else if (first_cover == SIZE_MAX && covers(ex, ey)) first_cover = i;   // fills empties
+        PageRow r;
+        r.ent = i;
+        enter(r, ents[i].fine_col, ents[i].fine_row);
     }
-    return own != SIZE_MAX ? own : first_cover;
+    places_until(SIZE_MAX);
+    return have_own ? own : (have_cover ? first_cover : none);
+}
+
+void footprint_paint(const core::CityGrid& grid, const data::EconState* econ, int x, int y,
+                     bool on, std::vector<std::uint8_t>& plane) {
+    const core::Cell* tc = cell_at(grid, x, y);
+    if (!tc) return;
+    const int fw = static_cast<int>(grid.fine_width());
+    const int fh = static_cast<int>(grid.fine_height());
+    if (plane.size() < static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh))
+        plane.resize(static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh), 0);
+    const auto put = [&](int c, int r) {
+        plane[static_cast<std::size_t>(r) * static_cast<std::size_t>(fw) +
+              static_cast<std::size_t>(c)] = on ? 1 : 0;
+    };
+    const auto master_xy = [&](const core::Cell& c, int cx, int cy) {
+        return c.master_col != 0xFFFF && c.master_row != 0xFFFF
+                   ? std::pair<int, int>{c.master_col, c.master_row}
+                   : std::pair<int, int>{cx, cy};
+    };
+    const int t = tc->type;
+    const int bx = x - x % 5, by = y - y % 5;
+    if (t == 3 || t == 5 || t == 9) {
+        const auto m = master_xy(*tc, x, y);
+        for (int r = by; r < by + 5 && r < fh; ++r)
+            for (int c = bx; c < bx + 5 && c < fw; ++c) {
+                const core::Cell* cc = cell_at(grid, c, r);
+                if (!cc || !(cc->type == 3 || cc->type == 5 || cc->type == 9)) continue;
+                if (master_xy(*cc, c, r) == m) put(c, r);
+            }
+        if (m.first >= 0 && m.second >= 0 && m.first < fw && m.second < fh)
+            put(m.first, m.second);   // the master's own (+4, +5)
+        return;
+    }
+    if (t == 6 || t == 8 || t == 10 ||
+        (t == 7 && econ && size_class(grid, *econ, x, y) == 9)) {
+        for (int r = by; r < by + 5 && r < fh; ++r)
+            for (int c = bx; c < bx + 5 && c < fw; ++c) {
+                const core::Cell* cc = cell_at(grid, c, r);
+                if (cc && cc->type == t) put(c, r);
+            }
+    }
+}
+
+EmployPoliceTypes employ_police_types(const core::World& w, std::size_t g) {
+    EmployPoliceTypes out;
+    const core::CityGrid* grid = w.grid();
+    if (!grid || g >= w.gangs().size()) return out;
+    const int fw = static_cast<int>(grid->fine_width());
+    const int fh = static_cast<int>(grid->fine_height());
+    const std::size_t n = static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh);
+    for (auto& pl : out.plane) pl.assign(n, 0);   // 0x411F40 clears, state 2
+    const auto put = [&](std::vector<std::uint8_t>& pl, int c, int r) {   // 0x411E80
+        if (c >= 0 && r >= 0 && c < fw && r < fh)
+            pl[static_cast<std::size_t>(r) * static_cast<std::size_t>(fw) +
+               static_cast<std::size_t>(c)] = 1;
+    };
+    const auto& all = w.entities().all();
+    const auto target_cell = [&](const core::Order& o, int& c, int& r) {
+        if (o.target_index1 == 0 || o.target_index1 > all.size()) return false;
+        c = all[o.target_index1 - 1].fine_col;
+        r = all[o.target_index1 - 1].fine_row;
+        return true;
+    };
+    // 0x4122E0: the order's bitmap OR'd in. A cell bitmap (the cell kinds, fine-sized) maps 1:1;
+    // a block bitmap lights its blocks' cells.
+    const auto or_area = [&](std::vector<std::uint8_t>& pl, const core::OrderArea& a) {
+        if (a.empty()) return;
+        const bool cells = a.w == fw && a.h == fh;
+        for (int r = 0; r < fh; ++r)
+            for (int c = 0; c < fw; ++c)
+                if (cells ? a.test(c, r) : a.test(c / 5, r / 5)) put(pl, c, r);
+    };
+    const core::GangDef& gd = w.gangs()[g];
+    for (const core::CapturedOrder& e : w.week_plan(g).entries) {
+        if (e.unit_index1 == 0 || e.unit_index1 == gd.attorney_index1 ||
+            e.unit_index1 == gd.accountant_index1 || core::is_squad_seat(e))
+            continue;
+        const core::Order& o = e.order;
+        const bool dest = o.dest_col != 0xFFFF && o.dest_row != 0xFFFF;
+        int t = -1, c = 0, r = 0;
+        switch (o.kind) {
+            case core::OrderKind::ExtortBusiness:   // 0x4030E9(+36)
+                t = 1;
+                or_area(out.plane[1], o.area);
+                break;
+            case core::OrderKind::IntimidatePerson:   // the target's cell, else the bitmap
+                t = 2;
+                if (target_cell(o, c, r)) put(out.plane[2], c, r);
+                else or_area(out.plane[2], o.area);
+                break;
+            case core::OrderKind::Kidnap: t = 3; if (dest) put(out.plane[3], o.dest_col, o.dest_row); break;
+            case core::OrderKind::Raid: t = 4; put(out.plane[4], o.dest_col, o.dest_row); break;
+            case core::OrderKind::Ambush:   // 0x5B0E10: each set block's inner 3x3 cells
+                t = 5;
+                if (!o.area.empty()) {
+                    const bool cells = o.area.w == fw && o.area.h == fh;
+                    for (int by = 0; by * 5 < fh; ++by)
+                        for (int bx = 0; bx * 5 < fw; ++bx) {
+                            bool set = false;
+                            if (cells) {
+                                for (int yy = 0; yy < 5 && !set; ++yy)
+                                    for (int xx = 0; xx < 5 && !set; ++xx)
+                                        set = o.area.test(5 * bx + xx, 5 * by + yy);
+                            } else {
+                                set = o.area.test(bx, by);
+                            }
+                            if (!set) continue;
+                            for (int yy = 1; yy < 4; ++yy)
+                                for (int xx = 1; xx < 4; ++xx)
+                                    put(out.plane[5], 5 * bx + xx, 5 * by + yy);
+                        }
+                }
+                break;
+            case core::OrderKind::AssaultPerson: t = 6; if (dest) put(out.plane[6], o.dest_col, o.dest_row); break;
+            case core::OrderKind::BombBusiness: t = 7; put(out.plane[7], o.dest_col, o.dest_row); break;
+            case core::OrderKind::KillPerson: t = 8; if (dest) put(out.plane[8], o.dest_col, o.dest_row); break;
+            case core::OrderKind::SmashUpBusiness: t = 9; put(out.plane[9], o.dest_col, o.dest_row); break;
+            case core::OrderKind::TorchBusiness: t = 10; put(out.plane[10], o.dest_col, o.dest_row); break;
+            case core::OrderKind::BribeOfficial:   // the target's +4 / +6
+                t = 0;
+                if (target_cell(o, c, r)) put(out.plane[0], c, r);
+                break;
+            default:
+                break;
+        }
+        // The state byte := 0 in every arm, except Kidnap / Assault / Kill with no dest (-1).
+        if (t >= 0 && (dest || !(t == 3 || t == 6 || t == 8)))
+            out.live[static_cast<std::size_t>(t)] = true;
+    }
+    // 0x4083D2 = 0x688BA0 on each plane: every set cell's vt+0x70 (its footprint).
+    const core::Economy* sec = w.economy();
+    const data::EconState* econ = sec ? &sec->state() : nullptr;
+    for (auto& pl : out.plane) {
+        const std::vector<std::uint8_t> seed = pl;
+        for (int r = 0; r < fh; ++r)
+            for (int c = 0; c < fw; ++c)
+                if (seed[static_cast<std::size_t>(r) * static_cast<std::size_t>(fw) +
+                         static_cast<std::size_t>(c)])
+                    footprint_paint(*grid, econ, c, r, true, pl);
+    }
+    return out;
 }
 
 StripCover strip_cover_of(const SetupSites& s) {
@@ -780,37 +1110,44 @@ const SiteMask* setup_row_mask(const SetupSites& s, int mode, int size) {
     }
 }
 
-bool setup_front(const core::CityGrid& grid, const std::vector<core::Entity>& ents,
-                 int human, int fc, int fr, int* out_fc, int* out_fr) {
-    // 0x69DAB0: N, NE, E, SE, S, SW, W, NW (0x69D920's bit order).
+SetupFront setup_front_choices(const core::CityGrid& grid, const std::vector<core::Entity>& ents,
+                               int human, int fc, int fr, const data::EconState* econ) {
     static constexpr int kDx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
     static constexpr int kDy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
-    int bits = 0, n = 0, masters = 0;
+    SetupFront front;
+    int masters = 0;
+    int groups[4]{};
     for (int k = 0; k < 8; ++k) {
         const int x = fc + kDx[k], y = fr + kDy[k];
-        if (!cell_held_by(grid, ents, x, y, human)) continue;   // vt+0x5C
-        bits |= 1 << k;
-        ++n;
-        // a type 3 / 9 cell whose master link (vt+0x11C) is 0.
         const core::Cell* c = cell_at(grid, x, y);
+        // 0x401249 -> 0x528500 reads the legal record's size byte.
+        if (c && !(k & 1) && c->type == 3 && econ && size_class(grid, *econ, x, y) == 3) {
+            groups[k / 2] = (1 << ((k + 7) % 8)) | (1 << k) | (1 << (k + 1));
+        }
+        if (!cell_held_by(grid, ents, x, y, human)) continue;
+        front.rows[front.count++] = {k, x, y, 1 << k};
         if (c && (c->type == 3 || c->type == 9) && c->master_col == 0xFFFF &&
             c->master_row == 0xFFFF)
             ++masters;
     }
-    if (n == 0) return false;
-    // 0x69DAB0 (@0x69DEC6-@0x69DEFC: the cascade re-tests the byte it
-    // just rewrote): count == 1 or masters == 1 takes the LOWEST set bit (0x06 -> 2).
-    // CHOICE (named): with several fronts retail opens the chooser (0x69DF30) and the
-    // confirm waits for a pick; the recode has no chooser UI, so it takes the same lowest
-    // neighbour (the chooser's first row) until the chooser ports.
-    int pick = -1;
-    for (int k = 0; k < 8; ++k)
-        if (bits & (1 << k)) {
-            pick = k;
-            break;
-        }
-    if (out_fc) *out_fc = fc + kDx[pick];
-    if (out_fr) *out_fr = fr + kDy[pick];
+    for (int i = 0; i < front.count; ++i) {
+        auto& row = front.rows[i];
+        for (const int mask : groups)
+            if (mask & (1 << row.dir)) row.highlights |= mask;
+    }
+    // the cascade re-tests the rewritten byte, taking the lowest set bit.
+    if (front.count == 1 || masters == 1) front.selected = 0;
+    else if (front.count > 1) front.open = true;
+    return front;
+}
+
+bool setup_front(const core::CityGrid& grid, const std::vector<core::Entity>& ents,
+                 int human, int fc, int fr, int* out_fc, int* out_fr) {
+    const auto front = setup_front_choices(grid, ents, human, fc, fr, nullptr);
+    const auto* row = front.picked();
+    if (!row) return false;
+    if (out_fc) *out_fc = row->x;
+    if (out_fr) *out_fr = row->y;
     return true;
 }
 
@@ -824,6 +1161,20 @@ const StripCover& StripCoverCache::refresh(const core::World& w) {
     cover = strip_cover_of(sites);
     return cover;
 }
+
+namespace {
+// The set cells of a selection plane (row-major, `fw` wide), else the one staged cell.
+std::vector<std::pair<int, int>> cells_of(const std::vector<std::uint8_t>& sel, int fw, int fc,
+                                          int fr) {
+    std::vector<std::pair<int, int>> out;
+    for (std::size_t i = 0; i < sel.size(); ++i)
+        if (sel[i])
+            out.push_back({static_cast<int>(i % static_cast<std::size_t>(fw)),
+                           static_cast<int>(i / static_cast<std::size_t>(fw))});
+    if (out.empty()) out.push_back({fc, fr});
+    return out;
+}
+}  // namespace
 
 void StripCoverCache::note_setup_booked(int fc, int fr) {
     if (valid && is_centre(fc, fr) && sites.ill.test(fc, fr)) sites.ill.clear(fc, fr);
@@ -881,9 +1232,9 @@ void StripCoverCache::note_booked(int kind, const std::vector<std::uint8_t>& sel
                                   int fr) {
     if (!valid || fw <= 0) return;
     if (kind == 0x09) {
-        // CHOICE: the recode's Set Up pick holds no footprint selection, so the
-        // staged site cell stands for the card's selection (the U12 behaviour, kept).
-        set_up_planes(sites, false, {{fc, fr}});
+        // GAPUI: the Set Up card's selection is its footprint (0x756A60 / 0x4EE080), handed in as
+        // `sel`; an empty one falls back to the staged cell (the old CHOICE).
+        set_up_planes(sites, false, cells_of(sel, fw, fc, fr));
         return;
     }
     SiteMask* plane = page_plane_of(sites, kind);
@@ -897,7 +1248,7 @@ void StripCoverCache::note_unbooked(int kind, const std::vector<std::uint8_t>& s
                                     int fr) {
     if (!valid || fw <= 0) return;
     if (kind == 0x09) {
-        set_up_planes(sites, true, {{fc, fr}});
+        set_up_planes(sites, true, cells_of(sel, fw, fc, fr));
         return;
     }
     SiteMask* plane = page_plane_of(sites, kind);

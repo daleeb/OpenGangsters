@@ -103,6 +103,16 @@ GOC_TEST(b25_bribing_an_embedded_person_marks_him) {
     EXPECT((w->official_person(World::kOfficialFbiHead).bribed & (1u << human)) == 0);
     EXPECT_EQ(static_cast<int>(w->justice().fbi().zeal), static_cast<int>(zeal0));
     EXPECT_EQ(static_cast<int>(w->official_person(World::kOfficialMayor).bribed), 0);
+    // Re-pin: 0x760880 sums the lawyer's list (12000 + 12000 > 12000 -> -1), so the
+    // second bribe in the same week is refused with -1 while the FBI order stands; run it out first.
+    {
+        int refusal = 0;
+        EXPECT(!w->bribe_official(human, World::BribeTarget::Mayor, 0, &refusal));
+        EXPECT_EQ(refusal, goc::core::kRefusalNotEnoughTime);
+        const std::uint32_t l1 = w->gangs()[human].attorney_index1;
+        EXPECT(l1 != 0);
+        if (l1 != 0) w->orders().clear(l1 - 1);
+    }
     EXPECT(w->bribe_official(human, World::BribeTarget::Mayor));
     goc::core::Order bo;
     bo.kind = goc::core::OrderKind::BribeOfficial;

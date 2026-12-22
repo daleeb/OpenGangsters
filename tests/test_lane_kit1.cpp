@@ -336,6 +336,10 @@ GOC_TEST(kit1_pre_v109_newcity_save_keeps_its_kit_and_migrates_cars) {
     EXPECT_EQ(w3.res_person_vehicles(t1, 0), 1);
     EXPECT_EQ(w3.res_person_vehicles(t1, 1), 1);
     EXPECT_EQ(w3.entities().all().size(), w.entities().all().size() + 1);
+    const Entity& made = w3.entities().all().back();   // not in the file: nobody aboard it
+    EXPECT(!made.aboard);
+    EXPECT_EQ(made.vehicle_index1, 0u);
+    EXPECT_EQ(made.driver_index1, 0u);
     std::error_code ec;
     fs::remove(tmp, ec);
 }
@@ -381,7 +385,13 @@ GOC_TEST(kit1_held_car_is_its_holders_team_car) {
                     dc, dr, other_drives ? 1 : 0);
         EXPECT(!other_drives);   // a garage car is nobody's; a given car is the team's
         // The lieutenant drives only the car given to him (0x4C5810 boards +0x154, which
-        // 0x49C530 deals from his +0x220).
+        // 0x49C530 deals from his +0x220). Re-stage: Give vehicle (0x683F10) writes no
+        // +0x154, so a given car is driven only after the next commit deals it.
+        EXPECT(!w.driving().maybe_start_journey(ents, t1 - 1, dc, dr, w.movement()));
+        goc::core::TeamSchedule ts;   // the commit's deal (no rows: he is no row's man)
+        ts.gang = hg;
+        ts.head1 = t1;
+        w.deal_team_cars(ts);
         EXPECT_EQ(w.driving().maybe_start_journey(ents, t1 - 1, dc, dr, w.movement()), give);
     }
 }

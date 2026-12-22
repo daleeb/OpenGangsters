@@ -51,6 +51,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Messages]
 ; Bottom-left of every wizard page.
 BeveledLabel=By KeenAsGreen
+; Inno's own folder checks, said plainly (a pasted path in quote marks used to
+; end here with no hint; the folder boxes now drop quote marks themselves).
+InvalidDrive=The drive or network share at the start of that folder does not exist or cannot be reached.%n%nCheck the folder in the box (it should start with a drive letter, for example D:\GOG Games\Gangsters), or click Browse... to pick it.
+InvalidPath=That is not a full folder path.%n%nIt should start with a drive letter, for example D:\GOG Games\Gangsters. Click Browse... to pick the folder.
 WelcomeLabel1=Welcome to the OpenGangsters Setup Wizard
 WelcomeLabel2=This will install OpenGangsters [ver] by KeenAsGreen on your computer.%n%nOpenGangsters plays with the files of your own copy of Gangsters: Organised Crime, which must already be installed.%n%nIt is recommended that you close all other applications before continuing.
 
@@ -89,6 +93,53 @@ Type: files; Name: "{app}\installed.ini"
 var
   GamePage: TInputDirWizardPage;
   DetectedFrom: String;
+  Cleaning: Boolean;
+
+// A folder typed or pasted into a box: spaces and quote marks around it go
+// (Explorer's "Copy as path" wraps the path in quote marks), as does a
+// trailing backslash. An empty result stays empty.
+function CleanDir(Dir: String): String;
+begin
+  Result := Trim(Dir);
+  while (Length(Result) > 0) and ((Result[1] = '"') or (Result[1] = '''')) do
+    Result := Trim(Copy(Result, 2, Length(Result) - 1));
+  while (Length(Result) > 0) and ((Result[Length(Result)] = '"') or (Result[Length(Result)] = '''')) do
+    Result := Trim(Copy(Result, 1, Length(Result) - 1));
+  if Result <> '' then
+    Result := RemoveBackslashUnlessRoot(Result);
+end;
+
+// Keeps a folder box clean as the player types or pastes, so Inno's own
+// drive check (which runs before NextButtonClick) sees the real path.
+procedure CleanEdit(Edit: TEdit);
+var
+  C: String;
+begin
+  if Cleaning then Exit;
+  C := CleanDir(Edit.Text);
+  // Only a box holding a quote mark is cleaned while typing (a pasted
+  // "Copy as path"); plain typing is left alone so "D:\" and folder names
+  // with spaces can be typed. The game folder is fully cleaned again at Next.
+  if (Pos('"', Edit.Text) > 0) or (Pos('''', Edit.Text) > 0) then begin
+    Cleaning := True;
+    try
+      Edit.Text := C;
+      Edit.SelStart := Length(C);
+    finally
+      Cleaning := False;
+    end;
+  end;
+end;
+
+procedure GameDirChange(Sender: TObject);
+begin
+  CleanEdit(TEdit(Sender));
+end;
+
+procedure AppDirChange(Sender: TObject);
+begin
+  CleanEdit(WizardForm.DirEdit);
+end;
 
 // The three files OpenGangsters cannot start without (Windows paths ignore case).
 function LooksLikeGangsters(Dir: String): Boolean;
@@ -159,8 +210,10 @@ begin
     'gangsters.exe and the Graphics folder, then click Next.',
     False, '');
   GamePage.Add('');
-  Dir := DetectGameDir();
+  Dir := CleanDir(DetectGameDir());
   GamePage.Values[0] := Dir;
+  GamePage.Edits[0].OnChange := @GameDirChange;
+  WizardForm.DirEdit.OnChange := @AppDirChange;
   if Dir <> '' then
     GamePage.SubCaptionLabel.Caption := GamePage.SubCaptionLabel.Caption + #13#10#13#10 +
       'Found automatically from ' + DetectedFrom + '.';
@@ -170,14 +223,15 @@ function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
   if (GamePage <> nil) and (CurPageID = GamePage.ID) then begin
+    GamePage.Values[0] := CleanDir(GamePage.Values[0]);
     if not LooksLikeGangsters(GamePage.Values[0]) then begin
-      MsgBox('That folder does not look like a Gangsters: Organised Crime install.' + #13#10#13#10 +
+      MsgBox('That folder does not look like a Gangsters: Organised Crime install:' + #13#10 +
+             GamePage.Values[0] + #13#10#13#10 +
              'OpenGangsters needs Graphics\game.pal and the Graphics\Map Graphics\locations.tyl / ' +
              'locations.dat files from the original game. Choose the folder that holds ' +
-             'gangsters.exe.', mbError, MB_OK);
+             'gangsters.exe (click Browse... to pick it).', mbError, MB_OK);
       Result := False;
-    end else
-      GamePage.Values[0] := RemoveBackslashUnlessRoot(Trim(GamePage.Values[0]));
+    end;
   end;
 end;
 

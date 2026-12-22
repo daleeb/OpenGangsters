@@ -62,14 +62,29 @@ bool tour_step(OrderArea& work, int& bx, int& by, bool car, int& acc) {
     }
 }
 
+// 0x412BE0 / 0x4131B0: visit set cells in the same row-major order as
+// OrderArea::test. Skip empty bytes, respecting short buffers and padding.
+template<class Visit>
+void selected_cells(const OrderArea& a, Visit visit) {
+    const auto n = static_cast<std::size_t>(a.w) * a.h;
+    const auto bytes = std::min(a.bits.size(), (n + 7) / 8);
+    for (std::size_t i = 0; i < bytes; ++i) {
+        const auto byte = a.bits[i];
+        if (!byte) continue;
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            if (!(byte & (0x80u >> bit))) continue;
+            const auto k = i * 8 + bit;
+            if (k < n) visit(static_cast<int>(k % a.w), static_cast<int>(k / a.w));
+        }
+    }
+}
+
 // 0x412BE0: the 40x32 block set of a 200x160 cell area (a block is set when
 // any of its 25 cells is).
 OrderArea blocks_of(const OrderArea& cells) {
     OrderArea b;
     b.resize(40, 32);
-    for (int y = 0; y < cells.h; ++y)
-        for (int x = 0; x < cells.w; ++x)
-            if (cells.test(x, y)) b.set(x / 5, y / 5);
+    selected_cells(cells, [&](int x, int y) { b.set(x / 5, y / 5); });
     return b;
 }
 
@@ -139,13 +154,11 @@ int pos_dist(const Pos& a, const Pos& b) {
 // the bitmap is empty (the out words are left alone).
 bool area_centre(const OrderArea& a, int& x, int& y) {
     unsigned sx = 0, sy = 0, n = 0;
-    for (int yy = 0; yy < a.h; ++yy)
-        for (int xx = 0; xx < a.w; ++xx)
-            if (a.test(xx, yy)) {
-                sx += static_cast<unsigned>(xx);
-                sy += static_cast<unsigned>(yy);
-                ++n;
-            }
+    selected_cells(a, [&](int xx, int yy) {
+        sx += static_cast<unsigned>(xx);
+        sy += static_cast<unsigned>(yy);
+        ++n;
+    });
     if (n == 0) return false;
     x = static_cast<int>(sx / n);
     y = static_cast<int>(sy / n);
@@ -227,6 +240,72 @@ struct Binned {
 int cmp_seq(const Binned* p, const Binned* e) {
     if (e->seq <= p->seq) return (e->seq == p->seq) - 1;
     return 1;
+}
+
+// 0x4939D0: the pass-2 group sort, the assignee's +0x40 id ascending (signed); a record with no
+// assignee compares equal to everything.
+int cmp_assignee_id(const OrderTimeEnv& env, const GroupTimeTeam& team, const Binned* p,
+                    const Binned* e) {
+    const auto who = [&](const Binned* b) -> std::uint32_t {
+        const auto i = static_cast<std::size_t>(b->seq);
+        return i < team.assignees.size() ? team.assignees[i] : 0u;
+    };
+    // The key is the person's id; a rig with no entity store keys on the entity index itself.
+    const auto key = [&](std::uint32_t w) -> std::int32_t {
+        if (env.entities && w <= env.entities->all().size())
+            return static_cast<std::int32_t>(env.entities->all()[w - 1].id);
+        return static_cast<std::int32_t>(w);
+    };
+    const std::uint32_t a = who(p), c = who(e);
+    if (a == 0 || c == 0) return 0;
+    const std::int32_t ia = key(a), ic = key(c);
+    if (ia >= ic) return ia > ic ? 1 : 0;
+    return -1;
+}
+
+// 0x499820 (thunk 0x406F23): the team's start over a record list. Candidates: the gang's HQ
+// point, then each Office premises of the +0x1FC list in list order; a candidate's route is the
+// sum of 0x60ACF0 from the position to each record's 0x5674D0 location in LIST order (0x499D30
+// reads one record twice, so it never reorders), a location with col -1 adding nothing but still
+// becoming the position; the later candidate wins only when strictly shorter (L157).
+Pos team_start_pos(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
+                   const OrderTimeEnv& env) {
+    Pos hq;
+    if (!team.route_start) {
+        hq.col = team.from_col;
+        hq.row = team.from_row;
+        hq.sx = team.from_sub_x;
+        hq.sy = team.from_sub_y;
+        return hq;
+    }
+    hq.col = team.hq_col;
+    hq.row = team.hq_row;
+    hq.sx = team.hq_sub_x;
+    hq.sy = team.hq_sub_y;
+    std::vector<Pos> locs;
+    locs.reserve(recs.size());
+    for (const Order* o : recs) locs.push_back(order_location(*o, env));
+    const auto route = [&](Pos at) {
+        int sum = 0;
+        for (const Pos& loc : locs) {
+            if (loc.valid()) sum += pos_dist(at, loc);
+            at = loc;
+        }
+        return sum;
+    };
+    Pos best = hq;
+    int best_sum = route(hq);
+    for (const auto& [col, row] : team.offices) {
+        Pos st;   // 0x606340: sub 48 / 48
+        st.col = col;
+        st.row = row;
+        const int sum = route(st);
+        if (best_sum > sum) {
+            best_sum = sum;
+            best = st;
+        }
+    }
+    return best;
 }
 
 struct Packer {
@@ -463,6 +542,12 @@ void collect_tour_fill(Order& o, OrderArea& work, int from_col, int from_row,
     }
 }
 
+TeamStart team_start(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
+                     const OrderTimeEnv& env) {
+    const Pos p = team_start_pos(team, recs, env);
+    return TeamStart{p.col, p.row, p.sx, p.sy};
+}
+
 int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env) {
     return group_time_check(team, env, nullptr);
 }
@@ -499,10 +584,29 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
         sorted.push_back(&recs[i]);
     }
     retail_list_sort(sorted, cmp_seq, env.rng);
+    // L196: 0x499820 over the sorted list gives team +0x250, the pass-1 start.
+    std::vector<const Order*> sorted_orders;
+    for (const Binned* b : sorted) sorted_orders.push_back(b->o);
+    const Pos start1 = team_start_pos(team, sorted_orders, env);
+    Pos left = start1;   // team +0x250 as this run leaves it (stamped on every return)
+    struct LeftStamp {
+        const GroupTimeTeam& t;
+        const Pos& p;
+        const Pos& p1;
+        ~LeftStamp() {
+            t.left_set = true;
+            t.left_col = p.col;
+            t.left_row = p.row;
+            t.left_sub_x = p.sx;
+            t.left_sub_y = p.sy;
+            t.pass1_col = p1.col;
+            t.pass1_row = p1.row;
+        }
+    } left_stamp{team, left, start1};
     // The four bin lists (@0x491B41, packed in this order).
     std::vector<Binned*> bins[4];
-    // Pass 2's groups, by +0x58 assignee (ascending entity index).
-    std::vector<std::pair<std::uint32_t, std::vector<const Order*>>> groups;
+    // The +0x58 records, in pass-1 order (LABEL_33 appends them as it walks).
+    std::vector<Binned*> pref;
     const auto assignee_of = [&](const Binned* b) -> std::uint32_t {
         const auto i = static_cast<std::size_t>(b->seq);
         return i < team.assignees.size() ? team.assignees[i] : 0u;
@@ -531,17 +635,11 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
                 break;
         }
         if (o.kind == OrderKind::AdjustProtection) continue;
-        if (const std::uint32_t who = assignee_of(b); who != 0) {   // LABEL_33
-            auto it = std::find_if(groups.begin(), groups.end(),
-                                   [who](const auto& gr) { return gr.first == who; });
-            if (it == groups.end()) {
-                groups.push_back({who, {}});
-                it = groups.end() - 1;
-            }
-            it->second.push_back(&o);
+        if (assignee_of(b) != 0) {   // LABEL_33
+            pref.push_back(b);
             continue;
         }
-        const int t = order_time_cost(o, team.from_col, team.from_row, team.car, env);
+        const int t = order_time_cost(o, start1.col, start1.row, team.car, env);
         if (t < 0) return t;
         if (t > kGroupTimeBudget) return kRefusalNotEnoughTime;   // @0x492160
         if (t == kGroupTimeBudget) {
@@ -552,41 +650,61 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
         const bool b8 = (o.flags & kOrderNoDistract) != 0;    // +0x0C bit 8
         bins[b2 ? (b8 ? 1 : 0) : (b8 ? 3 : 2)].push_back(b);
     }
-    // Pass 2. First every group's person on the team (0x407054, -4)
-    // and its largest crew (v113); then each group's time sum against the week (-1).
-    std::sort(groups.begin(), groups.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
+    // Pass 2. L560: the +0x58 records are sorted by the assignee's
+    // +0x40 id with 0x4A1FB0 (0x4939D0; it draws the LCG like every list sort). A new assignee
+    // opens a group (his person must be on the team, 0x407054, else -4 @0x4924AE); closing a
+    // group runs 0x499820 over its records for the group's own start (L580 / L715) and puts
+    // team +0x250 back to the pass-1 start. Then each group's records are priced from that start.
+    retail_list_sort(pref, [&](const Binned* p, const Binned* e) {
+        return cmp_assignee_id(env, team, p, e);
+    }, env.rng);
+    struct Group {
+        std::uint32_t who = 0;
+        std::vector<const Order*> recs;
+        Pos start;
+    };
+    std::vector<Group> groups;
+    for (const Binned* b : pref) {
+        const std::uint32_t who = assignee_of(b);
+        if (groups.empty() || groups.back().who != who) {
+            if (std::find(team.members.begin(), team.members.end(), who) == team.members.end())
+                return kRefusalNotOnTeam;   // @0x4924AE
+            groups.push_back(Group{who, {}, {}});
+        }
+        groups.back().recs.push_back(b->o);
+    }
     int group_crew = 0;
-    for (const auto& gr : groups) {
-        if (std::find(team.members.begin(), team.members.end(), gr.first) ==
-            team.members.end())
-            return kRefusalNotOnTeam;   // @0x4924AE
+    for (Group& gr : groups) {
+        gr.start = team_start_pos(team, gr.recs, env);
         int most = 0;
-        for (const Order* o : gr.second) most = std::max<int>(most, o->crew);
+        for (const Order* o : gr.recs) most = std::max<int>(most, o->crew);
         group_crew += most;
     }
-    for (const auto& gr : groups) {
+    for (const Group& gr : groups) {
+        left = gr.start;   // team +0x250 := the group's start before its sum
         int sum = 0;
-        for (const Order* o : gr.second) {
-            sum += order_time_cost(*o, team.from_col, team.from_row, team.car, env);
+        for (const Order* o : gr.recs) {
+            sum += order_time_cost(*o, gr.start.col, gr.start.row, team.car, env);
             if (sum > kGroupTimeBudget) return kRefusalNotEnoughTime;   // @0x4926EE
         }
     }
+    // Nothing restores +0x250 after the sum loop, so 0x4917D0's packer starts at the last
+    // group's start (the pass-1 start with no group). 0x48FF60 has no sum loop and resets
+    // +0x250 after every group: its packer starts at the pass-1 start.
+    if (team.commit) left = start1;
     // pass 3 (@0x4925B6): team+0x1AC - Σwhole-week crew - Σgroup crew + 1.
     const int free = team.people - whole_week_crew - group_crew + 1;
     if (free < 0) return kRefusalNotEnoughPeople;
     Packer pk{team, env};
     pk.placement = placed;
     pk.free = free;
-    pk.team_pos.col = team.from_col;
-    pk.team_pos.row = team.from_row;
-    pk.team_pos.sx = team.from_sub_x;
-    pk.team_pos.sy = team.from_sub_y;
+    pk.team_pos = left;
     pk.cell.assign(static_cast<std::size_t>(free),
                    std::vector<const Binned*>(kGroupTimeSlots, nullptr));
     pk.row_pos.assign(static_cast<std::size_t>(free), Pos{});
     for (auto& list : bins) {
         const int r = pk.pack(list);
+        left = pk.team_pos;   // the packer writes team +0x250 as it starts each order
         if (r < 0) return r;
     }
     // the used share of the team's person-time.
@@ -607,14 +725,12 @@ void trim_area_nearest(OrderArea& a, int n, int x, int y) {
     if (remove <= 0) return;
     // 0x4131B0: the set bits' bounding box.
     int x0 = a.w, y0 = a.h, x1 = -1, y1 = -1;
-    for (int yy = 0; yy < a.h; ++yy)
-        for (int xx = 0; xx < a.w; ++xx)
-            if (a.test(xx, yy)) {
-                if (xx < x0) x0 = xx;
-                if (xx > x1) x1 = xx;
-                if (yy < y0) y0 = yy;
-                if (yy > y1) y1 = yy;
-            }
+    selected_cells(a, [&](int xx, int yy) {
+        if (xx < x0) x0 = xx;
+        if (xx > x1) x1 = xx;
+        if (yy < y0) y0 = yy;
+        if (yy > y1) y1 = yy;
+    });
     const auto clear_bit = [&](int xx, int yy) {
         const std::size_t i = static_cast<std::size_t>(yy) * a.w + static_cast<std::size_t>(xx);
         a.bits[i >> 3] = static_cast<std::uint8_t>(a.bits[i >> 3] & ~(0x80u >> (i & 7)));
@@ -671,7 +787,10 @@ int only_this_much(GroupTimeTeam& team, Order* order, const OrderTimeEnv& env) {
     const OrderArea original = order->area.empty() ? tour_blocks(*order, false)
                                                    : order->area;
     const OrderArea blocks = cell_mode ? blocks_of(original) : original;
-    const int bx = team.from_col / 5, by = team.from_row / 5;   // team +0x250 / 5
+    // team +0x250 / 5, read once before the trials (@0x492F7E / @0x4930C0): what the refused run
+    // left behind.
+    const int bx = (team.left_set ? team.left_col : team.from_col) / 5;
+    const int by = (team.left_set ? team.left_row : team.from_row) / 5;
     // One trial: the n nearest blocks (0x413A50, from the full set each
     // time), re-masked onto the cells in cell mode (0x402D06).
     const auto apply = [&](int n) {
@@ -679,14 +798,9 @@ int only_this_much(GroupTimeTeam& team, Order* order, const OrderTimeEnv& env) {
         trim_area_nearest(t, n, bx, by);
         if (cell_mode) {
             OrderArea c = original;
-            for (int yy = 0; yy < c.h; ++yy)
-                for (int xx = 0; xx < c.w; ++xx)
-                    if (c.test(xx, yy) && !t.test(xx / 5, yy / 5)) {
-                        const std::size_t i = static_cast<std::size_t>(yy) * c.w +
-                                              static_cast<std::size_t>(xx);
-                        c.bits[i >> 3] =
-                            static_cast<std::uint8_t>(c.bits[i >> 3] & ~(0x80u >> (i & 7)));
-                    }
+            selected_cells(original, [&](int xx, int yy) {
+                if (!t.test(xx / 5, yy / 5)) c.clear_bit(xx, yy);
+            });
             order->area = c;
         } else {
             order->area = t;

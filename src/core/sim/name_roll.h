@@ -80,10 +80,15 @@ public:
         return kTable[rng.next_u32() % 29u];
     }
 
-private:
+    // The session grids ride the save (the city save writer 0x6C1A40 @0x6C3A5E-@0x6C3B42
+    // writes each group's two bitmaps). One byte per (forename, surname) pair here.
     struct Grids {
         std::vector<std::uint8_t> male, female;
     };
+    const std::vector<Grids>& grids() const { return grids_; }
+    std::vector<Grids>& grids_mutable() { return grids_; }
+
+private:
     const data::NamesDat* names_ = nullptr;
     std::vector<Grids> grids_;
 };

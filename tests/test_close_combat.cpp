@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "core/combat/bout.h"
+#include "core/move/traffic.h"
+#include "core/move/traffic_mover.h"
 #include "core/sim/save_state.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
@@ -129,10 +131,13 @@ Run run_fight(World& w, std::size_t att, std::size_t tgt, int limit) {
     Run r;
     for (int t = 0; t < limit; ++t) {
         one_tick(w);
+        // d.6: the bout's event frames are +0xC5 counts (kAnimEvent), one per update
+        // the 0x6AC6D0 test passes (0x6F22D0 f.4002-f.4003); the action names the row.
         for (const auto& c : w.orders().take_combat_cues()) {
-            if (c.category == goc::core::OrderSystem::CombatSoundCue::kAnimStrike) ++r.cues;
-            if (c.category == goc::core::OrderSystem::CombatSoundCue::kAnimKick) ++r.kicks;
-            if (c.category == goc::core::OrderSystem::CombatSoundCue::kAnimCoup) ++r.coups;
+            if (c.category != goc::core::OrderSystem::CombatSoundCue::kAnimEvent) continue;
+            if (c.action == 15 || c.action == 16) ++r.cues;
+            if (c.action == 12) ++r.kicks;
+            if (c.action == 14) ++r.coups;
         }
         const bool in = w.orders().in_close_combat(att) || w.orders().in_close_combat(tgt);
         if (in && r.start < 0) r.start = t;
@@ -336,13 +341,23 @@ GOC_TEST(close_combat_staged_kick_and_coup) {
             all[t].stealth = 0;
             if (coup) all[a].weapon = 9;
             w->debug_stage_fight(a, t, 0x8000u | ((coup ? 1u : 15u) << 10));
+            // d.6: a held event frame counts once per update (0x6F22D0 f.4002), so a
+            // kick / coup is a run of consecutive updates with its event.
             int kicks = 0, coups = 0;
+            bool kick_prev = false, coup_prev = false;
             for (int i = 0; i < 600 && !w->orders().bouts().empty(); ++i) {
                 one_tick(*w);
+                bool kick_now = false, coup_now = false;
                 for (const auto& c : w->orders().take_combat_cues()) {
-                    if (c.category == goc::core::OrderSystem::CombatSoundCue::kAnimKick) ++kicks;
-                    if (c.category == goc::core::OrderSystem::CombatSoundCue::kAnimCoup) ++coups;
+                    if (c.category != goc::core::OrderSystem::CombatSoundCue::kAnimEvent)
+                        continue;
+                    if (c.action == 12) kick_now = true;
+                    if (c.action == 14) coup_now = true;
                 }
+                if (kick_now && !kick_prev) ++kicks;
+                if (coup_now && !coup_prev) ++coups;
+                kick_prev = kick_now;
+                coup_prev = coup_now;
             }
             EXPECT(w->orders().bouts().empty());
             EXPECT(w->entities().all()[a].alive);
@@ -354,6 +369,40 @@ GOC_TEST(close_combat_staged_kick_and_coup) {
         std::printf("  %s seen after %d staged fight(s)\n", coup ? "coup" : "kick", tries);
     }
 }
+// d.6: 0x6F22D0 f.4002-f.4003 (@0x6F602D-@0x6F604E) counts +0xC5 on every update the
+// 0x6AC6D0 test passes - no per-frame dedupe. A fighter held on the kick's event frame (action
+// 12, frame 4) for three updates gives three kAnimEvent cues (the recode used to give one).
+GOC_TEST(close_combat_w51_460d6_held_event_frame_counts_each_update) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    one_tick(*w);
+    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
+    stage_adjacent(*w, a, t);
+    w->debug_stage_fight(a, t, 0x8000u | (15u << 10));
+    one_tick(*w);
+    (void)w->orders().take_combat_cues();
+    // One goal-13 update at a time (World::debug_fight_update = the record's vt+0x4C), the
+    // kick's event frame forced before each: three passes of 0x6AC6D0, three counts.
+    int events = 0, ticks = 0;
+    for (int i = 0; i < 3; ++i) {
+        auto& all = mutable_all(*w);
+        all[a].action = 12;
+        all[a].frame = 4;
+        all[a].anim_set = 0;
+        w->debug_fight_update(a);
+        ++ticks;
+        for (const auto& c : w->orders().take_combat_cues())
+            if (c.category == goc::core::OrderSystem::CombatSoundCue::kAnimEvent &&
+                c.actor_index1 == a + 1 && c.action == 12)
+                ++events;
+    }
+    std::printf("  held kick frame: %d update(s), %d event(s)\n", ticks, events);
+    EXPECT_EQ(ticks, 3);
+    EXPECT_EQ(events, ticks);
+}
+
 // ---- the soak measurement (GOC_SOAK class, -s9) --------------------
 namespace {
 
@@ -437,7 +486,7 @@ SoakRead soak_read(bool on, int weeks, bool crew_fights, std::uint32_t seed = 0)
     out.outcome = static_cast<int>(w->outcome());
     for (int i = 0; i < 2000 && !w->orders().bouts().empty(); ++i) w->advance(0.25);
     out.left_fighting = static_cast<int>(w->orders().bouts().size());
-    out.cap_hits = static_cast<int>(w->orders().bout_cap_hits());
+    out.cap_hits = out.longest_updates >= 2048 ? 1 : 0;   // No cap; a record this old is a hang
     for (const Entity& e : w->entities().all())
         if (e.beaten != 0) ++out.beaten_left;
     return out;
@@ -491,7 +540,7 @@ GOC_TEST(close_combat_switch_on_soak_reads) {
         const SoakRead crew = soak_read(true, 20, true, seed);
         print_read("crew", seed, crew);
         // Every fight ended by itself: nobody left in a goal, and no record lived to
-        // the recode's update cap.
+        // 2048 updates (retail has no cap; a record that old is a hang).
         EXPECT_EQ(idle.left_fighting, 0);
         EXPECT_EQ(idle.cap_hits, 0);
         EXPECT_EQ(crew.left_fighting, 0);
@@ -521,6 +570,21 @@ GOC_TEST(close_combat_approach_never_jumps) {
     const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
     stage_adjacent(*w, a, t);
     mutable_all(*w)[t].sub_y = 50;
+    // Re-pin (carry r4, d.4): the Assault's walk now ends inside 48 px (0x5DF4C0's pop on
+    // 0x6F97A0, chase_target's assault_px), so a pair a cell apart is walked into 48 px by the
+    // pursuit before any bout, and the approach has little left. The pair is staged in one cell,
+    // 42 px apart: in range at once, and phase 7's 4 px approach closes it to its 10 px reach.
+    mutable_all(*w)[t].fine_col = mutable_all(*w)[a].fine_col;
+    mutable_all(*w)[a].sub_x = 20;
+    mutable_all(*w)[t].sub_x = 62;
+    // Re-stage (teamsched round 9, the merge-111 red): the first tick's
+    // opening commit (0x6D4690 -> 0x48FF60 -> 0x4C8BB0 / 0x495C00, @0x6D4F97) now seats t on his
+    // head's +0x114 and hands him its record at once (no muster holds them to the crew's
+    // assembly). 0x4E02E0 (bout_side_matches, 0x4D6060) then counts his head's group
+    // against the lone attacker, who is outnumbered and ends the order before any contact. The
+    // staging frees t of his record and his head (+0xBC), as the pair stood before the commit.
+    w->orders().clear(t);
+    mutable_all(*w)[t].head_index1 = 0;
     issue_assault(*w, a, t);
     int worst = 0, moved = 0;
     for (int i = 0; i < 600; ++i) {
@@ -575,6 +639,8 @@ GOC_TEST(close_combat_by_a_wall_stays_on_the_street) {
             }
         EXPECT(placed);
         if (!placed) return;
+        w->orders().clear(t);   // the opening commit's record and head (0x48FF60), as above
+        all[t].head_index1 = 0;
         issue_assault(*w, a, t);
         const Run r = run_fight(*w, a, t, 5000);
         if (r.start >= 0) ++fights;
@@ -729,7 +795,7 @@ GOC_TEST(s20_weekly_reset_ends_a_fight) {
     }
     EXPECT_EQ(static_cast<int>(w->week()), 0);
     stage_adjacent(*w, a, t);
-    w->debug_stage_fight(a, t, goc::core::bout_word::kStaminaMask);
+    w->debug_stage_fight(a, t, goc::core::bout_word::kStaminaMask | 0x80000000u);
     EXPECT(w->orders().in_close_combat(a));
     EXPECT(w->orders().in_close_combat(t));
     for (int guard = 0; guard < 200 && w->week() == 0; ++guard) one_tick(*w);
@@ -752,4 +818,606 @@ GOC_TEST(s20_weekly_reset_ends_a_fight) {
     EXPECT_EQ(static_cast<int>(all[a].fine_col), g0.hq_col);
     EXPECT_EQ(static_cast<int>(all[a].fine_row), g0.hq_row);
     EXPECT_EQ(static_cast<int>(all[a].action), 2);
+}
+
+// (round 11): 0x466240 pushes Stop(0, 1, *a2) (goal 12,
+// count 1, +12 the opponent) UNDER the sidestep walk it pushes (0x405461). When the walk is over
+// the Stop is his top goal: not goal 13 for its two updates (0x5D2740 case 0xC: at frame 0 face
+// the opponent and draw; then count <= 0 pops it with vt+0x80), and goal 13 is on top again.
+GOC_TEST(fightgroup_goal12_bout_sidestep_stop_faces_the_opponent_466240) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    one_tick(*w);
+    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
+    int pushed = 0, popped = 0, loops = 0, faced = 0, bad = 0, in13_during = 0, rounds = 0;
+    int req = 0, walks = 0, since = 0;
+    std::vector<char> live(w->entities().all().size(), 0);
+    // The fight is staged again every 120 ticks: the attacker at the end of a missed swing that asked
+    // for the sidestep (0x466240), a standing opponent in contact.
+    for (int i = 0; i < 20000 && (pushed < 8 || popped < 8); ++i) {
+        if (w->orders().bouts().empty() || ++since > 120) {
+            since = 0;
+            for (auto& m : live) m = 0;
+            stage_adjacent(*w, a, t);
+            w->debug_stage_fight(a, t, goc::core::bout_word::kStaminaMask | 0x80000000u);
+            ++rounds;
+        }
+        std::vector<Entity> before;
+        for (const std::size_t m : {a, t}) before.push_back(w->entities().all()[m]);
+        one_tick(*w);
+        (void)w->orders().take_combat_cues();
+        int k = 0;
+        for (const std::size_t m : {a, t}) {
+            const Entity& b = before[static_cast<std::size_t>(k++)];
+            const goc::core::BoutRecord* r = nullptr;
+            for (const auto& x : w->orders().bouts())
+                if (x.self == m) r = &x;
+            if (r && (r->word & goc::core::bout_word::kSidestep) != 0) ++req;
+            if (r && (r->step_x != 0 || r->step_y != 0)) ++walks;
+            if (r && r->stop12) {
+                if (!live[m]) { live[m] = 1; ++pushed; }
+                if (w->orders().in_close_combat(m)) ++in13_during;
+                if (r->stop12_target1 == 0 || r->stop12_target1 - 1 == m) ++bad;
+                // The loop ran this update (the count stepped to <= 0): the loop start faced
+                // the opponent when the frame was 0.
+                if (r->stop12_count <= 0 && b.frame == 0 && r->step_x == 0 && r->step_y == 0) {
+                    ++loops;
+                    const Entity& o = w->entities().all()[r->stop12_target1 - 1];
+                    const Entity& n = w->entities().all()[m];
+                    const int dx = (static_cast<int>(o.fine_col) - b.fine_col) * 96 + o.sub_x - b.sub_x;
+                    const int dy = (static_cast<int>(o.fine_row) - b.fine_row) * 96 + o.sub_y - b.sub_y;
+                    std::uint8_t fc = b.facing, flip = 0;
+                    goc::core::MovementSystem::face_toward(dx, dy, w->movement().row_facings(b), fc, flip);
+                    if (n.facing == fc) ++faced;
+                    if (n.action != 2 && n.action != 4 && n.action != 5) ++bad;
+                }
+            } else if (live[m]) {
+                live[m] = 0;
+                ++popped;
+            }
+        }
+    }
+    std::printf("  sidestep Stops over %d staged fights: pushed %d, popped %d, loop starts %d faced %d, "
+                "bad %d, in 13 during %d, sidestep requests %d, walk updates %d\n", rounds, pushed, popped, loops, faced, bad, in13_during, req, walks);
+    EXPECT(pushed > 0);
+    EXPECT(popped > 0);
+    EXPECT_EQ(faced, loops);
+    EXPECT_EQ(bad, 0);
+    EXPECT_EQ(in13_during, 0);
+}
+
+// B (carry r13): the walk goal 0x466240 pushes stays on his stack after it lands on its target:
+// 0x5D2740 case 2 pops it (`0x408896` false) on his NEXT update and runs vt+0x80, so a landed
+// walk is a record with walk_live and no px left, he is not in goal 13 meanwhile, and one update later
+// the flag is gone. (The old counter model ended the walk in the update that landed.)
+GOC_TEST(carry13_bout_walk_lands_then_pops_on_the_next_update_5d2740_case2) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    one_tick(*w);
+    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
+    int landed = 0, popped = 0, bad = 0, since = 0;
+    std::vector<char> was(w->entities().all().size(), 0);
+    for (int i = 0; i < 20000 && landed < 6; ++i) {
+        if (w->orders().bouts().empty() || ++since > 120) {
+            since = 0;
+            for (auto& m : was) m = 0;
+            stage_adjacent(*w, a, t);
+            w->debug_stage_fight(a, t, goc::core::bout_word::kStaminaMask | 0x80000000u);
+        }
+        one_tick(*w);
+        (void)w->orders().take_combat_cues();
+        for (const std::size_t m : {a, t}) {
+            const goc::core::BoutRecord* r = nullptr;
+            for (const auto& x : w->orders().bouts())
+                if (x.self == m) r = &x;
+            const bool now = r && r->walk_live && r->step_x == 0 && r->step_y == 0;
+            if (now) {
+                if (!was[m]) ++landed;
+                if (w->orders().in_close_combat(m)) ++bad;
+            } else if (was[m]) {
+                ++popped;
+                if (r && r->walk_live) ++bad;
+            }
+            was[m] = now ? 1 : 0;
+        }
+    }
+    std::printf("  landed walks %d, popped next update %d, bad %d\n", landed, popped, bad);
+    EXPECT(landed > 0);
+    EXPECT(popped > 0);
+    EXPECT_EQ(bad, 0);
+}
+
+// B (carry r14): 0x466240 arm 2 (the downed opponent) pushes TWO router walks around goal 13
+// (0x4030D5 pops the 13, 0x407068(A -> B) then the 13 back, 0x407068(B -> A) on top): the walk out is
+// 0x564060 / 0x565120's L (the smaller axis first, ties run y first), the walk back sits under the 13
+// and runs when it pops (kBoutWalkBack, no goal 13).
+GOC_TEST(carry14_downed_arm_pushes_the_l_walk_out_and_the_walk_back_466240_arm2) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    one_tick(*w);
+    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
+    stage_adjacent(*w, a, t);
+    w->debug_stage_fight(a, t, goc::core::bout_word::kStaminaMask | 0x80000000u);
+    const auto rec = [&](std::size_t m) -> const goc::core::BoutRecord* {
+        for (const auto& x : w->orders().bouts())
+            if (x.self == m) return &x;
+        return nullptr;
+    };
+    const goc::core::Entity& ea = w->entities().all()[a];
+    const int sx = 96 * ea.fine_col + ea.sub_x, sy = 96 * ea.fine_row + ea.sub_y;
+    // The opponent's word: outcome 2, facing 6 (+x +y): A = start + (19, 19).
+    const std::uint32_t ow = goc::core::bout_word::with_outcome(
+        (goc::core::bout_word::kStaminaMask & ~0xF8u) | (6u << 3), 2);
+    EXPECT(w->debug_fight_sidestep(a, ow));
+    const goc::core::BoutRecord* r = rec(a);
+    EXPECT(r != nullptr);
+    if (!r) return;
+    EXPECT(r->walk_live);
+    // The L: one axis per goal, y first on the tie (0x565120), the second leg in `legs`.
+    EXPECT((r->step_x == 0) != (r->step_y == 0));
+    EXPECT_EQ(static_cast<int>(r->legs.size()), 1);
+    EXPECT_EQ(static_cast<int>(r->back.size()), 2);
+    EXPECT(!w->orders().in_close_combat(a));
+    if (r->legs.size() == 1) {
+        EXPECT_EQ(r->legs[0].x, sx + 19);
+        EXPECT_EQ(r->legs[0].y, sy + 19);
+    }
+    if (r->back.size() == 2) {
+        EXPECT_EQ(r->back[1].x, sx);
+        EXPECT_EQ(r->back[1].y, sy);
+    }
+    // The pop with the walk back under it: the record stays as a walk with no goal 13.
+    w->debug_fight_pop(a);
+    r = rec(a);
+    EXPECT(r != nullptr);
+    if (!r) return;
+    EXPECT(r->phase == 10);
+    EXPECT(r->walk_live);
+    EXPECT(r->back.empty());
+    EXPECT(!w->orders().in_close_combat(a));
+    // It walks back to B and is gone.
+    for (int i = 0; i < 400 && rec(a); ++i) one_tick(*w);
+    EXPECT(rec(a) == nullptr);
+    const goc::core::Entity& eb = w->entities().all()[a];
+    EXPECT_EQ(96 * eb.fine_col + eb.sub_x, sx);
+    EXPECT_EQ(96 * eb.fine_row + eb.sub_y, sy);
+}
+
+namespace {
+// The arm-2 setup of carry14 on a staged pair; returns the sidestepper's start (world px).
+struct Arm2 {
+    std::size_t a = 0, t = 0;
+    int sx = 0, sy = 0;
+};
+const goc::core::BoutRecord* arm2_rec(World& w, std::size_t m) {
+    for (const auto& x : w.orders().bouts())
+        if (x.self == m) return &x;
+    return nullptr;
+}
+}  // namespace
+
+// B (carry r15): 0x5D6B70 case 19 pops the walk goals above his 13 and the 13 itself and
+// nothing under it. The walk back 0x466240 arm 2 pushed under the 13 stays on the stack, under the Stop the
+// beaten reaction (vt+0xB8, 0x5DE580) pushes, and runs when the Stop ends (0x5E0670's vt+0x80).
+GOC_TEST(carry15_notify19_leaves_the_walk_back_under_the_beaten_stop_5d6b70_case19) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    one_tick(*w);
+    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
+    stage_adjacent(*w, a, t);
+    w->debug_stage_fight(a, t, goc::core::bout_word::kStaminaMask | 0x80000000u);
+    const goc::core::Entity& ea = w->entities().all()[a];
+    const int sx = 96 * ea.fine_col + ea.sub_x, sy = 96 * ea.fine_row + ea.sub_y;
+    const std::uint32_t ow = goc::core::bout_word::with_outcome(
+        (goc::core::bout_word::kStaminaMask & ~0xF8u) | (6u << 3), 2);
+    EXPECT(w->debug_fight_sidestep(a, ow));
+    const goc::core::BoutRecord* r = arm2_rec(*w, a);
+    EXPECT(r != nullptr);
+    if (!r) return;
+    EXPECT_EQ(static_cast<int>(r->back.size()), 2);
+    // His own outcome: down (bits 14-15 = 2), so the reaction is 0x5DE580's down arm and pushes a Stop.
+    const_cast<goc::core::BoutRecord*>(r)->word = goc::core::bout_word::with_outcome(r->word, 2);
+    w->debug_fight_notify19(a);
+    r = arm2_rec(*w, a);
+    EXPECT(r != nullptr);
+    if (!r) return;
+    EXPECT(r->phase == 9);                   // the beaten Stop is the top goal (no 13, no walk on top)
+    EXPECT(!r->walk_live);
+    EXPECT_EQ(static_cast<int>(r->back.size()), 2);   // the walk back is still under it
+    EXPECT(r->stop_count > 0);
+    // The Stop ends; the walk back is exposed (phase 10), runs, and the loser is where he stood.
+    bool saw_walk = false;
+    for (int i = 0; i < 1500 && arm2_rec(*w, a); ++i) {
+        one_tick(*w);
+        const goc::core::BoutRecord* q = arm2_rec(*w, a);
+        if (q && q->phase == 10 && q->walk_live) saw_walk = true;
+    }
+    EXPECT(saw_walk);
+    EXPECT(arm2_rec(*w, a) == nullptr);
+    const goc::core::Entity& eb = w->entities().all()[a];
+    EXPECT_EQ(96 * eb.fine_col + eb.sub_x, sx);
+    EXPECT_EQ(96 * eb.fine_row + eb.sub_y, sy);
+}
+
+// Carry r15: a man whose only goal is the walk back (no 13 under it) loses every goal at notify 19 and
+// takes no reaction (0x5D6B70 pop everything; the 13 branch never runs).
+GOC_TEST(carry15_notify19_on_a_walk_back_only_man_pops_everything_5d6b70_case19) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    one_tick(*w);
+    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
+    stage_adjacent(*w, a, t);
+    w->debug_stage_fight(a, t, goc::core::bout_word::kStaminaMask | 0x80000000u);
+    const std::uint32_t ow = goc::core::bout_word::with_outcome(
+        (goc::core::bout_word::kStaminaMask & ~0xF8u) | (6u << 3), 2);
+    EXPECT(w->debug_fight_sidestep(a, ow));
+    w->debug_fight_pop(a);   // the 13 pops: the walk back is the top goal (phase 10)
+    const goc::core::BoutRecord* r = arm2_rec(*w, a);
+    EXPECT(r != nullptr && r->phase == 10);
+    w->debug_fight_notify19(a);
+    EXPECT(arm2_rec(*w, a) == nullptr);
+    EXPECT_EQ(static_cast<int>(w->entities().all()[a].beaten), 0);
+}
+
+// B (carry r15): 0x5D2740 case 2, the other-cell arm: entering a boulevard / median
+// street cell (shape 54 / 37 / 38) sets the walk goal's speed byte to Run (+16 = 1, +0x64 bit 1) and runs
+// vt+0x80, so the row is the run row (action 1); the next other street shape puts it back to Walk.
+GOC_TEST(carry15_walk_into_a_boulevard_cell_runs_5d2740_l766_l822) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    one_tick(*w);
+    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
+    stage_adjacent(*w, a, t);
+    const auto* grid = w->grid();
+    const auto fast = [](const goc::core::Cell* c) {
+        return c && c->type == 0 && (c->shape == 54 || c->shape == 37 || c->shape == 38);
+    };
+    int wc = -1, wr = -1;
+    for (int r = 0; r < static_cast<int>(grid->fine_height()) && wc < 0; ++r)
+        for (int c = 1; c < static_cast<int>(grid->fine_width()); ++c) {
+            const auto* cc = grid->at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+            const auto* cw = grid->at(static_cast<std::uint32_t>(c - 1), static_cast<std::uint32_t>(r));
+            if (fast(cc) && cw && cw->type == 0 && !fast(cw)) {
+                wc = c - 1;
+                wr = r;
+                break;
+            }
+        }
+    EXPECT(wc >= 0);
+    if (wc < 0) return;
+    {
+        auto& all = mutable_all(*w);
+        for (const std::size_t m : {a, t}) {
+            all[m].fine_col = static_cast<std::uint16_t>(wc);
+            all[m].fine_row = static_cast<std::uint16_t>(wr);
+            all[m].sub_x = 88;
+            all[m].sub_y = 48;
+        }
+    }
+    w->debug_stage_fight(a, t, goc::core::bout_word::kStaminaMask | 0x80000000u);
+    // Facing 5 of the downed opponent: A = B + (27, 0): east, into the next cell.
+    const std::uint32_t ow = goc::core::bout_word::with_outcome(
+        (goc::core::bout_word::kStaminaMask & ~0xF8u) | (5u << 3), 2);
+    EXPECT(w->debug_fight_sidestep(a, ow));
+    bool ran = false;
+    for (int i = 0; i < 60 && arm2_rec(*w, a) && arm2_rec(*w, a)->walk_live; ++i) {
+        one_tick(*w);
+        const goc::core::BoutRecord* q = arm2_rec(*w, a);
+        const goc::core::Entity& e = w->entities().all()[a];
+        if (q && q->walk_live && e.fine_col == wc + 1 && q->goal_run && e.action == 1) ran = true;
+    }
+    EXPECT(ran);
+}
+
+namespace {
+// A fixed door scan for the 0x564060 building-arm pin: every building cell opens onto `door`.
+struct FixedDoor final : goc::core::MovementSystem::RouteArms {
+    int dc = 0, dr = 0, dsx = 48, dsy = 48;
+    mutable int scans = 0;
+    bool door_exit(int, int, goc::core::IRng&, int& oc, int& orow, int& osx, int& osy) const override {
+        ++scans;
+        oc = dc;
+        orow = dr;
+        osx = dsx;
+        osy = dsy;
+        return true;
+    }
+    void resolve_master(int&, int&) const override {}
+};
+}  // namespace
+
+// Carry r15: 0x564060 with the start inside a building (0x4080C6 = 0x6064C0, GetType 1..11): the
+// start copy is the door scan's point, so the goals are the leg start -> door (flag 1, L124), then the route
+// door -> dest. With no arms the same pair is the street router alone (no leg from the building cell).
+GOC_TEST(carry15_route_goals_start_in_a_building_walks_to_the_door_first_564060) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    const auto* grid = w->grid();
+    int bc = -1, br = -1, sc = -1, sr = -1;
+    const auto street = [&](int c, int r) {
+        const auto* x = grid->at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+        return x && x->type == 0;
+    };
+    for (int r = 1; r + 6 < static_cast<int>(grid->fine_height()) && bc < 0; ++r)
+        for (int c = 1; c + 6 < static_cast<int>(grid->fine_width()); ++c) {
+            const auto* x = grid->at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+            if (x && x->type >= 1 && x->type <= 11 && street(c + 1, r) && street(c + 4, r) &&
+                street(c + 3, r) && street(c + 2, r)) {
+                bc = c;
+                br = r;
+                sc = c + 4;
+                sr = r;
+                break;
+            }
+        }
+    EXPECT(bc >= 0);
+    if (bc < 0) return;
+    FixedDoor arms;
+    arms.dc = bc + 1;
+    arms.dr = br;
+    goc::core::DefaultRng rng(7);
+    std::vector<goc::core::MovementSystem::WorldGoal> g;
+    EXPECT(w->movement().route_goals(0, bc, br, 48, 48, sc, sr, 48, 48, 0, g, &arms, &rng));
+    EXPECT_EQ(arms.scans, 1);   // only the start is a building
+    EXPECT(!g.empty());
+    if (g.empty()) return;
+    EXPECT(g.front().flag);     // the connector leg start -> start copy is pushed with flag 1
+    // The last goal is the dest's own point.
+    EXPECT_EQ(g.back().x, sc * 96 + 48);
+    EXPECT_EQ(g.back().y, sr * 96 + 48);
+    // The first goal lies on the way from the building cell's centre to the door point (next cell east).
+    EXPECT(g.front().x >= bc * 96 + 48 && g.front().x <= (bc + 1) * 96 + 48);
+    // 0x565E40 L44: the post man's prefix starts in the same building.
+    std::vector<goc::core::MovementSystem::LaneGoal> lane;
+    const auto last = g.back();
+    EXPECT(w->movement().lane_far(0, bc, br, 48, 48, {last}, rng, lane, &arms));
+    EXPECT_EQ(arms.scans, 2);
+    EXPECT(!lane.empty());
+}
+
+namespace {
+// Carry r16: Scene1 with the retail mover on (the 0x5DC8C0 scan reads its claim counters), as gaptraffic's pins.
+struct Carry16RetailMover {
+    bool was = goc::core::TrafficSystem::retail_mover_default();
+    Carry16RetailMover() { goc::core::TrafficSystem::retail_mover_default() = true; }
+    ~Carry16RetailMover() { goc::core::TrafficSystem::retail_mover_default() = was; }
+    Carry16RetailMover(const Carry16RetailMover&) = delete;
+    Carry16RetailMover& operator=(const Carry16RetailMover&) = delete;
+};
+
+// A staged kerb walk: the downed arm's walk out east (facing 5 of the downed opponent: A = B + (27, 0)) from a
+// lane cell of shape 0 / 8 (0x5D2740: the goal heading east scans east), a vehicle claim on his own cell.
+struct Carry16Kerb {
+    std::size_t a = 0, t = 0;
+    int wc = -1, wr = -1;
+};
+bool carry16_stage_kerb(World& w, Carry16Kerb& k) {
+    one_tick(w);
+    k.a = find_hood(w, 0);
+    k.t = find_hood(w, 1);
+    stage_adjacent(w, k.a, k.t);
+    const auto* grid = w.grid();
+    for (int r = 2; r < static_cast<int>(grid->fine_height()) - 2 && k.wc < 0; ++r)
+        for (int c = 2; c < static_cast<int>(grid->fine_width()) - 2; ++c) {
+            const auto* cc = grid->at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
+            if (cc && cc->type == 0 && (cc->shape == 0 || cc->shape == 8)) {
+                k.wc = c;
+                k.wr = r;
+                break;
+            }
+        }
+    if (k.wc < 0) return false;
+    auto& all = mutable_all(w);
+    for (const std::size_t m : {k.a, k.t}) {
+        all[m].fine_col = static_cast<std::uint16_t>(k.wc);
+        all[m].fine_row = static_cast<std::uint16_t>(k.wr);
+        all[m].sub_x = 40;
+        all[m].sub_y = 20;
+    }
+    w.debug_stage_fight(k.a, k.t, goc::core::bout_word::kStaminaMask | 0x80000000u);
+    const std::uint32_t ow = goc::core::bout_word::with_outcome(
+        (goc::core::bout_word::kStaminaMask & ~0xF8u) | (5u << 3), 2);
+    return w.debug_fight_sidestep(k.a, ow);
+}
+}  // namespace
+
+// Carry r16 (0x5D2740 LABEL_121): a step across a 48 px quadrant line on a lane cell whose scan 0x405083 =
+// 0x5DC8C0 finds a vehicle claim parks him: Stop(0, 16) pushed over the walk (the record's park + stop_over, count 16),
+// +0x64 bit 0 (Entity::walk_bits), vt+0x80 (action 2), no step and no frame advance this update. The Stop runs down on
+// the person updates; its end 0x5E0670 pops it and the walk goes on (the bit is cleared by the next committed step, L827).
+GOC_TEST(carry16_kerb_park_stops_the_bout_walk_over_a_claimed_lane_5d2740_label121) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Carry16RetailMover on;
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    goc::core::TrafficSystem& ts = w->traffic_mutable();
+    EXPECT(ts.retail_mover());
+    if (!ts.retail_mover()) return;
+    Carry16Kerb k;
+    if (!carry16_stage_kerb(*w, k)) { std::printf("  (skipped: no lane cell / no sidestep)\n"); return; }
+    const goc::core::BoutRecord* r0 = arm2_rec(*w, k.a);
+    EXPECT(r0 != nullptr && r0->walk_live);
+    if (!r0) return;
+    auto& cw = ts.retail_mover_world_mutable()->claims_mutable();
+    const std::size_t fw = w->grid()->fine_width();
+    std::fill(cw.begin(), cw.end(), 0u);
+    cw[static_cast<std::size_t>(k.wr) * fw + static_cast<std::size_t>(k.wc)] = 0xFF00u;   // an east scan, sy <= 47
+    int px0 = -1;
+    bool parked = false;
+    for (int i = 0; i < 40 && !parked; ++i) {
+        one_tick(*w);
+        const goc::core::BoutRecord* q = arm2_rec(*w, k.a);
+        if (q && q->park) parked = true;
+    }
+    EXPECT(parked);
+    if (!parked) return;
+    const goc::core::BoutRecord* q = arm2_rec(*w, k.a);
+    const goc::core::Entity& e = w->entities().all()[k.a];
+    EXPECT(q->stop_over && q->walk_live);
+    EXPECT(q->stop_count > 0 && q->stop_count <= 16);
+    EXPECT((e.walk_bits & goc::core::Entity::kWalkKerb) != 0);
+    EXPECT_EQ(static_cast<int>(e.action), 2);
+    EXPECT(e.sub_x <= 47);   // he did not cross the line
+    px0 = e.sub_x;
+    {
+        // GOCS v290: the park Stop and the person's kerb bit round-trip.
+        const std::string tmp = goctest::temp_fixture("goc_carry16_park");
+        EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
+        auto w2 = fight_world(true);
+        EXPECT(w2.has_value());
+        if (w2) {
+            EXPECT(goc::core::load_world_state(*w2, "Scene1", tmp));
+            const goc::core::BoutRecord* q2 = arm2_rec(*w2, k.a);
+            EXPECT(q2 != nullptr);
+            if (q2) {
+                EXPECT(q2->park && q2->stop_over && q2->walk_live);
+                EXPECT_EQ(static_cast<int>(q2->stop_count), static_cast<int>(arm2_rec(*w, k.a)->stop_count));
+            }
+            EXPECT_EQ(static_cast<int>(w2->entities().all()[k.a].walk_bits),
+                      static_cast<int>(w->entities().all()[k.a].walk_bits));
+        }
+        std::error_code ec;
+        fs::remove(tmp, ec);
+    }
+    // The claim stays: he holds (the Stop is re-pushed after each pop while the scan hits), he does not cross.
+    for (int i = 0; i < 30; ++i) one_tick(*w);
+    EXPECT(w->entities().all()[k.a].sub_x <= 47);
+    EXPECT(px0 >= 40);
+    // The claim goes: the Stop ends, the walk runs, and the kerb bit is cleared by the committed step.
+    std::fill(cw.begin(), cw.end(), 0u);
+    bool crossed = false;
+    for (int i = 0; i < 200 && arm2_rec(*w, k.a) && !crossed; ++i) {
+        one_tick(*w);
+        const goc::core::BoutRecord* z = arm2_rec(*w, k.a);
+        const goc::core::Entity& ez = w->entities().all()[k.a];
+        if (z && !z->park && ez.sub_x >= 48) {
+            crossed = true;
+            EXPECT((ez.walk_bits & goc::core::Entity::kWalkKerb) == 0);
+        }
+    }
+    EXPECT(crossed);
+}
+
+// Carry r16 (0x5E0560 / 0x5E0670): the Stop goal's idle pick at frame 0 with the count left. Sprite variant +0x60 == 3 with
+// +0x64 bit 0 clear: action 6 and set 8 (the paper idle). Its end (0x5E0670 f.47-f.63): set 8 with an action other than 10
+// does not pop: action := 10, frame 0, the Stop stays; the next end pops it and +0x58 := 0.
+GOC_TEST(carry16_idle_pick_variant3_plays_the_paper_idle_and_the_stop_ends_through_action_10) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Carry16RetailMover on;
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    goc::core::TrafficSystem& ts = w->traffic_mutable();
+    if (!ts.retail_mover()) return;
+    Carry16Kerb k;
+    if (!carry16_stage_kerb(*w, k)) { std::printf("  (skipped: no lane cell / no sidestep)\n"); return; }
+    auto& cw = ts.retail_mover_world_mutable()->claims_mutable();
+    const std::size_t fw = w->grid()->fine_width();
+    std::fill(cw.begin(), cw.end(), 0u);
+    cw[static_cast<std::size_t>(k.wr) * fw + static_cast<std::size_t>(k.wc)] = 0xFF00u;
+    bool parked = false;
+    for (int i = 0; i < 40 && !parked; ++i) {
+        one_tick(*w);
+        const goc::core::BoutRecord* q = arm2_rec(*w, k.a);
+        if (q && q->park) parked = true;
+    }
+    EXPECT(parked);
+    if (!parked) return;
+    std::fill(cw.begin(), cw.end(), 0u);   // the walk is free to go on once the Stop ends
+    auto& all = mutable_all(*w);
+    all[k.a].sprite_row = static_cast<std::uint16_t>((all[k.a].sprite_row & ~3u) | 3u);   // +0x60 = 3
+    all[k.a].walk_bits = 0;                                                               // +0x64 bit 0 clear
+    bool paper = false, ten = false, popped = false;
+    for (int i = 0; i < 300 && arm2_rec(*w, k.a); ++i) {
+        one_tick(*w);
+        const goc::core::Entity& e = w->entities().all()[k.a];
+        const goc::core::BoutRecord* q = arm2_rec(*w, k.a);
+        if (q && q->park && e.anim_set == 8 && e.action == 6) paper = true;
+        if (q && q->park && e.anim_set == 8 && e.action == 10) ten = true;
+        if (q && !q->park && paper && ten) { popped = true; break; }
+    }
+    EXPECT(paper);
+    EXPECT(ten);
+    EXPECT(popped);
+    EXPECT_EQ(static_cast<int>(w->entities().all()[k.a].anim_set), 0);
+}
+
+// 0x5DE580 L65, 0x565C30, 0x5E0670. Pop one Stop.
+GOC_TEST(carry16_beaten_over_a_park_resumes_the_remaining_kerb_count) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    Carry16RetailMover on;
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    Carry16Kerb k;
+    EXPECT(carry16_stage_kerb(*w, k));
+    if (k.wc < 0) return;
+    auto* r = const_cast<goc::core::BoutRecord*>(arm2_rec(*w, k.a));
+    EXPECT(r != nullptr);
+    if (!r) return;
+    r->park = r->stop_over = true;
+    r->stop_count = 7;
+    auto& e = mutable_all(*w)[k.a];
+    e.walk_bits |= goc::core::Entity::kWalkKerb;
+    e.beaten = 1;
+    w->debug_beaten_react(k.a);
+    const auto* q = arm2_rec(*w, k.a);
+    EXPECT(q && q->park_left == 7 && q->stop_count >= 32);
+    const std::string tmp = goctest::temp_fixture("goc_ext_g_double_stop");
+    EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
+    EXPECT(goc::core::load_world_state(*w, "Scene1", tmp));
+    std::error_code ec;
+    fs::remove(tmp, ec);
+    q = arm2_rec(*w, k.a);
+    EXPECT(q && q->park_left == 7);
+    for (int t = 0; t < 500 && q && q->park_left >= 0; ++t) {
+        w->debug_fight_update(k.a);
+        q = arm2_rec(*w, k.a);
+    }
+    EXPECT(q && q->park && q->walk_live && q->stop_over);
+    EXPECT(q && q->park_left == -1 && q->stop_count == 7);
+    EXPECT_EQ(static_cast<int>(w->entities().all()[k.a].action), 2);
+}
+
+// One axis is already at its end. The direction on re-exposure
+// (0x5D2740) is still the original diagonal.
+GOC_TEST(carry16_direction_survives_a_finished_axis_and_a_save) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = fight_world(true);
+    EXPECT(w.has_value());
+    if (!w) return;
+    Carry16Kerb k;
+    if (!carry16_stage_kerb(*w, k)) { EXPECT(false); return; }
+    auto* r = const_cast<goc::core::BoutRecord*>(arm2_rec(*w, k.a));
+    EXPECT(r != nullptr);
+    if (!r) return;
+    r->step_x = 0;
+    r->step_y = 10;
+    r->gx = r->gy = 1;
+    mutable_all(*w)[k.a].walk_bits |= goc::core::Entity::kWalkKerb;
+    const std::string tmp = goctest::temp_fixture("goc_ext_g_direction");
+    EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
+    EXPECT(goc::core::load_world_state(*w, "Scene1", tmp));
+    std::error_code ec;
+    fs::remove(tmp, ec);
+    const auto x = w->entities().all()[k.a].sub_x;
+    w->debug_fight_update(k.a);
+    const auto& e = w->entities().all()[k.a];
+    EXPECT_EQ(e.sub_x, x);
+    EXPECT_EQ(e.facing, goc::core::MovementSystem::facing_from_delta(1, 1));
 }

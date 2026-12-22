@@ -13,9 +13,14 @@
 //    closes (0x4A5E60); a press anywhere inside then a release over 408 = Yes
 //    (+0x16D0 + a step-10 fade), over 409 = No. The title drags it (+0x2C), on 4-px
 //    x steps (0x736110).
-//  - Retail fires RETURN on the key's release; the recode has only the press.
-//  - Nothing in the game stops for it: dword_7B3B84, the grab, is read by the
-//    window driver alone (0x62D850, 0x62E360, 0x62ECA0), so the clock runs on.
+//  - update() is 0x5A8D40 line for line: RETURN held = the Yes face down,
+//    RETURN released = Yes (latch +0x184); Esc held = No; the button records lose their
+//    pressed bit every frame; the pointer part runs only while the dialog is the
+//    hovered window (+0x0C, 0x62D850); the press code is frozen while LMB is
+//    held (0x7368C0, +0xD4).
+//  - The grab (dword_7B3B84) gates the hover scan only (0x62D850 L126): keys reach every
+//    window, the clock keeps the pointer, the book layer suspends the dialog
+//    (0x62ECA0) and ends the grab (its +0x3C request is consumed once).
 #pragma once
 
 #include <functional>
@@ -47,33 +52,57 @@ public:
 
     std::function<void()> on_yes;   // +0x16D0 + the fade: leave for the menu
 
-    bool active() const { return active_; }
+    bool active() const { return active_ && !suspended_; }
     const Geometry& geometry() const { return geo_; }
-    bool face_pressed(int id) const { return active_ && held_ == id; }
+    bool face_pressed(int id) const {
+        return active() && (id == kYesId ? face_yes_ : id == kNoId && face_no_);
+    }
+    // The grab - true from raise() until the book layer suspends it.
+    bool modal() const { return active() && modal_; }
+    // 0x62ECA0 (the book opens): the window is inactive (not drawn, not updated), its
+    // latches kept; and the grab is gone for good once it comes back (0x738C50).
+    void set_suspended(bool on);
 
     void raise();                   // 0x738EB0
     void cancel() { close(); }      // Esc, the box, 409
     void confirm();                 // RETURN
     void close();
-    // A frame's pointer while the dialog is up: the press, the drag, the release.
-    void pointer(const FrameContext& fc, const platform::InputFrame& in);
+    // 0x5A8D40 (thunk 0x408BE8): one frame of the dialog's own update. `text_focus` =
+    // dword_7B3B80 (an edit has the keyboard: Return / Esc are not read); `over_clock` = the
+    // pointer is on the clock, which beats the dialog (0x62D850: not hovered).
+    void update(const FrameContext& fc, const platform::InputFrame& in, bool text_focus,
+                bool over_clock);
+    // The pointer half only (the dialog hovered): the press, the drag, the release.
+    void pointer(const FrameContext& fc, const platform::InputFrame& in) {
+        face_yes_ = face_no_ = false;
+        pointer_part(fc, in, false);
+    }
     // The hit code at screen (x,y): 0 outside, 1-8 edges, 9 client, 400 box,
     // 402 title, 408 Yes, 409 No (0x4A5EE0).
     int code_at(int S, float x, float y) const;
 
     void layout(const FrameContext& fc) override;
+    // Created at the front by 0x738EB0 (only when none is up; a suspended dialog
+    // keeps its z node, so is_up reads the raw flag) and the modal grab (0x5A8D00 L15 -> +0x3C).
+    bool is_up() const override { return active_; }
+    bool grabs() const override { return modal(); }
     void draw(FrameContext& fc) override;
     int hit(const FrameContext& fc, float x, float y) const override;
 
 private:
     void place();
+    void pointer_part(const FrameContext& fc, const platform::InputFrame& in, bool over_clock);
 
     const AppAssets& assets_;
     Geometry geo_;
     bool active_ = false;
     int sw_ = 640, sh_ = 480;
-    int held_ = 0;         // the button the press latched (its face shows)
-    bool pressed_ = false; // +392: a press inside is waiting for its release
+    bool face_yes_ = false, face_no_ = false;   // +0x118 / +0x11C bit 0x80, rebuilt every frame
+    bool ret_latch_ = false;    // +0x184: Return was seen held; its release fires Yes
+    int latched_code_ = 0;      // +0xD4: the hit code frozen while LMB is held (0x7368C0)
+    bool suspended_ = false;    // the book layer is up (0x62ECA0)
+    bool modal_ = false;        // the grab (+0x3C -> dword_7B3B84), until suspended
+    bool pressed_ = false; // +0x188: a hovered frame saw LMB held; the next hovered LMB-up fires
     bool dragging_ = false;
     int last_x_ = 0, last_y_ = 0;
 };

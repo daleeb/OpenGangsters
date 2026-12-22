@@ -395,49 +395,60 @@ GOC_TEST(sweep21_weekly_sweep_quarter_steps_the_attitude_cache) {
     }
 }
 
-// ---- crew squads ride the leader's car (goal 10) ----------------
-// Board: the on-map squad members within 2 cells of the car go aboard
-// (hidden, bound to the car); a far member / a non-member stays on foot.
-// Alight: the riders are setPos'd around the kerb point, unbound.
-GOC_TEST(sweep22_squad_members_board_and_alight_with_the_leader) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = world_of("Scene1");
-    EXPECT(w.has_value());
-    if (!w || !w->grid()) return;
-    auto& es = store_of(*w);
-    std::size_t car = SIZE_MAX;
-    for (std::size_t i = 0; i < es.size(); ++i)
-        if (es.all()[i].kind == EntityKind::Vehicle && es.all()[i].raw_tag == 13 &&
-            es.all()[i].driver_index1 == 0) {
-            car = i;
-            break;
-        }
-    EXPECT(car != SIZE_MAX);
-    if (car == SIZE_MAX) return;
-    const Entity cv = es.all()[car];
-    const std::size_t L = es.size();
-    es.add(gangster(0xDD000001u, 1, cv.fine_col, cv.fine_row));
-    const auto l1 = static_cast<std::uint32_t>(L + 1);
-    Entity near = gangster(0xDD000002u, 1, static_cast<std::uint16_t>(cv.fine_col + 1), cv.fine_row);
-    near.squad_leader1 = l1;
-    es.add(near);
-    Entity far = gangster(0xDD000003u, 1, static_cast<std::uint16_t>(cv.fine_col + 9), cv.fine_row);
-    far.squad_leader1 = l1;
-    es.add(far);
-    Entity stranger = gangster(0xDD000004u, 1, cv.fine_col, static_cast<std::uint16_t>(cv.fine_row + 1));
-    es.add(stranger);
-    auto& mv = w->movement();
-    auto& dr = w->driving();
-    const auto car1 = static_cast<std::uint32_t>(car + 1);
-    EXPECT_EQ(dr.board_passengers(car1, l1, es, mv), 1);
-    EXPECT(es.all()[L + 1].aboard);
-    EXPECT_EQ(es.all()[L + 1].vehicle_index1, car1);
-    EXPECT(!es.all()[L + 2].aboard);
-    EXPECT(!es.all()[L + 3].aboard);
-    dr.alight_passengers(car1, l1, cv.fine_col, cv.fine_row, es, mv);
-    const Entity& m = es.all()[L + 1];
-    EXPECT(!m.aboard);
-    EXPECT_EQ(m.vehicle_index1, 0u);
-    EXPECT(std::abs(static_cast<int>(m.fine_col) - cv.fine_col) <= 1 &&
-           std::abs(static_cast<int>(m.fine_row) - cv.fine_row) <= 1);
+// 0x5A3C90's stealth gate `(rand & 0xFF) > +0xB0` (call tag 0x1C4) and the 1-in-7
+// naming `rand % 7` (tag 0x1C5) are draws on the shared stream, in the keeper's update: one draw for
+// the gate (a man the gate passes never reaches the naming), a second only for a NEW witness record.
+namespace {
+struct B11ScriptRng final : goc::core::IRng {
+    std::vector<std::uint32_t> v;
+    std::size_t n = 0;
+    std::uint32_t next_u32() override { return n < v.size() ? v[n++] : (++n, 0u); }
+    void seed(std::uint32_t) override {}
+};
+}  // namespace
+GOC_TEST(gaps1to1_r11_witness_stealth_gate_and_naming_are_stream_draws) {
+    EntityStore es;
+    es.add(gangster(100, 1, 20, 20));
+    std::vector<GangDef> gangs(4);
+    Cell home;
+    home.type = 3;
+    home.occupied = 1;
+    home.racket_gang = 2;   // the owner; the man is gang 1
+    home.fine_col = 20;
+    home.fine_row = 20;
+    WitnessSystem ws;
+    std::vector<WitnessPost> posts;
+    // Stealth 200: a byte of 0x64 does not beat it: one draw, no record.
+    es.all_mutable()[0].stealth = 200;
+    {
+        B11ScriptRng r;
+        r.v = {0x1264u};
+        MarkerWitness m;
+        ws.on_gangster_seen(m, 7, home, 1, es, gangs, 9, 2, posts, &r);
+        EXPECT_EQ(r.n, 1u);
+        EXPECT_EQ(static_cast<int>(m.count), 0);
+    }
+    // Stealth 10: 0x64 passes, a new record is made and the naming draws once more (0 % 7 == 0: named).
+    es.all_mutable()[0].stealth = 10;
+    es.all_mutable()[0].identity_known_mask = 0;
+    {
+        B11ScriptRng r;
+        r.v = {0x1264u, 14u};
+        MarkerWitness m;
+        ws.on_gangster_seen(m, 7, home, 1, es, gangs, 9, 2, posts, &r);
+        EXPECT_EQ(r.n, 2u);
+        EXPECT_EQ(static_cast<int>(m.count), 1);
+        EXPECT((es.all()[0].identity_known_mask & 4u) != 0);   // gang 2 now knows his face
+    }
+    // The same man seen again: the gate draws, the record exists, no naming draw.
+    {
+        B11ScriptRng r;
+        r.v = {0x1264u, 14u};
+        MarkerWitness m;
+        m.count = 1;
+        m.slot[0] = 1;
+        m.gang_bits = 2;
+        ws.on_gangster_seen(m, 7, home, 1, es, gangs, 9, 2, posts, &r);
+        EXPECT_EQ(r.n, 1u);
+    }
 }

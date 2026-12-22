@@ -2,6 +2,7 @@
 #include "game/ui/book/spread_chrome.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <sstream>
@@ -14,12 +15,15 @@
 #include "game/spr_font.h"
 #include "game/ui/biz_popup.h"
 #include "game/ui/book/accountant_page.h"
+#include "game/ui/book/court_page.h"
+#include "game/ui/book/piece_hit.h"
 #include "game/ui/book/gang_page.h"
 #include "game/ui/book/hire_page.h"
 #include "game/ui/book_layout.h"
 #include "game/ui/book_tables.h"
 #include "game/ui/drag_payload.h"
 #include "game/ui/book/lawyer_page.h"
+#include "game/ui/book/piece_hit.h"
 #include "game/ui/book/resources_page.h"
 #include "game/ui/book/strip_hit.h"
 #include "game/ui/graphs_layout.h"
@@ -29,6 +33,15 @@
 #include "game/world_queries.h"
 
 namespace goc::game::ui::book {
+
+// A curl's button record on the active rung (LR bank fr123 bottom +350 / fr121 top
+// +364, 0x471280), the 640 design rect without art.
+static PieceHit curl_piece(const AppAssets& a, const PageSpace& ps, bool bot) {
+    const auto& lr = book_bank(a, ps.hi, a.mg_lr);
+    return bot ? piece_hit(ps, lr, ui::kBCurlBot, 123, ui::kCurlBotHit)
+               : piece_hit(ps, lr, ui::kBCurlTop, 121, ui::kCurlTopHit);
+}
+
 
 using goc::assets::Rgba;
 
@@ -52,20 +65,39 @@ WidgetRect confirm_single_rect(const PageSpace& ps, const AppAssets& a,
     return page_widget(ps, kCfPlX + (kCfPlW - w) / 2, kCfYesY, w, h);
 }
 
+// 0x4A6060 while the latched button is down the face stays +1 wherever the
+// pointer goes; on the release over the same id the box answers and closes, released elsewhere
+// nothing happens and the box stays up.
+void SpreadChrome::confirm_track(const PageSpace& ps, float mx, float my, bool lmb) const {
+    BookConfirm& c = bx_.confirm;
+    if (!c.active || !c.held) return;
+    if (lmb) return;
+    c.held = false;
+    WidgetList wl;
+    layout_confirm(ps, wl);
+    const Widget* h = wl.at(mx, my);
+    if (h && h->id == kCfOkId && h->on_release) h->on_release();
+}
+
 void SpreadChrome::layout_confirm(const PageSpace& ps, WidgetList& wl) const {
     // Style 9003 (0x4A5800 "Generating new city. Please wait.....") has no button and
     // nothing to click.
     if (bx_.confirm.buttons == kConfirmNoButtons) return;
     if (confirm_button_frame(bx_.confirm.buttons) >= 0) {
-        // The one-button message box — its button closes it.
-        wl.add(kCfOkId,
+        // The one-button message box — its button closes it. The PRESS
+        // latches the face (0x4A6060, the click sound with it); the reply (message 7,
+        // the box closes) is the release over the same id, run by confirm_track.
+        Widget& ok = wl.add(kCfOkId,
                confirm_single_rect(ps, bx_.app.assets, bx_.confirm.buttons),
                [this] {
-                   auto fn = std::move(bx_.confirm.on_yes);
-                   bx_.confirm = BookConfirm{};
                    bx_.cues.play(UiCue::Click);
-                   if (fn) fn();
+                   bx_.confirm.held = true;
                });
+        ok.on_release = [this] {
+            auto fn = std::move(bx_.confirm.on_yes);
+            bx_.confirm = BookConfirm{};
+            if (fn) fn();
+        };
         return;
     }
     // The dialog is modal — YES fires the stored verb
@@ -132,7 +164,9 @@ void SpreadChrome::layout_tabs(const PageSpace& ps, WidgetList& wl) const {
                bx_.cues.play(UiCue::Click);
                if (clip.left_mode == BookLeft::Accountant) return;
                set_pages(clip, cf, ui::kLeftTabPages[1].left,
-                         ui::kLeftTabPages[1].right);
+                         ui::kLeftTabPages[1].right,
+                         page_specialist_retained(bx_.app.world,
+                                                  ui::kLeftTabPages[1].left));
            });
     wl.add(kTabLId0 + 2, page_widget(ps, ui::tab_rect_l(2)),
            [this, &clip, &cf] {
@@ -150,6 +184,28 @@ void SpreadChrome::layout_tabs(const PageSpace& ps, WidgetList& wl) const {
                set_pages(clip, cf, BookLeft::Diplomacy, BookRight::Diplomacy);
                bx_.cues.play(UiCue::Click);
            });
+}
+
+void SpreadChrome::layout_curls(const PageSpace& ps, WidgetList& wl) const {
+    // (LAY-2): the curls are tested FIRST on every page (0x58F100: records +350
+    // and +364 of the right-page common table, before the left-page switch and the hotkeys),
+    // through their button faces (fr123 / fr121 at record + hotspot, plus the frame's mask).
+    const PieceHit bot = curl_piece(bx_.app.assets, ps, true);
+    // (par.8): while PLANNING the bottom curl is the retail "Hit the
+    // streets!" button - record +350 of the right-page common table, hit test 0x58F100 -> widget
+    // 400; every view's dispatcher turns 400 into the week request (+17048 = 4), and update
+    // 0x5E4500 case 4 raises "Begin the Working Week?" (0x406631 -> 0x5EE370) - the commit waits
+    // behind that confirm.
+    if (bx_.app.world.planning())
+        bot.add(wl, kHitStreetsId, [this] {
+            if (hooks_.begin_week) hooks_.begin_week();
+        });
+    // The corner curls are two fixed buttons on every page (0x58F100): the
+    // bottom one (record +350) is widget 400, "Hit the streets!" - the begin-week request (above),
+    // live only while planning (retail has no mid-week Organizer, so the QA-only mid-week book
+    // has no bottom-curl action) - and the top one (record +364) is widget 438, the Help '?'
+    // toggle (0x5E4500; handled in help_click). Neither returns to the city: the
+    // recode's context return / close (kCurlId) is gone.
 }
 
 void SpreadChrome::layout_tail(const PageSpace& ps, WidgetList& wl) const {
@@ -180,10 +236,24 @@ void SpreadChrome::layout_tail(const PageSpace& ps, WidgetList& wl) const {
     // (lane PAY1): the pool bookmark 739 is state 2 while the Hoods register is
     // empty (+15068 := 2 on +9796 == 0, 0x5FF5E0 0x600EF0): no press.
     const bool pool_empty = pool_hoods(bx_.app.world).empty();
+    // (LAY-7): the strip's own hit (0x62ACA0 via 0x40569B, ui_book-14 S3): the inclusive
+    // fr1-sized item boxes clipped to the fr0 plate, plate swallow = 10, a state-2 clip = 11
+    // (inert, cursor 9). Without the art the old 640 rects, no swallow.
+    const StripHit bm = bookmark_strip(bx_.app.assets, ps);
+    const bool bm_art = bm.plate != nullptr && bm.lit != nullptr;
+    bool bm_any = false;
     for (int i = 0; i < 3; ++i) {
         if (!gang_bm && !res_bm && !(card_bm && i == 1)) continue;
-        if (i == 0 && pool_empty) continue;
-        wl.add(kBmPoolId + i, page_widget(ps, ui::kBmHit[i]),
+        bm_any = true;
+        // State 2: 739 while the Hoods register is empty (PAY1), 740 / 741 on the gang page
+        // with no lieutenant (0x5E6C20 L64 / L68, kept).
+        const bool dead = (i == 0 && pool_empty) || (i > 0 && gang_bm && clip.roster.empty());
+        const WidgetRect brect = bm_art ? bm.item(ui::kBBmItem[i]) : page_widget(ps, ui::kBmHit[i]);
+        if (dead) {
+            wl.add(kBmPoolId + i, brect).live = false;
+            continue;
+        }
+        wl.add(kBmPoolId + i, brect,
                [this, &clip, i] {
                    bx_.cues.play(UiCue::Click);
                    const BookLeft l = clip.left_mode;
@@ -191,14 +261,25 @@ void SpreadChrome::layout_tail(const PageSpace& ps, WidgetList& wl) const {
                    if (ui::bookmark_lit(i, clip.right_mode,
                                         clip.res_section)) {
                        if (l == BookLeft::Resources) {
-                           if (i != 0)
+                           if (i != 0) {
                                set_pages(clip, cf, BookLeft::Restore,
                                          BookRight::Restore);
+                               // 0x5E98F0 (@0x5E9B33-@0x5E9B59): a restore that
+                               // lands on right 6 selects report 5 (+5324 := 5); the right
+                               // page's stash +288 := 2 either way.
+                               if (clip.right_mode == BookRight::Personnel)
+                                   clip.report_tab = 5;
+                               clip.prev_right = BookRight::Map;
+                           }
                            return;
                        }
                        set_pages(clip, cf,
                                  i == 2 ? BookLeft::Restore : l,
                                  BookRight::Restore);
+                       // 0x5E5E70 case 739 (@0x5E66E5-@0x5E66F5): the same +5324 := 5 when the
+                       // pool bookmark's restore lands on right 6 (740 / 741 set nothing).
+                       if (i == 0 && clip.right_mode == BookRight::Personnel)
+                           clip.report_tab = 5;
                        return;
                    }
                    if (i == 0) {
@@ -221,43 +302,23 @@ void SpreadChrome::layout_tail(const PageSpace& ps, WidgetList& wl) const {
                        ResourcesPage::enter_weapons(clip, cf);
                });
     }
-    // While PLANNING the bottom curl is the retail "Hit
-    // the streets!" button — record +350 of the right-page common table
-    // (LieutRight fr123/124 at (599,427)), hit test 0x58F100 -> widget
-    // 400; every view's dispatcher turns 400 into the week request (+17048
-    // = 4), and update 0x5E4500 case 4 raises "Begin the Working Week?"
-    // (0x406631 -> 0x5EE370) — the commit waits behind that confirm.
-    // The Organizer exists only between weeks in retail; the
-    // recode's mid-week book keeps the curls' context return / close.
-    if (bx_.app.world.planning())
-        wl.add(kHitStreetsId, page_widget(ps, ui::kCurlBotHit), [this] {
-            if (hooks_.begin_week) hooks_.begin_week();
-        });
-    // Corner curls (context return, id 172): a sub-page returns to the
-    // default gang/map spread first; the spread itself closes to the city.
-    const auto curl = [this, &clip] {
-        if (clip.left_mode != BookLeft::Gang ||
-            clip.right_mode != BookRight::Map) {
-            set_pages(clip, bx_.confirm, BookLeft::Gang, BookRight::Map);
-        } else {
-            // The fold-corner close disarms like the TAB close
-            // (close_clipboard_home) — a book close is a page teardown
-            // NOT routed through the home path because this
-            // close keeps the camera where the player left it.
-            drop_job_card(clip);
-            clip.target_victim = SIZE_MAX;
-            clip.order_status.clear();
-            clip.map_dirty = true;
-            clip.open = false;
-            // Leaving the Organizer shuts the Clipboard
-            // (0x5E4500 exit state 7 -> 0x50ED00(0)), and its search box
-            // gives the keyboard back with it.
-            clipboard_close(bx_);
-        }
-        bx_.cues.play(UiCue::Click);
-    };
-    wl.add(kCurlId, page_widget(ps, ui::kCurlTopHit), curl);
-    wl.add(kCurlId, page_widget(ps, ui::kCurlBotHit), curl);
+    if (bm_any && bm_art) {
+        // 0x62ACA0: on the plate with no item = 10, swallowed (cursor 8). The plate's
+        // mask (0x6A1420) keeps its transparent rows off the spine widget (230).
+        const int cx = bm.rx + bm.plate->hotspot_x, cy = bm.ry + bm.plate->hotspot_y;
+        Widget& pw = wl.add(kBmPlateId, {bm.wx(cx), bm.wy(cy), bm.wx(cx + bm.plate->w) - bm.wx(cx),
+                                         bm.wy(cy + bm.plate->h) - bm.wy(cy)});
+        const assets::Sprite* sp = bm.plate;
+        const int px0 = cx, py0 = cy, pox = ps.ox, poy = ps.oy;
+        const float pse = ps.s;
+        pw.mask = [sp, px0, py0, pox, poy, pse](int x, int y) {
+            const int gx = static_cast<int>(std::floor(static_cast<float>(x - pox) / pse)) - px0;
+            const int gy = static_cast<int>(std::floor(static_cast<float>(y - poy) / pse)) - py0;
+            return gx >= 0 && gy >= 0 && gx < sp->w && gy < sp->h &&
+                   sp->pixels[static_cast<std::size_t>(gy) * static_cast<std::size_t>(sp->w) +
+                              static_cast<std::size_t>(gx)].a != 0;
+        };
+    }
     // Roster spine tabs (ids 709-716): only rows that exist are live ids.
     // And only where the strip is drawn. Retail has an arm for
     // them in the gang handler 0x5E5E70 (> 0x5EE200, +316) and the
@@ -266,21 +327,50 @@ void SpreadChrome::layout_tail(const PageSpace& ps, WidgetList& wl) const {
     // 0x5EB900 have none, and on Diplomacy 0x5ECBA0 ids 709-713 are that
     // page's own gang tabs (+17076). Laid out on every left page, a press in
     // the strip there changed the selected lieutenant unseen.
-    const bool roster_tabs = clip.left_mode == BookLeft::Gang ||
-                             clip.left_mode == BookLeft::Resources;
-    for (int i = 0; roster_tabs && i < static_cast<int>(clip.roster.size()); ++i)
-        wl.add(kRosterId0 + i, page_widget(ps, 16, 47 + 52 * i, 33, 52),
-               [this, &clip, i] {
+    // (LAY-1): the strip is tested by 0x62A940 (gang, 0x58F810 L113) / 0x62ACA0 (Resources,
+    // 0x591800 L8, only while +15184 == 0): all EIGHT tabs answer whether or not a lieutenant
+    // holds the slot (n = 8), the plate answers 10. An empty tab only clicks (0x5E5E70);
+    // on Resources it is state 2 (11: no sound, cursor 9).
+    const bool res_page = clip.left_mode == BookLeft::Resources;
+    const bool roster_tabs = clip.left_mode == BookLeft::Gang || (res_page && clip.res_target == 0);
+    if (roster_tabs) {
+        const RosterHit rh{bx_.app.assets, ps};
+        const std::size_t n_tabs = rh.art ? 8 : clip.roster.size();
+        for (std::size_t ti = 0; ti < n_tabs; ++ti) {
+            const int i = static_cast<int>(ti);
+            if (ti >= clip.roster.size()) {
+                Widget& w = wl.add(kRosterId0 + i, rh.tab(ti));
+                if (res_page) {
+                    w.live = false;
+                } else {
+                    w.on_click = [this] { bx_.cues.play(UiCue::Click); };
+                }
+                continue;
+            }
+            wl.add(kRosterId0 + i, rh.tab(ti), [this, &clip, i] {
                    clip.roster_sel = i;
                    // "reverting = click the lieutenant's tab".
                    clip.team_sel = SIZE_MAX;
                    clip.order_pref = SIZE_MAX;
+                   // GU28: 0x5EE200 closes the OLD record's flags (0x416C90(1)); the
+                   // new record's rows are already down (every leave closes them), so the sheet
+                   // the new tab shows is: with the Reports column on report 5 (+5217 == 1,
+                   // +5324 == 5) the list (+62 := 1, +5203 := 0), the mode left alone;
+                   // else +17913 ? 0x417390(1) (the skills sheet, rec +50; the tab has its
+                   // lieutenant, rec +20) : 0x417780(1) (the list).
+                   if (clip.left_mode == BookLeft::Gang)
+                       clip.show_skills = !clip.book_open && clip.report_tab == 5
+                                              ? false
+                                              : clip.skills_mode;
                    // With a card up 0x5EE200 -> 0x5B68C0 runs
                    // 0x5B6900(0), which also re-derives the crew cap for
                    // the new lieutenant (the spinner itself stays).
                    if (clip.order_pending >= 0) card_crew_cap(clip, bx_.app.world);
                    bx_.cues.play(UiCue::Click);
                });
+        }
+        if (rh.art) wl.add(kRosterPlateId, rh.plate());
+    }
     // The spine plate is the Clipboard button (rec +2074: id 230,
     // tooltip 114; 0x5E5E70 / 0x5E84B0 / 0x5E8D70, guard !+11444).
     if (!clip.cb.open && (clip.left_mode == BookLeft::Gang ||
@@ -301,9 +391,9 @@ void SpreadChrome::layout_tail(const PageSpace& ps, WidgetList& wl) const {
 
 bool SpreadChrome::help_live(const PageSpace& ps, float mx, float my) const {
     if (!sh_.help_popup.empty()) return true;
-    return !bx_.st.news && !bx_.st.saveload &&
-           page_hit(ps, mx, my, ui::kHelpPadHit.x, ui::kHelpPadHit.y,
-                    ui::kHelpPadHit.w, ui::kHelpPadHit.h);
+    // The top curl (record +364, widget 438) on every page, the vault included.
+    // Through the curl record's face (curl_piece).
+    return curl_piece(bx_.app.assets, ps, false).over(mx, my);
 }
 
 HelpClick SpreadChrome::help_click(const PageSpace& cps, float click_x,
@@ -327,36 +417,58 @@ HelpClick SpreadChrome::help_click(const PageSpace& cps, float click_x,
         return HelpClick::Done;
     }
     bool consumed = false;
-    if (!clip.news && !clip.saveload && hit(ui::kHelpPadHit)) {
-        help_mode = !help_mode;
+    // The top curl toggles help mode on every page (0x5E4500: click, flip
+    // dword_7C0BD8, redraw); in help mode its press shows Help.dat row 1 (the record's help id
+    // 2) and the bottom curl's row 108 (id 109), whatever the page (0x5E4500).
+    const bool top_curl = curl_piece(bx_.app.assets, cps, false).over(click_x, click_y);
+    const int curl_topic = !help_mode ? -1
+                           : top_curl ? 1
+                           : curl_piece(bx_.app.assets, cps, true).over(click_x, click_y) ? ui::kHitStreetsHelp
+                                                  : -1;
+    if (top_curl && !help_mode) {
+        help_mode = true;
         bx_.cues.play(UiCue::Click);
         consumed = true;
     }
-    if (!consumed && help_mode && !clip.news && !clip.saveload) {
-        int topic = -1;
+    if (!consumed && help_mode && ((!clip.news && !clip.saveload) || curl_topic >= 0)) {
+        int topic = curl_topic;
         for (int i = 0; i < 4 && topic < 0; ++i)
             if (hit(ui::tab_rect_l(i))) topic = 99 + i;
         for (int i = 0; i < 4 && topic < 0; ++i)
             if (hit(ui::tab_rect_r(i))) topic = 103 + i;
-        for (int i = 0; i < 8 && topic < 0; ++i)
-            if (hit(16, 47 + 52 * i, 33, 52)) topic = 131;
-        if (topic < 0 && hit(ui::kTogOrdersHit)) topic = 145;
-        if (topic < 0 && hit(ui::kTogReportsHit)) topic = 144;
+        const AppAssets& ca = bx_.app.assets;
+        // Any of the eight tab rects (empty tabs and Resources included) -> 131; the
+        // plate gap gives no topic (0x58F810 0x591800).
+        if (topic < 0 && (clip.left_mode == BookLeft::Gang ||
+                          (clip.left_mode == BookLeft::Resources && clip.res_target == 0))) {
+            const RosterHit rh{ca, cps};
+            if (rh.over(click_x, click_y) >= 0) topic = 131;
+        }
+        // REPORTS is tested first (0x58F810 L103 before L106). An empty roster has no
+        // ORDERS on the gang page (state 2: 0x5E6C20).
+        if (topic < 0 && tog_piece(ca, cps, true).over(click_x, click_y)) topic = 144;
+        if (topic < 0 && !(clip.left_mode == BookLeft::Gang && clip.roster.empty()) &&
+            tog_piece(ca, cps, false).over(click_x, click_y))
+            topic = 145;
         // + the id - 1 caption rule: bookmark help 399+i ->
         // Help.dat rows 398+i (Pool / Vehicles / Weapons; the old 399
-        // named the Vehicles topic on the Pool clip).
-        for (int i = 0; i < 3 && topic < 0; ++i)
-            if (hit(ui::kBmHit[i])) topic = ui::kBmHelp0 + i;
+        // named the Vehicles topic on the Pool clip). The strip's own boxes.
+        {
+            const StripHit bmh = bookmark_strip(ca, cps);
+            const bool bm_art = bmh.plate != nullptr && bmh.lit != nullptr;
+            for (int i = 0; i < 3 && topic < 0; ++i)
+                if (bm_art ? bmh.over_item(ui::kBBmItem[i], click_x, click_y) : hit(ui::kBmHit[i]))
+                    topic = ui::kBmHelp0 + i;
+        }
         // The accountant page's records (help u16 - 1): the four
         // card buttons 356..359 -> rows 355..358, the Reports strip
         // 360+i -> 359+i, the Orders strip 365 -> 364; the ledger's close
         // control 146 (help 160 -> row 159 "Close Page").
         if (topic < 0 && clip.left_mode == BookLeft::Accountant) {
             for (int k = 0; k < 4 && topic < 0; ++k)
-                if (ui::point_in_rect(click_x, click_y,
-                                      cps.BX(ui::kBCardBtn[k]),
-                                      cps.BY(ui::kBCardBtn[k]), cps.W(26),
-                                      cps.W(25)))
+                if (ll_btn(ca, cps, ui::kBCardBtn[k],
+                           static_cast<std::size_t>(k == 0 ? 6 : k == 1 ? 9 : k == 2 ? 18 : 14), k == 3)
+                        .over(click_x, click_y))
                     topic = kAcctBtnCap[k];
             const int n = clip.acct_strip == BookState::kAcctStripReports
                               ? kAcctReports
@@ -415,15 +527,9 @@ HelpClick SpreadChrome::help_click(const PageSpace& cps, float click_x,
                             : t == 6 ? -2
                                      : 441 + t;   // 448+ views
         }
-        // While planning the bottom curl is record
-        // +350 (help 109 "HIT THE STREETS!" = Help.dat row
-        // 108); otherwise the curls are the Close Page return.
-        if (topic < 0 && world.planning() &&
-            hit(ui::kCurlBotHit))
-            topic = ui::kHitStreetsHelp;
-        if (topic < 0 &&
-            (hit(ui::kCurlTopHit) || hit(ui::kCurlBotHit)))
-            topic = 159;   // Close Page
+        if (topic < 0 && clip.right_mode == BookRight::Court &&
+            mw_corner_piece(bx_.app.assets, cps).over(click_x, click_y))
+            topic = 159;   // Record +200, help 160 -> row 159 "Close Page"
         // Open the topic (the 0x589F90 miss string covers
         // unmapped/empty rows) and disarm the mode.
         if (topic >= 0 &&
@@ -483,7 +589,7 @@ void SpreadChrome::draw_spread(const BookPaint& p) const {
         tab_lit(mg_lr, ui::kBTabR, 1);
     else if (clip.right_mode == BookRight::Map)      // City Map (i=2)
         tab_lit(mg_lr, ui::kBTabR, 2);
-    p.putB(mg_lr, 121, ui::kBCurlTop);         // top curl
+    p.put_hotB(mg_lr, 121, ui::kBCurlTop);     // top curl (0x6A0820 adds the hotspot: 640 hot (-1,0))
     p.put_hotB(mg_lr, 123, ui::kBCurlBot);     // bottom curl (B23: hot (1,-13) at 800)
     // Orders-mode category column (the retail 729-732 tab strip:
     // LieutLeft fr83 plate at (243,44)/(307,51), offsTab-2 slots, lit
@@ -570,18 +676,25 @@ void SpreadChrome::draw_spine(const BookPaint& p) const {
          ui::spine_plate_fr(clip.cb.open),
          ui::kBSpine);
     if (mg_spres) {
-        p.putB(mg_spres, 0, ui::kBBmBase);
+        // 0x629B10: every face through 0x6A0820, which adds the frame's hotspot.
+        p.put_hotB(mg_spres, 0, ui::kBBmBase);
         // (lane PAY1): the strip record +2088 (0x7A62E8: t7, SP_Res base fr0, lit
         // fr1+i, dim fr4+i, n 3, id 739) draws item 0 dim while the Hoods register is
         // empty (state +15068 = 2; leaving the Hoods page resets it, 0x414BA0 L575).
         const bool pool_empty = pool_hoods(bx_.app.world).empty();
         for (int i = 0; i < 3; ++i) {
             if (i == 0 && pool_empty && clip.right_mode != BookRight::Hoods) {
-                p.putB(mg_spres, 4, ui::kBBmItem[0]);
+                p.put_hotB(mg_spres, 4, ui::kBBmItem[0]);
+                continue;
+            }
+            // 740 / 741 are state 2 on the gang page with no lieutenant (0x5E6C20 L64 /
+            // L68): the dim face fr4 + i (0x629B10).
+            if (i > 0 && clip.left_mode == BookLeft::Gang && clip.roster.empty()) {
+                p.put_hotB(mg_spres, 4 + static_cast<std::size_t>(i), ui::kBBmItem[i]);
                 continue;
             }
             if (ui::bookmark_lit(i, clip.right_mode, clip.res_section))
-                p.putB(mg_spres, 1 + static_cast<std::size_t>(i),
+                p.put_hotB(mg_spres, 1 + static_cast<std::size_t>(i),
                      ui::kBBmItem[i]);
         }
     }
@@ -637,14 +750,16 @@ void SpreadChrome::draw_confirm(const BookPaint& p) const {
         flush();
     }
     if (book_confirm.buttons == kConfirmNoButtons) return;   // Text only
-    // A one-button message box paints its Buttons.spr face (the
-    // normal frame; the red-ringed +1 twin is not wired to a state here).
+    // A one-button message box paints its Buttons.spr face; the +1 (red-ringed)
+    // twin while the press is latched (0x4A5730, 0x4A6060). Return-held is not
+    // wired (needs a held-key state on the platform frame: NOT DONE).
     if (const int fr = confirm_button_frame(book_confirm.buttons); fr >= 0) {
         const WidgetRect r = confirm_single_rect(ps, a, book_confirm.buttons);
-        if (a.msgbox_buttons &&
-            static_cast<std::size_t>(fr) < a.msgbox_buttons->size())
+        // 0x4A5730: a slot with bit 0x80 draws frame (slot & 0x7F) + 1, the pressed face.
+        const std::size_t shown = static_cast<std::size_t>(fr) + (book_confirm.held ? 1u : 0u);
+        if (a.msgbox_buttons && shown < a.msgbox_buttons->size())
             draw_sprite_scaled(out,
-                               (*a.msgbox_buttons)[static_cast<std::size_t>(fr)],
+                               (*a.msgbox_buttons)[shown],
                                r.x, r.y, r.w, r.h);
         return;
     }
@@ -680,14 +795,17 @@ void SpreadChrome::draw_curl_hint(const BookPaint& p, float mx,
     // Hover hint on the curls (posted by post_tips). U15: the hint is the
     // book's Tooltip (1000 ms, ui/tip_clock.h); the clock runs here once for
     // the frame unless the verb strip ran it (tip_step), then the curl's
-    // text shows at the recode's bottom-centre berth (its record anchor was
-    // not read).
+    // text shows at the curl record's anchor (x + 5, y - 10) (d:
+    // 0x62A6C0 L14 / L16), posted by post_tips.
     BookState& st = bx_.st;
     const int shown = tip_step(st, 0, 0, 0);
     // U17: on the Tooltip's own surface (0x42B0B0) at the anchor
     // the curl's button record gave when it showed (post_tips).
+    // The vault (Game Options) paints no overlay pass, so its plate tips (the tab
+    // strips, the button row) are drawn here too.
     if (shown != 0 && shown == st.tip_shown.id &&
-        st.tip_shown.style == BookState::kTipCurl && pal) {
+        (st.tip_shown.style == BookState::kTipCurl ||
+         (st.saveload && st.tip_shown.style == BookState::kTipPlate)) && pal) {
         const SprFont* hf = tip_font ? &*tip_font
                                      : (ui_font ? &*ui_font : nullptr);
         if (hf)
@@ -708,6 +826,12 @@ std::string roster_tab_tip(const BookContext& bx, std::size_t ent) {
         n.sur.clear();
     }
     return n.first + " \"" + n.nick + "\" " + n.sur + '\n' + e.team_name;
+}
+
+// A point in the active rung's canvas px -> window px (the same map as roster_tab_anchor).
+static void rung_to_window(const PageSpace& ps, int cx, int cy, int& x, int& y) {
+    x = ps.hi ? ps.ox + static_cast<int>(static_cast<float>(cx) * ps.s) : ps.X(cx);
+    y = ps.hi ? ps.oy + static_cast<int>(static_cast<float>(cy) * ps.s) : ps.Y(cy);
 }
 
 void roster_tab_anchor(const AppAssets& a, const PageSpace& ps, int i, int& x, int& y) {
@@ -732,48 +856,121 @@ void roster_tab_anchor(const AppAssets& a, const PageSpace& ps, int i, int& x, i
 
 void SpreadChrome::post_tips(const BookPaint& p, float mx, float my) const {
     BookState& clip = bx_.st;
-    const core::World& world = bx_.app.world;
+    [[maybe_unused]] const core::World& world = bx_.app.world;
     const AppAssets& a = bx_.app.assets;
     const PageSpace& ps = p.ps;
     const ui::PageProbe mouse_on{ps, mx, my};
     const auto& tooltips = a.tooltips;
+    // No tip is posted while a save / load is pending (0x42B940(0) latches the tip
+    // object off for the two busy updates).
+    if (clip.saveload && clip.opt.busy) return;
     // The curls (while PLANNING the bottom curl is the retail "Hit the
     // streets!" button, record +350, widget 400, tooltip 109 - Tooltips.dat
     // row 108; else the curls are the recode's context return / close).
-    if (mouse_on(ui::kCurlTopHit) || mouse_on(ui::kCurlBotHit)) {
-        std::string curl_hint = "RETURN TO CITY";
-        if (world.planning() && mouse_on(ui::kCurlBotHit)) {
-            const std::size_t ht =
-                static_cast<std::size_t>(ui::kHitStreetsTip);
-            curl_hint = ht < tooltips.size() && !tooltips[ht].empty()
-                            ? tooltips[ht]
-                            : std::string("HIT THE STREETS!");
-        }
+    const bool on_bot = curl_piece(a, ps, true).over(mx, my);
+    const bool on_top = curl_piece(a, ps, false).over(mx, my);
+    if (on_top || on_bot) {
+        // The top curl is the Help button (Tooltips.dat row 107, id 108), the bottom
+        // one "Hit the streets!" (row 108): the same text in and out of planning.
+        const bool top_tip = on_top;
+        const std::size_t ht = static_cast<std::size_t>(top_tip ? ui::kHelpTip : ui::kHitStreetsTip);
+        std::string curl_hint = ht < tooltips.size() && !tooltips[ht].empty()
+                                    ? tooltips[ht]
+                                    : std::string(top_tip ? "Help" : "Hit the streets!");
         // U17: the curls are button records of the right-page
         // common table: +350 the bottom (640 (599,427), 800 (747,555); id 400's
         // record, tooltip 109) and +364 the top (640 (598,0), 800 (748,0);
         // tooltip 108). 0x62A6C0 anchors the tip at (x + 5, y - 10); the
-        // surface then clamps to the screen (0x42B600's tail). The texts other
-        // than "Hit the streets!" stay the recode's (its curl return / close).
-        const bool bot = mouse_on(ui::kCurlBotHit);
+        // surface then clamps to the screen (0x42B600's tail).
+        const bool bot = on_bot;
         const ui::B rec = bot ? ui::B{599, 427, 747, 555} : ui::B{598, 0, 748, 0};
         const ui::B at{static_cast<short>(rec.x6 + 5), static_cast<short>(rec.y6 - 10),
                        static_cast<short>(rec.x8 + 5), static_cast<short>(rec.y8 - 10)};
         tip_post(clip, bot ? kTipCurlBotId : kTipCurlTopId, ps.BX(at), ps.BY(at),
                  std::move(curl_hint), BookState::kTipCurl);
     }
+    // The two top tab strips (ids 700-703 / 704-707), the records at gang +0 / right
+    // common +0 ({x, y, bank 4, offsTab 4, count 4, id 700 / 704, help 100 / 104, tooltip 100 /
+    // 104}; the exe's record bytes 0x7A5AC0 / 0x7A6310). The strip hit 0x62A940 sets the hovered
+    // id to the record's tooltip id + the tab index (+5052 = i + a2[7]) = Tooltips.dat rows 99-106
+    // (Lieutenants, Accountant, Lawyer, Diplomacy, Newspaper, Graphs, City Maps, Game Options),
+    // and the offsTab-4 anchor (case 4): x = the record x + the t4 x offset of tab i, y = the record
+    // y + the item frame's (frame 1 of the strip's bank) height + 5. The tab hover rects are the
+    // recode's click rects (tab_rect_l / tab_rect_r).
+    {
+        const auto tab_tip = [&](bool right, int i) {
+            const ui::PageRect pr = right ? ui::tab_rect_r(i) : ui::tab_rect_l(i);
+            const WidgetRect r = page_widget(ps, pr);
+            if (!point_in_rect(mx, my, r.x, r.y, r.w, r.h)) return false;
+            const auto& bank = book_bank(a, ps.hi, right ? a.mg_lr : a.mg_ll);
+            const ui::B& base = right ? ui::kBTabR : ui::kBTabL;
+            int ih = pr.h;
+            if (bank && 1 < bank->size() && (*bank)[1].h > 0) ih = (*bank)[1].h;
+            const std::size_t row = static_cast<std::size_t>(ui::kTabTipRow0 + (right ? 4 : 0) + i);
+            if (row >= tooltips.size() || tooltips[row].empty()) return true;
+            const int cx = (ps.hi ? base.x8 + ui::kTabOffX8[i] : base.x6 + ui::kTabOffX6[i]);
+            const int cy = (ps.hi ? base.y8 : base.y6) + ih + 5;
+            int ax = 0, ay = 0;
+            rung_to_window(ps, cx, cy, ax, ay);
+            tip_post(clip, (right ? kTabRId0 : kTabLId0) + i, ax, ay, tooltips[row],
+                     BookState::kTipPlate);
+            return true;
+        };
+        for (int i = 0; i < 4; ++i)
+            if (tab_tip(true, i)) break;
+        for (int i = 0; i < 4; ++i)
+            if (tab_tip(false, i)) break;
+    }
+    // The Most Wanted corner's "Close Page" (Tooltips row 159) at (x + 5, y - 10), shown
+    // whenever the right page is 8 (0x58F100: no report need be open).
+    if (clip.right_mode == BookRight::Court && !clip.news && !clip.saveload &&
+        mw_corner_piece(a, ps).over(mx, my) && 159 < tooltips.size() && !tooltips[159].empty()) {
+        const ui::B at{static_cast<short>(kBMwCorner.x6 + 5), static_cast<short>(kBMwCorner.y6 - 10),
+                       static_cast<short>(kBMwCorner.x8 + 5), static_cast<short>(kBMwCorner.y8 - 10)};
+        tip_post(clip, kMwCornerId, ps.BX(at), ps.BY(at), tooltips[159], BookState::kTipPlate);
+    }
     // The roster tab's identity tip (0x58EFD0 gives a hovered roster
     // tab a text tip through 0x4081D9). U17: its text and anchor
     // are retail's (roster_tab_tip, roster_tab_anchor).
     const BizHover& spine_hover = sh_.spine_hover;
-    if (spine_hover.id > 0 && !clip.news && !clip.saveload &&
-        clip.left_mode == BookLeft::Gang && !sh_.drag.active()) {
+    // Every tab answers (0x58EFD0): an occupied tab the name chip, an EMPTY one
+    // the generic caption "Lieutenant N" (Tooltips row 131 + i) at the same anchor; on the gang
+    // page and on Resources while +15184 == 0.
+    if (spine_hover.id > 0 && !clip.news && !clip.saveload && !sh_.drag.active() &&
+        (clip.left_mode == BookLeft::Gang ||
+         (clip.left_mode == BookLeft::Resources && clip.res_target == 0))) {
         const std::size_t ti = static_cast<std::size_t>(spine_hover.id - 1);
+        int ax = 0, ay = 0;
+        roster_tab_anchor(a, ps, static_cast<int>(ti), ax, ay);
         if (ti < clip.roster.size()) {
-            int ax = 0, ay = 0;
-            roster_tab_anchor(a, ps, static_cast<int>(ti), ax, ay);
             tip_post(clip, kTipSpineId0 + static_cast<int>(ti), ax, ay,
                      roster_tab_tip(bx_, clip.roster[ti]), BookState::kTipPlate);
+        } else if (131 + ti < tooltips.size() && !tooltips[131 + ti].empty()) {
+            tip_post(clip, kTipSpineId0 + static_cast<int>(ti), ax, ay, tooltips[131 + ti],
+                     BookState::kTipPlate);
+        }
+    }
+    // A bookmark clip's caption (Tooltips rows 398 / 399 / 400), written by 0x62ACA0 before
+    // the state test (so a dead clip still shows it) at the case-7 anchor (x - 55, y + yo[i]).
+    if (!clip.news && !clip.saveload && !sh_.drag.active() &&
+        (clip.left_mode == BookLeft::Gang || clip.left_mode == BookLeft::Resources ||
+         clip.left_mode == BookLeft::Accountant || clip.left_mode == BookLeft::Lawyer)) {
+        const StripHit bm = bookmark_strip(a, ps);
+        if (bm.plate && bm.lit) {
+            for (int i = 0; i < 3; ++i) {
+                if (clip.left_mode != BookLeft::Gang && clip.left_mode != BookLeft::Resources &&
+                    i != 1)
+                    continue;
+                if (!bm.over_item(ui::kBBmItem[i], mx, my)) continue;
+                const std::size_t row = 398 + static_cast<std::size_t>(i);
+                if (row < tooltips.size() && !tooltips[row].empty()) {
+                    const ui::B at{static_cast<short>(ui::kBBmBase.x6 - 55), ui::kBBmItem[i].y6,
+                                   static_cast<short>(ui::kBBmBase.x8 - 55), ui::kBBmItem[i].y8};
+                    tip_post(clip, kTipBmId0 + i, ps.BX(at), ps.BY(at), tooltips[row],
+                             BookState::kTipPlate);
+                }
+                break;
+            }
         }
     }
 }
@@ -787,22 +984,17 @@ void SpreadChrome::draw_overlays(const BookPaint& p, float mx,
     [[maybe_unused]] present::Framebuffer& out = p.out;
     [[maybe_unused]] const PageSpace& ps = p.ps;
     const auto& ui_font = a.ui_font; const auto& tip_font = a.tip_font;
-    const auto& pal = a.pal; const auto& ui_chrome = a.ui_chrome;
-    const Rgba kInkRed = bx_.inks.red;
-    const bool help_mode = sh_.help_mode;
+    const auto& pal = a.pal;
     const std::string& help_popup = sh_.help_popup;
     const DragPayload& drag = sh_.drag;
     const auto cached_portrait = [this](std::uint32_t seed) {
         return hooks_.portrait ? hooks_.portrait(seed) : nullptr;
     };
-    // In-game HELP surfaces: the armed-mode banner + the
-    // topic popup (the retail case-11 popup: growing wrap, <= 6
+    // In-game HELP surfaces: the topic popup (the retail case-11 popup: growing wrap, <= 6
     // lines — 0x589D80; the topic's ALL-CAPS heading is baked into
     // the Help.dat text). Any click dismisses (the input side).
-    if (help_mode && ui_font)
-        ui_font->draw_centred(out, ps.X(320), ps.Y(468),
-                              "HELP: click anything on the book",
-                              kInkRed, ps.ts);
+    // No armed-mode banner - retail's book draws nothing for dword_7C0BD8 (the cursor 20,
+    // 0x5FF080, is the only feedback; the strip's lit '?' is the hud's).
     if (!help_popup.empty() && ui_font) {
         // Wrap to the plaque width; grow the height to the line
         // count (cap ~10 — authored topics run longer than the
@@ -866,34 +1058,18 @@ void SpreadChrome::draw_overlays(const BookPaint& p, float mx,
             draw_tip_surface(out, *cf, *pal, clip.verb_tip.ax, clip.verb_tip.ay,
                              clip.tip_shown.text, ps.ts);
     }
-    // ---- the drag ghost (0x62F470 @0x62F693) — each
-    // present draws the ghost at the mouse point, the cursor rides on
-    // top (the OS cursor here, so the ghost anchors just south-east of
-    // the hotspot). Portrait ghost by default; the byte-true
-    // Sprites.spr frame path stays one switch away (kDragGhostPortrait
-    // — the retail frame-0 art identity is MED, verdict).
-    if (drag.active() && !is_resource_drag(drag.code) && mx >= 0.0f &&
-        my >= 0.0f) {
-        const int gx = static_cast<int>(mx) + ps.W(6);
-        const int gy = static_cast<int>(my) + ps.W(6);
-        const assets::Sprite* gs = nullptr;
-        if (kDragGhostPortrait) {
-            gs = cached_portrait(drag.ghost_seed);
-        } else if (ui_chrome &&
-                   static_cast<std::size_t>(drag.ghost_frame) <
-                       ui_chrome->size()) {
-            const assets::Sprite& fr = (*ui_chrome)[static_cast<
-                std::size_t>(drag.ghost_frame)];
-            if (fr.w > 0) gs = &fr;
-        }
-        if (gs) {
-            const int gw = ps.W(kDragGhostPortrait ? 40 : gs->w);
-            const int gh = ps.W(kDragGhostPortrait ? 40 : gs->h);
-            fill_rect_alpha(out, gx - 2, gy - 2, gw + 4, gh + 4,
-                            Rgba{40, 30, 16, 255}, 120);
-            draw_sprite_scaled(out, *gs, gx, gy, gw, gh);
-            outline_rect(out, gx - 2, gy - 2, gw + 4, gh + 4, 1,
-                         Rgba{212, 196, 160, 255});
+    // ---- the drag ghost (0x62F470 @0x62F684-0x62F6AD): each present draws the PAYLOAD
+    // object (dword_80C3E0) frame dword_80C3B8 at the mouse point, the cursor over it. For the
+    // person codes 1-6 the payload is the composed-person node of the source slot
+    // (0x5ED7A0 -> 0x53EC30: `srcObj[+8]`, frame 0, offsets 0): the SAME portrait the slot shows
+    // (tinted if the slot is), 1:1, top-left at the mouse - no backing, no outline, no offset
+    // (the "Sprites.spr frame 0 plate" misread the draw). `ghost_seed` is the person's
+    // id + 1, which the shell's hook maps to person_portrait: the very cache entry the page used.
+    if (drag.active() && !is_resource_drag(drag.code) && mx >= 0.0f && my >= 0.0f) {
+        if (const assets::Sprite* gs = cached_portrait(drag.ghost_seed)) {
+            const int gw = ps.hi ? static_cast<int>(static_cast<float>(gs->w) * ps.s) : ps.W(gs->w);
+            const int gh = ps.hi ? static_cast<int>(static_cast<float>(gs->h) * ps.s) : ps.W(gs->h);
+            draw_sprite_scaled(out, *gs, static_cast<int>(mx), static_cast<int>(my), gw, gh);
         }
     }
 }

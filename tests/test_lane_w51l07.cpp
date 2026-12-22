@@ -232,7 +232,7 @@ GOC_TEST(w51l07_031_inert_buy_settles_nothing) {
     b.set_phase(4);
     w->orders().clear(man);
     w->orders().assign(man, b);
-    w->orders().settle_week_buys(const_cast<goc::core::EntityStore&>(w->entities()));
+    w->debug_settle_week_buys();   // the gang-list visit order (0x6CFB30), as merge 224 F
     EXPECT_EQ(static_cast<int>(shop->runner_gang), -1);
     EXPECT(w->gangs()[static_cast<std::size_t>(h)].cash == cash);
     EXPECT_EQ(static_cast<int>(w->orders().news_events().size()), static_cast<int>(news));

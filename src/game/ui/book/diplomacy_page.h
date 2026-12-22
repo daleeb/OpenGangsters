@@ -6,10 +6,13 @@
 // prisoner actions live on the gang page's Prisoners report.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <functional>
+#include <string>
 #include <vector>
 
+#include "game/spr_font.h"
 #include "game/ui/book/book_page.h"
 
 namespace goc::game::ui::book {
@@ -19,8 +22,18 @@ inline constexpr int kDiploTabId0 = 709;        // + gang row
 inline constexpr int kDiploSnitchTabId0 = 714;  // + 0..2
 inline constexpr int kDiploListId = 708;
 inline constexpr int kDiploAcceptId = 116;
-inline constexpr int kDiploOfferId0 = 0x2420;   // + gang row
 inline constexpr int kDiploRowId0 = 0x2430;     // + name row
+
+// 0x751230 on the book (tabs): the k-th unspent live city snitch fills tab k (state 0,
+// table = entity index + 1); never writes a 2 and never clears an entry. Called at each session
+// start (after the reset) and at each week's book build.
+void snitch_fill_tabs(BookState& st, const core::World& w);
+// 0x751370 on the selected snitch: the speech text, the summed price, the clip and the
+// Accept state. `st.dip_snitch` must name a filled tab.
+void snitch_text(BookState& st, const core::World& w, const AppAssets& a);
+// 0x6A3910 over the seven text records: the speech wrapped at `width` (the record +954), at most
+// seven rows, the rest "".
+std::array<std::string, 7> snitch_lines(const SprFont& font, const std::string& text, int width);
 
 class DiplomacyPage {
 public:
@@ -45,6 +58,8 @@ public:
     std::vector<std::size_t> card_rows() const;
     // The snitch's money clip, over the right page.
     void draw_right(const BookPaint& p) const;
+    // The latched Accept (0x5E4500 case 0xE): a release over 116 buys; off it clears.
+    void track(const PageSpace& ps, float mx, float my, bool lmb);
     void set_portrait(std::function<const assets::Sprite*(std::size_t)> f) {
         portrait_ = std::move(f);
     }

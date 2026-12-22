@@ -103,11 +103,11 @@ GOC_TEST(u6_watch_follow_target_rule) {
     all.push_back(car);             // 7
     all[0].aboard = true;
     all[0].vehicle_index1 = 7;
-    all[1].squad_leader1 = 1;
+    all[1].head_index1 = 1;
     all[2].aboard = true;
     all[2].vehicle_index1 = 7;
     all[3].crew_leader_index1 = 1;  // his +0xC0 head is the boss
-    all[3].squad_leader1 = 1;
+    all[3].head_index1 = 1;
     all[4].aboard = true;
     all[4].vehicle_index1 = 8;
     all[5].aboard = true;
@@ -127,7 +127,7 @@ GOC_TEST(u6_watch_follow_target_rule) {
     all[0].alive = false;
     EXPECT_EQ(WatchWindows::follow_target(all, 1), std::size_t{1});
     // A 31 with no +0xBC under another head: none.
-    all[3].squad_leader1 = 0;
+    all[3].head_index1 = 0;
     EXPECT_EQ(WatchWindows::follow_target(all, 3), std::size_t{3});
 }
 
@@ -186,7 +186,7 @@ GOC_TEST(u6_watch_window_flips_from_the_car_his_leader_rides) {
     {
         goc::core::Entity& h = rig.ent(hood);
         h.raw_tag = 29;
-        h.squad_leader1 = static_cast<std::uint32_t>(boss) + 1;
+        h.head_index1 = static_cast<std::uint32_t>(boss) + 1;
         h.fine_col = static_cast<std::uint16_t>(nc);
         h.fine_row = static_cast<std::uint16_t>(nr);
         h.sub_x = 48;

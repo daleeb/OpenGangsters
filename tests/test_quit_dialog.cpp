@@ -208,7 +208,6 @@ GOC_TEST(ui24_quit_dialog_buttons_keys_and_box) {
     // Esc: No, through the modal stack's top layer.
     ModalFlags mf;
     mf.pick_armed = true;
-    mf.week_end = true;
     mf.reader_open = true;
     mf.quit_dialog = true;
     const ModalStack st = ModalStack::build(mf);

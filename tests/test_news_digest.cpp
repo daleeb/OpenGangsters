@@ -2,7 +2,7 @@
 // digest (core/sim/news_digest). The retired inline derivation (app.cpp's
 // reset_session_ui rebase + the rollover block's world-snapshot diff) is
 // kept here VERBATIM as an oracle, and both run over one scripted Scene1
-// timeline — deaths and the casualty-photo ids (with the 8-face cap), the
+// timeline — deaths, the
 // gang-mayor change, the race / campaign / result deltas — field by
 // field after every rollover. The digest reads the World only (const).
 #include <cstdio>
@@ -40,8 +40,6 @@ bool load_scene1(World& w) {
 struct OldClip {
     int news_deaths = 0;
     int news_prev_dead = -1;
-    std::vector<std::uint32_t> news_dead_faces;
-    std::vector<std::uint32_t> news_prev_dead_ids;
     bool news_mayor_new = false;
     int news_prev_mayor = -1;
     int news_race_begun = 0;
@@ -56,8 +54,6 @@ struct OldClip {
     void rebase(const World& world) {   // reset_session_ui's news block
         news_deaths = 0;
         news_prev_dead = NewsDigestFeed::dead_baseline(world);
-        news_dead_faces.clear();
-        news_prev_dead_ids = NewsDigestFeed::dead_ids(world);
         news_mayor_new = false;
         news_prev_mayor = -1;
         news_race_begun = 0;
@@ -70,24 +66,12 @@ struct OldClip {
     }
     void rollover(const World& world) {   // the rollover block
         int dead_now = 0;
-        std::vector<std::uint32_t> dead_ids;
         for (const goc::core::Entity& e : world.entities().all())
             if (e.kind == goc::core::EntityKind::Person && !e.alive) {
                 ++dead_now;
-                dead_ids.push_back(e.id);
             }
         news_deaths = news_prev_dead >= 0 ? dead_now - news_prev_dead : 0;
-        news_dead_faces.clear();
-        if (news_prev_dead >= 0)
-            for (const std::uint32_t id : dead_ids) {
-                if (news_dead_faces.size() >= 8) break;
-                bool old_corpse = false;
-                for (const std::uint32_t p : news_prev_dead_ids)
-                    if (p == id) { old_corpse = true; break; }
-                if (!old_corpse) news_dead_faces.push_back(id);
-            }
         news_prev_dead = dead_now;
-        news_prev_dead_ids = std::move(dead_ids);
         const int mayor_now = world.politics().mayor_gang;
         news_mayor_new = mayor_now >= 0 && mayor_now != news_prev_mayor;
         {
@@ -130,7 +114,7 @@ struct OldClip {
 };
 
 bool same(const OldClip& o, const NewsDigest& d) {
-    return o.news_deaths == d.deaths && o.news_dead_faces == d.dead_faces &&
+    return o.news_deaths == d.deaths &&
            o.news_mayor_new == d.mayor_new &&
            o.news_race_begun == d.race_begun &&
            o.news_camp_in == d.camp_in && o.news_camp_out == d.camp_out &&
@@ -160,7 +144,7 @@ int kill(World& w, int n) {
 }  // namespace
 
 // A feed nobody rebased (the dumps' state): the first rollover reports no
-// deaths and no faces — the old -1 sentinel; the digest starts empty.
+// deaths — the old -1 sentinel; the digest starts empty.
 GOC_TEST(news_digest_unrebased_feed_reports_nothing) {
     World w;
     if (!load_scene1(w)) { std::printf("  (no install - skip)\n"); return; }
@@ -171,7 +155,7 @@ GOC_TEST(news_digest_unrebased_feed_reports_nothing) {
     feed.rollover(w);
     old.rollover(w);
     EXPECT(same(old, feed.digest()));
-    EXPECT(feed.digest().deaths == 0 && feed.digest().dead_faces.empty());
+    EXPECT(feed.digest().deaths == 0);
 }
 
 // The scripted timeline, digest vs the retired derivation after every
@@ -189,18 +173,17 @@ GOC_TEST(news_digest_matches_the_retired_rollover_diff) {
         old.rollover(w);
         EXPECT(same(old, feed.digest()));
     };
-    // 1: two deaths -> the toll + their faces.
+    // 1: two deaths -> the toll.
     EXPECT_EQ(kill(w, 2), 2);
     step();
     EXPECT_EQ(feed.digest().deaths, 2);
-    EXPECT_EQ(feed.digest().dead_faces.size(), std::size_t{2});
     // 2: a quiet week.
     step();
-    EXPECT(feed.digest().deaths == 0 && feed.digest().dead_faces.empty());
-    // 3: ten deaths -> the toll, the faces capped at 8.
+    EXPECT(feed.digest().deaths == 0);
+    // 3: ten deaths -> the toll.
     EXPECT_EQ(kill(w, 10), 10);
     step();
-    EXPECT(feed.digest().deaths == 10 && feed.digest().dead_faces.size() == 8);
+    EXPECT(feed.digest().deaths == 10);
     // 4: the mayor dies -> race by death; gang 1 enters.
     auto& pol = w.politics();
     pol.race_active = true;

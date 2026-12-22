@@ -8,6 +8,7 @@
 // The per-bank spec anchors live at the load sites (app_assets.cpp).
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "data/xtx/combat_tables.h"
 #include "data/xtx/constants.h"
 #include "data/xtx/gen_tables.h"
+#include "data/xtx/vehicle_script.h"
 #include "data/xtx/xtx_tables.h"
 #include "game/spr_font.h"
 #include "platform/audio/audio.h"
@@ -39,7 +41,29 @@ class Vfs;
 
 namespace goc::game {
 
+// (step 4): 0x5C2780 (from 0x72BA90 @0x72BE1D-@0x72BE33, arg
+// `dword_902860 == 7`, kept at map+0x24E5) picks the people bank by the host language and the
+// GlobalMemoryStatus dwTotalPhys >= 0x1800000 (24 MiB) test: German PeopleSprites2.dat
+// (0x7A4B68, @0x5C2835) / PeopleSprites4.dat (0x7A4B38, @0x5C27C8, < 24 MiB); otherwise
+// PeopleSprites.dat (0x7A4BC8, @0x5C2916) / PeopleSprites3.dat (0x7A4B98, @0x5C28A9, < 24 MiB).
+struct PeopleBankFile {
+    std::uint32_t addr = 0;   // the name string's address (the registry key)
+    const char* name = "";
+};
+inline PeopleBankFile people_bank_file(bool german, bool ram_24mib) {
+    if (german)
+        return ram_24mib ? PeopleBankFile{0x7A4B68, "graphics\\PeopleSprites2.dat"}
+                         : PeopleBankFile{0x7A4B38, "graphics\\PeopleSprites4.dat"};
+    return ram_24mib ? PeopleBankFile{0x7A4BC8, "graphics\\PeopleSprites.dat"}
+                     : PeopleBankFile{0x7A4B98, "graphics\\PeopleSprites3.dat"};
+}
+
 struct AppAssets {
+    // The host language flag (retail dword_902860 == 7, read by the app layer
+    // before load(); false in every test and tool). The RAM test always passes on a host the
+    // recode runs on, so the >= 24 MiB arm is taken.
+    bool host_german = false;
+    PeopleBankFile people_file = people_bank_file(false, true);
     // ---- the world view's art (fatal set first) ----------------------------
     std::optional<assets::Palette> pal;              // Graphics/game.pal
     std::optional<assets::TileBank> tiles;           // locations.tyl
@@ -55,6 +79,7 @@ struct AppAssets {
     // ---- data tables the World is injected with ----------------------------
     std::optional<data::HitDamageTables> combat;
     std::optional<data::CrimeTable> crime_table;
+    std::optional<data::VehicleScriptTable> vehicle_scripts;   // Graphics\VehicleScript.vs (0x6A5150)
     std::optional<data::GameConstants> game_constants;
     std::optional<data::IntTable> suspicion_table;   // Business Suspicion
     std::optional<data::CartTable> cart_table;
@@ -63,6 +88,7 @@ struct AppAssets {
     std::optional<data::NamesDat> names_dat;
     std::optional<data::ActionsTable> actions;
     std::optional<data::EconomicsTable> econ;        // Economics.xtx
+    std::optional<data::IllegalEconomicsTable> illegal_econ;   // Illegal Economics.xtx (grammar)
     core::AnimBankShape anim_shapes;                 // from the people bank
 
     // ---- fonts + help text --------------------------------------------------
@@ -88,6 +114,10 @@ struct AppAssets {
     std::optional<assets::SpriteBank> ui_chrome;     // Sprites.spr (+cursors)
     std::optional<assets::HeadsCatalog> heads_cat;
     std::optional<assets::HeadsCatalog> heads_cat_hi;   // Interface\800
+    // dword_7AFA00 at 640 (0x5FDF90: "%sHeads.dat" under Interface\640\, 64 px)
+    // and dword_7C0018, the app-init manager 0x72BA90 (@0x72BC0F-@0x72BC2B) the street business
+    // popup's plate always reads. Menu\Faces (heads_cat) is the front end's alone.
+    std::optional<assets::HeadsCatalog> heads_cat_640;
     // The rung's Hatless Heads.dat (0x5FDF90 dword_7AFA04),
     // the newspaper photo catalog (0x53F4E0 -> 0x53E090).
     std::optional<assets::HeadsCatalog> hatless_cat;      // Interface\640
@@ -121,6 +151,9 @@ struct AppAssets {
         mh_cb1, mh_lwl, mh_lwl1, mh_lwr, mh_map, mh_spres, mh_cb, mh_cc, mh_os, mh_os1, mh_ar, mh_dp, mh_dp1,
         mh_gs, mh_gs1, mh_spres1;
     std::optional<assets::Bmp8> desk1024_bmp;        // the 1024 desk surround
+    // Graphics\Loading / Prison 640 / 800 / 1024 (0x62F890): slots
+    // 0-2 Loading, 3-5 Prison (game/ui/backdrop.h backdrop_slot).
+    std::array<std::optional<assets::Bmp8>, 6> backdrop_bmp;
     std::optional<assets::SpriteBank> mh_pagebottom;   // the paper's 1024 cap
     // The book is drawable at all (the 640 core banks loaded) / the 800 rung
     // has its core twins.
@@ -141,6 +174,13 @@ struct AppAssets {
     // the inline loads did). false = the fatal art set is missing or
     // undecodable — the app exits 1.
     bool load(const platform::Vfs& vfs);
+
+    // The sim-table set the engine requires, in retail's load order
+    // (0x650EE0 then 0x654C50, then the binaries the sim reads). Retail's city
+    // constructor reads each raw, with no table-absent arm: one code path, always
+    // fed by the real tables. Returns the first one that is not loaded, by retail's
+    // name, or "" when all are present (the twin .txt / .xtx file of each counts).
+    std::string first_missing_sim_table() const;
 };
 
 }  // namespace goc::game

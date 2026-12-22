@@ -9,6 +9,8 @@
 #include "core/sim/world.h"
 #include "game/cell_info.h"
 #include "game/pixel_font.h"
+#include "game/ui/book/graph_surface.h"
+#include "game/spr_font.h"
 #include "game/ui/graphs_layout.h"
 #include "game/ui/hud_style.h"
 #include "game/world_queries.h"
@@ -18,7 +20,12 @@ namespace goc::game::ui::book {
 using assets::Rgba;
 
 void GraphsPage::layout(const PageSpace& ps, WidgetList& wl) const {
-    for (int t = 0; t < 11; ++t)
+    // 0x440390 L250: fewer than two samples greys the Line icon (state 2) and kills its hit.
+    std::size_t nsamp = 0;
+    for (const auto& h : bx_.app.world.history())
+        if (!h.gang_power.empty()) ++nsamp;
+    for (int t = 0; t < 11; ++t) {
+        if (t == 7 && nsamp < 2) continue;
         wl.add(kGraphIconId0 + t,
                page_widget(ps, graph_icon_x(t), kGraphIconY - 2, kGraphIconW,
                            kGraphIconH),
@@ -32,6 +39,7 @@ void GraphsPage::layout(const PageSpace& ps, WidgetList& wl) const {
                        st.graph_all = t == 10;
                    bx_.cues.play(UiCue::Click);
                });
+    }
 }
 
 // The body below is the spread's draw verbatim (the hover probe excepted:
@@ -40,7 +48,6 @@ void GraphsPage::layout(const PageSpace& ps, WidgetList& wl) const {
 void GraphsPage::draw(const BookPaint& p, float mx, float my) const {
     const core::World& world = bx_.app.world;
     BookState& clip = bx_.st;
-    const auto& ui_font = bx_.app.assets.ui_font;
     present::Framebuffer& out = p.out;
     const PageSpace& ps = p.ps;
     const auto& mg_gs = bx_.app.assets.mg_gs;
@@ -81,6 +88,9 @@ void GraphsPage::draw(const BookPaint& p, float mx, float my) const {
     {
         // The hovered icon = the widget under the draw-time
         // pointer in this pass's list (the click / cursor rects).
+        std::size_t win_count = 0;
+        for (const auto& h : world.history())
+            if (!h.gang_power.empty()) ++win_count;
         WidgetList wl;
         layout(ps, wl);
         wl.hover(mx, my);
@@ -92,6 +102,7 @@ void GraphsPage::draw(const BookPaint& p, float mx, float my) const {
                          : t == 8  ? clip.graph_bars
                          : t == 9  ? !clip.graph_all
                                    : clip.graph_all);
+            const std::size_t fr_off = (t == 7 && win_count < 2) ? 2u : (lit ? 1u : 0u);
             // Authored 800 icon row (159+44i / view 472+44i
             // at y 481).
             if (ps.hi) {
@@ -108,11 +119,11 @@ void GraphsPage::draw(const BookPaint& p, float mx, float my) const {
                     ps.oy +
                     static_cast<int>(ui::kBGraphIcon0.y8 * ps.s);
                 put_at(mg_gs,
-                       ui::graph_icon_fr(t) + (lit ? 1u : 0u), wx,
+                       ui::graph_icon_fr(t) + fr_off, wx,
                        wy, true);
             } else {
                 put_hot(mg_gs,
-                        ui::graph_icon_fr(t) + (lit ? 1u : 0u), ix,
+                        ui::graph_icon_fr(t) + fr_off, ix,
                         ui::kGraphIconY);
             }
         }
@@ -140,91 +151,52 @@ void GraphsPage::draw(const BookPaint& p, float mx, float my) const {
             default: return s.gang_suspicion[g];
         }
     };
-    // B23: the surface +58 0x7A9DE2 (80,86) 480x266 / (100,107) 600x329, with axes.
-    // Reduction: retail's rotated y-title is drawn level at the axis head, and the
-    // 21 y steps are 5 labelled ones (their berths were not traced).
+    // The surface +58 (0x7A9DE2: (80,86) 480x266 / (100,107) 600x329) rendered by
+    // 0x43E730 (graph_surface.cpp): the step-table scale, 21 y ticks, the rotated y-title,
+    // bars / 3-px lines from the column edges, indices 0 clear and 1 for axes and text.
     const AppAssets& ga = bx_.app.assets;
-    const Rgba c21 = (*ga.pal)[21];
     const int sx = ps.BX(ui::B{80, 86, 100, 107}), sy = ps.BY(ui::B{80, 86, 100, 107});
     const float sf = ps.hi ? ps.s : static_cast<float>(ps.W(1000)) / 1000.0f;
     const int sw = static_cast<int>((ps.hi ? 600.0f : 480.0f) * sf);
     const int sh = static_cast<int>((ps.hi ? 329.0f : 266.0f) * sf);
-    const int ml = static_cast<int>((ps.hi ? 58.0f : 46.0f) * sf),
-              mb = static_cast<int>((ps.hi ? 36.0f : 28.0f) * sf),
-              mt = static_cast<int>((ps.hi ? 22.0f : 18.0f) * sf),
-              mr = static_cast<int>(8.0f * sf);
-    const int gx = sx + ml, gy = sy + mt, gw = sw - ml - mr, gh = sh - mt - mb;
-    const int lw = std::max(1, static_cast<int>(ps.ts + 0.5f));
-    fill_rect_alpha(out, gx, gy, lw, gh + lw, c21, 255);
-    fill_rect_alpha(out, gx, gy + gh, gw, lw, c21, 255);
-    // 0x43E730's labels: %i, %iK, x.yM.
-    const auto axis_label = [](long long v) {
-        char t[32];
-        const long long a2 = v < 0 ? -v : v;
-        if (a2 >= 1000000)
-            std::snprintf(t, sizeof(t), "%lld.%lldM", v / 1000000, (a2 % 1000000) / 100000);
-        else if (a2 >= 1000)
-            std::snprintf(t, sizeof(t), "%lldK", v / 1000);
-        else
-            std::snprintf(t, sizeof(t), "%lld", v);
-        return std::string(t);
-    };
-    long long lo = 0, hi = 1;
-    for (const auto* s : win)
-        for (std::size_t g = 0; g < world.gangs().size(); ++g) {
-            if (!world.gangs()[g].active) continue;
-            if (!clip.graph_all && g != human) continue;
-            lo = std::min(lo, sample(*s, g));
-            hi = std::max(hi, sample(*s, g));
-        }
-    if (ui_font) {
-        ui_font->draw(out, sx, sy, kYTitle[si], c21, ps.ts);
-        for (int t = 0; t <= 4; ++t) {
-            const long long v = lo + (hi - lo) * t / 4;
-            const int ty = gy + gh - gh * t / 4;
-            fill_rect_alpha(out, gx - 4 * lw, ty, 4 * lw, lw, c21, 255);
-            ui_font->draw(out, sx, ty - ps.W(6), axis_label(v), c21, ps.ts);
-        }
-        ui_font->draw_centred(out, gx + gw / 2, gy + gh + ps.W(12), "Week", c21, ps.ts);
-    }
     static constexpr int kGangInk[4] = {188, 8, 227, 209};   // LUT 0x7AF9FC
-    const int nw = static_cast<int>(win.size());
-    const double span = static_cast<double>(hi - lo);
-    const int slot = gw / 8;
-    if (ui_font)
-        for (int i = 0; i < nw; ++i)
-            ui_font->draw_centred(out, gx + slot * i + slot / 2, gy + gh + lw,
-                                  std::to_string(win[static_cast<std::size_t>(i)]->week),
-                                  c21, ps.ts);
-    for (std::size_t g = 0; g < world.gangs().size(); ++g) {
-        if (!world.gangs()[g].active) continue;
-        if (!clip.graph_all && g != human) continue;
-        const Rgba col = (*ga.pal)[static_cast<std::uint8_t>(kGangInk[world.gangs()[g].colour_index & 3])];
-        int px = -1, py = -1;
-        for (int i = 0; i < nw; ++i) {
-            const double v = (static_cast<double>(sample(*win[static_cast<std::size_t>(i)], g)) -
-                              static_cast<double>(lo)) / (span > 0 ? span : 1);
-            if (clip.graph_bars) {
-                // Slot = plot / 8, one (slot >> 2) - 1 column per gang from the axis.
-                const int cw = std::max(1, (slot >> 2) - 1);
-                const int bx = gx + i * slot + static_cast<int>(g) * (cw + 1);
-                const int bh2 = static_cast<int>(v * gh);
-                fill_rect_alpha(out, bx, gy + gh - bh2, cw, std::max(1, bh2), col, 255);
-                continue;
+    if (ga.tip_font && ga.pal) {
+        GraphInput gi;
+        gi.series = si;
+        gi.bars = clip.graph_bars;
+        gi.all = clip.graph_all;
+        gi.week = static_cast<int>(world.week());
+        gi.count = static_cast<int>(win.size());
+        gi.W = ps.hi ? 600 : 480;
+        gi.H = ps.hi ? 329 : 266;
+        gi.font = &*ga.tip_font;
+        for (std::size_t k = 0; k < 4; ++k) {
+            gi.colour[k] = k < world.gangs().size()
+                               ? static_cast<std::uint8_t>(kGangInk[world.gangs()[k].colour_index & 3])
+                               : 0;
+            for (std::size_t i = 0; i < win.size(); ++i)
+                gi.rows[k][i] = static_cast<int>(sample(*win[i], k));
+        }
+        for (std::size_t i = 0; i < win.size(); ++i) gi.rows[4][i] = static_cast<int>(sample(*win[i], human));
+        gi.colour[4] = human < world.gangs().size()
+                           ? static_cast<std::uint8_t>(kGangInk[world.gangs()[human].colour_index & 3])
+                           : 0;
+        const GraphSurface surf = render_graph_surface(gi);
+        // 0x477E70: the surface blitted 1:1 with index 0 clear (nearest over the page scale).
+        for (int dy = 0; dy < sh; ++dy) {
+            const int oy = sy + dy;
+            if (oy < 0 || oy >= out.h) continue;
+            const int srow = std::min(surf.h - 1, dy * surf.h / std::max(1, sh));
+            for (int dx = 0; dx < sw; ++dx) {
+                const int ox = sx + dx;
+                if (ox < 0 || ox >= out.w) continue;
+                const std::uint8_t idx = surf.px[static_cast<std::size_t>(srow) * static_cast<std::size_t>(surf.w) +
+                                                 static_cast<std::size_t>(std::min(surf.w - 1, dx * surf.w / std::max(1, sw)))];
+                if (idx) out.px[static_cast<std::size_t>(oy) * static_cast<std::size_t>(out.w) + static_cast<std::size_t>(ox)] = (*ga.pal)[idx];
             }
-            const int cx = gx + slot * i + slot / 2;
-            const int cy = gy + gh - static_cast<int>(v * gh);
-            if (px >= 0) {
-                const int steps = std::max(std::abs(cx - px), std::abs(cy - py));
-                for (int s2 = 0; s2 <= steps; ++s2)
-                    fill_rect_alpha(out, px + (cx - px) * s2 / std::max(1, steps) - lw / 2,
-                                    py + (cy - py) * s2 / std::max(1, steps) - lw / 2, lw, lw, col, 255);
-            }
-            fill_rect_alpha(out, cx - lw, cy - lw, 2 * lw, 2 * lw, col, 255);
-            px = cx;
-            py = cy;
         }
     }
+    const Rgba c21 = (*ga.pal)[21];
     // Legend (0x440390): the gang's name on its colour's plaque, every live gang.
     static constexpr ui::B kLegend[4] = {{60, 434, 74, 543}, {194, 434, 241, 543},
                                          {328, 434, 408, 543}, {461, 434, 575, 543}};

@@ -17,6 +17,11 @@
 namespace goc::core {
 namespace {
 
+// (lane gapcity round 3): retail's footprint walks step the block's column-major
+// pointer array (0x627700 / 0x58ED30 / 0x6FD910: `++v5` over 5 x 5); the recode stores the cells
+// row-major, so retail's k-th cell is recode sub 5 * (k % 5) + k / 5.
+inline int retail_walk_sub(int k) { return 5 * (k % 5) + k / 5; }
+
 // Resolve a struck cell to its footprint master (parts forward works state).
 Cell* master_of(CityGrid& grid, Cell* c) {
     if (!c) return nullptr;
@@ -554,10 +559,13 @@ void FireSystem::tick_fire_visuals(const FireContext& ctx, IRng& rng) {
         if (t.frame == t.flag_frame) {
             for (int k = 0; k < t.calls; ++k)
                 redress_block(ctx, t.col, t.row, rng);
-            continue;   // nothing later in the object touches the sim
         }
+        // The timer outlives the flag frame (the decal particles it spawns live
+        // on): its last row spawns at update rows - 1 and that particle's bank runs out kBankFrames
+        // updates later (0x51DAB0 returns 0 at frame count), nothing else in it touches the sim.
         ++t.frame;
-        fire_visuals_[out++] = t;
+        if (t.frame < FireVisualTimer::kTrackRows[t.track & 1] + FireVisualTimer::kBankFrames)
+            fire_visuals_[out++] = t;
     }
     fire_visuals_.resize(out);
 }
@@ -707,15 +715,26 @@ long long FireSystem::apply_damage(const FireContext& ctx, Cell& master,
                             roll_80_100(rng);                       // rand 0x267
         int weeks =
             master.works_weeks + static_cast<int>(x / 102400) + 1;
-        const int cap = r <= 1 ? 5 : (r <= 3 ? 8 : 10);
+        // (lane gaps1to1): the cap tests `v14 == 1` -> 5, `v14 > 3`
+        // -> 10, else 8 (0x6EE290), so a size-0 record caps at 8 (its tier is 10).
+        const int cap = r == 1 ? 5 : (r > 3 ? 10 : 8);
         if (weeks > cap) weeks = cap;
         master.works_weeks = static_cast<std::uint8_t>(weeks);
         master.works_state = static_cast<std::uint8_t>(state);
         master.works_marked = false;
-        // Damage value V = quote * mm * k * roll / 63000 (quote analog: the
-        // illegal setup cost stands in for the 0x5271C0(2, econType) probe).
+        // Damage value V = quote * mm * k * roll / 63000.
+        // the quote is 0x403A67 = 0x5271C0(2, +0x54 the illegal type) on the premises cell -
+        // the type-2 order quote at its block's land value, floored by its vt+0xE0(15) =
+        // 0x6ED570 (vtable 0x781600 / 0x781B58 slot +0xE0 = thunk 0x40663B), which is
+        // 0x527530(15) on either arm of its vt+0xDC test: the block's empty-land quote. (Was:
+        // the record's setup cost.) Without the economy (fixtures) the setup cost stays.
+        const int quote =
+            ctx.economy ? ctx.economy->quote_order_money(
+                              2, master.premises->ill_type, master.land_value,
+                              ctx.economy->quote_empty_land(master.land_value))
+                        : rec.setup_cost;
         const int mm = m == 1 ? 3 : (m == 2 ? 6 : 10);
-        const long long v = static_cast<long long>(rec.setup_cost) * mm *
+        const long long v = static_cast<long long>(quote) * mm *
                             skill * roll_80_100(rng) / 63000;       // rand 0x268
         if (v > 0 && static_cast<std::uint32_t>(v) > master.premises->pool)
             master.premises->pool = static_cast<std::uint32_t>(v);
@@ -935,8 +954,8 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
     if (const int og = cell_occupier_gang(*master); og <= 3) {
         step_gang_tier(*master, og);
         const std::size_t tblk = ctx.grid->cell_index_of(*master) / 25;
-        for (int sub = 0; sub < 25; ++sub) {
-            Cell& part = ctx.grid->cell_at_slot(tblk, sub);
+        for (int k = 0; k < 25; ++k) {   // column-major, as 0x627700 / 0x58ED30 / 0x6FD910
+            Cell& part = ctx.grid->cell_at_slot(tblk, retail_walk_sub(k));
             if (&part == master) continue;
             const bool linked = part.master_col == master->fine_col &&
                                 part.master_row == master->fine_row;
@@ -1081,7 +1100,8 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
                 // (OrderSystem::die); without ctx.die (unit tests) it is counted here as before.
                 if (ctx.telemetry && ctx.die)
                     ctx.telemetry->file_death(static_cast<std::uint32_t>(bi) + 1,
-                                              static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
+                                              static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0),
+                                              e.fine_col, e.fine_row);
                 // No door is the vt+0x30 at once (0x5DC080 @0x5DC203).
                 ignite(ctx, e, bi, be, rng);
             }
@@ -1092,7 +1112,8 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
                 if (!ctx.die)
                     ctx.telemetry->count_kill(
                         static_cast<std::uint32_t>(bi) + 1,
-                        static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
+                        static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0), e.fine_col,
+                        e.fine_row);
                 sim_log("kill: blast at (%u,%u) took tag-%u of gang %d",
                         struck->fine_col, struck->fine_row, e.raw_tag, e.gang);
             }
@@ -1167,10 +1188,12 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
                 fcls >= 16 && fcls != 30) {
                 if (f.alive && !f.burning && !f.custody) {   // +0x24 & 0x38000000 == 0
                     if (ctx.telemetry && ctx.die)
-                        ctx.telemetry->file_death(fi1, static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
+                        ctx.telemetry->file_death(fi1, static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0),
+                                                  f.fine_col, f.fine_row);
                     ++stats_.deaths;
                     if (ctx.telemetry && !ctx.die)
-                        ctx.telemetry->count_kill(fi1, static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0));
+                        ctx.telemetry->count_kill(fi1, static_cast<std::uint8_t>(fire_kind != 1 ? 1 : 0),
+                                                   f.fine_col, f.fine_row);
                 }
                 BurnEnv fbe;
                 fbe.grid = ctx.grid;
@@ -1197,12 +1220,15 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
         if (master->works_state == 2) {
             fv.flag_frame = 1;
             fv.calls = 1;
+            fv.track = 0;
+            fv.blocks = 1;   // 0x51CC80: this[4] = the struck cell
         } else if (master->works_state == 3) {
             fv.flag_frame = 15;
-            fv.calls = static_cast<std::uint8_t>(
-                (col > 0 && ctx.grid->at(static_cast<std::uint16_t>(col - 1), row)
-                     ? 1 : 0) +
-                (ctx.grid->at(static_cast<std::uint16_t>(col + 1), row) ? 1 : 0));
+            fv.track = 1;
+            fv.blocks = static_cast<std::uint8_t>(
+                ((col > 0 && ctx.grid->at(static_cast<std::uint16_t>(col - 1), row)) ? 1 : 0) |
+                (ctx.grid->at(static_cast<std::uint16_t>(col + 1), row) ? 2 : 0));
+            fv.calls = static_cast<std::uint8_t>((fv.blocks & 1) + ((fv.blocks >> 1) & 1));
         }
         if (fv.calls > 0) fire_visuals_.push_back(fv);
     }
@@ -1218,9 +1244,9 @@ void FireSystem::cell_violence_event(const FireContext& ctx, std::uint16_t col,
     if (master->type == 8 && master->civic_kind != 0xFF) {
         const std::size_t blk =
             ctx.grid->cell_index_of(*master) / 25;
-        for (int sub = 0; sub < 25; ++sub) {
+        for (int k = 0; k < 25; ++k) {   // column-major, as 0x6FD910
             Cell& sib = ctx.grid->cells_mutable()[blk * 25 +
-                                                  static_cast<std::size_t>(sub)];
+                                                  static_cast<std::size_t>(retail_walk_sub(k))];
             if (&sib == master) continue;
             if (sib.type != 8 || sib.civic_kind != master->civic_kind)
                 continue;
@@ -1428,6 +1454,7 @@ void FireSystem::violence_cascade(const FireContext& ctx, int perp_gang,
             if (building ? e.kind != EntityKind::Building : e.kind != EntityKind::Person) continue;
             const auto i1 = static_cast<std::uint32_t>(i + 1);
             if (skip1 != 0 && i1 == skip1) continue;
+            if (skip_elected && e.retired_judge) continue;
             if (skip_elected && ctx.politics && ctx.politics->mayor_org &&
                 i1 == ctx.politics->mayor_person_index1)
                 continue;
@@ -1694,7 +1721,7 @@ void FireSystem::convert_to_ruins(const FireContext& ctx, Cell& master) {
         c.order_flags = 0x100;         // Each new Lot's vt+0x8C(256) (0x557AF0 L1061 / L1096)
         c.runner_gang = land_owner;    // 0x557AF0 SetOwner(gang)
         c.runner_entity = 0;
-        c.occupied = 0;
+        c.occupied = 0;  c.occ_phase_set = 0;
         // Occupier-attitude channels die with the keeper: the
         // lot-conversion contract shared with lot_churn's to_lot + the
         // loader's churn replay — non-master residue is never serialized,
@@ -1729,8 +1756,8 @@ void FireSystem::convert_to_ruins(const FireContext& ctx, Cell& master) {
         grid.log_churn(grid.cell_index_of(c));
         ++stats_.ruins;
     };
-    for (int sub = 0; sub < 25; ++sub) {
-        Cell& c = grid.cell_at_slot(blk, sub);
+    for (int k = 0; k < 25; ++k) {   // column-major (the block's pointer array)
+        Cell& c = grid.cell_at_slot(blk, retail_walk_sub(k));
         if (&c == &master) continue;
         if (c.master_col == master.fine_col && c.master_row == master.fine_row)
             ruin(c);
@@ -1791,8 +1818,8 @@ void FireSystem::weekly_pre_works(const FireContext& ctx, IRng& rng) {
         // the old hide divergence retired.
         if (!master.works_marked && master.works_state == 3) {
             const std::size_t blk = idx / 25;
-            for (int sub = 0; sub < 25; ++sub) {
-                Cell& c = grid.cell_at_slot(blk, sub);
+            for (int k = 0; k < 25; ++k) {   // column-major (the block's pointer array)
+                Cell& c = grid.cell_at_slot(blk, retail_walk_sub(k));
                 if (!footprint_member(master, c)) continue;
                 set_under_works_mask(c, /*rebuild=*/true);
                 c.fire_flags |= master.fire_flags;

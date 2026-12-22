@@ -268,10 +268,10 @@ GOC_TEST(police_raid_squad_lifecycle) {
         EXPECT(sq.phase == RaidSquadPhase::Travel);
         EXPECT(!sq.members.empty());
         EXPECT(sq.members.size() <= 8u);   // 0x4F6ED0: leader + up to 7
-        // Members are live police drafted from the reserve.
+        // Members are the F.B.I. detail's agents (a): the lead tag 20, the men 19.
         for (const auto& m : sq.members) {
             const Entity& e = ents.all()[m.index1 - 1];
-            EXPECT(e.raw_tag == 17 || e.raw_tag == 18);
+            EXPECT(e.raw_tag == 19 || e.raw_tag == 20);
             EXPECT(e.alive);
             EXPECT(w->raid_squads().is_member(m.index1 - 1));
         }
@@ -405,21 +405,22 @@ GOC_TEST(police_raid_squad_v20_mid_raid_resume) {
         // ride: the ride state rides the v20 registry too.
         EXPECT_EQ(sq.car_index1, donor.car_index1);
         EXPECT_EQ(sq.riding ? 1 : 0, donor.riding ? 1 : 0);
-        // Mid-travel state came along: a RIDING squad (the fleet-car ride)
-        // resumes with its members hidden in the occupant bank (aboard, no
-        // walk order — the leader drives his v13 ride journey); a WALKING
-        // squad (the no-fleet-car fallback) keeps each member mid-order in the
-        // v13 order book. Either way the continuous timeline is restored.
+        // 0x582290 L58,121 and 0x5815C0. Each man has
+        // his own door walk and wait, so at tick 60 some may still
+        // be visible. Preserve the exact state of every member.
         if (sq.riding) {
-            std::size_t aboard = 0;
-            for (const auto& m : sq.members)
-                if (m.index1 != 0 &&
-                    w2->entities().all()[m.index1 - 1].aboard)
-                    ++aboard;
-            // The passengers ride hidden; the leader is on foot only during
-            // his walk-to-the-car beat, hidden aboard once the drive begins —
-            // so >= members-1 (the driver joins the hidden bank mid-drive).
-            EXPECT(aboard >= sq.members.size() - 1);
+            for (const auto& m : sq.members) {
+                EXPECT(m.index1 && m.index1 <= w2->entities().size());
+                if (!m.index1 || m.index1 > w2->entities().size()) continue;
+                const auto i = m.index1 - 1;
+                EXPECT(w2->driving().riding(i));
+                std::uint32_t before = 0, after = 0;
+                const int stage = w->driving().car_goal_sub_state(i, &before);
+                EXPECT_EQ(w2->driving().car_goal_sub_state(i, &after), stage);
+                EXPECT_EQ(before, donor.car_index1);
+                EXPECT_EQ(after, before);
+                EXPECT_EQ(w2->entities().all()[i].aboard, w->entities().all()[i].aboard);
+            }
         } else {
             for (const auto& m : sq.members) {
                 const auto* q = w2->orders().queue(m.index1 - 1);
@@ -521,9 +522,7 @@ GOC_TEST(police_raid_squad_v20_mid_raid_resume) {
     fs::remove(path, ec);
 }
 
-// --- the police-car ride (ledger2 row 5) — the squad boards the
-// precinct fleet car, rides to the site as a unit, dismounts, raids, and
-// rides home. ---
+// 0x4F6ED0: a detail boards its own van, not the precinct fleet.
 GOC_TEST(police_raid_squad_rides_police_car) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = load_world("Scene1");
@@ -537,7 +536,9 @@ GOC_TEST(police_raid_squad_rides_police_car) {
     for (const Entity& e : w->entities().all())
         if (e.kind == EntityKind::Vehicle && e.raw_tag == 13 &&
             e.source_section == goc::core::TrafficSystem::kPoliceSource &&
-            (e.id >> 24) != 0xFBu) {   // The backup squads' 16 are not the raid fleet
+            (e.id >> 24) != 0xFBu &&
+            (e.id >> 24) != 0xFAu) {   // The backup squads' 16 are not the raid fleet; lane
+                                       // squads r12: nor are the investigation squads' 40 (0x576B30)
             ++fleet;
             EXPECT_EQ(e.sprite_row, 17u);   // the police-car appearance row
             EXPECT_EQ(e.gang, -1);
@@ -559,8 +560,7 @@ GOC_TEST(police_raid_squad_rides_police_car) {
 
     EXPECT_EQ(w->raid_squads().squads().size(), 1u);
     if (w->raid_squads().squads().empty()) return;
-    // The squad boarded a fleet car and is riding (leader drives, members
-    // hidden in the occupant bank).
+    // Each goal 10 takes +0xB4, 0x582290 L58 / L121.
     {
         const RaidSquad& sq = w->raid_squads().squads().front();
         EXPECT(sq.car_index1 != 0);
@@ -571,13 +571,23 @@ GOC_TEST(police_raid_squad_rides_police_car) {
                 ++aboard;
         std::printf("  squad %u boards car #%u; %zu/%zu members hidden aboard\n",
                     sq.id, sq.car_index1, aboard, sq.members.size());
-        // Every non-leader member rides hidden; the leader drives visibly.
-        EXPECT_EQ(aboard, sq.members.size() - 1);
+        // Every non-leader member rides hidden; the leader drives visibly. Lane squads r12
+        // re-pin (was: every man seated aboard at the dispatch): 0x582290 gives each man a car
+        // goal of his own (his door walk first), so he is hidden aboard at the end of his door
+        // wait. The rest are still on their own goals.
+        std::size_t on_goal = 0;
+        for (const auto& m : sq.members)
+            if (m.index1 != 0 && w->driving().riding(m.index1 - 1) &&
+                !w->entities().all()[m.index1 - 1].aboard)
+                ++on_goal;
+        EXPECT_EQ(aboard + on_goal, sq.members.size());   // the leader drives on his own goal too
         if (sq.car_index1 != 0 &&
             sq.car_index1 <= w->entities().all().size()) {
             const Entity& car = w->entities().all()[sq.car_index1 - 1];
-            EXPECT_EQ(car.source_section,
-                      goc::core::TrafficSystem::kPoliceSource);
+            EXPECT(goc::core::TrafficSystem::fbi_car_slot(car));
+            EXPECT_EQ(static_cast<int>(car.raw_tag), 12);
+            EXPECT_EQ(static_cast<int>(car.sprite_row), 17);
+            EXPECT_EQ(sq.car_index1, w->justice().fbi().details.back().car_index1);
             EXPECT(car.driver_index1 != 0);   // the leader at the wheel
         }
     }
@@ -695,12 +705,10 @@ GOC_TEST(police_raid_no_force_fallback) {
     if (!w) return;
     const int hg = static_cast<int>(human_gang(*w));
 
-    // Remove the entire force: no officer can muster.
-    auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
-    for (Entity& e : ents.all_mutable())
-        if (e.kind == EntityKind::Person && e.raw_tag >= 17 &&
-            e.raw_tag <= 20)
-            e.alive = false;
+    // No station in either force. 0x4F6ED0 L335 normally uses the F.B.I.'s
+    // +0x158 regardless of the presence of a police precinct.
+    w->debug_clear_police_stations();
+    w->debug_clear_fbi_station();
 
     Cell* host = install_operational_premises(*w, hg);
     EXPECT(host != nullptr);
@@ -1072,6 +1080,10 @@ GOC_TEST(police_law13b_racket_branch_manager_contest) {
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
     w->justice().set_grid(w->grid());
+    // Re-pin: 0x723E50 keeps a racket crime only on a GetType-2 cell (an
+    // illegal premises; the live install 0x556110 / World::install_illegal writes type 2), and
+    // install_premises staged this one on the business cell as it was.
+    host->type = 2;
     w->justice().fbi().zeal = 150;
     const auto row_state = [&] {
         return fbi_rows_at(*w, *host).front()->state;

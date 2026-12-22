@@ -12,9 +12,9 @@
 // 0x800 plane phase +484) and draws the map below the strip through
 // present::RooftopView at the HUD scale S (design px x S). Recode
 // reductions:
-//  * the window frame (8x25 border + title bar) is not drawn —
-//    the recode's Street view has none either; the strip sits at the
-//    screen top like the street's and the map starts under it;
+//  * the window frame (8x25 border + title bar) is drawn by WorldStripWindow::draw
+//    for every style (0x736FA0; only the street sets a title); the strip sits at
+//    (4,21) and the map starts at y 45 (kOriginX / kOriginY below);
 //  * the drag-pan rides the recode's map-drag button (RMB, as the street)
 //    with retail's sign (0x753C80: cam += mouse - anchor);
 //  * the per-click name label / business popup (0x754420 -> 0x754570 /
@@ -23,16 +23,28 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
 #include "game/app_assets.h"
+#include "game/ui/map_drag.h"
 #include "game/ui/legend_windows.h"
 #include "present/views/iso_view.h"
 #include "present/views/rooftop_view.h"
 
 namespace goc::game::ui {
+
+// 0x756FA0, the Rooftop's vt+24 (the cursor for a hit) over the window base
+// 0x735F80 (`base`): the book's pending verb (this[133] = +0x214, set by 0x754E30 from
+// dword_80C9E0 and the type-13 window's +272) -> 9 (deny); the street-footprint tool armed
+// (this[74] = +0x128) over the client (hit 9) -> -1 (0x62D850 draws no pointer); else `base`.
+inline int rooftop_cursor_0x756FA0(bool book_busy, bool footprint_armed, int hit, int base) {
+    if (book_busy) return 9;
+    if (footprint_armed && hit == 9) return -1;
+    return base;
+}
 
 class RooftopWindow {
 public:
@@ -41,6 +53,12 @@ public:
     // starts at (4,21), cw = screen - 8 and ch = screen - 25 with the strip in.
     static constexpr int kOriginX = 4, kOriginY = 21;
     static constexpr int kFrameW = 8, kFrameH = 25;
+
+    // Mouse Reversal (dword_902C54, SP_MOUSE) flips the drag's vertical axis; the cursor
+    // warp (design px) is the platform's (0x4090CF -> 0x765940).
+    bool mouse_rev = false;
+    std::function<void(int x, int y)> warp_cursor;
+    bool drag_active() const { return drag_.active; }
 
     explicit RooftopWindow(const AppAssets& assets)
         : legends(assets), assets_(assets) {}
@@ -57,6 +75,12 @@ public:
     void close() { active_ = false; fp_armed_ = false; fp_x0_ = -1; }
     // The world point at the map's centre (Space -> the Street view).
     void centre_world(int fbw, int fbh, int S, int& wx, int& wy) const;
+    // The sound listener's world point (0x754E30): the view centre
+    // (vt+108 size >> 1) at speed byte +0x16D8 >= 5 (`fast`) or while the drag runs (this[35]),
+    // else the client-relative pointer below the strip (0x407EEB -> 0x738280); plus the camera
+    // this[70] / this[71], times 96 / 20 (C division).
+    void listener_world(float mx, float my, int fbw, int fbh, int S, bool fast, int& wx,
+                        int& wy) const;
 
     // 104: toggle the street-footprint tool (0x753DD0).
     void toggle_footprint() { fp_armed_ = !fp_armed_; if (!fp_armed_) fp_x0_ = -1; }
@@ -108,7 +132,7 @@ private:
     int blink_ = 0;
     double blink_left_ = -1.0;
     bool dragging_ = false;
-    float drag_x_ = 0.0f, drag_y_ = 0.0f;
+    MapDrag drag_;
     int last_cw_ = 0, last_ch_ = 0;
     mutable present::Framebuffer scratch_;
 };

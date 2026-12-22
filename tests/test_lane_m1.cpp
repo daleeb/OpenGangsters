@@ -2,6 +2,7 @@
 // riding Kill target's cell, the chase's door anchor and the
 // in-cell lane chain.
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
 #include "data/xtx/actions_table.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -80,16 +82,22 @@ GOC_TEST(m1_flee_runs_at_speed_class_4) {
     const auto wx = [](const Entity& e) { return 96 * static_cast<int>(e.fine_col) + e.sub_x; };
     const auto wy = [](const Entity& e) { return 96 * static_cast<int>(e.fine_row) + e.sub_y; };
     constexpr int kFleeStep = 4;   // 0x60AC10 / 0x60AC50 with a2 = 4
-    int moves = 0, fours = 0, over = 0, flee_act = 0, other_act = 0;
+    int moves = 0, fours = 0, over = 0, flee_act = 0, other_act = 0, longest = 0;
     for (int t = 0; t < 400 && all[civ].flee_from1 != 0; ++t) {
         const int x0 = wx(all[civ]), y0 = wy(all[civ]);
         w->debug_run_ticks(1);
         if (all[civ].flee_from1 == 0) break;
-        const int d = std::abs(wx(all[civ]) - x0) + std::abs(wy(all[civ]) - y0);
+        // Re-pin (gapmisc round 12): the step is measured as its Euclidean length,
+        // not |dx| + |dy|. The idle arm's draws moved the fleeing man's route onto diagonal legs, whose
+        // 4 px step reads 5-6 in the Manhattan metric (52 of 200 "over 4" with no step above 4 px); the
+        // rule pinned, speed class 4 = a 4 px step, is unchanged.
+        const double fx = wx(all[civ]) - x0, fy = wy(all[civ]) - y0;
+        const int d = static_cast<int>(std::lround(std::sqrt(fx * fx + fy * fy)));
         if (d == 0) continue;
         ++moves;
         fours += d == kFleeStep;
         over += d > kFleeStep;
+        longest = std::max(longest, d);
         if (all[civ].action == static_cast<std::uint8_t>(goc::data::PersonAction::Flee))
             ++flee_act;
         else
@@ -98,18 +106,18 @@ GOC_TEST(m1_flee_runs_at_speed_class_4) {
     std::printf("  flee moves %d: 4 px %d, over 4 %d; action Flee %d, other %d\n", moves, fours,
                 over, flee_act, other_act);
     EXPECT(moves >= 10);
-    EXPECT(fours * 2 >= moves);   // the legs' turns and stops clip a few steps short
+    // Re-pin (gapmisc round 12): the rule is the step size, 4 px, reached and never exceeded; the old
+    // "half the steps are full" measured the route's turns, which the idle arm's draws changed.
+    EXPECT_EQ(longest, kFleeStep);
     EXPECT_EQ(over, 0);
     EXPECT_EQ(other_act, 0);
 }
 
-// A rider's Pos is not moved while he is aboard. Goal 10's
-// phase 2 (0x460AE0) only counts and delivers; phase 3 setPos's him at the car. The car's
-// setPos 0x615E80 (vt+4 on the vehicle vtables 0x780560 / 0x780728 / 0x780780) calls 0x7125C0
-// on the car alone, 0x611300's walk of the occupant list +0x28 only drops the dead / held,
-// and 0x6121F0's walks of it send code 6. So a Kill's hunter works from the cell his target
-// boarded at (fix39). The recode moved a journey's rider with the wheel.
-GOC_TEST(m1_a_riding_person_keeps_his_boarding_cell) {
+// (teamsched r24; this REVERSES, whose test this was): goal
+// 10 (0x460AE0) and the car's setPos 0x615E80 move the car alone, but the rider's own update
+// copies the car's Pos onto his in phase 2 (0x4C3DD0 case 2, 0x4BF5D0,
+// 0x75E0E0, 0x743CE0). So a Kill's hunter works from the car's cell.
+GOC_TEST(m1_a_riding_person_follows_the_car_a1) {
     if (!m1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = m1_scene1();
     EXPECT(w.has_value());
@@ -141,6 +149,35 @@ GOC_TEST(m1_a_riding_person_keeps_his_boarding_cell) {
     for (Entity& v : w->entities_mutable().all_mutable())
         if (v.kind == EntityKind::Vehicle && v.gang == gang)
             v.car_holder1 = static_cast<std::uint32_t>(person) + 1;
+    {   // Re-stage: 0x4C5810 boards only his +0x154, a class 28 / 31 field 0x49C530
+        // deals: he is made a class-28 head holding the nearest of his cars.
+        auto& mall = w->entities_mutable().all_mutable();
+        Entity& pm = mall[person];
+        if (pm.raw_tag == 29) {
+            pm.raw_tag = 28;
+            pm.type_index = 28;
+        }
+        int best = 1 << 20;
+        for (std::size_t i = 0; i < mall.size(); ++i) {
+            const Entity& v = mall[i];
+            if (v.kind != EntityKind::Vehicle || !v.alive || v.gang != gang ||
+                v.driver_index1 != 0)
+                continue;
+            const int d = std::max(std::abs(static_cast<int>(v.fine_col) - pm.fine_col),
+                                   std::abs(static_cast<int>(v.fine_row) - pm.fine_row));
+            if (d < best) {
+                best = d;
+                pm.car_slot1 = static_cast<std::uint32_t>(i) + 1;
+            }
+        }
+    }
+    // gaptraffic r20 re-stage (as the driving tests in r19): since r19 the car drives on the
+    // mover, which steps a gang car only from a list 0x6D7AD0 walks (the accountant's
+    // and lawyer's slots, the garage +0x19C, each +0xFC / +0x11C man's +0x220). The test's man (a
+    // hood made class 28) heads no list, so his cars go back on the garage; he still boards his
+    // +0x154 (car_slot1, 0x4C5810).  Was: car_holder1 = him, a list no walk reaches (the car never moved).
+    for (Entity& v : w->entities_mutable().all_mutable())
+        if (v.kind == EntityKind::Vehicle && v.gang == gang) v.car_holder1 = 0;
     int dest_c = -1, dest_r = -1;
     for (std::size_t g = 0; g < w->gangs().size(); ++g) {
         const auto& gd = w->gangs()[g];
@@ -156,7 +193,7 @@ GOC_TEST(m1_a_riding_person_keeps_his_boarding_cell) {
     o.dest_col = static_cast<std::uint16_t>(dest_c);
     o.dest_row = static_cast<std::uint16_t>(dest_r);
     w->orders().assign(person, o);
-    int board_c = -1, board_r = -1, aboard_ticks = 0, off_board = 0, car_away = 0;
+    int board_c = -1, board_r = -1, aboard_ticks = 0, off_board = 0, car_away = 0, with_car = 0;
     bool alighted = false;
     for (int t = 0; t < 12000; ++t) {
         w->debug_run_ticks(1);
@@ -169,6 +206,10 @@ GOC_TEST(m1_a_riding_person_keeps_his_boarding_cell) {
             car_away += std::max(std::abs(static_cast<int>(car.fine_col) - board_c),
                                  std::abs(static_cast<int>(car.fine_row) - board_r)) >= 5
                             ? 1 : 0;
+            if (std::max(std::abs(static_cast<int>(car.fine_col) - board_c),
+                         std::abs(static_cast<int>(car.fine_row) - board_r)) >= 5 &&
+                p.fine_col == car.fine_col && p.fine_row == car.fine_row)
+                ++with_car;
         }
         if (board_c >= 0 && !p.aboard) { alighted = true; break; }
     }
@@ -178,7 +219,8 @@ GOC_TEST(m1_a_riding_person_keeps_his_boarding_cell) {
                 static_cast<unsigned>(all[person].fine_row));
     EXPECT(aboard_ticks > 0);
     EXPECT(car_away > 0);          // the car drove off with him
-    EXPECT_EQ(off_board, 0);       // his Pos stayed where he boarded
+    EXPECT(off_board > 0);         // his Pos left the boarding cell
+    EXPECT(with_car > 0);          // ...with the car (Pos := car Pos, phase 2)
     EXPECT(alighted);
     EXPECT(std::max(std::abs(static_cast<int>(all[person].fine_col) - dest_c),
                     std::abs(static_cast<int>(all[person].fine_row) - dest_r)) <
@@ -361,6 +403,35 @@ GOC_TEST(m1_goto_walks_and_drives_to_its_0x607530_door_point) {
     for (Entity& v : w->entities_mutable().all_mutable())
         if (v.kind == EntityKind::Vehicle && v.gang == gang)
             v.car_holder1 = static_cast<std::uint32_t>(person) + 1;
+    {   // Re-stage: 0x4C5810 boards only his +0x154, a class 28 / 31 field 0x49C530
+        // deals: he is made a class-28 head holding the nearest of his cars.
+        auto& mall = w->entities_mutable().all_mutable();
+        Entity& pm = mall[person];
+        if (pm.raw_tag == 29) {
+            pm.raw_tag = 28;
+            pm.type_index = 28;
+        }
+        int best = 1 << 20;
+        for (std::size_t i = 0; i < mall.size(); ++i) {
+            const Entity& v = mall[i];
+            if (v.kind != EntityKind::Vehicle || !v.alive || v.gang != gang ||
+                v.driver_index1 != 0)
+                continue;
+            const int d = std::max(std::abs(static_cast<int>(v.fine_col) - pm.fine_col),
+                                   std::abs(static_cast<int>(v.fine_row) - pm.fine_row));
+            if (d < best) {
+                best = d;
+                pm.car_slot1 = static_cast<std::uint32_t>(i) + 1;
+            }
+        }
+    }
+    // gaptraffic r20 re-stage (as the driving tests in r19): since r19 the car drives on the
+    // mover, which steps a gang car only from a list 0x6D7AD0 walks (the accountant's
+    // and lawyer's slots, the garage +0x19C, each +0xFC / +0x11C man's +0x220). The test's man (a
+    // hood made class 28) heads no list, so his cars go back on the garage; he still boards his
+    // +0x154 (car_slot1, 0x4C5810).  Was: car_holder1 = him, a list no walk reaches (the car never moved).
+    for (Entity& v : w->entities_mutable().all_mutable())
+        if (v.kind == EntityKind::Vehicle && v.gang == gang) v.car_holder1 = 0;
     int dest_c = -1, dest_r = -1;
     for (std::size_t g = 0; g < w->gangs().size(); ++g) {
         const auto& gd = w->gangs()[g];
@@ -498,6 +569,7 @@ M1BizRun m1_business_run(OrderKind kind, std::uint16_t flags, bool bomb, bool ed
     w->reanchor_systems();   // the moved World's system contexts (the door finder's grid)
     const std::size_t lt = m1_ai_lieutenant(*w);
     if (lt == SIZE_MAX) return r;
+    EXPECT(goctest::link_test_man(*w, lt));
     const auto& all = w->entities().all();
     const Entity& me = all[lt];
     const auto& grid = *w->grid();
@@ -740,10 +812,11 @@ GOC_TEST(savestate_v82_lane_m1_lane_chain_ladder) {
 }
 
 // The torch's throw arm (flags bit2 clear, 0x4D3AB0) converts the
-// dest with 0x402333 = 0x60B5C0, which moves only a block-edge dest (x or y % 5 of 0 / 4) to the
-// street across it; Scene1's businesses stand inside their blocks, so 0x4C5810 walks to the
-// building and 0x564060's arm ends the walk at its door point. The recode stood off within three
-// cells of the site (chase_target). New fields: this does not build at base.
+// dest with 0x402333 = 0x60B5C0, which moves a block-edge dest (x or y % 5 of 0 / 4) to the
+// street across it; an interior dest (Scene1's businesses stand inside their blocks) returns the
+// door scan 0x4065F0 = 0x6071E0, which leaves the point on the building's door point (gaps1to1
+// r4 re-pin: the point was the dest itself, and 0x564060's arm would now walk him inside), and
+// 0x4C5810 walks there. The recode stood off within three cells of the site (chase_target).
 GOC_TEST(m1_torch_throw_walks_to_the_buildings_door) {
     if (!m1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     const M1BizRun r = m1_business_run(OrderKind::TorchBusiness, 0, false);
@@ -751,8 +824,11 @@ GOC_TEST(m1_torch_throw_walks_to_the_buildings_door) {
                 r.dest_c, r.dest_r, r.door_c, r.door_r, r.at_c, r.at_r);
     EXPECT(r.dest_c >= 0);
     EXPECT(r.ran);
-    EXPECT_EQ(r.door_c, r.dest_c);   // 0x60B5C0 left the interior dest as it was
-    EXPECT_EQ(r.door_r, r.dest_r);
+    // 0x60B5C0's second 0x6071E0 moved the interior dest to its door point (gaps1to1 r4: was
+    // EXPECT_EQ(point, dest)); the walk ends there.
+    EXPECT(r.door_c != r.dest_c || r.door_r != r.dest_r);
+    EXPECT_EQ(r.at_c, r.door_c);
+    EXPECT_EQ(r.at_r, r.door_r);
     EXPECT(r.dest_c % 5 != 0 && r.dest_c % 5 != 4 && r.dest_r % 5 != 0 && r.dest_r % 5 != 4);
     // The walk ended on the building's door point (0x564060), beside it.
     EXPECT(std::max(std::abs(r.at_c - r.dest_c), std::abs(r.at_r - r.dest_r)) <= 2);
@@ -782,4 +858,127 @@ GOC_TEST(m1_torch_plant_fails_with_police_at_the_site) {
 GOC_TEST(m1_intimidate_site_walks_to_its_0x607530_door_point) {
     if (!m1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     m1_expect_door_run(m1_business_run(OrderKind::IntimidatePerson, 0, false), "intimidate site");
+}
+
+// 0x5D25A0 L48 and the pursuit heads call 0x563670 without 0x562990. The
+// diagonal spans two cell boundaries. No copy or end-byte roll is involved.
+GOC_TEST(ext_e_corner_cut_preserves_the_door_and_signed_diagonal) {
+    using Mv = goc::core::MovementSystem;
+    const auto k = Mv::cut_corners(72, 92, {{98, 92, 1, 0}, {98, 124, 0, 1}});
+    EXPECT_EQ(k.size(), 3u);
+    if (k.size() != 3) return;
+    EXPECT(k[0].x == 90 && k[0].y == 92 && !k[0].cut);
+    EXPECT(k[1].x == 98 && k[1].y == 100 && k[1].cut && k[1].gx == 1 && k[1].gy == 1);
+    EXPECT(k[2].x == 98 && k[2].y == 124 && !k[2].cut);
+    EXPECT_EQ(Mv::cut_corners(72, 92, k).size(), 3u);
+}
+
+GOC_TEST(ext_e_long_lane_preserves_goals_beyond_the_old_byte) {
+    if (!m1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = m1_scene1();
+    EXPECT(w.has_value());
+    if (!w) return;
+    const auto i = m1_ai_lieutenant(*w);
+    EXPECT(i != SIZE_MAX);
+    if (i == SIZE_MAX) return;
+    auto& mv = w->movement();
+    mv.ensure_agent(i);
+    const auto& me = w->entities().all()[i];
+    EXPECT(mv.order_goto(i, me.fine_col, me.fine_row));
+    std::vector<goc::core::MovementSystem::LaneGoal> lane(302);
+    lane.back().cut = true;
+    lane.back().sx = 65;
+    lane.back().sy = 30;
+    lane.back().gx = 1;
+    lane.back().gy = -1;
+    mv.set_lane(i, lane);
+    const auto path = goctest::temp_fixture("goc_ext_e_long_lane");
+    EXPECT(goc::core::save_world_state(*w, "Scene1", path));
+    auto other = m1_scene1();
+    EXPECT(other.has_value());
+    if (!other) return;
+    EXPECT(goc::core::load_world_state(*other, "Scene1", path));
+    const auto saved = other->movement().lane_of(i);
+    EXPECT_EQ(saved.size(), lane.size());
+    if (!saved.empty()) EXPECT(saved.back().cut && saved.back().sx == 65 &&
+                               saved.back().sy == 30 && saved.back().gy == -1);
+    std::filesystem::remove(path);
+}
+
+GOC_TEST(ext_e_goalstep_snaps_once_and_pops_on_its_own_update) {
+    if (!m1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = m1_scene1();
+    EXPECT(w.has_value());
+    if (!w) return;
+    const auto i = m1_ai_lieutenant(*w);
+    EXPECT(i != SIZE_MAX);
+    if (i == SIZE_MAX) return;
+    auto& store = w->entities_mutable();
+    auto& me = store.all_mutable()[i];
+    auto& mv = w->movement();
+    mv.ensure_agent(i);
+    me.sub_x = 48;
+    me.sub_y = 21;
+    EXPECT(mv.order_goto(i, me.fine_col, me.fine_row));
+    mv.set_lane(i, {{49, 37, 1, 0}, {49, 38, 0, 1}});
+    mv.set_vt80_order_gate([](std::size_t) { return false; });
+    M1ScriptRng rng;
+    rng.v.assign(16, 1u);
+    const auto step = [&] { EXPECT(mv.step_person(i, store, rng, 1)); };
+    step();
+    EXPECT(me.sub_x == 49 && me.sub_y == 37);   // zero sign snapped, no extra leg
+    EXPECT_EQ(rng.i, 1u);   // stride only
+    step();
+    EXPECT(me.sub_x == 49 && me.sub_y == 37);   // pop first Walk, no stride
+    EXPECT_EQ(rng.i, 2u);   // vt+0x80, another goal
+    step();
+    EXPECT_EQ(me.sub_y, 38);
+    EXPECT_EQ(rng.i, 3u);
+    EXPECT(!mv.goto_done(i));
+    step();
+    EXPECT(mv.goto_arrived(i));
+    EXPECT_EQ(rng.i, 3u);   // 0x6F65C0: no goal left
+}
+
+GOC_TEST(ext_e_pos6_noncentral_hq_and_order_survive_a_save) {
+    if (!m1_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = m1_scene1();
+    EXPECT(w.has_value());
+    if (!w) return;
+    w->debug_run_ticks(1);
+    const auto i = m1_ai_lieutenant(*w);
+    EXPECT(i != SIZE_MAX);
+    if (i == SIZE_MAX) return;
+    auto& me = m1_people(*w)[i];
+    auto& hq = const_cast<goc::core::GangDef&>(w->gangs()[static_cast<std::size_t>(me.gang)]);
+    hq.hq_sub_x = 17;
+    hq.hq_sub_y = 68;
+    me.fine_col = static_cast<std::uint16_t>(hq.hq_col);
+    me.fine_row = static_cast<std::uint16_t>(hq.hq_row);
+    me.sub_x = 17;
+    me.sub_y = 68;
+    goc::core::Order point;
+    int col = -1, row = -1;
+    EXPECT(w->orders().gang_base_of(me, col, row, &point));
+    EXPECT_EQ(col, hq.hq_col);
+    EXPECT_EQ(row, hq.hq_row);
+    EXPECT_EQ(point.dest_sub_x, 17);
+    EXPECT_EQ(point.dest_sub_y, 68);
+    point.kind = OrderKind::ReturnToBase;
+    point.dest_col = me.fine_col;
+    point.dest_row = me.fine_row;
+    w->orders().clear(i);
+    w->orders().assign(i, point);
+    const auto path = goctest::temp_fixture("goc_ext_e_hq");
+    EXPECT(goc::core::save_world_state(*w, "Scene1", path));
+    auto other = m1_scene1();
+    EXPECT(other.has_value());
+    if (!other) return;
+    EXPECT(goc::core::load_world_state(*other, "Scene1", path));
+    const auto& got = other->gangs()[static_cast<std::size_t>(me.gang)];
+    EXPECT_EQ(got.hq_sub_x, 17);
+    EXPECT_EQ(got.hq_sub_y, 68);
+    const auto* q = other->orders().queue(i);
+    EXPECT(q && q->current() && q->current()->dest_sub_x == 17 && q->current()->dest_sub_y == 68);
+    std::filesystem::remove(path);
 }

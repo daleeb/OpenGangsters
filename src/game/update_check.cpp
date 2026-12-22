@@ -283,14 +283,17 @@ void UpdateChecker::set_consent(bool yes) {
     if (yes) maybe_start();
 }
 
-bool UpdateChecker::maybe_start() {
+bool UpdateChecker::maybe_start() { return start(true); }
+bool UpdateChecker::start_now() { return start(false); }
+
+bool UpdateChecker::start(bool gated) {
     if (consent() != UpdateConsent::Yes || pending_ || !deps_.now ||
         !deps_.run_async)
         return false;
     const std::int64_t now = deps_.now();
     const std::string last_s = settings_.get_str(update_check::kKeyLast, "");
     const std::int64_t last = std::strtoll(last_s.c_str(), nullptr, 10);
-    if (!update_check::check_due(now, last)) return false;
+    if (gated && !update_check::check_due(now, last)) return false;
     settings_.set_str(update_check::kKeyLast, std::to_string(now));
     auto p = std::make_shared<Pending>();
     pending_ = p;
@@ -313,15 +316,19 @@ void UpdateChecker::poll() {
         r = std::move(pending_->reply);
     }
     pending_.reset();
+    ++finished_;
     if (!r.ok) {
+        outcome_ = Outcome::Failed;
         std::printf("[update] no answer from GitHub (offline?)\n");
         return;
     }
     const auto rel = update_check::parse_release(r.status, r.body);
     if (!rel) {
+        outcome_ = Outcome::Failed;
         std::printf("[update] GitHub answered %ld without a release tag\n", r.status);
         return;
     }
+    outcome_ = update_check::is_newer(rel->tag, version_) ? Outcome::Newer : Outcome::Current;
     settings_.set_str(update_check::kKeyTag, rel->tag);
     settings_.set_str(update_check::kKeyUrl, rel->url);
     std::printf("[update] latest release %s (running %s)%s\n", rel->tag.c_str(),

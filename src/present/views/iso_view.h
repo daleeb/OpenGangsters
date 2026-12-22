@@ -22,11 +22,13 @@
 #include "assets/tyl/tyl.h"
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/move/birds.h"
 #include "present/camera/camera.h"
 #include "present/views/poi_icons.h"
 
 namespace goc::core {
 struct Projectile;   // core/fire/fire_system.h (projectile pass)
+struct FireVisualTimer;   // core/fire/fire_system.h
 }
 
 namespace goc::present {
@@ -43,6 +45,14 @@ struct Framebuffer {
     // span is [floor(sx), floor(sx + w*z)) ), so scaled composites stay
     // seam-free at any zoom. z == 1 falls through to the fast integer blit.
     void blit_scaled(const goc::assets::Tile& t, float sx, float sy, float z);
+};
+
+// One hit-rect of the compose's pick list (retail's map+0x25D4 vector, appended by
+// 0x5CC720 after each blit that carries an owner): the blitted descriptor's box clipped to
+// the frame, in the frame's px, and the drawn person. A person appends one per drawn layer.
+struct PickHit {
+    int x = 0, y = 0, w = 0, h = 0;
+    const goc::core::Entity* ent = nullptr;
 };
 
 class IsoView {
@@ -190,6 +200,22 @@ public:
     void set_projectiles(const std::vector<goc::core::Projectile>* list) {
         projectiles_ = list;
     }
+    // The FireVisual timers (FireSystem::fire_visuals(); must outlive the
+    // view). Each one stands for retail's 0x51CC80 object and the 0x30 decal particles (subtype 4,
+    // vtable 0x77F670) its 0x51D1A0 updates spawned from the Damage.dat section-A record of its
+    // track; the view derives the live particles from the timer's frame (see FireVisualTimer) and
+    // draws them with 0x5C8F80's subtype-4 arm (GAPMISC round 8). Replaces the
+    // fire_flags stand-in (draw_fire_decal, review4).
+    void set_fire_visuals(const std::vector<goc::core::FireVisualTimer>* list) {
+        fire_visuals_ = list;
+    }
+    // The bird flocks (class 6, list +0xC4). Populate 0x5C2C30 emits each part
+    // on its own cell as a tag-9 entry, built cell (branch A) or flat (branch B, with a tag-4
+    // ground entry that draws nothing: record 20 has one detail), and tag 9 paints over every
+    // other class (0x720080). Drawn by 0x5C8F80's default anchor (+0x35 / flipped -0x48) plus
+    // the wobble +0x1C, through the generic body (record 20, row +0x11, facing +0x0E / +0x10,
+    // part = frame +0x0F). App hook: view->set_birds(&world.birds().flocks());
+    void set_birds(const std::vector<goc::core::BirdFlock>* list) { birds_ = list; }
 
     // --- Train family line followers (fix) -----------------------
     // The section-14 train stock (tag-8 trams, tag-9 master + tag-10
@@ -254,6 +280,12 @@ public:
         guard_ids_ = ids;
         std::sort(guard_ids_.begin(), guard_ids_.end());
     }
+
+    // While a sink is set, render() appends one PickHit per drawn layer of every
+    // pickable person (0x5CC720 f.187-f.190 / f.440-f.454), in DRAW order (back to front); the
+    // owner of the sink reverses it to retail's front-to-back list. Markers / rings add none
+    // (their blits pass owner 0). nullptr = record nothing (watch windows, dumps).
+    void set_pick_sink(std::vector<PickHit>* sink) const { pick_sink_ = sink; }
 
     // Render into fb using the camera (world = iso pixel space). fb must be sized.
     void render(Framebuffer& fb, const Camera& cam) const;
@@ -352,11 +384,24 @@ private:
     void draw_projectile(Framebuffer& fb, const Camera& cam,
                          const goc::core::Projectile& p, int a3, int a4,
                          bool flip) const;
-    // Fire/scorch decal for a burning/blazing cell (Damage.dat frameset 0;
-    // subtype-4 decal objects in the original, tag 1 = content family).
-    void draw_fire_decal(Framebuffer& fb, const Camera& cam,
-                         const goc::core::Cell& cell, int a3, int a4,
-                         bool flip) const;
+    // One bird part (see set_birds).
+    void draw_bird(Framebuffer& fb, const Camera& cam, const goc::core::BirdPart& p, int a3,
+                   int a4, bool flip) const;
+    // One live decal particle (0x51D1A0's 0x30 object: +0x0C sprite, +0x18 / +0x1C offsets, +4 / +6
+    // cell, +8 / +9 sub-cell point, +0x0F frame, +0x20 orientation, +0x28 exterior flag).
+    struct FlameDecal {
+        std::uint16_t col = 0, row = 0;
+        int xoff = 0, yoff = 0;   // +0x18, +0x1C (the section-A y minus 48)
+        int sub_x = 0, sub_y = 0;   // +8, +9
+        int frame = 0;            // +0x0F
+        int type = 0;             // +0x0C (the bank's frameset)
+        bool second = false;      // +0x20: block 2's (the x + 1 cell's) particles
+        bool interior = false;    // +0x28 == 0
+    };
+    // 0x5C8F80's subtype-4 arm (GAPMISC round 8): the anchor with the 2/3/4 bias, the
+    // particle's offsets, the descriptor anchor 5.2 on the bank's frame.
+    void draw_flame_decal(Framebuffer& fb, const Camera& cam, const FlameDecal& d, int a3, int a4,
+                          int stagger, bool flip) const;
     void draw_prop_sprite(Framebuffer& fb, const Camera& cam, std::size_t sprite_idx,
                           int anchor_x, int anchor_y) const;
     // Cut-away level cap for a cell: -1 = draw all levels; otherwise the count of
@@ -405,6 +450,8 @@ private:
     const std::uint8_t* quad_rows_ = nullptr;   // 94 per-shape quadrant masks
     const goc::core::EntityStore* entities_ = nullptr;
     const std::vector<goc::core::Projectile>* projectiles_ = nullptr;
+    const std::vector<goc::core::FireVisualTimer>* fire_visuals_ = nullptr;
+    const std::vector<goc::core::BirdFlock>* birds_ = nullptr;
     bool cutaway_ = false;
     bool buildings_removed_ = false;   // map+0x984 == 0 (109)
     bool sprite_detail_ = true;
@@ -416,6 +463,7 @@ private:
     poi::GangRows gang_rows_ = poi::kIdentityRows;   // map+0x214
     std::vector<std::uint32_t> selection_;
     std::vector<std::uint32_t> guard_ids_;   // D[11]
+    mutable std::vector<PickHit>* pick_sink_ = nullptr;
     mutable std::unordered_map<std::uint32_t, std::uint32_t> pulse_;
     // View animation timebase (sim ticks; see set_anim_time).
     std::uint64_t anim_tick_ = 0;

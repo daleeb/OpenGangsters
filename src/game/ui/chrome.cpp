@@ -42,7 +42,7 @@ void draw_flip_badge(present::Framebuffer& out, const AppAssets& assets,
 }
 
 void draw_chrome_frame(present::Framebuffer& out, const AppAssets& assets,
-                       int S, int x, int y, int cw, int ch) {
+                       int S, int x, int y, int cw, int ch, int cap) {
     const auto& ui_chrome = assets.ui_chrome;
     if (!ui_chrome || ui_chrome->size() < 19) {
         outline_rect(out, x, y, cw * S + 8 * S, ch * S + 25 * S, 2,
@@ -54,7 +54,7 @@ void draw_chrome_frame(present::Framebuffer& out, const AppAssets& assets,
         if (s.w <= 0) return;
         draw_sprite_scaled(out, s, px, py, s.w * S, s.h * S);
     };
-    put(17, x, y);                                   // title cap
+    put(static_cast<std::size_t>(cap), x, y);        // title cap (fr 17 one box, fr 18 none)
     put(1, x + (cw + 4 - 32) * S, y);                // top-right corner
     put(5, x, y + (ch + 21 - 32) * S);               // bottom-left
     put(6, x + (cw + 4 - 32) * S, y + (ch + 21 - 32) * S);  // bottom-right

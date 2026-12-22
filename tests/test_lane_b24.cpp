@@ -41,8 +41,9 @@ std::size_t human_of(const goc::core::World& w) {
         if (w.gangs()[g].human) return g;
     return 0;
 }
-// A case against the human gang with a D.A., two witnesses and two jurors drawn from
-// the civilians. Returns the D.A.'s index + 1.
+// A case against the human gang with a D.A., two witnesses (civilians) and two jurors (the
+// keepers' cells: retail's jury is the class-15 keepers). Returns the D.A.'s
+// index + 1; j1 / j2 are grid cell index + 1.
 struct Staged {
     std::uint32_t da1 = 0, w1 = 0, w2 = 0, j1 = 0, j2 = 0;
 };
@@ -59,9 +60,13 @@ Staged stage_case(goc::core::World& w, std::size_t human) {
         if (e.raw_tag == 16 && e.gang < 0) {
             if (!s.w1) s.w1 = idx1;
             else if (!s.w2) s.w2 = idx1;
-            else if (!s.j1) s.j1 = idx1;
-            else if (!s.j2) s.j2 = idx1;
         }
+    }
+    w.justice().set_grid(w.grid());
+    const std::vector<std::uint32_t> pool = w.justice().juror_pool();
+    if (pool.size() >= 2) {
+        s.j1 = pool[0];
+        s.j2 = pool[1];
     }
     goc::core::CrimeEvent c;
     c.gang = static_cast<int>(human);
@@ -89,7 +94,6 @@ GOC_TEST(b24_da_bribe_marks_the_case_lists) {
     auto& all = w->entities_mutable().all_mutable();
     const auto bit = static_cast<std::uint8_t>(1u << human);
     all[s.w1 - 1].identity_known_mask = 0;
-    all[s.j1 - 1].identity_known_mask = 0;
     w->debug_set_gang_cash(human, 1000000);
     const std::int64_t cash0 = w->gangs()[human].cash;
     all[s.da1 - 1].attitude_fear[human] = 255;   // res <= 128: the lawyer is heard
@@ -111,8 +115,8 @@ GOC_TEST(b24_da_bribe_marks_the_case_lists) {
     const auto mark = static_cast<int>(human) + 1;
     EXPECT_EQ(static_cast<int>(all[s.w1 - 1].case_witness_mark), mark);
     EXPECT_EQ(static_cast<int>(all[s.w2 - 1].case_witness_mark), mark);
-    EXPECT_EQ(static_cast<int>(all[s.j1 - 1].case_juror_mark), mark);
-    EXPECT_EQ(static_cast<int>(all[s.j1 - 1].case_witness_mark), 0);
+    EXPECT_EQ(static_cast<int>(w->grid()->cells()[s.j1 - 1].occ_juror_mark), mark);
+    EXPECT_EQ(static_cast<int>(w->grid()->cells()[s.j2 - 1].occ_juror_mark), mark);
     // Retail's reveal is that field: the identity bit and the favours do not move.
     EXPECT(!(all[s.w1 - 1].identity_known_mask & bit));
     // 0x70C6D0: the marked witness can now be picked on the map.
@@ -175,7 +179,7 @@ GOC_TEST(b24_gocs_v58_roundtrip) {
     EXPECT(goc::core::load_world_state(*w2, "Scene1", tmp));
     const auto& a2 = w2->entities().all();
     EXPECT_EQ(static_cast<int>(a2[s.w1 - 1].case_witness_mark), static_cast<int>(human) + 1);
-    EXPECT_EQ(static_cast<int>(a2[s.j1 - 1].case_juror_mark), static_cast<int>(human) + 1);
+    EXPECT_EQ(static_cast<int>(w2->grid()->cells()[s.j1 - 1].occ_juror_mark), static_cast<int>(human) + 1);   // v281
     EXPECT_EQ(static_cast<int>(a2[s.w2 - 1].deserted_gang), 2);
     EXPECT_EQ(w2->orders().seen_rival_log().size(), std::size_t{1});
     EXPECT_EQ(static_cast<int>(w2->orders().seen_rival_log()[0].col), 12);

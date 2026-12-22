@@ -35,7 +35,10 @@ namespace goc::core {
 
 // The gang page's tabs of gang `g` (entity indices), at most `cap` (the page has
 // 8 records). g < 0 (no human gang) matches nobody, as the app's lookup did.
-inline std::vector<std::size_t> command_tabs(const World& w, int g, std::size_t cap = 8) {
+// 0x6D7AD0 may supply all potential lieutenants of g in store order.
+// Keep the entire +0xFC set for order_lt_fc, including men without cars.
+inline std::vector<std::size_t> command_tabs(const World& w, int g, std::size_t cap = 8,
+                                            const std::vector<std::size_t>* candidates = nullptr) {
     std::vector<std::size_t> out;
     const auto& all = w.entities().all();
     std::vector<std::uint32_t> owners;
@@ -46,7 +49,9 @@ inline std::vector<std::size_t> command_tabs(const World& w, int g, std::size_t 
         for (std::size_t k = gd.lieutenants_first; k < gd.lieutenants.size(); ++k)
             second.push_back(gd.lieutenants[k].id);
     }
-    for (std::size_t i = 0; i < all.size() && out.size() < cap; ++i) {
+    const auto count = candidates ? candidates->size() : all.size();
+    for (std::size_t k = 0; k < count; ++k) {
+        const auto i = candidates ? (*candidates)[k] : k;
         const Entity& e = all[i];
         if (e.kind != EntityKind::Person) continue;
         // (the user's ruling 2026-11-29): 0x5FF5E0 takes every
@@ -65,11 +70,13 @@ inline std::vector<std::size_t> command_tabs(const World& w, int g, std::size_t 
         // mobile list (0x450F80 cases 28 / 31 @0x454500 / 0x4545B7), on no gang list.
         if (e.source_section == 15) continue;
         // U13: the sections 6-9 owner list (0x160 records on +0x1BC).
-        if (e.source_section == 6 + g &&
+        // Teamsched round 10: a 0x6D5870 record of this week (fc_listed) is a fresh 0x284 on
+        // +0xFC whatever authored id he carried before.
+        if (!e.fc_listed && e.source_section == 6 + g &&
             std::find(owners.begin(), owners.end(), e.id) != owners.end())
             continue;
         // U17: the second authored list (+0x11C).
-        if (e.source_section == 6 + g &&
+        if (!e.fc_listed && e.source_section == 6 + g &&
             std::find(second.begin(), second.end(), e.id) != second.end())
             continue;
         // U17: a meeting host the recode promoted to rank 28 is retail's
@@ -82,6 +89,10 @@ inline std::vector<std::size_t> command_tabs(const World& w, int g, std::size_t 
         if (e.second_list) continue;
         out.push_back(i);
     }
+    // 0x5FF5E0 walks the +0xFC list in insertion order (a promoted hood, appended at
+    // the tail by 0x67DC90 @0x67DD7B / 0x680E40 @0x681020, is the last tab).
+    w.order_lt_fc(g, out);
+    if (out.size() > cap) out.resize(cap);
     return out;
 }
 

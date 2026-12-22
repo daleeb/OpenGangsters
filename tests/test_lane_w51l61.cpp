@@ -317,9 +317,9 @@ GOC_TEST(w51_445_backup_squad_leg_state_survives_a_save) {
     EXPECT(!w2.debug_backup_dirty());
 }
 
-// Merge CHOICE (main): a HELD man keeps his order (the recode's escort state rides on the
-// prisoner's order) and is not moved (0x460300 f.90). Retail f.72-f.77 would delete it.
-GOC_TEST(w51_437_reset_keeps_a_held_mans_order_and_does_not_move_him) {
+// 0x460300 f.72-f.78 deletes a HELD man's order too (no held test; re-pinned by lane choices,
+// The merge-51 CHOICE kept it); f.90 gates only the setPos: he is not moved.
+GOC_TEST(w51_437_reset_deletes_a_held_mans_order_and_does_not_move_him) {
     if (!w61_install()) { std::printf("  (skipped: no install)\n"); return; }
     for (int custody = 0; custody < 2; ++custody) {
         World w;
@@ -337,7 +337,7 @@ GOC_TEST(w51_437_reset_keeps_a_held_mans_order_and_does_not_move_him) {
         EXPECT(w61_has_order(w, m));
         const std::uint16_t c0 = e.fine_col, r0 = e.fine_row;
         w.debug_run_weekly_crew_morale();
-        EXPECT(w61_has_order(w, m));
+        EXPECT(!w61_has_order(w, m));
         EXPECT_EQ(static_cast<int>(w.entities().all()[m].fine_col), static_cast<int>(c0));
         EXPECT_EQ(static_cast<int>(w.entities().all()[m].fine_row), static_cast<int>(r0));
         EXPECT(w.entities().all()[m].settled);
@@ -390,8 +390,8 @@ GOC_TEST(w51_437_rider_is_set_down_at_the_hq) {
     EXPECT_EQ(static_cast<int>(after.sub_x), 48);
 }
 
-// The human pass (delete_human_week_orders) reaches a man in custody; a man aboard keeps his
-// (the arrest tests ride a car across the rollover).
+// The human pass (delete_human_week_orders) reaches a man in custody and a man aboard: 0x460300
+// f.72-f.77 has no riding test (re-pinned by lane choices: the CHOICE kept his).
 GOC_TEST(w51_437_human_pass_reaches_custody_and_riders) {
     if (!w61_install()) { std::printf("  (skipped: no install)\n"); return; }
     World w;
@@ -409,8 +409,8 @@ GOC_TEST(w51_437_human_pass_reaches_custody_and_riders) {
     w.orders().assign(b, w61_goto(w, b));
     w.debug_delete_human_week_orders();
     EXPECT(!w61_has_order(w, a));
-    EXPECT(w61_has_order(w, b));   // CHOICE: a man aboard keeps his order in this pass
-    EXPECT(w.entities().all()[b].aboard);
+    EXPECT(!w61_has_order(w, b));   // his order and goal 10 go; set down where he was
+    EXPECT(!w.entities().all()[b].aboard);
 }
 
 // 0x6DBC70 has no held or riding test: a man in custody is moved to the new HQ (Pos only), a

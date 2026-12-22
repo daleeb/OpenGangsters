@@ -31,10 +31,9 @@
 //       hover captions and button actions stop; the next press on the
 //       street (a strip slot, or the city client = widget 9) disarms and
 //       opens that widget's 0x709220 topic in the (100,100) 300x200 topic
-//       window (0x7368C0). Reductions: the windows routed ahead of
-//       the strip (reader, watch windows, popups, clock) keep their own
-//       press while armed (their vtable+0x78 topics are not ported); the
-//       topic window is a plate dismissed by the next press (the recode's
+//       window (0x7368C0). The frame driver calls help_id_at
+//       on the topmost overlay before routing a press to the strip.
+//       REDUCTION: the topic window is a plate dismissed by the next press (the recode's
 //       book help popup convention), not a draggable type-11 window; the
 //       '?' key (byte_8FCC45) is not bound.
 //  (s2) the City Plan (game/ui/city_plan_window.h); the strip

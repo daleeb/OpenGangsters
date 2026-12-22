@@ -118,7 +118,7 @@ GOC_TEST(w51_174_chain_stamps_round_trip_the_save) {
     std::vector<std::size_t> before{a, b};
     w->entities().chain_sort(before);
     EXPECT_EQ(before[0], a);
-    const std::string tmp = (fs::temp_directory_path() / "w51l24_chain.goc").string();
+    const std::string tmp = goctest::temp_fixture("w51l24_chain");
     EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
     auto fresh = l24_scene1();
     EXPECT(fresh.has_value());
@@ -336,7 +336,7 @@ GOC_TEST(w51_181_tiers_round_trip_the_save) {
     auto& grid = const_cast<goc::core::CityGrid&>(*w->grid());
     const std::size_t at = grid.cells().size() / 3;
     grid.cells_mutable()[at].gang_tiers = 0x31;
-    const std::string tmp = (fs::temp_directory_path() / "w51l24_tiers.goc").string();
+    const std::string tmp = goctest::temp_fixture("w51l24_tiers");
     EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
     auto fresh = l24_scene1();
     EXPECT(fresh.has_value());

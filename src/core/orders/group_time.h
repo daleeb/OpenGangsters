@@ -32,9 +32,9 @@
 //   (0x402B53(0x403B20)): every group's person must be on the team (0x407054, else -4),
 //   then each group's Σ 0x408152 order times over city[8634] = 12000 is -1; each group adds
 //   its largest crew to the pass-3 count (v113, L845) and to +0x174 (L1149).
-//   REDUCTIONS: the groups run in ascending entity order (retail: its pointer sort), and
-//   each group order's time is priced from the team position (the group's own +0x50 start
-//   word is not modelled), as pass 1 prices its orders.
+//   The groups run in 0x4A1FB0's random-pivot order sorted by the assignee's +0x40 id
+//   (0x4939D0, draws the LCG), and each group is priced from its OWN start (0x499820 over the
+//   group's records, team +0x250 set to it before the sum).
 //
 // The pass-3 bin-packer (0x4917D0, 0x493230 via thunk
 // 0x4016C7; decoded 2026-11-05):
@@ -77,6 +77,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include "core/entity/entity.h"
@@ -185,9 +186,40 @@ struct GroupTimeTeam {
     mutable int bombs_counted = 0;
     int people = 0;               // team +0x1AC (member-list count)
     bool car = false;             // team +0x278 (vehicle list +0x22C > 0)
+    // team +0x250 / +0x254, the position the pass-1 prices from. With route_start the
+    // check computes it itself (0x499820, below) and these are ignored; without it they ARE the
+    // start (a caller that already ran the route, 0x48FF60's commit, and the unit tests).
     int from_col = 0, from_row = 0;   // team +0x250 (fine cell)
     int from_sub_x = 48, from_sub_y = 48;   // team +0x254 / +0x255
+    // 0x499820 (thunk 0x406F23): the team's start. The gang's HQ point (gang +0x2D0 /
+    // +0x2D4) is the first candidate and each Office premises (+0x54 == 10) of the gang's +0x1FC
+    // list, in list order, a later one: the start whose route over the sorted list is strictly
+    // shorter wins. The route takes the records in list order (0x499D30 compares a record with
+    // itself). The HQ's sub bytes are the Pos6 ctor's 48 / 48 (no site writes another pair).
+    bool route_start = false;
+    int hq_col = 0, hq_row = 0, hq_sub_x = 48, hq_sub_y = 48;
+    std::vector<std::pair<int, int>> offices;   // +0x1FC list order: (col, row) of each Office
+    // 0x48FF60 (the commit, via dispatch_team_orders) has no pass-2 sum loop: after each group it
+    // puts +0x250 back to the pass-1 snapshot, so its packer starts there, not at the last
+    // group's start as 0x4917D0's pass 3 does.
+    bool commit = false;
+    // team +0x250 / +0x254 as the last group_time_check on this team left it (0x492E80 reads it
+    // once, before its own 0x4917D0 trials): the pass-1 start, the start of the group whose sum
+    // was refused, the last group's start, or where the bin-packer's last order began.
+    mutable bool left_set = false;
+    mutable int left_col = 0, left_row = 0, left_sub_x = 48, left_sub_y = 48;
+    // The pass-1 start of the last run (the position every whole-week order was priced from).
+    mutable int pass1_col = 0, pass1_row = 0;
 };
+
+// 0x499820 over `recs` taken in the order given (retail: the list sorted by +0x68
+// descending, newest booking first): the team's start. Without team.route_start it is the
+// given from_* position.
+struct TeamStart {
+    int col = 0, row = 0, sub_x = 48, sub_y = 48;
+};
+TeamStart team_start(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
+                     const OrderTimeEnv& env);
 
 // 0x5679E0: one order's time cost from (from_col, from_row); -1 when a GoTo
 // cannot reach its destination inside the budget.

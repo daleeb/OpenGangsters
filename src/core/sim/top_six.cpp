@@ -84,7 +84,7 @@ TopSix top_six_rebuild(const std::vector<Entity>& people,
         // The man stands on one of the gang's walked lists (jailed men are on the police jail
         // bank, section-15 units and no-employer men on none).
         const auto listed = [&](const Entity& e) {
-            return on_gang_lists(e, gi) && !e.convicted &&
+            return on_gang_lists(e, gi, people) && !e.convicted &&
                    !(e.source_section == 15 && e.raw_tag == 28);
         };
         const auto lieutenant = [&](const Entity& e) {

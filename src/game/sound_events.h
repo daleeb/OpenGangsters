@@ -23,11 +23,13 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "assets/sound_dat.h"
+#include "game/sound_board.h"
 #include "core/orders/orders.h"
 #include "core/sim/world.h"
 
@@ -124,6 +126,13 @@ int combat_one_shot_def(int category, core::IRng& rng);
 // 49 + (rand&1 == 0); 11 knife -> 65 + (rand&1 == 0); 0 fists -> rand&1 ? 48
 // : 64; other sets none. The throw row is 48 for any set.
 int melee_row_def(int anim_set, core::IRng& rng);
+// d.6: 0x6A89D0's classes 0x1C..0x1F rows for one pending +0xC5 event,
+// by the person's action (+0x11) and set (+0x58), the draw taken at the request as retail
+// does: 7 / 8 / 9 by set 1 -> 62, 2 -> 44, 3 -> (rand&1) == 0 ? 60 : 42 (`burst` set),
+// 4 / 5 -> ((rand&1) == 0) + 49 only while the slot is idle (ev+10 bit 0), 9 -> 45, 10 -> 41;
+// 11 -> 48; 12 -> ((rand&1) == 0) + 67; 14 -> 45; 15 / 16 by set 0 -> (rand&1) == 0 ? 64 : 48,
+// 11 -> ((rand&1) == 0) + 65. -1 = no request (the count stays).
+int person_event_row(int action, int anim_set, bool slot_playing, core::IRng& rng, bool& burst);
 // Class 9 is the TRAIN (the census's "person B"): this+372 =
 // RailSystem::TrainState. 0 dwell silent, 1 -> 17, 2 / 3 -> 6, 4 -> 18.
 int train_state_sample(int state);
@@ -131,6 +140,8 @@ inline constexpr int kBarkNoPleaseBase = 45;   // NoPlease1..3 (rand%3+45)
 // The tommy gun's loop pair and their burst tails.
 inline constexpr int kDefTommyLoopA = 42;      // tail 43
 inline constexpr int kDefTommyLoopB = 60;      // tail 61
+// d.6: a Snap::evq entry that is a bare +0xC5 count (the row is picked at the ask).
+inline constexpr int kEvRowToken = -1;
 inline constexpr int kDefTommyTailA = 43;
 inline constexpr int kDefTommyTailB = 61;
 int weapon_layer_def(int raw_tag, int weapon, std::uint32_t r);
@@ -146,7 +157,9 @@ inline constexpr int kDefGunshotAltB = 40;
 // via Sound_PlaySample74At 0x6ABBE0 at the §2.2 step-2 parameter pick.
 inline constexpr int kDefExplosion = 74;       // Sound_PlaySample74At 0x6ABBE0
 inline constexpr int kDefSample46 = 46;        // Sound_PlaySample46At 0x6ABC40
-inline constexpr int kBlastRadiusPx = 10000;   // 0x6ABC40's a4 at 0x524820
+// 0x6ABC40's a4 at 0x524820 is the command's DURATION in ms (0x6AB6B0 a6: +36 = GetTickCount() + a6;
+// the blast def 46 loops for that long), not a radius: the audible range stays the def's own.
+inline constexpr int kBlastDurationMs = 10000;
 
 // ---- entity class -> Sound.dat sample rows (0x6A89D0) -----------------------
 // The continuous entity-sound state machine (engines, sirens, footsteps,
@@ -171,24 +184,23 @@ inline constexpr int kSampleSiren = 14;          // class 0xD, siren condition
 inline constexpr int kSampleHorn = 21;           // class 0xD, +88 == 6/7
 inline constexpr int kSampleSirenPrecinct = 69;  // class 0xD, precinct scan
 
-// ---- construction-site loops (rows) ---------------
-// ConstructionSounds_Load 0x702270 loads the five
+// ---- the construction sounds (lane gaps1to1 r2) ------
+// ConstructionSounds_Load 0x702270 (070/00702270.txt) loads the five
 // Sound\*.raw beds - Bulldozer, Saw, Hammering, Excavator, Jackhammer, in
 // that order - as static DSBuffers (loader 0x733460: headerless mono s16
-// 22050) plus TWO DuplicateSoundBuffer copies each (15 slots), created at
-// session bring-up 0x72BA90 and freed on load 0x703BC0. The corpus pins
-// the pool, not the per-site pick (the playing consumer is un-RE'd); the
-// recode plays them as positional loops at cells under NEW CONSTRUCTION
-// (works_state 4 - lot-churn develops + order builds; the fire-shared
-// repair states 1..3 stay silent so a burning building never hammers),
-// selected per site by the deterministic cell-identity hash - the racket
-// owner-hash convention - and bounded by the ordinary loop-voice budget
-// (the 15-slot duplicate structure is DirectSound buffer residency, not a
-// concurrency rule; the recode's per-voice streams absorb it). Synthetic
-// sample ids outside the Sound.dat def range route the app's buffer
-// resolver at the raw files; the distance profile is the def 70..73
-// family row (2000/535/107 - associates those defs with
-// embedded construction copies: def 71's byte length == Jackhammer.raw).
+// 22050), then TWO DuplicateSoundBuffer copies of each (0x403251), 15 handles:
+// slots 0..4 the raws, slot 5 + 2r and 6 + 2r raw r's copies. Their player is
+// the object's own multimedia timer: 0x7023F0 (thunk 0x4054CA, started at the
+// session bring-up 0x72BA90 and after every load 0x703BC0 / 0x7045F0 / 0x7047D0;
+// stopped only by 0x702520 before a reload) sets timeSetEvent(1000 ms,
+// periodic) -> 0x702460 -> 0x702470: for each of the 15 handles in order,
+// rand() & 7 >= 3 and the buffer not playing (0x733BB0: status & 5 == 0) ->
+// volume -(rand() & 0x1FFF), pan (rand() & 0x3FFF) - 0x2000 (0x733A10 flags
+// 0x16: pan vt+0x40, volume vt+0x3C, @0x7024B3 / @0x7024C3), then Play once
+// (0x733910, not looped). No position, no site, no game state: the city's
+// background noise, on its own clock, outside the SoundMgr board. Synthetic
+// sample ids outside the Sound.dat def range route the app's buffer resolver
+// at the raw files.
 inline constexpr int kSampleConstructionBase = 0x100;
 inline constexpr int kConstructionRawCount = 5;
 inline constexpr bool is_construction_sample(int s) {
@@ -253,6 +265,15 @@ private:
     LogCurve c_;
 };
 
+// ---- the cell-sound driver (0x6A8070 count, 0x6A9BD0 picks) ---------------------------
+// How many event nodes a cell hosts (0 or 1): 0x6A8070's switch on the cell type byte.
+int cell_sound_nodes(const core::CityGrid& grid, const core::Cell& cell);
+// The def the cell asks for this update (0x6A9BD0), or -1 for none. `roll` = the shared 100 ms
+// roll (SoundMgr+10200); `playing` = the cell's node plays (the type-0 pick is made only when
+// it does not, with a CRT rand() draw from `rng`, before any gate).
+int cell_sound_def(const core::CityGrid& grid, const core::Cell& cell, std::uint32_t roll,
+                   core::IRng& rng, bool playing);
+
 // ---- the service -------------------------------------------------------------
 // One playback command. `left`/`right` are final per-channel linear gains
 // (attenuation x pan already applied).
@@ -282,6 +303,7 @@ struct AudioEvent {
     float right = 1.0f;
     // Non-zero = a stoppable slot-0 one-shot, ((owner + 1) << 2) | slot (ev+9).
     std::uint32_t voice_key = 0;
+    int inst = -1;               // The def instance (DirectSound buffer) it plays on
     bool combat = false;         // a combat one-shot (label only:
                                  // retail music never follows combat)
     const char* what = "";       // debug-log label (GOC_SND_DEBUG)
@@ -299,12 +321,21 @@ struct SoundListener {
     // (+0x16E8) it calls neither (Hold).
     bool paused = false;
     bool hold = false;
+    // (lane uirest): the Rooftop 0x754E30 / City Plan 0x4EC770 frame feeds the
+    // listener to 0x6A6D60 (thunk 0x408AAD) in place of the street's 0x6A5E40; x / y are then the
+    // map window's listener point (0x754E30 0x4EC770) as a view focus.
+    // 0x6A6D60 lists the window through 0x6A7B50 with a7 = 1 only (cells; pseudocode L185 / L321
+    // L456 / L492), never the owner pass (a7 & 2), so no person / vehicle node; and both the
+    // pause (+0x14E4) and the week latch (+0x16E8) run the stop-all 0x40474B -> 0x6ABA70.
+    bool map_view = false;
 };
 
 // A looping positional voice the service wants alive this frame (engine /
 // siren - the SoundMgr event-list equivalent). Keyed by entity index.
 struct LoopWant {
-    std::uint32_t entity = 0;
+    std::uint32_t entity = 0;    // owner index; 0x80000000 | cell for a cell / site node
+    std::uint8_t slot = 0;       // ev+9
+    int inst = -1;               // The def instance it plays on
     int sample = -1;
     float left = 1.0f, right = 1.0f;
     float freq_ratio = 1.0f;     // doppler (0x6AABD0 step 2)
@@ -313,12 +344,21 @@ struct LoopWant {
 class SoundEventService {
 public:
     static constexpr int kSpeechSlots = 3;   // SoundMgr +0x2810 queue depth
-    static constexpr int kMaxLoops = 6;      // engine / siren voice cap
+    // The 0x702270 object's 15 handles (5 raws + 2 copies each), outside
+    // the event board's 5 voices (Sound.dat header +36).
+    static constexpr int kConstructionHandles = 15;
+    // The app's answer to 0x733BB0 for one handle: is (sample, instance) still playing.
+    void set_instance_probe(std::function<bool(int sample, int inst)> f) {
+        instance_playing_ = std::move(f);
+    }
 
     void set_pan_curve(PanCurve c) { curve_ = std::move(c); }
     const PanCurve& pan_curve() const { return curve_; }
     // Sound.dat defs for per-clip volume/distance/doppler (nullable).
-    void set_sound_dat(const assets::SoundDat* dat) { dat_ = dat; }
+    void set_sound_dat(const assets::SoundDat* dat) {
+        dat_ = dat;
+        board_.set_dat(dat);
+    }
     // R6/ DEFAULT_GENDER identity bit for the human gang's designated
     // boss - overrides person_female() for that one entity.
     void set_human_leader_female(bool f) { leader_female_ = f; }
@@ -355,14 +395,12 @@ public:
     // dying cry latch, a busy slot and a bed's playing hum are gone (0x6ABA70).
     void stop_all() {
         loops_.clear();
-        tommy_.clear();
-        second_voices_.clear();
-        train_loop_on_ = false;
+        board_.clear();
         for (Snap& s : snaps_) {
             s.cry_latch = false;
-            s.slot_busy_s = 0.0;
+            s.evq.clear();
+            s.horn_req = false;
         }
-        for (AmbientBed& b : beds_) b.playing_until_s = 0.0;
     }
     // A session build (the shell's one session reset). The new
     // world shares nothing with the per-entity snapshots, which are keyed by
@@ -378,6 +416,10 @@ public:
         book_voices_.clear();
         prev_loops_.clear();
         primed_ = false;
+        clock_s_ = 0.0;
+        cell_sites_.clear();
+        cell_grid_ = nullptr;
+        cell_block_c_ = cell_block_r_ = -1000000;
     }
     // Pending speech slots (SoundMgr +0x2810 / +0x2814 / +0x2818 named).
     std::size_t queued_speech() const {
@@ -391,6 +433,10 @@ public:
     // Entity / cell anchor -> iso world px (the renderer's person-anchor
     // formula; the audio's world space matches the camera focus convention).
     static void entity_iso_pos(const core::Entity& e, int& x, int& y);
+    // The camera block (the fine cell under the camera focus; the inverse of cell_iso_pos).
+    static void camera_block(const SoundListener& lis, int& col, int& row);
+    // The 20 x 20 owner window around the camera block (Sound.dat header +0 / +4; 0x6A5E10).
+    bool in_window(int fine_col, int fine_row, const SoundListener& lis) const;
     static void cell_iso_pos(int fine_col, int fine_row, int& x, int& y);
 
 private:
@@ -413,10 +459,17 @@ private:
         int prev_dist = -1;          // doppler memory (0x6AABD0)
         double horn_cd = 0.0;        // blocked-vehicle horn cadence
         bool was_moving = false;     // engine start edge detect
-        // The node's ev+10 bit 0x10 latch (one dying cry per fall) and the seconds the
-        // person's single voice slot (ev+10 bit 0) is still held by one of his own clips.
+        // The node's ev+10 bit 0x10 latch (one dying cry per fall).
         bool cry_latch = false;
-        double slot_busy_s = 0.0;
+        // The cry's def (drawn by the row, requested on the person's one slot) and the
+        // blocked-car horn wanting its slot-2 request.
+        int cry_def = -1;
+        bool horn_req = false;
+        // s3: the person slot's pending sound-event count (+116 / +123 / +197), as the
+        // defs the anim event cues asked for: +1 per cue, -1 only when the slot's request
+        // succeeds, zeroed when the person's action byte changes (SetPhase 0x6F63F0).
+        std::vector<int> evq;
+        std::uint8_t evq_action = 0;
     };
     // SoundMgr +0x2810..+0x281E: three sample slots with their gender bytes
     // and the one position (x / y +0x2808 / +0x280C) the first call stored.
@@ -438,7 +491,6 @@ private:
     struct AmbientBed {
         double next_fire_s = 0.0;   // bed-clock deadline (0 = fire at boot)
         // The hum still plays until this bed-clock time (ev+10 bit 0, 0x6A89D0 L665).
-        double playing_until_s = 0.0;
     };
     void update_ambient_beds(std::vector<AudioEvent>& out,
                              const SoundListener& lis, double dt);
@@ -448,25 +500,25 @@ private:
     // is unnamed; each slot fills only if empty.
     void queue_bark(int id, bool female, int x, int y, const char* what,
                     int id2 = 0, bool female2 = false);
-    // Positional one-shot for a Sound.dat clip; culled beyond the def's max
-    // distance (0x6A99B0 returns -1). Appends to `out` when audible.
-    // `max_dist_override` > 0 replaces the def's max audible distance (the
-    // 0x6ABC40 extra-arg radius, used by the blast emit).
-    void emit_clip(std::vector<AudioEvent>& out, int sample, int x, int y,
-                   const SoundListener& lis, bool combat, const char* what,
-                   int max_dist_override = 0);
+
     // Length in seconds of a Sound.dat clip (0 without the file).
     double clip_len_s(int def) const;
     void clip_def(int sample, int& base_vol, int& min_d, int& max_d,
                   int& doppler) const;
-    void request_second_voice(std::vector<AudioEvent>& out, std::uint32_t owner, int def,
-                              int x, int y, int dist, const SoundListener& lis);
+    // 0x6AB330 for the owner node `n`: 0x6A99B0's distance / volume / pan / doppler written
+    // into the node, then the board's request. True when the node was set pending.
+    bool ask(SoundNode& n, int def, const SoundListener& lis, bool combat = false,
+             const char* what = "");
+    // 0x6AB6B0: a one-shot command object (priority 7 for the combat cues, else the def's own),
+    // pending until a voice is free; culled commands die at once.
+    bool emit_command(int def, int x, int y, const SoundListener& lis, bool combat,
+                      const char* what, int duration_ms = 0);
+    // The person slot's event rows (dying cry, weapon cues, the tommy burst latch).
+    void person_slot_rows(std::size_t i, const core::Entity& e, SoundNode& n,
+                          const SoundListener& lis);
     // Sound.dat byte +14, which 0x6AB330 turns into the voice's loop flag
     // (ev+10 |= 8). Without the file the old loops stand.
     bool clip_loops(int def) const;
-    // A one-shot of slot 0 (defs 14, 17, 18) still playing on this owner:
-    // 0x6AB330 refuses every other def while ev+10 & 1.
-    bool first_voice_busy(std::uint32_t owner) const;
     // person_female() + the human-leader DEFAULT_GENDER override (by index).
     bool female_of(const core::Entity& e, std::size_t idx) const {
         if (leader_female_ && human_boss_index1_ == idx + 1) return true;
@@ -483,28 +535,24 @@ private:
     double stream_left_ = 0.0;   // seconds until 0x730F80 reports done
     std::vector<std::string> book_voices_;   // Queued book voices
     std::vector<LoopWant> loops_;
-    // (0x6A89D0): a gang shooter's tommy node. `loop_live` = the
-    // looping voice 42 / 60 plays (ev+10 bits 0 | 8 | 0x20); the tail 43 / 61 is a one-shot that
-    // holds the node's voice (`voice_busy_s`) and a release during it waits (`pending`).
-    struct TommyLatch {
-        std::size_t shooter = 0;
-        int loop_def = 0;
-        bool loop_live = false;
-        bool pending = false;
-        int pending_def = 0;
-        std::uint8_t pending_action = 0;
-        double voice_busy_s = 0.0;
+    // (0x6A89D0): the tommy burst latch (ev+10 bit 0x20) lives on
+    // the person's slot node (SoundNode::kBurst); its looping voice 42 / 60 is the node's own.
+    // Retail's event-node list, 5-voice cap and per-def instances.
+    SoundBoard board_;
+    // The cells of the 20 x 20 window that host a node (0x6A7B50's a7 & 1 pass), rebuilt
+    // when the camera block moves (the cell nodes survive the per-update owner rebuilds).
+    struct CellSite {
+        std::uint16_t col = 0, row = 0;
+        std::uint32_t key = 0;
+        int x = 0, y = 0;
     };
-    std::vector<TommyLatch> tommy_;
-    // The second voices now playing (ev+10 bit 0), and 0x6AB330's shared roll.
-    struct SecondVoice {
-        std::uint32_t owner = 0;
-        int def = 0;
-        double left_s = 0.0;
-    };
-    std::vector<SecondVoice> second_voices_;
-    bool train_loop_on_ = false;   // The train's slot 0 holds def 6
-    std::uint32_t second_roll_ = 1;
+    std::vector<CellSite> cell_sites_;
+    int cell_block_c_ = -1000000, cell_block_r_ = -1000000;
+    const core::CityGrid* cell_grid_ = nullptr;
+    std::size_t cell_grid_cells_ = 0;
+    double clock_s_ = 0.0;            // presentation clock for the one-shots' voice ends
+    std::uint32_t command_serial_ = 0;
+    std::uint32_t second_roll_ = 1;   // SoundMgr+10200: the shared 100 ms roll (0x6A5E40)
     double second_roll_s_ = 0.0;
     std::vector<LoopWant> prev_loops_;   // GOC_SND_DEBUG membership diffing
     bool primed_ = false;
@@ -513,12 +561,20 @@ private:
     std::uint32_t human_boss_index1_ = 0;   // refreshed per update
     core::Msvc1998Rng rng_{0x51D5EEDu};
     core::Msvc1998Rng second_rng_{0x2B7E151u};
+    core::Msvc1998Rng cell_rng_{0x6A9BD0u};   // the type-0 cell pick's rand() & 7 (presentation)
     // Ambient-bed state. Own RNG (the retail rand() clone, matching
     // the roll idiom bit-for-bit): the bed rolls must not perturb the
     // established bark/pick sequences fed by rng_.
     std::vector<AmbientBed> beds_;
     double bed_clock_s_ = 0.0;   // advances only while unpaused (.cpp note)
     core::Msvc1998Rng bed_rng_{0xA3B1E57u};
+    // The 1000 ms timer's clock (wall-clock, every frame, paused or not)
+    // and its rand() (own clone: presentation only, keeps the other rows' sequences).
+    void construction_timer(std::vector<AudioEvent>& out, double dt);
+    double build_clock_s_ = 0.0;
+    double build_next_s_ = 1.0;
+    core::Msvc1998Rng build_rng_{0x7024700u};
+    std::function<bool(int, int)> instance_playing_;
 };
 
 }  // namespace goc::game

@@ -77,7 +77,7 @@ std::optional<EconState> EconState::parse_section1(const Bytes& payload,
         rec.produce = r.u8();
         rec.type = r.u8();
         rec.size = r.u8();
-        r.u8();  // Clothes
+        rec.clothes = r.u8();  // +0x41: 0x53D690's class for a type-3 home
         rec.inherent_costs = r.u8();
         rec.stock_value = r.u8();
         rec.inherent_profit = r.u8();
@@ -94,7 +94,7 @@ std::optional<EconState> EconState::parse_section1(const Bytes& payload,
         rec.float_max = r.i32();
         rec.setup_cost = r.i32();
         for (auto& w : rec.owned_per_gang) w = r.u16();
-        r.skip(8);  // owner-slot spillover u16[4]
+        for (auto& w : rec.racket_per_gang) w = r.u16();   // +0x78 (0x669390's racket tally)
         rec.liquor = r.u8();
         rec.stolen = r.u8();
         rec.cfeit = r.u8();
@@ -150,7 +150,7 @@ std::optional<EconState> EconState::parse_section1(const Bytes& payload,
         rec.union_flag = r.u8();
         rec.capacity = r.u8();
         for (auto& v : rec.owned_per_gang) v = r.u16();
-        for (auto& v : rec.owner_spill) v = r.u16();
+        for (auto& v : rec.racket_per_gang) v = r.u16();
         rec.setup_cost = r.u16();
         rec.number_present = r.u16();
         rec.liquor = r.u8();

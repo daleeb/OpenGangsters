@@ -226,6 +226,13 @@ GOC_TEST(n4_premises_base_suspicion_arms_0x6EC950) {
     shop.biz_kind = 75;
     EXPECT_EQ(premises_base_suspicion(&shop, 0, 0, crime, cov), 80);    // 4 x row 45
     shop.biz_kind = 0;
+    // 0x6EC950 uses +9720 + column + 15 * kind, even for
+    // the first byte beyond the 150 rows (the mode-6 flag, +11970).
+    EXPECT_EQ(goc::core::premises_suspicion_multiplier(&shop, 4 * 15 + 11, &cov), 2);
+    shop.biz_kind = 150;
+    EXPECT_EQ(goc::core::premises_suspicion_multiplier(&shop, 0, &cov), 4);
+    EXPECT_EQ(goc::core::premises_suspicion_multiplier(&shop, 0, &cov, true), 2);
+    shop.biz_kind = 0;
     shop.works_state = 2;   // vt+0xC8 non-zero: 4x, no cover read
     EXPECT_EQ(premises_base_suspicion(&shop, 10, 0, crime, cov), 80);
     Cell t9;

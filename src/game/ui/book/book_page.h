@@ -76,7 +76,9 @@ template <typename P>
 bool live_at(const WidgetList& wl, P px, P py) {
     for (const Widget& w : wl.widgets())
         if (w.live &&
-            point_in_rect(px, py, w.rect.x, w.rect.y, w.rect.w, w.rect.h))
+            point_in_rect(px, py, w.rect.x, w.rect.y, w.rect.w, w.rect.h) &&
+            // A sprite-shaped record (0x6A1420) answers on its opaque pixels only.
+            (!w.mask || w.mask(static_cast<int>(px), static_cast<int>(py))))
             return true;
     return false;
 }

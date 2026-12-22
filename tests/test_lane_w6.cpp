@@ -298,8 +298,16 @@ GOC_TEST(w6_vacant_shop_buy_razes_to_an_owned_lot) {
     if (!grid) return;
     Cell* shop = w6_free_shop(*grid);
     std::size_t man = SIZE_MAX;
+    // (lane people2): the done path books the record on the buyer's +0xC0
+    // (0x4C5D70 @0x4C5E74-@0x4C5E83) and on nobody without one, so the buyer is a team man (the
+    // retail order book plans for teams); the first raw-29 man of Scene1 is on no team.
     for (int tag : {29, 28, 27, 26, 31}) {
-        for (int gg = 0; gg < 4 && man == SIZE_MAX; ++gg) man = w6_live_member(w, gg, tag);
+        const auto& all = w.entities().all();
+        for (std::size_t i = 0; i < all.size() && man == SIZE_MAX; ++i)
+            if (all[i].kind == goc::core::EntityKind::Person && all[i].alive && all[i].gang >= 0 &&
+                all[i].gang < 4 && all[i].raw_tag == tag &&
+                w.orders().own_team_link(static_cast<std::uint32_t>(i) + 1) != 0)
+                man = i;
         if (man != SIZE_MAX) break;
     }
     EXPECT(shop != nullptr && man != SIZE_MAX);
@@ -312,6 +320,7 @@ GOC_TEST(w6_vacant_shop_buy_razes_to_an_owned_lot) {
     EXPECT(w6_park_near(w, man, fc, fr));
     goc::core::Order buy;
     buy.kind = goc::core::OrderKind::BuyPremises;
+    buy.flags = goc::core::kOrderReport;   // 0x48F860 L83 0x20 (0x4C5D70)
     buy.dest_col = fc;
     buy.dest_row = fr;
     buy.money = 800;
@@ -380,7 +389,7 @@ GOC_TEST(w6_save_keeps_the_vacant_flag_v89) {
     broke->vacant = true;
     goc::core::vacate_cell(*grid, *empty);
     const std::size_t bi = grid->cell_index_of(*broke), ei = grid->cell_index_of(*empty);
-    const std::string path = (fs::temp_directory_path() / "w6_v89.gocs").string();
+    const std::string path = goctest::temp_fixture("w6_v89");
     EXPECT(goc::core::save_world_state(w, "Scene1", path));
     {
         World w2;

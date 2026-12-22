@@ -225,6 +225,7 @@ int main(int argc, char** argv) {
     if (people) view.set_people(&*people);
     if (damage) view.set_damage(&*damage);
     view.set_entities(&world.entities());
+    view.set_fire_visuals(&world.fire().fire_visuals());
     view.set_cutaway(cutaway);
     view.set_buildings_removed(remove_buildings);
     // debug_run_ticks does not advance the scheduler clock; the requested

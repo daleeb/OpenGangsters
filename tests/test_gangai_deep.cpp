@@ -587,11 +587,12 @@ GOC_TEST(gangai_solvency_downsizes_instead_of_bankrupt) {
     // The squeeze reproduces the SOAK's post-saturation shape — wages are
     // the DOMINANT drain: strip the gang's authored asset base (unmanned
     // assets book pure running costs in a fast-forwarded harness, drowning
-    // the payroll signal), flip 12 authored hoods into $40 wage-earners,
-    // leave one loss-making bought business for the dump sweep, and $700
-    // in the till.
+    // the payroll signal), flip 12 authored hoods into $40 wage-earners, and
+    // $700 in the till. (lane gaps1to1 r3): the loss-making
+    // unstaffed business this fixture left for the recode's pre-turn sweep is
+    // gone with that sweep (retail has no such trigger, and 0x6D8E60 sells only
+    // a class-28 occupier's cell: task 13's pin, test_lane_gaps1to1.cpp).
     auto& cells = const_cast<goc::core::CityGrid*>(w->grid())->cells_mutable();
-    const int hq_bc = gd.hq_col / 5, hq_br = gd.hq_row / 5;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> owned_premises;
     for (auto& c : cells) {
         if (c.runner_gang == static_cast<int>(tg)) {
@@ -602,20 +603,6 @@ GOC_TEST(gangai_solvency_downsizes_instead_of_bankrupt) {
             owned_premises.emplace_back(c.fine_col, c.fine_row);
     }
     for (const auto& [fc, fr] : owned_premises) w->remove_premises(fc, fr);
-    goc::core::Cell* bought = nullptr;
-    for (auto& c : cells) {
-        if (!c.is_business() || c.runner_gang >= 0) continue;
-        if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
-        if (static_cast<int>(c.fine_col / 5) == hq_bc &&
-            static_cast<int>(c.fine_row / 5) == hq_br)
-            continue;
-        bought = &c;
-        break;
-    }
-    EXPECT(bought != nullptr);
-    if (!bought) return;
-    bought->runner_gang = static_cast<std::int8_t>(tg);
-    bought->runner_entity = 0;   // unstaffed: books -running_cost weekly
     gd.cash = 700;
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     int wage_earners = 0;
@@ -632,8 +619,7 @@ GOC_TEST(gangai_solvency_downsizes_instead_of_bankrupt) {
     // 10-week window: the squeeze bites within ~3 sustained no-pay weeks
     // (the retail 0x6D3D20 -48/wk crew hit; recomposed the morale
     // pass onto the retail 0x460300 §6-7 satisfaction ladder, so the old
-    // one-week -112 double-hit mass defection is gone) — and the dump-
-    // assets windfall legitimately buys full-pay weeks in between. The
+    // one-week -112 double-hit mass defection is gone). The
     // INTENT (downsizing fires before any bankruptcy) is week-count
     // independent; the bill pin compares against the PEAK (ai_recruit
     // keeps hiring while solvent — retail clause 1 — so the week-1 bill
@@ -668,8 +654,6 @@ GOC_TEST(gangai_solvency_downsizes_instead_of_bankrupt) {
             e.gang == static_cast<int>(tg))
             bill_now += e.wage;
     EXPECT(bill_now < wage_bill_peak);
-    // The loss-making bought business was dumped by the widened sweep.
-    EXPECT(bought->runner_gang != static_cast<int>(tg));
     // The squeezed gang survived — downsizing, not a bankruptcy walkover.
     EXPECT(gd.active);
 }
@@ -702,12 +686,26 @@ GOC_TEST(gangai_soak_scene1_25wk_war_and_solvency) {
     std::array<bool, 4> was_active{};
     for (std::size_t g = 0; g < w->gangs().size() && g < 4; ++g)
         was_active[g] = w->gangs()[g].active;
+    // Rule pin (replaces the late-war check, ruling 2026-12-10): every AI
+    // weekly arming 0x6DBFE0 hands the guns out in ASCENDING score order (0x6DD1E0 with ecx = the
+    // pivot), so whenever it lists more men than long guns (10 / 3 / 1 / 2), the top
+    // score - the hunters, whose Kill orders weigh +30 - takes a pistol.
+    std::array<std::uint32_t, 4> armed_week{};
+    int armings_checked = 0, top_pistols = 0;
     while (w->week() < 25 && w->outcome() == goc::core::Outcome::None) {
         const std::uint32_t wk = w->week();
         int guard = 0;
         while (w->week() == wk && ++guard < 30000) w->advance(0.25);
         if (guard >= 30000) break;
         if (w->week() == 15) kills_at_w15 = w->telemetry().kills;
+        for (std::size_t g = 0; g < w->gangs().size() && g < 4; ++g) {
+            const auto& p = w->debug_last_ai_arming(g);
+            if (!p.valid || p.week == armed_week[g] || w->gangs()[g].human) continue;
+            armed_week[g] = p.week;
+            if (p.nodes <= static_cast<std::size_t>(p.long_guns)) continue;
+            ++armings_checked;
+            if (p.top_code == 9) ++top_pistols;
+        }
         if (w->week() >= 15) {
             // Late-war liveness: any AI gang still at Aggression/War.
             bool hot = false;
@@ -732,13 +730,15 @@ GOC_TEST(gangai_soak_scene1_25wk_war_and_solvency) {
     const long long late_kills =
         kills_at_w15 >= 0 ? w->telemetry().kills - kills_at_w15 : -1;
     std::printf("  week %u: lifetime kills %lld defections %lld | late "
-                "war-weeks %d late kills %lld | broke eliminations %d\n",
+                "war-weeks %d late kills %lld | broke eliminations %d | armings %d, top "
+                "score pistol %d\n",
                 w->week(), w->telemetry().kills, w->telemetry().defections,
-                war_weeks_late, late_kills, broke_eliminations);
+                war_weeks_late, late_kills, broke_eliminations, armings_checked, top_pistols);
     EXPECT(w->week() >= 25 || w->outcome() != goc::core::Outcome::None);
-    // The authored war must survive past the round-2 decay horizon
-    // (weeks 18-31 were entirely kill-free before the event feed).
-    EXPECT(war_weeks_late > 0);
+    // The retail rule above, every checked arming (the late-war count is
+    // printed only: it moves with the retail arming).
+    EXPECT(armings_checked > 0);
+    EXPECT_EQ(top_pistols, armings_checked);
     // No gang billed itself into a negative-cash elimination.
     EXPECT_EQ(broke_eliminations, 0);
 }
@@ -925,6 +925,53 @@ GOC_TEST(gangai_recruit_cap_holds_across_custody_cycles) {
     EXPECT(members + captives <= 80);
 }
 
+// (retail bug, 0x4B76B0 @0x4B78D8 @0x4B7929 @0x4B7992): with no unarmed man and
+// 3 x [204] > armed, the four purchase arms (ratio [206] < 25 word 4771, ratio [207] < 40 word
+// 4770, ratio [203] >= 15 word 4772, else word 4769) each pay twice THEIR OWN price word from
+// +0x518 and +0x514 but all four write [206] := [206] + 2 (the write pointer Block = gang+0x338
+// is never re-aimed). The recode keeps it 1:1.
+GOC_TEST(gangai_ob1_buy_weapons_every_arm_adds_two_to_stock_206_0x4B76B0) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = load_world("Scene1");
+    EXPECT(w.has_value());
+    if (!w || !w->grid()) return;
+    std::size_t tg = SIZE_MAX;
+    for (std::size_t g = 0; g < w->gangs().size() && g < 4; ++g)
+        if (!w->gangs()[g].human && w->gangs()[g].active) { tg = g; break; }
+    EXPECT(tg != SIZE_MAX);
+    if (tg == SIZE_MAX) return;
+    auto* arm = const_cast<std::int32_t*>(w->armory(tg));
+    using W = goc::core::World;
+    struct Arm {
+        int w203, w204, w205, w206, w207;
+        int cost;   // 2 x the arm's own price word
+    };
+    const Arm arms[4] = {
+        {0, 1000, 0, 0, 0, 2 * 750},        // all ratios 0: [206] < 25 -> word 4771
+        {0, 100, 0, 100, 0, 2 * 2000},      // [206] 100%, [207] 0% < 40 -> word 4770
+        {100, 500, 0, 100, 200, 2 * 750},   // 25 / 50 / 25 -> [203] >= 15 -> word 4772
+        {0, 500, 0, 100, 200, 2 * 3000},    // 33 / 66 / 0 -> [203] < 15 -> word 4769
+    };
+    for (const Arm& a : arms) {
+        arm[W::kArmoryTwinPistols] = a.w203;
+        arm[W::kArmoryPistol] = a.w204;
+        arm[W::kArmoryShotgun] = a.w205;
+        arm[W::kArmoryRifle] = a.w206;
+        arm[W::kArmoryTommy] = a.w207;
+        w->debug_set_gang_need_vehicles(tg, false);
+        w->debug_set_gang_cash(tg, 50000);
+        w->debug_set_gang_budget(tg, 50000);
+        w->debug_run_ai_purchases(tg);
+        EXPECT_EQ(50000 - static_cast<long long>(w->gangs()[tg].ledger.ai_budget), a.cost);
+        EXPECT_EQ(50000 - static_cast<long long>(w->gangs()[tg].cash), a.cost);
+        EXPECT_EQ(arm[W::kArmoryRifle], a.w206 + 2);   // every arm: [206] += 2
+        EXPECT_EQ(arm[W::kArmoryTwinPistols], a.w203);
+        EXPECT_EQ(arm[W::kArmoryPistol], a.w204);
+        EXPECT_EQ(arm[W::kArmoryShotgun], a.w205);
+        EXPECT_EQ(arm[W::kArmoryTommy], a.w207);
+    }
+}
+
 // (QA round 4) put a $500 survival cushion under the AI purchase lanes. Removed
 // it: 0x4B76B0 and 0x4B79B0 (L225) read only the +0x518 budget, and +0x514
 // is only ever debited (@0x4B775A, @0x4B7778, @0x4B78C6, @0x4B7917, @0x4B7980). Re-pinned to
@@ -991,32 +1038,6 @@ GOC_TEST(gangai_purchases_follow_the_budget_not_a_cash_floor) {
     w->debug_set_gang_need_vehicles(tg, true);
     w->debug_run_ai_purchases(tg);
     EXPECT(w->gangs()[tg].garage_vehicles > garage1);
-}
-
-// The weekly plan gathers each crew at a rendezvous and releases the booked
-// orders there: meetings form on the weekly boundary and the
-// release counters move as the weeks run.
-GOC_TEST(gangai_weekly_plan_musters_meetings) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = load_world("Scene1");
-    EXPECT(w.has_value());
-    if (!w || !w->grid()) return;
-    w->set_ticks_per_week(600);
-    w->scheduler().set_speed_level(0);
-
-    // Roll the first weekly boundary, then look IMMEDIATELY: the muster
-    // meetings are alive before the crews finish walking in.
-    roll_weeks(*w, 1);
-    const std::size_t live0 = w->meetings().meetings().size();
-    std::printf("  meetings live right after week 1: %zu\n", live0);
-    EXPECT(live0 > 0);
-
-    // Two more weeks: crews checked in, orders released.
-    roll_weeks(*w, 2);
-    std::printf("  releases=%d promotions=%d banked=%lld\n",
-                w->meetings().releases, w->meetings().promotions,
-                static_cast<long long>(w->meetings().banked));
-    EXPECT(w->meetings().releases > 0);
 }
 
 // (QA round 6) — the designated boss is NOT a field unit. Retail's
@@ -1123,7 +1144,23 @@ GOC_TEST(gangai_morale_demand_ratchet_bands) {
         e.attitude_hostility[tg] = 0;
         e.attitude_fear[tg] = 0;
     }
+    // Re-pin (round 6): the AI turn now commits its teams through
+    // 0x48FF60, and a commit that takes the early return (two null 0x49B540 picks - the staged
+    // zero-skill subjects score below the -1 floor on a low noise draw) releases the team record
+    // (0x6D4690 @0x6D4FA8 -> 0x6D87A0), whose toll costs every list person of the gang 2
+    // loyalty when the leaver is settled. The ladder bands below are unchanged; each such
+    // release this week is added to them as that rule says.
+    std::vector<std::size_t> settled_tg;
+    for (std::size_t i = 0; i < ents.size(); ++i)
+        if (ents[i].kind == goc::core::EntityKind::Person && ents[i].alive &&
+            ents[i].gang == static_cast<int>(tg) && ents[i].settled && i != cheap && i != fair &&
+            i != authored)
+            settled_tg.push_back(i);
     roll_weeks(*w, 1);
+    int toll = 0;
+    for (const std::size_t i : settled_tg)
+        if (ents[i].alive && ents[i].gang < 0) toll += 2;   // released this week (0x6D87A0)
+    std::printf("  settled leavers' toll %d\n", toll);
     // Scene1 opens at war — a subject killed/arrested mid-week just skips
     // its assert (the bands are deterministic for survivors).
     const auto still_in = [&](std::size_t i) {
@@ -1135,9 +1172,9 @@ GOC_TEST(gangai_morale_demand_ratchet_bands) {
                 ents[cheap].loyalty, ents[fair].loyalty,
                 authored != SIZE_MAX ? " (+ authored heals)" : "");
     if (still_in(cheap))
-        EXPECT_EQ(static_cast<int>(ents[cheap].loyalty), 112);
+        EXPECT_EQ(static_cast<int>(ents[cheap].loyalty), 112 - toll);
     if (still_in(fair))
-        EXPECT_EQ(static_cast<int>(ents[fair].loyalty), 132);
+        EXPECT_EQ(static_cast<int>(ents[fair].loyalty), 132 - toll);
     if (authored != SIZE_MAX && still_in(authored))
-        EXPECT_EQ(static_cast<int>(ents[authored].loyalty), 132);
+        EXPECT_EQ(static_cast<int>(ents[authored].loyalty), 132 - toll);
 }

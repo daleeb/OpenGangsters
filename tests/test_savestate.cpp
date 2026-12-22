@@ -1497,6 +1497,18 @@ GOC_TEST(savestate_v17_expansion_window_replays_continuous) {
             for (auto& v : ents_a)
                 if (v.kind == goc::core::EntityKind::Vehicle && v.gang == hg)
                     v.car_holder1 = static_cast<std::uint32_t>(lt) + 1;
+            // P2 re-stage (lane teamsched r5; the w51_494 / kit1 rule): Give vehicle
+            // (0x683F10) writes no +0x154 and 0x4C5810 boards only that slot, so the given car
+            // is dealt to him as the next commit's 0x49C530 does (he is no row's man: L111).
+            // The moment's journey was an AI crew's until the meetings' check-in moved their
+            // pacing; his own fetch / ride is the work this pin means to carry.
+            {
+                goc::core::TeamSchedule ts;
+                ts.gang = hg;
+                ts.head1 = static_cast<std::uint32_t>(lt) + 1;
+                w->deal_team_cars(ts);
+            }
+            EXPECT(ents_a[lt].car_slot1 != 0);
             int dc = -1, dr = -1;
             for (std::size_t g = 0; g < w->gangs().size() && dc < 0; ++g) {
                 const auto& gd = w->gangs()[g];
@@ -1786,8 +1798,24 @@ GOC_TEST(savestate_planning_moment_replay_fidelity) {
         // leg's batching. Every leg re-raises 10X at week-2 tick 0 (the
         // halt slammed speed to 1X, the 0x65FA00 step-4 reset).
         wl->begin_working_week();
-        // The week planners ran at Begin: the AI muster is live (the pin's subject).
-        EXPECT(!wl->meetings().meetings().empty());
+        // The week planners ran at Begin. Re-stage (teamsched round 7): the AI
+        // commit 0x48FF60 hands its records straight to their men (0x4C8BB0; no muster), so the
+        // evidence is AI men holding orders and no meeting. Was: the AI muster is live.
+        EXPECT(wl->meetings().meetings().empty());
+        {
+            int handed = 0;
+            const auto& people = wl->entities().all();
+            for (std::size_t i = 0; i < people.size(); ++i) {
+                const auto& e = people[i];
+                if (e.kind != goc::core::EntityKind::Person || e.gang < 0 ||
+                    static_cast<std::size_t>(e.gang) >= wl->gangs().size() ||
+                    wl->gangs()[static_cast<std::size_t>(e.gang)].human)
+                    continue;
+                const auto* q = wl->orders().queue(i);
+                if (q && q->has_current()) ++handed;
+            }
+            EXPECT(handed > 0);
+        }
         wl->scheduler().set_speed_level(4);
         int budget = 6000, cyc = 0;
         while (!wl->planning() && budget-- > 0) {
@@ -1949,8 +1977,13 @@ GOC_TEST(savestate_v21_file_defaults_wave12_state) {
     w->mayor_sentiment().hostility[rival] = 200;
     w->mayor_sentiment().counter[human] = 40;
     w->debug_set_gang_cash(human, 500000);
-    EXPECT(w->politics_audit(human));                  // stamps audit_week1
-    EXPECT(w->snitch_buy(human, rival) >= 0);          // stamps snitch_week1
+    // The snitch's once-a-week state is the spy's +0x9A (saved in the spy block), not a
+    // World stamp: a purchase spends the table spy.
+    EXPECT(!w->spy_patrol().spies().empty());
+    const std::uint32_t sp = w->spy_patrol().spies()[0].entity_index;
+    EXPECT(w->snitch_buy(human, sp, static_cast<std::uint8_t>(1u << (w->gangs()[rival].colour_index & 3)), 0,
+                         {sp + 1, 0, 0}) >= 0);
+    EXPECT_EQ(static_cast<int>(w->spy_patrol().spies()[0].b9a), 1);
     {
         // Employ Police enlists an officer on the RETAINED lawyer's
         // payroll — give the human a lawyer first.
@@ -1996,8 +2029,7 @@ GOC_TEST(savestate_v21_file_defaults_wave12_state) {
                       w2->mayor_sentiment().hostility[rival]), 200);
         EXPECT_EQ(static_cast<int>(w2->mayor_sentiment().counter[human]),
                   40);
-        EXPECT(!w2->politics_audit(human));   // this week's stamp restored
-        EXPECT(!w2->snitch_available(human));
+        EXPECT_EQ(static_cast<int>(w2->spy_patrol().spies()[0].b9a), 1);   // the spy's +0x9A, saved
         EXPECT_EQ(w2->politics().employed_police[human], 1);
         EXPECT_EQ(w2->armory(human)[6], rifles0 + 1);   // S28: the bought rifle, saved
         EXPECT_EQ(static_cast<int>(w2->gangs()[human].stance[rival]), 3);
@@ -2032,9 +2064,7 @@ GOC_TEST(savestate_v21_file_defaults_wave12_state) {
         EXPECT(!w3->politics().race_active);
         EXPECT_EQ(w3->politics().principal_a_index1, 0u);
         EXPECT_EQ(w3->politics().mayor_person_index1, 0u);
-        EXPECT(w3->politics_audit(human));       // stamp re-armed (once...)
-        EXPECT(!w3->politics_audit(human));      // ...a week still holds
-        EXPECT(w3->snitch_available(human));
+        EXPECT_EQ(static_cast<int>(w3->spy_patrol().spies()[0].b9a), 0);   // pre-spy-block default
         // Rows empty; the legacy six untouched by the default.
         EXPECT_EQ(w3->armory(human)[6], 0);
         EXPECT_EQ(w3->armory(human)[9], 0);
@@ -2051,46 +2081,43 @@ GOC_TEST(savestate_v21_file_defaults_wave12_state) {
 }
 
 // --- v22 -> v23: the snitch-identity rung ------------------------------
-// A v23 file restores the serialized snitch person (quality + attitude
-// channels — observable through quality and the quote's price); a v22
-// restamp of the same bytes keeps the FRESH SCENE-BUILD rolls, which are
-// deterministic per scene, so every load topology agrees with a fresh boot.
+// (GOCS v187): the per-gang stand-in snitch person is retired; its v23 tail stays in the
+// stream as zero padding and is read and discarded. The rung now pins that a v23 file and a v22
+// restamp of the same bytes both load, and the seller (the city's snitch, a SpyPatrol spy) keeps
+// its quality (+0x99) across the load.
 GOC_TEST(savestate_v23_snitch_identity_ladder) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = load_world("Scene1");
     EXPECT(w.has_value());
     if (!w) return;
-    std::size_t human = 0;
-    for (std::size_t g = 0; g < w->gangs().size(); ++g)
-        if (w->gangs()[g].human) { human = g; break; }
-    std::size_t rival = human == 0 ? 1 : 0;
-    const int q_fresh = w->snitch_quality(human);
+    EXPECT(!w->spy_patrol().spies().empty());
+    if (w->spy_patrol().spies().empty()) return;
+    const int q_fresh = w->spy_patrol().spies()[0].b99;
     EXPECT(q_fresh >= 1 && q_fresh <= 3);
-    const int quote_fresh = w->snitch_quote(human, rival);
-    EXPECT(quote_fresh >= 0);
 
     const std::string tmp = goctest::temp_fixture("goc_savestate_v23_snitch");
     EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
 
-    // v23 load: the serialized identity restores (same quality + quote).
+    // v23 load: the padding is skipped, the spy block restores his quality.
     {
         auto w2 = load_world("Scene1");
         EXPECT(w2.has_value());
         if (!w2) return;
         EXPECT(goc::core::load_world_state(*w2, "Scene1", tmp));
-        EXPECT_EQ(w2->snitch_quality(human), q_fresh);
-        EXPECT_EQ(w2->snitch_quote(human, rival), quote_fresh);
+        EXPECT(!w2->spy_patrol().spies().empty());
+        if (!w2->spy_patrol().spies().empty())
+            EXPECT_EQ(static_cast<int>(w2->spy_patrol().spies()[0].b99), q_fresh);
     }
-    // v22 restamp: the fresh scene-build rolls stand — and they equal the
-    // fresh boot's (deterministic per scene), so topologies agree.
+    // v22 restamp: the v23 tail is not read; the scene's own spy stands.
     EXPECT(restamp_legacy(tmp, 22));
     {
         auto w3 = load_world("Scene1");
         EXPECT(w3.has_value());
         if (!w3) return;
         EXPECT(goc::core::load_world_state(*w3, "Scene1", tmp));
-        EXPECT_EQ(w3->snitch_quality(human), q_fresh);
-        EXPECT_EQ(w3->snitch_quote(human, rival), quote_fresh);
+        EXPECT(!w3->spy_patrol().spies().empty());
+        if (!w3->spy_patrol().spies().empty())
+            EXPECT_EQ(static_cast<int>(w3->spy_patrol().spies()[0].b99), q_fresh);
     }
     std::error_code ec;
     fs::remove(tmp, ec);
@@ -2435,7 +2462,7 @@ GOC_TEST(savestate_v29_fbi_suspicion_ladder) {
         f.read(hdr, 8);
         std::uint32_t stamp = 0;
         std::memcpy(&stamp, hdr + 4, 4);
-        EXPECT_EQ(stamp, 161u);   // ... B13 v48, B14 v50, B17 v51, B18 v53, RT2 v54, B19 v55, B20 v56, B21 v57, B24 v58, B25 v59, S9 v60, S10 v61, R5 v62, S16 v63 (chief), S23 v64 (+0x27C), S24 v65 (section-5 free men), S26 v66 (city+0x124 reserve), R10 v67 (12 +0x84 bits), R10 v68 (class byte), R10 v69 (+0x9D live), U8 v70 (352), T1 v75 (+0x70 nickname; v71-v74), S36 v76 (class-24 anchors), S37 v77 (order fronts), S38 v78 (city+0x64 mints), S40 v79 (tip marks), G2 v80 (generated roster replay), M1 v81-v83 (watch scatter, lane chain, GoTo door), S42 v84 (+0x15C parked), S43 v86 (v85 unused), v87 (far lane goals), G2B v88 (New Game identity, cars), v89 (vacant flag), V3 v91 (generated roster draws; v90 unused), Y3 v92 (+0x40 nibbles), Y4 v93 (starting car spiral), Z1 v95 (AI buy book; v94 unused), M2 v96 (driverless traffic), M5a v97 (crew head), N1 v98 (raid +0x11C mark), O4 v100 (raid held command + F.B.I. list; v99 unused), T3 v102 (raid squad case +0xBC; v101 unused), E1 v103 (HQ + hideaway), PT2 v104 (gang colour rows), PT3 v105 (sprite words / long-gun pose), PT4 v106 (delisted dead), PT11 v107 (order +32 recruit class), PT12 v108 (generated department of 400), KIT1 v109 (gang cars on lists, New City kit), PAY1 v110 (no-employer flags), WK1 v114 (week planners at Begin; v111-v113 unused), FU1 v115 (gang +0x834 week crimes, retail Graphs ring), ACB1 v116 (crime investigation detail, court record AI-taken byte) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161
+        EXPECT_EQ(stamp, 301u);   // ... B13 v48, B14 v50, B17 v51, B18 v53, RT2 v54, B19 v55, B20 v56, B21 v57, B24 v58, B25 v59, S9 v60, S10 v61, R5 v62, S16 v63 (chief), S23 v64 (+0x27C), S24 v65 (section-5 free men), S26 v66 (city+0x124 reserve), R10 v67 (12 +0x84 bits), R10 v68 (class byte), R10 v69 (+0x9D live), U8 v70 (352), T1 v75 (+0x70 nickname; v71-v74), S36 v76 (class-24 anchors), S37 v77 (order fronts), S38 v78 (city+0x64 mints), S40 v79 (tip marks), G2 v80 (generated roster replay), M1 v81-v83 (watch scatter, lane chain, GoTo door), S42 v84 (+0x15C parked), S43 v86 (v85 unused), v87 (far lane goals), G2B v88 (New Game identity, cars), v89 (vacant flag), V3 v91 (generated roster draws; v90 unused), Y3 v92 (+0x40 nibbles), Y4 v93 (starting car spiral), Z1 v95 (AI buy book; v94 unused), M2 v96 (driverless traffic), M5a v97 (crew head), N1 v98 (raid +0x11C mark), O4 v100 (raid held command + F.B.I. list; v99 unused), T3 v102 (raid squad case +0xBC; v101 unused), E1 v103 (HQ + hideaway), PT2 v104 (gang colour rows), PT3 v105 (sprite words / long-gun pose), PT4 v106 (delisted dead), PT11 v107 (order +32 recruit class), PT12 v108 (generated department of 400), KIT1 v109 (gang cars on lists, New City kit), PAY1 v110 (no-employer flags), WK1 v114 (week planners at Begin; v111-v113 unused), FU1 v115 (gang +0x834 week crimes, retail Graphs ring), ACB1 v116 (crime investigation detail, court record AI-taken byte) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161; merge 55: W51L41 v163, W51L29 v165, W51L46 v166, W51L30 v167, W51L47 v169, W51L51 v175, W51POLICE v181, W51L21B v184, W51L504 v186, W51SNITCH v187, W51L368 v189 (header), W51L28B v190, PR5CHIEF v191, PR4LASTWEEK v192, v193, GENCITYFBI v196, W51L500+GAPTRAFFIC v202; gapcity v204; people2 v215; civilians v224; w51left v233; civilians r3 v234; cards r2 v236; birds v238; gaptraffic r11 v239; exporttruck v244; aiweight v245; fightgroup v248; teamsched r3 v249; gaptraffic r13 v250; teamsched r4 v251; squads r4 v252; squads r5 v253; simrest v254; gaptraffic r18 v255; gaptraffic r19 v256; fightgroup r9 v257; simrest r4 v258; simrest r5 v259; gaptraffic r21 v260; fightgroup r10 v261; teamsched r9 v262; fightgroup r11 v263; squads r11 v264; teamsched r10 v265; bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
         std::size_t img_n = 0, e28 = 0, e29 = 0, e30 = 0, e31 = 0, e32 = 0,
                     e33 = 0, e34 = 0, e35 = 0, e36 = 0, e37 = 0, e38 = 0,
                     e39 = 0, e40 = 0, e41 = 0, e42 = 0, e43 = 0, e44 = 0, e45 = 0,
@@ -2986,6 +3013,8 @@ GOC_TEST(savestate_v34_payroll_ladder) {
     const int fee = (((oh - of + 256) >> 1) >> 1) + 50;   // 0x75D3B0
     EXPECT_EQ(all[law].payroll[0].fee, fee);
     all[law].payroll[0].half_paid = true;
+    all[off1 - 1].police_offer_mask = 9;
+    all[law].buy_posted = true;   // independent of order completion (0x4CC470 L190)
     all[off1 - 1].attitude_fear[human] = 77;
     const std::string tmp = goctest::temp_fixture("goc_savestate_v34_payroll");
     EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
@@ -3001,6 +3030,8 @@ GOC_TEST(savestate_v34_payroll_ladder) {
             EXPECT_EQ(a2[law].payroll[0].fee, fee);
             EXPECT(a2[law].payroll[0].half_paid);
         }
+        EXPECT_EQ(a2[off1 - 1].police_offer_mask, 9);
+        EXPECT(a2[law].buy_posted);
         EXPECT(goc::core::on_payroll_of(a2[off1 - 1], static_cast<int>(human)));
         EXPECT_EQ(static_cast<int>(a2[off1 - 1].attitude_hostility[human]),
                   oh - (oh >> 1));   // vt+0x6C(g, -(h >> 1))
@@ -3070,7 +3101,10 @@ GOC_TEST(regrade19_result_log_fed_cleared_and_saved) {
     std::size_t hood = SIZE_MAX, hood2 = SIZE_MAX;
     for (std::size_t i = 0; i < all.size(); ++i) {
         const auto& e = all[i];
-        if (e.kind != goc::core::EntityKind::Person || !e.alive || e.gang < 0 ||
+        // 0x663EF0 skips orphaned section-15 people even
+        // when their gang code is human. Stage both reports on hired hoods.
+        if (e.kind != goc::core::EntityKind::Person || !e.alive || e.no_employer ||
+            e.raw_tag != 29 || e.gang < 0 ||
             e.gang > 3 || !w->gangs()[static_cast<std::size_t>(e.gang)].human)
             continue;
         if (hood == SIZE_MAX) hood = i;
@@ -3084,21 +3118,38 @@ GOC_TEST(regrade19_result_log_fed_cleared_and_saved) {
     adj.kind = goc::core::OrderKind::AdjustProtection;   // executes at once
     w->orders().assign(hood, adj);
     w->debug_run_ticks(2);
+    // 0x6D9CA0 L15: a manual order without the bit files nothing.
+    for (const auto& r : w->orders().result_log())
+        EXPECT(r.reporter_index1 != hood + 1 || r.kind != adj.kind);
+    adj.flags = goc::core::kOrderReport | goc::core::kOrderAutoIssued;
+    w->orders().assign(hood, adj);
+    w->debug_run_ticks(2);
     const auto& log = w->orders().result_log();
     bool done = false;
+    std::uint16_t adj_serial = 0;
     for (const auto& r : log)
         if (r.reporter_index1 == hood + 1 &&
-            r.kind == goc::core::OrderKind::AdjustProtection && r.code == 1)
+            r.kind == goc::core::OrderKind::AdjustProtection && r.code == 1) {
             done = true;
+            adj_serial = r.serial;
+        }
     EXPECT(done);
     // A dead reporter: code 4 for the current order and the queued one.
     goc::core::Order go;
     go.kind = goc::core::OrderKind::GoTo;
     go.dest_col = static_cast<std::uint16_t>(all[hood2].fine_col + 40);
     go.dest_row = all[hood2].fine_row;
+    go.flags = goc::core::kOrderReport;
     w->orders().assign(hood2, go);
     goc::core::Order go2 = go;
+    go2.flags |= goc::core::kOrderAutoIssued;
     go2.dest_row = static_cast<std::uint16_t>(go.dest_row + 5);
+    w->orders().assign(hood2, go2);
+    go2.flags = 0;
+    ++go2.dest_row;
+    w->orders().assign(hood2, go2);
+    go2.flags = goc::core::kOrderReport;
+    go2.kind = goc::core::OrderKind::ReturnToBase;
     w->orders().assign(hood2, go2);
     w->debug_kill_person(static_cast<std::uint32_t>(hood2) + 1, 2);
     w->debug_run_ticks(1);
@@ -3106,11 +3157,13 @@ GOC_TEST(regrade19_result_log_fed_cleared_and_saved) {
     for (const auto& r : w->orders().result_log())
         if (r.reporter_index1 == hood2 + 1 && r.code == 4) ++dead4;
     EXPECT_EQ(dead4, 2);
-    // A second report of the same order merges (completed 1 -> failed 0).
+    // A second report of the same order merges (completed 1 -> failed 0). Merge 62 re-stage:
+    // "the same order" is its serial (0x437DC0 @0x437E3A looks a report up by
+    // the serial alone), so the second report carries the first one's.
     const std::size_t n0 = w->orders().result_log().size();
     w->orders().log_order_result(hood, all[hood],
                                  goc::core::OrderKind::AdjustProtection,
-                                 adj.dest_col, adj.dest_row, 0);
+                                 adj.dest_col, adj.dest_row, 0, {}, 0, nullptr, adj_serial);
     EXPECT_EQ(w->orders().result_log().size(), n0);
     // GOCS v45 round-trip; a v42 file carries no log.
     const std::string tmp = goctest::temp_fixture("goc_regrade19_v45");
@@ -3148,6 +3201,51 @@ GOC_TEST(regrade19_result_log_fed_cleared_and_saved) {
     for (const auto& r : w->orders().result_log())
         EXPECT(!(r.reporter_index1 == hood + 1 &&
                  r.kind == goc::core::OrderKind::AdjustProtection));
+    std::error_code ec;
+    fs::remove(tmp, ec);
+}
+
+// Merge 55: a save written by int/54 (GOCS v161) still loads on the v190 chain. The int/54 image is
+// the current writer's bytes restamped to v161 (downgrade_gocs_image excises the v189 header
+// block; the v163..v190 tails sit past where a v161 reader stops, the legacy-restamp convention of
+// the ladder tests above). Every newer tail takes its pre-version default: the post clears
+// (v190) are none.
+GOC_TEST(savestate_merge55_int54_v161_image_loads) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = load_world("Scene1");
+    EXPECT(w.has_value());
+    if (!w) return;
+    auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
+    std::size_t man = SIZE_MAX;
+    for (std::size_t i = 0; i < all.size() && man == SIZE_MAX; ++i)
+        if (all[i].kind == goc::core::EntityKind::Person && all[i].gang >= 0) man = i;
+    EXPECT(man != SIZE_MAX);
+    if (man == SIZE_MAX) return;
+    all[man].post_cleared = true;   // a v190 field
+    const std::string tmp = goctest::temp_fixture("goc_savestate_m55_v161");
+    EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
+    // The current file round-trips the v190 field.
+    all[man].post_cleared = false;
+    EXPECT(goc::core::load_world_state(*w, "Scene1", tmp));
+    EXPECT(w->entities().all()[man].post_cleared);
+    // The int/54 file.
+    std::vector<char> img;
+    {
+        std::ifstream f(tmp, std::ios::binary);
+        img.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    EXPECT(goctest::downgrade_gocs_image(img, 161));
+    std::ofstream(tmp, std::ios::binary | std::ios::trunc)
+        .write(img.data(), static_cast<std::streamsize>(img.size()));
+    std::uint32_t stamp = 0;
+    std::memcpy(&stamp, img.data() + 4, 4);
+    EXPECT_EQ(stamp, 161u);
+    auto w2 = load_world("Scene1");
+    EXPECT(w2.has_value());
+    if (!w2) return;
+    EXPECT(goc::core::load_world_state(*w2, "Scene1", tmp));
+    EXPECT_EQ(w2->week(), w->week());
+    EXPECT(!w2->entities().all()[man].post_cleared);   // pre-v190: none cleared
     std::error_code ec;
     fs::remove(tmp, ec);
 }

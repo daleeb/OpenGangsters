@@ -11,8 +11,10 @@
 #include <vector>
 
 #include "core/move/traffic.h"
+#include "core/sim/command_tabs.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -191,6 +193,13 @@ GOC_TEST(s12_weekly_reset_puts_the_members_at_the_hq) {
         all_m[held].fine_col = static_cast<std::uint16_t>(held_c);
         all_m[held].fine_row = static_cast<std::uint16_t>(held_r);
         all_m[held].arrested = true;
+        // Re-stage (lane teamsched r3): the cuffing's goal flush too, each tick, as
+        // Person_Arrest does it (0x4616D0 @0x461742: 0x403BF2 empties his goals; the 12000
+        // Stop holds him). The AI's team hand-out (0x496310) can now seat him in a crew
+        // mid-week, and a squad copy's walk left running stepped him a cell in the rollover
+        // tick (main's merge-76 red: g1 #2664, executed parked at the week-2 staff pay).
+        w->orders().clear(held);
+        w->movement().cancel_goto(held);
         w->advance(w->scheduler().tick_seconds());
     }
     EXPECT_EQ(w->week(), 2u);
@@ -211,6 +220,28 @@ GOC_TEST(s12_weekly_reset_puts_the_members_at_the_hq) {
         if (!gd.active) continue;
         int reached = 0, at_hq = 0;
         const auto& all = w->entities().all();
+        // gapai re-pin: a computer gang's turn follows the reset in the same pump (0x7669D0 phases
+        // 4-7 -> 0x6D6070, whose last call 0x6D6390 @0x6D6376 runs 0x49CA80): each +0xFC
+        // lieutenant, his +0x114 men, his class-28 heads and their +0x114 men are set down in the
+        // gang's turf near him. Those men are not counted; everyone else the reset reached is.
+        std::vector<char> set_down(all.size(), 0);
+        if (!gd.human)
+            for (const std::size_t lt : goc::core::command_tabs(*w, static_cast<int>(g), SIZE_MAX)) {
+                if (all[lt].second_list) continue;
+                set_down[lt] = 1;
+                const auto mark_squad = [&](std::size_t h) {
+                    for (const std::uint32_t m1 : all[h].squad)
+                        if (m1 > 0 && m1 <= all.size()) set_down[m1 - 1] = 1;
+                };
+                mark_squad(lt);
+                for (std::size_t h = 0; h < all.size(); ++h)
+                    if (all[h].kind == EntityKind::Person && all[h].gang == static_cast<int>(g) &&
+                        all[h].raw_tag == 28 && all[h].type_index != 31 &&
+                        all[h].crew_leader_index1 == lt + 1) {
+                        set_down[h] = 1;
+                        mark_squad(h);
+                    }
+            }
         for (std::size_t i = 0; i < before; ++i) {   // the rollover's own hires aside
             const Entity& e = all[i];
             if (e.kind != EntityKind::Person || !e.alive || e.custody || e.arrested || e.aboard)
@@ -218,6 +249,7 @@ GOC_TEST(s12_weekly_reset_puts_the_members_at_the_hq) {
             if (e.gang != static_cast<int>(g) || e.wage == 0 || e.raw_tag == 31) continue;
             if (!(e.raw_tag >= 26 && e.raw_tag <= 31) && e.source_section != 0xFF) continue;
             if (e.raw_tag == 28 && posted[i]) continue;
+            if (set_down[i]) continue;
             ++reached;
             if (e.fine_col == gd.hq_col && e.fine_row == gd.hq_row) ++at_hq;
         }
@@ -590,6 +622,7 @@ GOC_TEST(s12_men_leaving_the_hq_together_all_arrive) {
     std::vector<std::uint32_t> nodes(men.size(), 0);
     for (std::size_t k = 0; k < men.size(); ++k) {
         const std::size_t i = men[k];
+        EXPECT(goctest::link_test_man(*w, i));
         w->orders().clear(i);
         w->movement().cancel_goto(i);
         all[i].fine_col = static_cast<std::uint16_t>(gd.hq_col);

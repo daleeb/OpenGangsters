@@ -21,6 +21,7 @@
 #include "data/xtx/actions_table.h"
 #include "data/xtx/xtx.h"
 #include "data/xtx/xtx_tables.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -122,7 +123,8 @@ void write_rows(const goc::core::World& w, std::ofstream& out, std::uint64_t tic
             << (e.patrol_area ? 1 : 0) << ',' << (wp.has_agent ? 1 : 0) << ','
             << (wp.walking ? 1 : 0) << ',' << (wp.directed ? 1 : 0) << ','
             << (wp.done ? 1 : 0) << ',' << (wp.arrived ? 1 : 0) << ','
-            << (wp.controlled ? 1 : 0) << ',' << (wp.stop_bit ? 1 : 0) << ','
+            << (wp.controlled ? 1 : 0) << ',' << 0 << ','   // the walker stop bit column (no such bit in retail's walkers)
+            
             << (wp.held ? 1 : 0) << ',' << int(wp.zone) << ',' << int(wp.plan_src) << ','
             << wp.dest_col << ',' << wp.dest_row << ',' << wp.path_len << '\n';
     }
@@ -401,15 +403,35 @@ GOC_TEST(x2_post_men_set_down_on_their_own_ring_spots) {
 // its men inside the post cell (0x747290 phase 0 -> 0x744A70 -> vt+0xC8), then
 // they stop: the head on the door point (the order's Pos6), each man on his own
 // spot 0, 8, 16 or 24 sub from it per axis (0x565F00 -> 0x562990), on a Stand
-// naming the head (kind 4 / Stop in C13), well inside 3000 ticks. Once in his
-// post cell (the door point's) no man leaves it. A squad set down with nobody on
-// that cell takes 0x747290's done-bit arm: Stop(0, 12000), no walk. Before:
-// every post man stood where he was set down on a plain Stand; nobody walked.
+// naming the head (kind 4 / Stop in C13), well inside 3000 ticks. A squad set
+// down with nobody on that cell takes 0x747290's done-bit arm: Stop(0, 12000), no
+// walk. Before: every post man stood where he was set down on a plain Stand;
+// nobody walked.
+// Which cells a man walks through (lane postwalk, retail's rule): the squad's goals
+// run from the squad's own Pos (0x744A70 -> 0x401B5E(this+4) -> 0x568870 case 0 ->
+// 0x407068 = 0x564060 to the order's +20 Pos6), and each man's copy starts with
+// 0x565E40's route from him to the first Walk goal's +10 Pos (0x407068(man, goal+10));
+// 0x562990 rolls only a goal's +14 / +15 byte inside 0..0x5F, never its cell words.
+// So under a head set down on the post cell every goal is in that cell and no man
+// on it leaves it; a head set down on a 0x60BAB0 ring spot in the next cell (0x574DF0
+// set-down) puts the squad's first goal there, and a man on the post cell walks out
+// to it and back. Every walking man still ends on the post cell (the last goal is
+// the door point's).
 GOC_TEST(x3_post_squad_walks_to_its_spots_and_stops) {
     using goc::core::OrderKind;
     Tables t;
     auto w = police_world(t);
     if (!w) return;
+    // Carry r11 (3.C): the gang heads now run the 0x6F22D0 look themselves (0x4C3DD0's default arm),
+    // so a head with armed men near a post sees the officers and the fight (engage / flee, 0x4CA710 -> 0x4C8520)
+    // puts two post men on a Kill order inside the 3000 ticks. The pin is about the post squads' own walk:
+    // the street's gang men are moved to the map corner first, as the carry fixtures do.
+    for (auto& e : const_cast<goc::core::EntityStore&>(w->entities()).all_mutable())
+        if (e.kind == goc::core::EntityKind::Person && e.on_map() && e.raw_tag >= 26 && e.raw_tag <= 31 &&
+            e.gang >= 0 && e.gang <= 3) {
+            e.fine_col = 5;
+            e.fine_row = 5;
+        }
     w->advance(0.0);
     w->debug_run_police_upkeep();
     const auto& all = w->entities().all();
@@ -417,12 +439,13 @@ GOC_TEST(x3_post_squad_walks_to_its_spots_and_stops) {
         std::size_t i = 0, head = 0;
         int col = 0, row = 0, sx = 0, sy = 0;   // his post cell; his set-down bytes
         bool inside = false;
+        bool head_in = false;   // his head set down on the post cell (the squad's Pos)
     };
     std::vector<Man> men;
     for (std::size_t i = 0; i < all.size(); ++i)
         if (all[i].kind == goc::core::EntityKind::Person && all[i].on_map() &&
             w->police_duty_view(i).role == kRolePost)
-            men.push_back(Man{i, 0, 0, 0, all[i].sub_x, all[i].sub_y, false});
+            men.push_back(Man{i, 0, 0, 0, all[i].sub_x, all[i].sub_y, false, false});
     EXPECT_EQ(men.size(), std::size_t{14});
     const auto cur = [&](std::size_t i) {
         const auto* q = w->orders().queue(i);
@@ -441,13 +464,14 @@ GOC_TEST(x3_post_squad_walks_to_its_spots_and_stops) {
         m.col = ho->dest_col;
         m.row = ho->dest_row;
         m.inside = all[m.i].fine_col == m.col && all[m.i].fine_row == m.row;
+        m.head_in = all[m.head].fine_col == m.col && all[m.head].fine_row == m.row;
     }
     EXPECT_EQ(heads, 7);
     // A squad walks when one of its men starts on its post cell (0x747290's v6).
     std::map<std::size_t, bool> walks;
     for (const Man& m : men) walks[m.head] = walks[m.head] || m.inside;
     const std::uint64_t t0 = w->sim_ticks();
-    int left_cell = 0;
+    int left_cell = 0, left_under_off_head = 0;
     std::uint64_t last_move = 0;
     std::vector<std::pair<int, int>> last(men.size());
     for (std::size_t k = 0; k < men.size(); ++k) last[k] = {men[k].sx, men[k].sy};
@@ -457,7 +481,7 @@ GOC_TEST(x3_post_squad_walks_to_its_spots_and_stops) {
         for (std::size_t k = 0; k < men.size(); ++k) {
             const auto& e = all[men[k].i];
             const bool in = e.fine_col == men[k].col && e.fine_row == men[k].row;
-            if (men[k].inside && !in) ++left_cell;
+            if (men[k].inside && !in) ++(men[k].head_in ? left_cell : left_under_off_head);
             men[k].inside = men[k].inside || in;
             if (last[k] != std::pair<int, int>{e.sub_x, e.sub_y}) {
                 last[k] = {e.sub_x, e.sub_y};
@@ -483,7 +507,7 @@ GOC_TEST(x3_post_squad_walks_to_its_spots_and_stops) {
             continue;
         }
         ++walked;
-        if (!m.inside) ++bad;
+        if (e.fine_col != m.col || e.fine_row != m.row) ++bad;   // ends on the post cell
         if (m.head == m.i) {
             if (e.sub_x != ho->dest_sub_x || e.sub_y != ho->dest_sub_y) ++bad;
             continue;
@@ -491,8 +515,8 @@ GOC_TEST(x3_post_squad_walks_to_its_spots_and_stops) {
         const int dx = std::abs(e.sub_x - ho->dest_sub_x), dy = std::abs(e.sub_y - ho->dest_sub_y);
         if (o->kind != OrderKind::Stand || dx % 8 != 0 || dx > 24 || dy % 8 != 0 || dy > 24) ++bad;
     }
-    std::printf("  walked %d waited %d; last post step at tick %llu\n", walked, waited,
-                static_cast<unsigned long long>(last_move));
+    std::printf("  walked %d waited %d; last post step at tick %llu; off-head steps out %d\n",
+                walked, waited, static_cast<unsigned long long>(last_move), left_under_off_head);
     EXPECT_EQ(left_cell, 0);
     EXPECT_EQ(bad, 0);
     EXPECT(walked >= 2);   // at least one squad walks (user-approved 2026-11-30: which squads walk follows the reserve draw)
@@ -574,6 +598,7 @@ GOC_TEST(x3_guard_position_gate_keeps_other_users) {
     }
     EXPECT(hood != SIZE_MAX && cop != SIZE_MAX && head != SIZE_MAX);
     if (hood == SIZE_MAX || cop == SIZE_MAX || head == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(*w, hood));
     const auto hold = [&](std::size_t i, std::uint32_t target1) {
         Order o;
         o.kind = OrderKind::GuardPosition;
@@ -650,8 +675,41 @@ GOC_TEST(sim7_street_police_lists_match_the_running_game) {
     int on_foot_men = 0, car_moves = 0, car_samples = 0;
     std::map<std::size_t, std::pair<int, int>> car_at;
     int backup = 0, patrol = 0, post = 0;
+    // B (0x577450): at each rollover's deal, a region's beat squads number its share
+    // (f.263-f.272 deal the remainder one unit a draw), except a region two gangs flag, which
+    // f.963 trims empty in the second gang's pass.
+    std::uint32_t dealt_week = w0;
+    int deals = 0, double_regions = 0, trimmed = 0;
+    const auto check_deal = [&] {
+        const auto& regs = w->debug_last_beat_regions();
+        EXPECT(!regs.empty());
+        if (regs.empty()) return;
+        std::vector<int> beat_squads(regs.size(), 0);
+        for (const auto& q : w->police_squads().squads(goc::core::SquadList::Patrol))
+            if ((q.rec_col & 0x8000) && q.rec_row < regs.size()) ++beat_squads[q.rec_row];
+        int share_sum = 0;
+        for (std::size_t r = 0; r < regs.size(); ++r) {
+            share_sum += regs[r].share;
+            int gangs = 0;
+            for (int g = 0; g < 4; ++g)
+                if (regs[r].flags & (1u << g)) ++gangs;
+            if (gangs >= 2) {
+                ++double_regions;
+                trimmed += regs[r].share;
+                EXPECT_EQ(beat_squads[r], 0);
+            } else {
+                EXPECT_EQ(beat_squads[r], regs[r].share);
+            }
+        }
+        EXPECT_EQ(share_sum, w->debug_last_patrol_budget());
+        ++deals;
+    };
     while (w->week() < w0 + 2 && ++guard < 4000000) {
         w->advance(0.24);
+        if (w->week() != dealt_week) {
+            dealt_week = w->week();
+            check_deal();
+        }
         const std::uint64_t tick = w->scheduler().tick_count();
         if (tick < next) continue;
         next = tick + kPeriod;
@@ -706,7 +764,15 @@ GOC_TEST(sim7_street_police_lists_match_the_running_game) {
     const int beats = w->debug_last_patrol_budget();
     // 100 * (sum/4 + 355) / 1320 with each gang's pair inside the roll's bounds.
     EXPECT(beats >= 17 && beats <= 46);
-    EXPECT_EQ(patrol, 8 + beats);
+    // B (0x577450 f.963): a region two gangs claim is trimmed empty in the second gang's
+    // pass, so the standing beats fall short of the budget by the draws that landed there
+    // (retail 47..49 heads against 8 + 41). How many is the remainder draws' luck,
+    // so the pin is the rule at each deal (check_deal), not a count.
+    EXPECT(patrol <= 8 + beats);
+    EXPECT_EQ(deals, 2);
+    EXPECT(double_regions > 0);
+    std::printf("  deals %d, double-flagged regions %d holding %d dealt beats (trimmed)\n", deals,
+                double_regions, trimmed);
     EXPECT(gaps > 1000);
     const double gap = gap_sum / std::max(gaps, 1);
     const double street = street_sum / std::max(samples, 1);

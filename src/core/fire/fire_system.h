@@ -127,7 +127,7 @@ struct FireContext {
     // the blast no longer sends Msg_Dead (0x524820 sends none; the Die does).
     class TelegramFeed* telegrams = nullptr;
     // (17 §4.7 steps 2-4): the works-event dressing queue. The blast
-    // pass RECORDS footprint evacuations / tough-occupier reactions /
+    // pass RECORDS tough-occupier reactions /
     // gawker spawns here; World drains it AFTER the fire tick — order
     // issue and entity-store growth are tick-boundary operations (the
     // civilian-replenish precedent). Optional.
@@ -160,18 +160,17 @@ struct FireContext {
 // works mask); `master` is the struck cell's master.
 bool fire_blast_reach(const Cell& master, const Cell& c);
 
-// One dressing record (17 §4.7): Evacuate = a survivor on a footprint cell
-// is sent away (0x43AB60 — the recode sends gang persons to base; police/
-// civilian walkers stay with their own directors, a documented reduction);
-// ToughReaction = the survivor's per-tag skill byte beat skill+radius, he
-// answers with the retail tag-26 (0x1A KillPerson) reaction order on the
-// instigator; Gawkers = the state-0 rand%3 CORPSE spawn (0x1D9 roll;
-// Dead walkers). Evacuate is no longer produced (the
-// footprint occupants face the blast itself).
+// One dressing record (17 4.7): ToughReaction = the survivor's per-tag skill byte beat
+// skill+radius, he answers with the retail tag-26 (0x1A KillPerson) reaction order on the
+// instigator; Gawkers = the state-0 rand%3 CORPSE spawn (0x1D9 roll; dead walkers).
+// (lane gapsp3): there is no "evacuate" record. 0x524820's footprint sweep
+// calls 0x40211C -> 0x43AB60(person, mode != 1) and vt+0x90 on each non-tough person: 0x43AB60 is
+// the death-book record writer (a type-6 node with the name strings, appended to city+0x43C),
+// not a flee; the survivors face the blast itself (4.7 read "sent away": a misreading).
 struct WorksDressingEvent {
-    enum class Kind : std::uint8_t { Evacuate, ToughReaction, Gawkers };
-    Kind kind = Kind::Evacuate;
-    std::uint32_t person_index1 = 0;   // evac / reaction subject
+    enum class Kind : std::uint8_t { ToughReaction, Gawkers };
+    Kind kind = Kind::ToughReaction;
+    std::uint32_t person_index1 = 0;   // reaction subject
     std::uint32_t perp_index1 = 0;     // the instigator (reaction target)
     std::uint16_t cell_c = 0, cell_r = 0;   // gawker anchor
     std::uint8_t count = 0;            // gawker head-count (0..2)
@@ -183,11 +182,27 @@ struct WorksDressingEvent {
 // block re-dress 0x5560B0: state 2 = track 0, flag at frame 1, one call; state
 // 3 = track 1 twice, flag at frame 15, two calls in the same tick. Flames,
 // smoke and sound stay in the presentation layer.
+//
+// r8: the object also owns the flame decals. Each update 0x51D1A0
+// spawns, from the Damage.dat section-A record of its track, row `frame`'s 0x30 pooled decal particles
+// (subtype 4, vtable 0x77F670; sprites / x / y arrays of the sub) on its block-1 cell and, for a blaze, its
+// block-2 cell; the map's per-tick pass 0x663EF0 (the list +0x84) steps every particle with
+// 0x51DAB0 (frame +0xF += 1; alive while < the bank's frame count) BEFORE the visuals' update (L453+, the
+// list +0xA4). The visual itself ends when it has no row left (frame == rows), the particles when their
+// bank runs out, so this timer lives to rows + bank frames and the presentation derives the live
+// particles from `frame` (row r's particles are alive at frame F while F - 1 - r < the bank's frames).
+// `track` / `blocks` are saved (GOCS v283); the rest of the retail object is derived.
 struct FireVisualTimer {
     std::uint16_t col = 0, row = 0;   // the struck cell (its block is re-dressed)
     std::uint8_t frame = 0;           // this[2], +1 per update, no speed factor
     std::uint8_t flag_frame = 0;
     std::uint8_t calls = 0;
+    std::uint8_t track = 0;           // this[0] / this[1]: 0 = state 2 (interior), 1 = state 3 (exterior)
+    std::uint8_t blocks = 0;          // bit 0: block 1 (this[4]), bit 1: block 2 (this[6])
+    // Damage.dat section A, stock file: the sub counts of the two records (166 / 94 rows) and the one
+    // decal bank's 16 frames (every sprite word is 0); 0x51D1A0 reads the count per call.
+    static constexpr std::uint8_t kTrackRows[2] = {166, 94};
+    static constexpr std::uint8_t kBankFrames = 16;
 };
 
 // One 0x529140 rubble object, kept so a save can re-place it (the grid's

@@ -201,6 +201,10 @@ GOC_TEST(s39_g3_men_leave_the_hq_by_its_door) {
     auto w = s39_scene1();
     EXPECT(w.has_value());
     if (!w) return;
+    // gapai re-pin: the opening turn runs on the first pump (run_week_planners), and its end
+    // (0x6D6070 -> 0x6D6390 -> 0x49CA80, @0x6D6376) sets g3's men down in its turf. Let it run
+    // first, then stage the walk out of the HQ (was: staged before it, then moved by it).
+    w->advance(w->scheduler().tick_seconds());
     const auto& gd = w->gangs()[3];
     EXPECT_EQ(gd.hq_col, 82);
     EXPECT_EQ(gd.hq_row, 67);

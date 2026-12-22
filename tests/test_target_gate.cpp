@@ -27,14 +27,17 @@ GOC_TEST(target_gate_verb_class_table) {
         OrderKind::Shoot,          OrderKind::BribePerson,
         OrderKind::IntimidatePerson, OrderKind::Kidnap,
         OrderKind::AssaultPerson,  OrderKind::KillPerson,
-        OrderKind::TailPerson,     OrderKind::BribeOfficial};
+        OrderKind::TailPerson,     OrderKind::BribeOfficial,
+        // (b) re-pin (lane simrest round 5): Deliver Money is the person
+        // page 7 (0x5B1D70 case 7: +12648 := 1, 0x40340E; 0x5B8DC0 case 7 packs the person).
+        OrderKind::DeliverMoney};
     for (OrderKind k : person)
         EXPECT(stage_target_class(k) == StageTargetClass::Person);
     // Business/building-entity verbs: the known-list gate.
     const OrderKind known[] = {
         OrderKind::BuyPremises,     OrderKind::RunBusiness,
         OrderKind::CollectProtection, OrderKind::GuardLocation,
-        OrderKind::DeliverMoney,    OrderKind::ExportGoods,
+        OrderKind::ExportGoods,
         OrderKind::ExtortBusiness,  OrderKind::Raid,
         OrderKind::SmashUpBusiness, OrderKind::TorchBusiness,
         OrderKind::BombBusiness};

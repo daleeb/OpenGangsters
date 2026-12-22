@@ -179,41 +179,57 @@ GOC_TEST(ord15_unarmed_kill_retypes_to_assault) {
 
 // The 0x6DBFE0 arming priority over a local snapshot (10 -> 3 -> 1
 // -> 2 -> 9, fallback 9) — gang stocks unchanged; a death destroys the gun.
+// (lane gaps1to1): the hand-out follows the listed men's ascending
+// score (danger + Firearms), not the commit's order, so the two lowest-scored
+// listed men take the tommy gun and the shotgun.
 GOC_TEST(ord15_dispatch_arming_priority_and_death_decrement) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");
     EXPECT(w.has_value());
     if (!w) return;
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
-    std::vector<std::size_t> men;
-    for (std::size_t i = 0; i < all.size() && men.size() < 4; ++i)
-        if (all[i].kind == EntityKind::Person && all[i].alive && all[i].gang == 1 &&
-            (all[i].raw_tag == 29 || all[i].raw_tag == 28))
-            men.push_back(i);
-    EXPECT_EQ(men.size(), std::size_t{4});
-    if (men.size() < 4) return;
-    const std::int32_t* arm0 = w->armory(1);
     for (int s = 0; s < goc::core::World::kArmorySlots; ++s)
         w->debug_set_armory(1, s, 0);
+    for (Entity& e : all)
+        if (e.kind == EntityKind::Person && e.gang == 1) e.weapon = 0;
+    w->debug_arm_dispatched(1, {});   // no guns: every listed man takes the pistol fallback
+    std::vector<std::size_t> men;
+    for (std::size_t i = 0; i < all.size(); ++i)
+        if (all[i].kind == EntityKind::Person && all[i].gang == 1 && all[i].weapon == 9) {
+            men.push_back(i);
+            all[i].firearms = 200;
+        }
+    EXPECT(men.size() >= 2);   // the listed men of a fresh Scene1 (no team commit yet)
+    if (men.size() < 2) return;
+    // men[0] the lowest score, men[1] the next (a lieutenant scores +20 over his men).
+    std::size_t lo = SIZE_MAX, next = SIZE_MAX;
+    for (const std::size_t i : men)
+        if (all[i].head_index1 == 0 && all[i].crew_leader_index1 == 0) { lo = i; break; }
+    if (lo == SIZE_MAX) lo = men[0];
+    for (const std::size_t i : men)
+        if (i != lo && all[i].head_index1 != lo + 1 && all[i].crew_leader_index1 != lo + 1 &&
+            all[lo].head_index1 != i + 1 && all[lo].crew_leader_index1 != i + 1) {
+            next = i;
+            break;
+        }
+    EXPECT(next != SIZE_MAX);
+    if (next == SIZE_MAX) return;
+    all[lo].firearms = 0;
+    all[next].firearms = 60;
+    const std::int32_t* arm0 = w->armory(1);
     w->debug_set_armory(1, goc::core::gun_armory_slot(3), 1);   // one tommy
     w->debug_set_armory(1, goc::core::gun_armory_slot(2), 1);   // one shotgun
-    std::vector<goc::core::CapturedOrder> planned;
-    for (const std::size_t i : men) {
-        goc::core::CapturedOrder c;
-        c.unit_index1 = static_cast<std::uint32_t>(i) + 1;
-        planned.push_back(c);
-    }
-    w->debug_arm_dispatched(1, planned);
-    EXPECT_EQ(static_cast<int>(all[men[0]].weapon), 3);   // tommy first
-    EXPECT_EQ(static_cast<int>(all[men[1]].weapon), 2);   // then the shotgun
-    EXPECT_EQ(static_cast<int>(all[men[2]].weapon), 9);   // spent: pistol
-    EXPECT_EQ(static_cast<int>(all[men[3]].weapon), 9);
+    w->debug_arm_dispatched(1, {});
+    EXPECT_EQ(static_cast<int>(all[lo].weapon), 3);     // tommy first
+    EXPECT_EQ(static_cast<int>(all[next].weapon), 2);   // then the shotgun
+    for (const std::size_t i : men)
+        if (i != lo && i != next) EXPECT_EQ(static_cast<int>(all[i].weapon), 9);   // spent: pistol
     EXPECT_EQ(arm0[goc::core::gun_armory_slot(3)], 1);    // stocks unchanged
     EXPECT_EQ(arm0[goc::core::gun_armory_slot(2)], 1);
-    w->debug_kill_person(static_cast<std::uint32_t>(men[0]) + 1, 2);
-    w->debug_die_weapon(static_cast<std::uint32_t>(men[0]) + 1);   // The gun goes inside the Die
+    w->debug_kill_person(static_cast<std::uint32_t>(lo) + 1, 2);
+    w->debug_die_weapon(static_cast<std::uint32_t>(lo) + 1);   // The gun goes inside the Die
     EXPECT_EQ(arm0[goc::core::gun_armory_slot(3)], 0);    // 0x6F84B0
-    EXPECT_EQ(static_cast<int>(all[men[0]].weapon), 0);
+    EXPECT_EQ(static_cast<int>(all[lo].weapon), 0);
 }
 
 // ---- GOCS v37: the person-stream tail ladder --------------------------------

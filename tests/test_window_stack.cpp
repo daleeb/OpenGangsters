@@ -92,14 +92,15 @@ GOC_TEST(window_stack_click_raises_the_window) {
     EXPECT(r.stack.click(r.fc, 1.0f, 1.0f) == WindowId::BizPopup);
     r.log.clear();
     r.stack.draw(r.fc);
-    // Back-to-front: the popup now paints over the reader, under the
-    // modal interstitial and the tooltips.
+    // Back-to-front: the popup now paints over the reader, the week-ended window and the quit dialog
+    // (nothing is pinned above the floating band but the tooltips - 0x62E830 links the raised
+    // window before head->next), under the tooltips.
     EXPECT((r.log ==
             std::vector<int>{I(WindowId::Strip), I(WindowId::Clock),
                              I(WindowId::Watch), I(WindowId::Toast),
                              I(WindowId::Plaque),
-                             I(WindowId::Reader), I(WindowId::BizPopup),
-                             I(WindowId::WeekEnd), I(WindowId::Quit),
+                             I(WindowId::Reader), I(WindowId::WeekEnd),
+                             I(WindowId::Quit), I(WindowId::BizPopup),
                              I(WindowId::Chip), I(WindowId::BizTooltip)}));
     // ...and takes the next press first among the floating windows.
     r.log.clear();
@@ -112,7 +113,8 @@ GOC_TEST(window_stack_click_raises_the_window) {
     EXPECT(r.stack.z_order()[r.stack.z_order().size() - 2] == WindowId::Clock);
     // A session build restores the initial order.
     r.stack.reset_order();
-    EXPECT(r.stack.z_order() == goc::game::ui::kInitialZ);
+    EXPECT((r.stack.z_order() == std::vector<WindowId>(goc::game::ui::kInitialZ.begin(),
+                                                       goc::game::ui::kInitialZ.end())));
 }
 
 // The cursor walks the same order; a window answering the client crosshair

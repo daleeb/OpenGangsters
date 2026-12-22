@@ -47,6 +47,18 @@ struct SoundDirector {
         if (lis.paused) {
             audio->stop_oneshots(platform::AudioSystem::VoiceGroup::Event);
             keyed_.clear();
+            drain_.clear();
+        }
+        // 0x733BB0's status test for the construction handles, the same
+        // (def, instance) streams the board's one-shots drain on.
+        if (probe_owner_ != this) {
+            probe_owner_ = this;
+            service.set_instance_probe([this](int sample, int inst) {
+                const std::uint32_t dk = (static_cast<std::uint32_t>(sample) << 4) |
+                                         static_cast<std::uint32_t>(inst & 15);
+                const auto d = drain_.find(dk);
+                return d != drain_.end() && audio != nullptr && audio->voice_playing(d->second);
+            });
         }
         bool combat = false;
         for (const AudioEvent& ev : service.update(world, lis, dt)) {
@@ -54,9 +66,23 @@ struct SoundDirector {
             switch (ev.type) {
                 case AudioEvent::Type::Clip: {
                     if (const platform::SoundBuffer* b = clip_buffer(ev.sample)) {
-                        if (ev.voice_key != 0) {   // A stoppable slot-0 one-shot
-                            const int h = audio->play_panned_voice(*b, ev.left, ev.right);
-                            if (h >= 0) keyed_[ev.voice_key] = h;
+                        if (ev.voice_key != 0) {   // a board node's one-shot, stoppable by its key
+                            // One stream per (def, instance), the DirectSound buffers.
+                            // 0x6AA940 re-arms an instance with Play (0x733910), which does not
+                            // rewind: a released one-shot still draining keeps its position.
+                            const std::uint32_t dk =
+                                (static_cast<std::uint32_t>(ev.sample) << 4) |
+                                static_cast<std::uint32_t>(ev.inst & 15);
+                            auto d = drain_.find(dk);
+                            if (d != drain_.end() && audio->voice_playing(d->second)) {
+                                keyed_[ev.voice_key] = d->second;
+                            } else {
+                                const int h = audio->play_panned_voice(*b, ev.left, ev.right);
+                                if (h >= 0) {
+                                    keyed_[ev.voice_key] = h;
+                                    drain_[dk] = h;
+                                }
+                            }
                         } else {
                             audio->play_panned(*b, ev.left, ev.right);
                         }
@@ -101,13 +127,14 @@ struct SoundDirector {
         // Reconcile the looping voices (engines/footsteps/sirens) with the
         // wants. An entity whose SAMPLE changed (drive->idle, pursuit siren
         // -> precinct siren) restarts its voice on the new clip.
-        std::map<std::uint32_t, LoopHandle> next;
+        std::map<std::uint64_t, LoopHandle> next;
         for (const LoopWant& w : service.loops()) {
-            auto it = loop_handles_.find(w.entity);
+            const std::uint64_t lk = (static_cast<std::uint64_t>(w.entity) << 2) | (w.slot & 3u);
+            auto it = loop_handles_.find(lk);
             if (it != loop_handles_.end() && it->second.sample == w.sample) {
                 audio->loop_set(it->second.handle, w.left, w.right,
                                 w.freq_ratio);
-                next.emplace(w.entity, it->second);
+                next.emplace(lk, it->second);
                 loop_handles_.erase(it);
             } else {
                 if (it != loop_handles_.end()) {
@@ -116,7 +143,7 @@ struct SoundDirector {
                 }
                 if (const platform::SoundBuffer* b = clip_buffer(w.sample)) {
                     const int h = audio->loop_start(*b, w.left, w.right);
-                    if (h >= 0) next.emplace(w.entity, LoopHandle{w.sample, h});
+                    if (h >= 0) next.emplace(lk, LoopHandle{w.sample, h});
                 }
             }
         }
@@ -132,6 +159,7 @@ struct SoundDirector {
         service.stop_all();
         stop_loops();
         keyed_.clear();
+        drain_.clear();
         if (audio != nullptr) audio->stop_oneshots(platform::AudioSystem::VoiceGroup::Event);
     }
 
@@ -233,12 +261,14 @@ private:
     }
 
     double book_voice_hold_ = 0.0;
+    const SoundDirector* probe_owner_ = nullptr;
     std::map<std::uint32_t, int> keyed_;   // voice_key -> AudioSystem voice handle
     struct LoopHandle {
         int sample = -1;   // Sound.dat def the voice is playing
         int handle = -1;   // AudioSystem loop-voice handle
     };
-    std::map<std::uint32_t, LoopHandle> loop_handles_;   // entity -> voice
+    std::map<std::uint64_t, LoopHandle> loop_handles_;   // (entity, slot) -> voice
+    std::map<std::uint32_t, int> drain_;               // (def, instance) -> its last stream
     std::map<std::string, platform::SoundBuffer> samples_;
     std::map<int, platform::SoundBuffer> clips_;
 };

@@ -173,7 +173,10 @@ GOC_TEST(regrade12_door_pick_side_and_cursor) {
 }
 
 // A real week: riders open a door through the part model, the door is still
-// open when they leave, and the rollover closes it.
+// open when they leave, and the rollover closes it. Merge-55 rig (lane/w51l504: the weekly
+// reseat walk left Scene1's weeks 0-5 with no gang journey of their own): the test is about the
+// doors, so it forces a rider the way savestate_v17 does - the human's first lieutenant holds the
+// gang's cars (KIT1 +0x154 list, 0x683F10) and is sent to a rival HQ 40-120 cells away.
 GOC_TEST(regrade12_riders_open_doors_and_rollover_closes) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");
@@ -200,6 +203,72 @@ GOC_TEST(regrade12_riders_open_doors_and_rollover_closes) {
                 ++n;
         return n;
     };
+    {
+        auto& ents_a = w->entities_mutable().all_mutable();
+        std::size_t lt = SIZE_MAX;
+        int hg = -1;
+        for (std::size_t g = 0; g < w->gangs().size() && hg < 0; ++g)
+            if (w->gangs()[g].human) hg = static_cast<int>(g);
+        int best = 1 << 30;   // the human lieutenant nearest a car of his gang
+        for (std::size_t i = 0; i < ents_a.size(); ++i) {
+            const auto& e = ents_a[i];
+            if (e.kind != goc::core::EntityKind::Person || !e.alive || !e.on_map() ||
+                e.gang != hg || e.raw_tag != 28)
+                continue;
+            for (const auto& v : ents_a) {
+                if (v.kind != goc::core::EntityKind::Vehicle || v.gang != hg || !v.alive ||
+                    v.driver_index1 != 0)
+                    continue;
+                const int d = std::max(std::abs(v.fine_col - e.fine_col),
+                                       std::abs(v.fine_row - e.fine_row));
+                if (d < best) { best = d; lt = i; }
+            }
+        }
+        EXPECT(lt != SIZE_MAX);
+        if (lt == SIZE_MAX) return;
+        // regrade12 r20 re-stage (as gaptraffic r20 / the driving tests in test_lane_m1.cpp): since
+        // r19 the car drives on the mover, which steps a gang car only from a list 0x6D7AD0 walks
+        // (the accountant's and lawyer's slots, the garage +0x19C, each +0xFC / +0x11C
+        // man's +0x220). The staged man (a class-28 head) heads no list, so a car held by him was
+        // never stepped: his trip idled at the HQ (door open, hidden aboard) until the weekly reset
+        // and the test passed only on a rival gang's trips (gang 2's lieutenant, order 15), which
+        // the weekly commit's draws (r19 0x6D6860 -> 0x48FF60 for orderless teams) moved away. His
+        // cars go back on the garage (holder 0); he still boards his +0x154 (car_slot1, 0x4C5810).
+        for (auto& v : ents_a)
+            if (v.kind == goc::core::EntityKind::Vehicle && v.gang == hg)
+                v.car_holder1 = 0;
+        {   // Re-stage: the deal's +0x154 too (0x4C5810 boards only the slot): the
+            // nearest of his cars, the one the old proximity pick took.
+            int bs = 1 << 20;
+            for (std::size_t k = 0; k < ents_a.size(); ++k) {
+                const auto& v = ents_a[k];
+                if (v.kind != goc::core::EntityKind::Vehicle || v.gang != hg || !v.alive ||
+                    v.driver_index1 != 0)
+                    continue;
+                const int d = std::max(std::abs(v.fine_col - ents_a[lt].fine_col),
+                                       std::abs(v.fine_row - ents_a[lt].fine_row));
+                if (d < bs) {
+                    bs = d;
+                    ents_a[lt].car_slot1 = static_cast<std::uint32_t>(k) + 1;
+                }
+            }
+        }
+        int dc = -1, dr = -1;
+        for (std::size_t g = 0; g < w->gangs().size() && dc < 0; ++g) {
+            const auto& gd = w->gangs()[g];
+            if (static_cast<int>(g) == hg || gd.hq_col < 0) continue;
+            const int d = std::max(std::abs(gd.hq_col - ents_a[lt].fine_col),
+                                   std::abs(gd.hq_row - ents_a[lt].fine_row));
+            if (d >= 40 && d <= 120) { dc = gd.hq_col; dr = gd.hq_row; }
+        }
+        EXPECT(dc >= 0);
+        if (dc < 0) return;
+        goc::core::Order go;
+        go.kind = goc::core::OrderKind::GoTo;
+        go.dest_col = static_cast<std::uint16_t>(dc);
+        go.dest_row = static_cast<std::uint16_t>(dr);
+        w->orders().assign(lt, go);
+    }
     const std::uint32_t start_week = w->week();
     for (int i = 0; i < 400 && w->week() < start_week + 2; ++i) {
         w->advance(0.25);
@@ -250,19 +319,16 @@ FlowFixture flow_fixture(goc::core::World& w, int gang, int stock) {
     f.spk->runner_entity = 1;
     return f;
 }
-int crowd_walkers(const goc::core::World& w) {
-    int n = 0;
-    for (const Entity& e : w.entities().all())
-        if (e.kind == EntityKind::Person && e.raw_tag == 12 &&
-            e.source_section == 0xFE)
-            ++n;
-    return n;
+// Round 21: the ledger's trucks are vans off the van list +0x23C (0x41DB30).
+int crowd_trucks(const goc::core::World& w) {
+    return static_cast<int>(w.traffic().truck_count());
 }
 }  // namespace
 
 // 0x41AC70: a still's whole cases go to a speakeasy by (N + 31) >> 5 crowds,
-// one contract and one tag-12 walker each; the sum is capped by the sink.
-GOC_TEST(sweep20_crowds_book_contracts_and_walkers) {
+// one contract and one truck each; the sum is capped by the sink. Round 21: the truck is the van at
+// the head of the van list +0x23C (0x41DB30), not a tag-12 walker.
+GOC_TEST(sweep20_crowds_book_contracts_and_vans) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");
     EXPECT(w.has_value());
@@ -276,7 +342,8 @@ GOC_TEST(sweep20_crowds_book_contracts_and_walkers) {
     EXPECT(cap > 0);
     const int cases = std::min(cap, 65);
     const int crowds = (cases + 31) >> 5;
-    const int before = crowd_walkers(*w);
+    const int before = crowd_trucks(*w);
+    const std::vector<std::uint32_t> vans0 = w->traffic().van_list();
     w->debug_run_supply_flows();
     const auto& contracts = w->gangs()[1].depot.contracts;
     EXPECT_EQ(static_cast<int>(contracts.size()), crowds);
@@ -288,13 +355,25 @@ GOC_TEST(sweep20_crowds_book_contracts_and_walkers) {
     }
     EXPECT_EQ(moved, cases);
     EXPECT_EQ(static_cast<int>(f.still->premises->liquor), 6550 - 100 * cases);
-    EXPECT_EQ(crowd_walkers(*w) - before, crowds);
-    // The rollover's depot pass resolves them; the next dispatch recycles.
+    EXPECT_EQ(crowd_trucks(*w) - before, crowds);
+    // Each item's truck is the van that was at the head of +0x23C, in order, now off the list.
+    EXPECT(vans0.size() >= static_cast<std::size_t>(crowds));
+    if (vans0.size() < static_cast<std::size_t>(crowds)) return;
+    for (int n = 0; n < crowds; ++n) {
+        const std::uint32_t t = contracts[static_cast<std::size_t>(n)].truck1;
+        EXPECT_EQ(t, vans0[static_cast<std::size_t>(n)] + 1);
+        EXPECT(w->entities().all()[t - 1].kind == EntityKind::Vehicle);
+    }
+    EXPECT_EQ(w->traffic().van_list().size(), vans0.size() - static_cast<std::size_t>(crowds));
+    // Items freed without their trucks given back (a test cut): the next dispatch takes the next
+    // vans at the head.
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
     gangs[1].depot.contracts.clear();
     f.still->premises->liquor = 6550;
     w->debug_run_supply_flows();
-    EXPECT_EQ(crowd_walkers(*w) - before, crowds);
+    EXPECT_EQ(crowd_trucks(*w) - before, 2 * crowds);
+    if (vans0.size() >= static_cast<std::size_t>(2 * crowds) && !contracts.empty())
+        EXPECT_EQ(contracts[0].truck1, vans0[static_cast<std::size_t>(crowds)] + 1);
 }
 
 GOC_TEST(sweep20_contracts_v56_round_trip) {
@@ -315,7 +394,8 @@ GOC_TEST(sweep20_contracts_v56_round_trip) {
     if (!w2) return;
     EXPECT(goc::core::load_world_state(*w2, "Scene1", tmp));
     EXPECT_EQ(w2->gangs()[1].depot.contracts.size(), n);
-    EXPECT_EQ(crowd_walkers(*w2), crowd_walkers(*w));
+    EXPECT_EQ(crowd_trucks(*w2), crowd_trucks(*w));
+    EXPECT(w2->traffic().van_list() == w->traffic().van_list());   // GOCS v260
     std::error_code ec;
     fs::remove(tmp, ec);
 }

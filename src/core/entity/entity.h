@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "core/entity/vehicle_mover_state.h"
+
 namespace goc::core {
 
 // 9d: the per-vehicle animated part slots kept (stock types
@@ -47,6 +49,25 @@ struct Entity {
     // 0x610F50 roll on a spawned car). TrafficSystem::bind takes it; the live
     // value is TrafficSystem::Car::stop_bit.
     bool pcore_suppressed = false;
+    // The base ctor 0x60FCA0's rand(0x2EB) as it lands in +0x54 (
+    // `+0x54 ^= (+0x54 ^ 8 * r) & 0x78`, bits 3-6, the stop-short gap 0x617540 reads). Set by the
+    // creator that drew it, consumed once by the fresh seat (TrafficSystem::bind /
+    // TrafficMoverWorld::seat_614E10); not saved (the saved mover image carries the bits). 0 for a
+    // Authored list cars take the replacement nibble from their stream (0x610430).
+    std::uint8_t ctor_gap54 = 0;
+    // The PCORE's persistent trip target +0x12C (col, row; 0xFFFF = none). TrafficSystem::bind
+    // copies it into Car::dest_*; 0x615B90 (the weekly re-seat) sets the vehicle down at it.
+    std::uint16_t target_col = 0xFFFF;
+    std::uint16_t target_row = 0xFFFF;
+    // S2: the tag-12 / tag-13 PCORE's mover image as the stream carried it (0x610430);
+    // TrafficSystem::bind seeds the car's VehicleMoverState from it. Null on every other record.
+    std::shared_ptr<const VehicleMoverState> pcore_mover;
+    // A: the +0x4B heading offset (signed; the VehicleScript player 0x613DC0 writes it, the
+    // spawn / re-seat zero it, every stock vehicle loads 0). The facing +0x0E is
+    // (heading +0x4A + heading_off) mod n (0x606050 / 0x5FA320 after the step, 0x605FE0 / 0x606100 /
+    // 0x5FA3D0 at init / re-seat). The recode's movers write `facing` directly, so the heading +0x4A
+    // of a road vehicle is derived: vehicle_heading() = (facing - heading_off) mod n.
+    std::int8_t heading_off = 0;
     std::uint8_t anim_set = 0;    // Actions.xtx row (+88; 0 = standard)
     std::uint8_t action = 2;      // Actions.xtx column (+17; 2 = stand)
     // HOODREC skills (+0xAC array; gang persons): extortion/combat inputs.
@@ -142,12 +163,18 @@ struct Entity {
     // (nothing in his own functions touches +0xF8) and a fresh one starts off. Saved sparsely
     // (GOCS v123).
     bool evade_tax = false;
+    // The accountant's audited man (person +0xF4, class 26: zeroed by the
+    // ctor 0x4BED80 L24) as entity index + 1 (0 = none). Written only by the Audit exec
+    // 0x4C0780 ph2 (this[61] = the target); his weekly 0x4BEF30 clears it when the man
+    // is no longer class 28 / 31 or not alive; read by report 723 (0x6004C0) and Panel D
+    // (0x51F620). Saved as the man (0x4BF4E0, by id; GOCS v236 tail).
+    std::uint32_t audit_target1 = 0;
     // Identity gender (the original's person identity bit0
     // bark gender = `entity flags & 1`, OnPersonDied `person+0x28 & 1`):
     // 0 = unauthored (voice consumers derive a deterministic stand-in, see
     // game/sound_events person_female), 1 = male, 2 = female. Additive;
-    // loaders/citygen/editor can author it when the section-15 identity
-    // word parse lands. Not serialized (0 default reproduces on load).
+    // loaders/citygen/editor author it; a run-time mint rolls it (Mobile_init2
+    // 0x5A2CD0). Saved with the face tail (every person with a face).
     std::uint8_t gender = 0;
     // The person +0x24 face word written by the 0x666CC0
     // appearance pick (bits 0-5 HEAD id, 6-7 hair, 8-10 eyes, 11 nose, 12-14
@@ -199,9 +226,16 @@ struct Entity {
     std::uint8_t home_col = 0;
     std::uint8_t home_row = 0;
     bool has_home = false;        // home authored (M-family person records)
+    // The posted bit (person +0x150 bit 0) is stored as its CLEAR: Cell::runner_entity (retail's
+    // occupier pointer) names the man, and this flag is set when retail clears the bit while the cell
+    // still names him (0x4C3AA0 L67 at the weekly gate, 0x4CC360 L68 a refused Run, 0x525710 L162 a
+    // man displaced) and cleared again by an install (0x525710 L649). Posted = named and not cleared
+    // (World's posted_managers). GOCS v190 tail, sparse.
+    bool post_cleared = false;
+    bool buy_posted = false;   // 0x4CC470: +0x150 before the cell names him
     // 1 + the week he joined a gang (hire / Recruit; 0 = authored
-    // or never; the paper after that week's rollover sees week_ == it) — the LUCKY'S IN TOWN! reduction's stand-in for the +0x27C
-    // recruit-pool membership. GOCS v37 tail.
+    // or never). Legacy service fallback, GOCS v37 tail. The paper checks
+    // actual +0x27C membership (0x59BAF0).
     std::uint32_t joined_week = 0;
     // +0x9D, weeks of service, the live byte. A
     // scenario person starts on his authored byte; the hire register 0x6D8D10 sets 100
@@ -286,6 +320,11 @@ struct Entity {
     // bits 5-7 = the 0x460300 week sub-counter (every 8th week the count
     // steps down by one). Readers mask with 0x1F.
     std::uint8_t cop_kills = 0;
+    // The person byte +0xA8, a 2-bit field per gang (gang g at bits 2g,
+    // 2g + 1). Stepped by 0x462C60 (person_tier_step) from 0x6DE6D0 cases 0x18 / 0x1A; read only
+    // by 0x462C00 (person_tier_bits) in task 28's 0x73B3A0, which retail never plants. The hood
+    // writer 0x6BDCD0 saves it (@0x6BDE05): GOCS v245 tail, sparse.
+    std::uint8_t person_tier = 0;
     bool arrest_on_sight = false;
     // The recode-only per-gang "favor" word of officials is gone (retail has no
     // such field: the verdict 0x484670 and the bribes 0x75F940 read +0x18, below).
@@ -293,8 +332,10 @@ struct Entity {
     // (0x5A2AB0 / 0x5A42B0 getters, vt+0x6C / 0x5A42E0 writers; the 0x5A4400
     // resistance (h - f + 256) >> 1). Seeded from the stream's M base
     // (stream +14 / +18) for every scenario person, and from the 0x5D1FB0
-    // hire roll for hires; persons minted outside both (weekly civic /
-    // civilian top-ups) keep the neutral 128 stand-in. Writers: the police
+    // hire roll for hires, and for the civilian / official / hood top-ups from
+    // the init chains (core/sim/person_init.h). The police mint rolls them in
+    // 0x516240 (police_roll.h) and the site supply's hood in 0x460640
+    // (hood_init2_6F1BE0); closed. Writers: the police
     // payroll (0x75D3B0 / 0x75DA90, core/police/payroll.h); readers: the
     // 0x7496F0 sighting gate and the 0x5A4400 resistance users. GOCS v34
     // tail (c), sparse.
@@ -314,14 +355,26 @@ struct Entity {
     // Police +0x90 bits 0-3 = flag A — on gang g's payroll (0x51B2C0
     // get / 0x51B320 set / 0x51B390 clear). GOCS v34 tail (c).
     std::uint8_t payroll_flags = 0;
+    // Constable +0x94 (0x5160D0 L37, 0x51B030 L14), distinct from payroll.
+    std::uint8_t police_offer_mask = 0;
     // The D.A. bribe's marks, gang index + 1 (0 none). A witness's is
     // the 3-bit field at person +100 bits 13-15 (setter 0x5DDCD0, test 0x5DDC60), a
     // juror's the one at +0x24 bits 24-26 (setter 0x5A4870, test 0x5A47E0). The only
     // writer is 0x75F940 case 0x16; the readers are the Clipboard's lists 28 / 25
     // (0x501970, 0x500B50), its mode-3 row mark (0x50E000) and the map's person
-    // click gate (0x70C6D0). Nothing clears them. GOCS v58.
+    // click gate (0x70C6D0). The witness mark is cleared when he is struck off a crime
+    // (0x723BB0 -> 0x403139 = 0x5DDD50 `+0x64 &= ~0xE000`, strike_witness_723BB0); nothing
+    // clears the juror's. GOCS v58.
     std::uint8_t case_witness_mark = 0;
+    // (GOCS v281): dead - the juror mark is the keeper's, Cell::occ_juror_mark; the v58
+    // tail still carries the byte (read and dropped).
     std::uint8_t case_juror_mark = 0;
+    // (3): an official's per-gang caseload dwords (judge +0x70..+0x7C, D.A. +0x74..+0x80),
+    // indexed by the crime's +0x40 gang byte. Bumped by the court picks 0x723FC0 (judge L246 / L461,
+    // D.A. L301 / L525) and the verdict roll's D.A. pick 0x484670 L52; read as a sum by the same
+    // picks (least first, the walk stops at 0); zeroed by the official's own weekly (judge
+    // 0x487310, D.A. 0x4FC010) when neither docket holds a case naming him. GOCS v216.
+    std::array<std::uint32_t, 4> caseload{};
     // S40: the person +0x24 bits 20..23, bit g = "he tipped the police
     // off about gang g" (reader 0x5A4720, setter 0x5A4780; no writer clears them, only
     // the record ctors). Every setter call follows a victim's refusal whose +0x20
@@ -370,6 +423,10 @@ struct Entity {
     // the ReturnToBase execs (0x4CED60 L74, 0x4BF5D0 L457, 0x75E0E0 L526): the walk's
     // target is scattered by 0x60B040(25). GOCS v81.
     bool watch_scatter = false;
+    // Person +0x84 bit 22 (0x400000), set only by the Hoods.txt factory 0x6A24C0
+    // (@0x6A265A), cleared by the person ctor 0x460120 (@0x4601F0), copied whole by 0x461300; it
+    // sends a class 28 / 29 man's outfit to class 3 in 0x53D690 (@0x53D7A1). GOCS v169.
+    bool hoods_txt = false;
     // On his gang's +0x15C list. A class-31 lieutenant record held
     // (+0x84 bit 7) at his weekly 0x48E140 is re-made there as a class-29 hood (the tail's
     // held arm, @0x48F39E-@0x48F40F); each rollover 0x6CFB30 deletes his
@@ -384,6 +441,12 @@ struct Entity {
     // still held (+0x15C, no reset); the lieutenant's release 0x48D8F0 parks every one
     // (@0x48DA12-@0x48DA3E), where the team's other men go to the pool.
     bool held_list = false;
+    // A (GOCS v181): a class-17 constable's +0x88, the squad head he serves (entity index
+    // + 1; 0 = a free man in the pool, or a head). `detached`: the record retail leaves behind when
+    // a head is made or retired (0x748A60 builds a new object); on no police list, not ticked, not on
+    // the map. Minted only where a lawyer's payroll node still names the old record.
+    std::uint32_t squad_index1 = 0;
+    bool detached = false;
     // The LAWYER's +0xCC payroll node list {fee, officer,
     // half-paid} (0x75D3B0 appends, 0x75DA90 pays weekly, 0x4F6750 culls).
     // Empty on everyone else. GOCS v34 tail (d), sparse.
@@ -413,6 +476,11 @@ struct Entity {
     // team readers (the +0x1A0 / +0x1AC walks, the gang page) read it. Entity index + 1;
     // 0 = the gang's pool (a lieutenant's own +0xC0 names himself; the recode keeps 0).
     std::uint32_t crew_leader_index1 = 0;
+    // 0x4BD310: off the bench permanently. Keep the index for existing
+    // cases, the mayor's identity and the result-week dangling slots.
+    bool retired_judge = false;
+    std::uint32_t team_head_seq = 0;   // 0x45C970: +0x1C0 append order
+    bool accountant_posted = false;    // 0x4C0390 L102: +0x10C remains set after completion
     // head_index1 is +0xBC, his crew HEAD: the meeting check-in 0x5226D0 writes the host
     // (@0x522A11 / A7A / B07 / B84 / C46) and only reads +0xC0; the assembly 0x48FF60 writes
     // the squad leader (@0x491362; squad_leader1 below is the live squad); the copy into a
@@ -421,10 +489,20 @@ struct Entity {
     // L279, the suspicion and team list of 0x4DB700) and the raid's vt+0x104 (0x585CB0
     // -> 0x6F8F90). Entity index + 1; 0 = none. GOCS v97.
     std::uint32_t head_index1 = 0;
+    // GOCS v285: place on the head's +0x114. link_head appends (0x40385F).
+    // The Fists sort rewrites the list (0x4DFCB0). Zero means
+    // unstamped, including every link loaded from a pre-v285 file.
+    std::uint32_t head_seq = 0;
     // Stage 2: a class-31 lieutenant on his gang's
     // second list +0x11C, appended at run time (0x6F8F90's +0x74 arm, 0x68BE60 @0x6F9239),
     // so not one of the gang page's +0xFC tabs. GOCS v98.
     bool second_list = false;
+    // Teamsched round 10 (the muster listing): a 0x284 the AI weekly's 0x6D5870 made from a pool
+    // man this week, appended to the gang's +0xFC (0x68BE60 @0x6D5B62, ecx = gang + 0xFC). He is a
+    // fresh record, so an authored owner / second-list id he carried as an earlier record no
+    // longer keeps him off the lists (command_tabs). Cleared by 0x6D6DA0's release. GOCS v265
+    // (placeholder).
+    bool fc_listed = false;
     // (PT4): a dead man taken off his gang's lists. Retail's
     // Die writes no gang list, so a dead class-31 lieutenant stays on +0xFC (a page tab: the
     // tab builder 0x5FF5E0 has no life test) until his weekly's dead arm (0x48E140 L1247) or
@@ -432,6 +510,13 @@ struct Entity {
     // (World::release_dead_heads sets this). The recode keeps the body, so the mark ends the
     // tab. GOCS v106.
     bool delisted = false;
+    // (lane trucks r2, GOCS v271): the weekly purge 0x6DF710 (thunk
+    // 0x403B70; 0x6CFB30 L669 / L1338) has unlinked and deleted this dead man. The recode keeps the
+    // body (a recode device, not a retail field): until the purge a dead man named on a gang list
+    // (+0xFC / +0x11C with his team, +0x13C, +0x15C, +0x1BC) is still on it, and the Clipboard's
+    // colour lists (0x501C80, members: the known test alone) show him. Set by
+    // World::purge_dead_members_6DF710 for a man who died (`died`); never cleared.
+    bool purged = false;
     // The squad of a crew order. The
     // leader's member list (+0x114 CList; entity index + 1 per member) and
     // the member's squad-leader backref (+0xBC as the 0x48FF60 assembly
@@ -452,6 +537,14 @@ struct Entity {
     // p+0x64 bits 20-21, the outcome goal 13 left him with (0 up, 1 knees,
     // 2 down; 3 once 0x5DE580 has run). GOCS v60 tail, sparse.
     std::uint8_t beaten = 0;
+    // Carry r16: p+0x64 bits 0 and 1 (retail keeps them on the person, not on a goal): bit 0 (value 1) the kerb
+    // wait, set by 0x5D2740 L754 when a walker parks at a kerb (Stop(0, 16) over his walk) and cleared on the
+    // next committed step (L827); read by the walk's head (L573), 0x5D7110 case 2 (L127) and the idle pick
+    // 0x5E0560 (L31). Bit 1 (value 2) the boulevard / median run, set at L789 and 0x5D7110 L115, cleared at L799 and
+    // 0x5D7110 L125. Written by the bout walk only (the generic walker keeps State::zone_run). GOCS v290 tail, sparse.
+    static constexpr std::uint8_t kWalkKerb = 1;
+    static constexpr std::uint8_t kWalkRun = 2;
+    std::uint8_t walk_bits = 0;
     // +0xB8 bit 1. 0x4C5D70 sets it on a person and each of his men
     // when an order of his ends; Assault ph0 clears it for a leader out with his
     // men; 0x5D7110 case 0xD reads it to pick the fighting set. GOCS v61 tail, sparse.
@@ -461,13 +554,44 @@ struct Entity {
     // A Die (vt+0x30, 0x5DB940) fall in progress: goal 4's anim row, then
     // the body (action 13). 0 = none (1.4).
     bool falling = false;
-    // GH-BATCH3 #2 (player report): the body stays on the street until the weekly sweep.
-    // Retail: a dead person (state 2) leaves the update bank but stays on its cell, drawn, until
-    // 0x660B70 (rollover step 22) unlinks and deletes it. The recode never deletes
-    // an entity, so the sweep sets this; the street draws a dead person while it is false.
-    // Not saved (no GOCS bump): a load marks every dead person swept - CHOICE: a mid-week reload
-    // drops that week's bodies.
+    // GH-BATCH3 #2 (player report): the body stays on the street until it is deleted.
+    // B (lane civilians r3): 0x660B70 (rollover step 22) only unlinks a state-2
+    // person from the banks (0x407DCE -> 0x523E30, a list remove); the delete is
+    // World_cleanup_week 0x663A00 (step 34) on the dead list: a body whose +0x50 reference count
+    // is 0 (0x405BFF -> 0x5A4710; held by a crime record's +0x44, 0x722F80 / 0x724D90) ages
+    // +0x24 bits 30-31 0 -> 1 -> 2 and goes at the third rollover (0x40204A unlink, 0x405FD3 ->
+    // 0x712810 off both cell chains). 0x61F290 can unlink the body earlier
+    // while limbo keeps its identity. Only a body still on the tile is drawn. GOCS v234 (pre-v234 loads: every
+    // dead person swept, the old CHOICE, as a migration).
     bool corpse_swept = false;
+    // +0x24 bits 30-31: the body's age in rollovers (0..2), 0x663A00 @0x663B53-@0x663B8D.
+    std::uint8_t body_age = 0;
+    // (lane bodies, GOCS v266): the city's limbo bank +0x24 (0x663A00's list, the bank the
+    // Die ends append to: 0x6F22D0 L3506, 0x4C3DD0 L1081, 0x5D2740 L1015 / L1916,
+    // 0x516A70 L1640, 0x425A90 L1117): this man is on it. World::limbo_list() holds the order; the
+    // age is body_age above (+0x24 bits 30-31). Cleared when the drain deletes him.
+    bool limbo = false;
+    // The "died" mark (a recode device, not a retail field). The recode keeps a man's slot
+    // after retail's delete (a tombstone, World::destroy_person: EntityKind::Unknown), so the readers
+    // of "this man died" (the news digest's deaths, its casualty photo ids) read this mark and not
+    // `!alive`, which a tombstone has lost. Set the moment he lies dead (World::track_limbo), kept
+    // for good. A copy that is minted (a corpse walker) starts without it.
+    bool died = false;
+    // The cell's body list +0x24 (0x61F1B0 head-prepend via the cell vt+0x38 thunk 0x4094EE, at
+    // every death fall end: 0x5D2740 L895 / L1712, 0x6F22D0, 0x516A70, 0x425A90): 0 = not on a
+    // list, else the order of the add (the head of a cell is its largest). GOCS v234.
+    std::uint32_t body_seq = 0;
+    // +0x68: the 0x68 record (0x5212C0, MovementSystem::records_ position + 1) this person holds,
+    // 0 = none. Set at a 0x5D2740 death fall end (L1540), by the join 0x5DD910 and by the street
+    // orders' record (Bribe 0x4D0060 / Intimidate 0x4D1200 put it on the man and,
+    // by 0x5DD870, on the class-16 target); cleared by LABEL_495 (L1510), 0x5D1EC0 (the civ16
+    // weekly) and the CHOICE at the record delete (World_cleanup_week). A muster's man holds his
+    // meeting there in retail (0x6DA6D0); the recode's meetings keep their own lists and leave
+    // it 0 (MovementSystem::Record68). GOCS v234.
+    std::uint32_t marker1 = 0;
+    // +0x64 bits 8-10: the street-tile entries left before the body search runs again (7 after
+    // a join, 0x5D2740 L812; one off per entry). GOCS v234.
+    std::uint8_t body_cool = 0;
     // The fall's direction, the goal 4 bytes +8 / +9 (0x5DB940); the slide
     // of every update steps tickSpeed x the anim row's rate byte along it (0x5D2740 case 4).
     // GOCS v127 tail.
@@ -475,6 +599,10 @@ struct Entity {
     // The flee goal (type 5, 0x5DBF30): the
     // threat (entity index + 1; goal+8); 0 = not fleeing. GOCS v44 tail.
     std::uint32_t flee_from1 = 0;
+    // Carry r12: goal 5's +0xE flag is 0 once a blocked step pushed the walk
+    // goal (0x5D2740: the walk runs over the flee goal, which pops when it ends); 1 is
+    // the straight run. This is the "walk" state, saved in bit 31 of the v44 tail's flee word.
+    bool flee_walk = false;
     // Driver-based vehicle model (core/move/driving.{h,cpp}):
     // persons bind to a car and ride HIDDEN inside it. `aboard` mirrors the
     // original's Vehicle-goal phase 1 — Person_Update 0x460AE0 detaches the
@@ -500,6 +628,12 @@ struct Entity {
     static constexpr std::uint32_t kCarNoList = 0xFFFFFFFFu;
     std::uint32_t car_holder1 = 0;
     std::uint32_t car_seq = 0;
+    // (lane teamsched, GOCS v249): the person's car slot +0x154 (a 0x160 team-class
+    // field: class 28 / 31), the only car the gangster's travel 0x4C5810 boards.
+    // Writers: the commit's deal 0x49C530 (the lieutenant L111, his +0x1C0 heads L153), the
+    // group head's copy in 0x495C00 (L150 / L354, 0 included), the clears 0x48DC70 L108 /
+    // 0x49A530 L411 / 0x496FF0 L593 (the heir takes it first). Car entity index + 1.
+    std::uint32_t car_slot1 = 0;
     // The el-train head's +0x54 bit 0 (the iso draw bob, +1 px;
     // RailSystem writes it each tick). Cosmetic, not serialized.
     std::uint8_t bob = 0;
@@ -512,8 +646,8 @@ struct Entity {
     // (core/sim/street_look.cpp): the
     // street-look state. look_tick = the +0x44 tick byte the look cadence
     // gates read; retail's Mobile_init2 gives it a random phase (RNG call
-    // tag 0x1B9), the recode adds the pure per-id phase street_look_phase()
-    // at every read instead (so runtime-minted persons need no seeding).
+    // tag 0x1B9) or the scenario's M base gives it its value; carry r10 (3.B)
+    // reads the byte itself (the per-id phase hash is gone; saved since v43).
     // seen_cooldown = +0x5C..+0x5F, per gang: 166 when one of gang g's men
     // slots this person (civ16 vt+0x98 0x5D24F0, reached through 0x462720
     // for the gang classes), -1 per person tick (0x5D2740; the
@@ -532,7 +666,7 @@ struct Entity {
     // GOCS v47, sparse.
     std::uint8_t territory_gang = 0xFF;
     // On the city map (rendered, simulated)?
-    bool on_map() const { return alive && !custody && !aboard; }
+    bool on_map() const { return alive && !custody && !aboard && !detached; }
 
     // Patrol beat area (police sergeants; section-15 OTGT blob A — 1 bit per
     // block MSB-first). Shared so entity copies are cheap; null = no beat.
@@ -744,6 +878,26 @@ inline int gang_list_strength_of(const std::vector<Entity>& all, int g) {
     return members;
 }
 
+// 0x462C00 (thunk 0x4083B9), gang g's bits of +0xA8 UNSHIFTED
+// (& 3 / & 0xC / & 0x30 / & 0xC0), 0 for any other g.
+inline std::uint8_t person_tier_bits(const Entity& e, int g) {
+    switch (g) {
+        case 0: return static_cast<std::uint8_t>(e.person_tier & 0x03);
+        case 1: return static_cast<std::uint8_t>(e.person_tier & 0x0C);
+        case 2: return static_cast<std::uint8_t>(e.person_tier & 0x30);
+        case 3: return static_cast<std::uint8_t>(e.person_tier & 0xC0);
+        default: return 0;
+    }
+}
+// 0x462C60 (thunk 0x403701): x = the unshifted bits + 1 as a byte, x > 3 -> 3, then
+// +0xA8 |= x << 2g with no clear (so every gang steps 0 -> 1 -> 3).
+inline void person_tier_step(Entity& e, int g) {
+    if (g < 0 || g > 3) return;
+    auto x = static_cast<std::uint8_t>(person_tier_bits(e, g) + 1);
+    if (x > 3) x = 3;
+    e.person_tier = static_cast<std::uint8_t>(e.person_tier | (x << (2 * g)));
+}
+
 // (lane PAY1): on gang g's lists, the set the bill 0x6D3B20 and the hits 0x6D3E70 /
 // 0x6D40A0 walk: the two specialists, both lieutenant lists with each one's three lists
 // and their crews, and the lists +0x13C / +0x15C / +0x1BC. A person of the gang's code
@@ -754,6 +908,30 @@ inline bool on_gang_lists(const Entity& e, int g) {
     if (e.kind != EntityKind::Person || e.gang != g || e.no_employer || e.raw_tag == 31)
         return false;
     return (e.raw_tag >= 26 && e.raw_tag <= 31) || e.source_section == 0xFF;
+}
+
+// / (GW10): the man's list is owned by a
+// retired record (Entity::detached), so no walk from the command reaches him. Retail's lists
+// hang off their owners: a +0x1A0 / +0x1E0 / +0x1C0 man on his lieutenant's lists, a +0x114
+// man on his head's, and a head's +0x114 through the head on his lieutenant's +0x1C0. A record
+// taken off +0xFC by 0x6D80A0 (0x406EC4, no vt+0x158) or re-made by the +0x1BC arm of
+// 0x6CFB30 (no vt+0x158) keeps those lists, and every list walk (the bill
+// 0x6D3B20, the hits 0x6D3E70 / 0x6D40A0, the weekly 0x6CFB30, the planner's +0x13C) misses
+// them. The recode's lists are its links: the crew link (+0xBC), the head link (+0x114 owner)
+// or the live squad naming a retired record, or a head link naming a head whose crew link does.
+inline bool on_retired_record(const Entity& e, const std::vector<Entity>& all) {
+    const auto retired = [&](std::uint32_t i1) {
+        return i1 != 0 && i1 <= all.size() && all[i1 - 1].detached;
+    };
+    if (retired(e.crew_leader_index1) || retired(e.head_index1) || retired(e.squad_leader1))
+        return true;
+    return e.head_index1 != 0 && e.head_index1 <= all.size() &&
+           retired(all[e.head_index1 - 1].crew_leader_index1);
+}
+
+// on_gang_lists with the lists' owners: a man stranded on a retired record is on none.
+inline bool on_gang_lists(const Entity& e, int g, const std::vector<Entity>& all) {
+    return on_gang_lists(e, g) && !on_retired_record(e, all);
 }
 
 // The men whose weekly banks a +0x180 box. 0x48E140 (the 0x284 weekly, vt+0x50
@@ -786,7 +964,7 @@ inline std::int32_t bank_team_box(Entity& e, bool underpaid, int block) {
 // calls it with -2 for a settled leaver while he is still on his list.
 inline void gang_lists_loyalty_add(std::vector<Entity>& all, int g, int delta) {
     for (Entity& e : all) {
-        if (!e.alive || !on_gang_lists(e, g)) continue;
+        if (!e.alive || !on_gang_lists(e, g, all)) continue;
         const int v = static_cast<int>(e.loyalty) + delta;
         e.loyalty = static_cast<std::uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v);
     }
@@ -798,7 +976,7 @@ inline void gang_lists_loyalty_add(std::vector<Entity>& all, int g, int delta) {
 inline long long gang_list_wage_bill(const std::vector<Entity>& all, int g) {
     long long bill = 0;
     for (const Entity& e : all)
-        if (e.alive && on_gang_lists(e, g)) bill += static_cast<std::int16_t>(e.wage);
+        if (e.alive && on_gang_lists(e, g, all)) bill += static_cast<std::int16_t>(e.wage);
     return bill;
 }
 

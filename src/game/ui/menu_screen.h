@@ -37,6 +37,7 @@
 
 namespace goc::platform {
 class AudioSystem;
+class Vfs;
 class Window;
 struct InputFrame;
 }  // namespace goc::platform
@@ -174,10 +175,11 @@ struct MenuState {
     // LMB-held state for the pressed button face (mirrors
     // the retail owner-draw ODS_SELECTED branch, 0x642E40).
     bool lmb_down = false;
-    // Transient page status line ("CONTINUE FAILED - ...")
-    // drawn on the framed plate while status_t > 0 — the recode's
-    // stand-in for the original's message furniture; failures were
-    // previously stderr-only and pixel-invisible.
+    // Transient page status line drawn on the framed plate while status_t > 0.
+    // Retail has no load-failure message; the plate carries only the
+    // kept features: DL1's data-table banner, MAN1's F9 manual failure, and
+    // the Overview "deck missing" line (a CHOICE: retail's dead screen would
+    // be a soft lock).
     std::string status;
     double status_t = 0.0;
     // Page-entry snapshots for the H8/I7 Cancel-restore semantics.
@@ -185,6 +187,14 @@ struct MenuState {
         bk_sg_territory = 100;
     bool bk_sound = true, bk_cd = true, bk_mouse = false;
     bool bk_vsync = true;                    // (I7 Cancel)
+    // SP_MMX (dword_902738 high byte; 0x648950) is a live
+    // toggle on page 9 (frame 13 / 14, snapshot + Cancel + Restore Defaults
+    // = 1). The Main-page badge (Menu Buttons frame 10 at 9,434) is latched
+    // ONCE per process from SP_MMX and CPUID (dword_7A45C8, 0x729EF0) and does
+    // not follow the toggle until the next launch.
+    bool opt_mmx = true;
+    bool bk_mmx = true;
+    bool mmx_badge = false;
     int bk_gender = 0;                       // R6 (rides the R1 snapshot)
     // R1/R2 (E16/F14): Change Details + Game Options run the same
     // snapshot-on-enter / restore-and-re-persist-on-Cancel model (the
@@ -213,6 +223,18 @@ struct MenuState {
     // too); Cancel restores mode first, THEN the windowed size.
     bool bk_win_fs = false;
 };
+
+// The settings summary text 0x63AC90 builds (the 1000-byte buffer): the sentence by
+// gametype (0x7B5B58 / 0x7B5B84 / 0x7B5BE8 / 0x7B5C50), then "\n\nScreen Resolution=%s\n"
+// (0x7B5CD8), "Economy=%s\n" (0x7B5D08) and "Opponents=%s" (0x7B5D38; no trailing newline).
+// Economy: 0 Weak / 1 Normal / else Strong; opponents: 0..2 / else Random (retail's else-arms).
+// An unknown gametype writes no sentence (retail leaves the buffer unwritten; unreachable).
+std::string settings_summary_text(const MenuState& ms, int res_w, int res_h);
+// The stock STATIC SS_LEFT painter 0x6427B0 -> CallWindowProc (word wrap at the control
+// width, '\n' = a line break, an empty paragraph = a blank line). `measure` = text width in px.
+std::vector<std::string> wrap_static_lines(
+    const std::function<int(const std::string&)>& measure, const std::string& text,
+    int width_px);
 
 // One menu widget (the owner-draw record of the paint pass): its rect in
 // WINDOW px + what the original control looked like. The interaction
@@ -254,11 +276,8 @@ struct MenuWidget {
 // at-black hooks run INSIDE the deferred page swap, where the inline code
 // ran inside its fade_transition.
 struct MenuHooks {
-    // Resume the warm session (ESC on Main / Continue): at black. `esc`
-    // picks the log line ("RESUME (ESC)" vs "RESUME").
-    std::function<void(bool esc)> resume;
-    // The cold Continue chain (newest autosave, then the newest original
-    // slot; the failure status on the page): at black.
+    // The Continue chain (the slot-12 file only; the failure status on the
+    // page): at black.
     std::function<void()> continue_cold;
     // start_scene(pick): at black.
     std::function<void(const std::string& pick)> start;
@@ -271,19 +290,34 @@ struct MenuHooks {
     std::function<bool()> hof_clear;
     // The leader's DEFAULT_GENDER voice set (barks/screams/refusals).
     std::function<void(bool female)> leader_female;
+    // The retail ICS sprite-check MessageBoxA (MB_OK, no icon).
+    std::function<void(const std::string& title, const std::string& text)>
+        message_box;
 };
+
+// (0x635480 @0x635857-@0x635927): the main-page build checks the
+// byte sizes of the 640 and 800 Interface\LieutenantsRightScreen.spr
+// (0x5D394 / 0x8FF1A) and raises "ICS Update Error" on a mismatch. Returns the
+// box text when either file has the wrong size, else empty. A missing file
+// is retail's crash (fopen NULL -> __fileno faults): not ported, the file is
+// skipped (the asset loader already logs it) - the one divergence.
+inline constexpr std::uintmax_t kIcsSize640 = 0x5D394;   // 381,844
+inline constexpr std::uintmax_t kIcsSize800 = 0x8FF1A;   // 589,594
+std::string ics_sprite_problem(const platform::Vfs& vfs);
+// CPUID.1:EDX bit 23 (0x7688E0): true on every x86 / x86-64 host.
+bool host_has_mmx();
+// The page-18 nav gate (0x63BD00): the buttons are built only when the
+// narration handle exists and has stopped.
+constexpr bool brief_gate(bool voice_live, bool playing) { return voice_live && !playing; }
 
 class MenuScreen final : public Screen {
 public:
     // `hof` / `hof_highlight` = the Hall of Fame records + the newest
     // personal row (read live; the session's scorer owns them);
-    // `session_live` = a session is running (Continue resumes it, ESC on
-    // Main returns to it).
     MenuScreen(const AppContext& app, MenuCatalog& catalog,
                PageTransitions& transitions, DisplayModes& display,
                platform::AudioSystem& audio, UiCues& cues,
-               const std::vector<HofRecord>& hof, const int& hof_highlight,
-               const bool& session_live);
+               const std::vector<HofRecord>& hof, const int& hof_highlight);
 
     MenuState state;
     MenuHooks hooks;
@@ -293,10 +327,16 @@ public:
     // dumps lay out and draw without one.
     void attach_window(platform::Window& window) { window_ = &window; }
 
+    // The ICS sprite check of the page-1 build (0x635480); runs on
+    // every Main entry and once at boot (the app calls it after the hooks).
+    void ics_check();
+
     // Per-frame timers (the status plate, the caret blink) + the page-18
     // narration watch (Menu_frameTick 0x63BD00: the nav buttons build the
     // frame the slide's voice finishes draining).
     void tick(double dt);
+    // The OS double-click time / rectangle the list rows test a second press against (tests).
+    void set_double_click(unsigned ms, int cx, int cy) { dbl_ms_ = ms; dbl_cx_ = cx; dbl_cy_ = cy; }
     // The frame's widget list (one per frame, after tick()).
     void layout(const FrameContext& fc) override;
     // The frame's input against this frame's layout: ESC (the parent-page
@@ -371,6 +411,9 @@ public:
                                         const assets::HeadsCatalog* heads,
                                         std::uint32_t seed);
 
+    // A failed load / continue lands on the rebuilt main page (0x72AC00 -> 0x634B20 case 4 -> 0x635480).
+    void return_to_main() { to_page_now(MenuPage::Main); }
+
 private:
     // Page navigation preserving the leader-name/options state.
     void to_page_now(MenuPage p);
@@ -412,7 +455,6 @@ private:
     UiCues& cues_;
     const std::vector<HofRecord>& hof_;
     const int& hof_highlight_;
-    const bool& session_live_;
     platform::Window* window_ = nullptr;
 
     std::vector<MenuWidget> items_;
@@ -420,6 +462,18 @@ private:
     // read it; the widget actions take no arguments) + the frame size the
     // layout was built for (the caret placement's text scale).
     float click_x_ = 0.0f, click_y_ = 0.0f;
+    // (LBN_DBLCLK, 0x63C090): the list's last press, for the OS listbox's
+    // double-click test (time + rectangle). The clock runs on tick(); a page build is a new
+    // listbox window, so to_page_now resets the press.
+    double clock_ = 0.0;
+    struct ListPress {
+        bool valid = false;
+        double t = 0.0;
+        float x = 0.0f, y = 0.0f;
+        int row = -1;
+    } list_press_;
+    unsigned dbl_ms_ = 500;            // GetDoubleClickTime() (0x764AF7), read once
+    int dbl_cx_ = 4, dbl_cy_ = 4;      // SM_CXDOUBLECLK / SM_CYDOUBLECLK
     // The client size (a big window renders the menu at a logical size).
     int res_w(int fb) const;
     int res_h(int fb) const;
@@ -434,6 +488,8 @@ private:
     std::optional<data::TutorialPageList> brief_deck_;
     std::optional<assets::Bmp8> brief_slide_bmp_;
     int brief_slide_idx_ = -1;
+    // The narration handle is live (0x7301E0 wrote it, +0x11E8 != -1).
+    bool brief_voice_live_ = false;
 };
 
 }  // namespace goc::game::ui

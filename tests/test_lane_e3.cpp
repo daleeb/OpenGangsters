@@ -216,6 +216,9 @@ std::optional<Raided> e3_raid_a_head_with_crew(goc::core::World& w, bool police_
         all[i].squad.clear();
         all[i].squad_leader1 = 0;
     }
+    // Re-stage: the head stands on the cell from the dispatch, which flags
+    // him (0x4F6ED0 @0x4F72E4-@0x4F7330); the raid's work no longer does. The crew are not on it.
+    all[r.man].wanted = true;
     Entity& head = all[r.man];
     head.raw_tag = 28;
     head.type_index = 28;
@@ -252,7 +255,12 @@ std::optional<Raided> e3_raid_a_head_with_crew(goc::core::World& w, bool police_
         all[r.man].fine_row = static_cast<std::uint16_t>(r.host->fine_row);
         w.debug_run_ticks(1);
         const auto& sqs = w.raid_squads().squads();
-        if (sqs.empty() || sqs.front().phase != RaidSquadPhase::Execute) return r;
+        if (sqs.empty() || sqs.front().phase != RaidSquadPhase::Execute) {
+            // Lane squads r17 re-pin: these pins read the station walk and bank (0x583DC0 case 1's else arm,
+            // @0x5841DA, a detail with no car +0xB4); the car's wait is pinned in test_lane_squads17.cpp.
+            w.fbi_detail_cars_mutable().clear();
+            return r;
+        }
     }
     return std::nullopt;
 }
@@ -285,7 +293,24 @@ GOC_TEST(e3_submit_holds_the_crew_and_drops_their_guns) {
         EXPECT(!m.custody);
         EXPECT_EQ(m.escort_officer, off1);
         EXPECT_EQ(static_cast<int>(m.weapon), 0);
-        EXPECT(!(q && q->has_current()));
+        // 0x4D9FB0 0x49A530: kind zero
+        // carries the holder's Stop under the walk to the ring.
+        EXPECT(q && q->has_current() && q->current()->kind == OrderKind::GoTo);
+        int count = 0;
+        std::uint32_t holder = 0;
+        EXPECT(w->orders().stop12_hold_of(c));
+        EXPECT(w->orders().stop12_of(c, count, holder));
+        EXPECT_EQ(count, 12000);
+        EXPECT_EQ(holder, off1);
+    }
+    // Only the empty goal list parks as kind four (0x516A70).
+    // Release both holds, then check the parked orders.
+    for (std::size_t c : r->crew) w->entities_mutable().all_mutable()[c].arrested = false;
+    w->debug_run_ticks(2);
+    for (std::size_t c : r->crew) {
+        EXPECT(!w->orders().stop12_hold_of(c));
+        const goc::core::OrderQueue* q = w->orders().queue(c);
+        EXPECT(q && q->has_current() && q->current()->kind == OrderKind::Stand);
     }
 }
 
@@ -351,6 +376,10 @@ GOC_TEST(e3_fbi_weekly_delivers_the_crew_to_the_case) {
     const auto& all = w->entities().all();
     EXPECT(!all[r->man].custody);
     EXPECT(escort_officer_of(*w) != 0);
+    // Re-pin: 0x723E50 keeps the row-57 case only on a GetType-2 cell (an
+    // illegal premises, as the live install 0x556110 / World::install_illegal writes it);
+    // e3_install_premises staged it on the business cell as it was.
+    r->host->type = 2;
     w->debug_run_justice_weekly();
     const goc::core::CrimeEvent* c = crime_of(*w, r->case_serial);
     EXPECT(all[r->man].custody);

@@ -14,6 +14,7 @@
 #include "core/sim/save_state.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -263,25 +264,20 @@ GOC_TEST(ai12b_consider_attack_flee_or_kill) {
     const Order* o = current(w, f.boss);
     EXPECT(o != nullptr);
     if (!o) return;
-    // The flee is the 0x5DBF30 goal (start_flee) — the
-    // auto-issued no-distract GoTo preempting the 0x4CB790 host (planned +
-    // no-distract, aimed at the same end point), flee_from1 = the cop.
+    // / carry r12: the flee is the 0x5DBF30 goal (start_flee), retail's straight run
+    // (0x5D2740 case 5) pushed on the host order's goal list: the 0x4CB790 host (planned +
+    // no-distract + the flee-host mark, dest words 0 / 0) stays the current order, nothing is
+    // preempted (no auto GoTo, nothing pending), flee_from1 = the cop.
     EXPECT(o->kind == OrderKind::GoTo);
     EXPECT((o->flags & goc::core::kOrderNoDistract) != 0);
-    EXPECT((o->flags & goc::core::kOrderAutoIssued) != 0);
-    EXPECT(o->dest_col < all[f.boss].fine_col);   // away from the cop
+    EXPECT((o->flags & goc::core::kOrderPlanned) != 0);
+    EXPECT((o->flags & goc::core::kOrderFleeHost) != 0);
+    EXPECT((o->flags & goc::core::kOrderAutoIssued) == 0);
     EXPECT_EQ(all[f.boss].flee_from1, static_cast<std::uint32_t>(cop) + 1);
+    EXPECT(!all[f.boss].flee_walk);
     {
         const auto* q = w.orders().queue(f.boss);
-        EXPECT(q != nullptr && q->pending_count() == 1);
-        if (q && q->pending_count() == 1) {
-            const Order& h = q->pending().front();
-            EXPECT(h.kind == OrderKind::GoTo);
-            EXPECT((h.flags & goc::core::kOrderPlanned) != 0);
-            EXPECT((h.flags & goc::core::kOrderNoDistract) != 0);
-            EXPECT_EQ(h.dest_col, o->dest_col);
-            EXPECT_EQ(h.dest_row, o->dest_row);
-        }
+        EXPECT(q != nullptr && q->pending_count() == 0);
     }
     EXPECT_EQ(w.street_look_stats().flees, fl0 + 1);
     // A no-distract GoTo current → 0x4CB790 does nothing more.
@@ -341,6 +337,10 @@ GOC_TEST(sweep20_run_bit_walks_the_run_row) {
     auto& w = *f.w;
     auto& mv = w.movement();
     auto& all = people_of(w);
+    // Merge 195: 0x4C3DD0's idle arm (vt+0x4C of class 28 / 31 only) sends an orderless
+    // gang man home and cancels this test's own goto; the staged man is a hood (class 29), which does not take it.
+    all[f.boss].raw_tag = 29;
+    EXPECT(goctest::link_test_man(w, f.boss));
     mv.ensure_agent(f.boss);
     mv.set_controlled(f.boss, true);
     EXPECT(mv.order_goto(f.boss, f.col - 3, f.row));
@@ -412,6 +412,10 @@ GOC_TEST(regrade33_zone_byte_and_boulevard_run) {
         break;
     }
     if (fc < 0) { std::printf("  (skipped: no boulevard / median cell)\n"); return; }
+    // Merge 195: 0x4C3DD0's idle arm (class 28 / 31 only) sends an orderless gang man
+    // home and cancels this test's own goto; the staged man is a hood (class 29), which does not take it.
+    all[f.boss].raw_tag = 29;
+    EXPECT(goctest::link_test_man(w, f.boss));
     place(all[f.boss], fc - 2, fr);
     mv.ensure_agent(f.boss);
     mv.set_controlled(f.boss, true);

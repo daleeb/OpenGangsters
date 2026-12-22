@@ -1,10 +1,13 @@
 #include "core/move/driving.h"
+#include "core/orders/order_system.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 
+#include "core/entity/crew_list.h"
 #include "core/move/traffic.h"
+#include "core/move/traffic_mover.h"
 #include "core/sim/sim_log.h"
 
 namespace goc::core {
@@ -49,10 +52,6 @@ std::uint8_t heading_of(int dx, int dy) {
     return 8;
 }
 
-// Right-hand lane band on the cross axis while DRIVING (24/72 mid-asphalt
-// points — planNextStep 0x618360 / Route_assignLaneOffsets 0x5F3560).
-int lane_point(int dx, int dy) { return (dy > 0 || dx < 0) ? 72 : 24; }
-
 // THE parking pattern of the authored stock (every section-14/15 tag-13
 // record on all stock scenes): a STRAIGHT
 // lane cell, travel axis 48, cross axis 44/52 — the sub_610F50 road-
@@ -83,19 +82,24 @@ int cheb(int ac, int ar, int bc, int br) {
     return std::max(std::abs(ac - bc), std::abs(ar - br));
 }
 
-// typeRec+4 walk speed (cars A/C = 3 px/tick, B = 4).
-int car_speed(std::uint16_t type_index) { return type_index == 1 ? 4 : 3; }
-
 bool is_car(const Entity& e) {
     return e.kind == EntityKind::Vehicle && e.raw_tag == 13;
 }
 
 // KIT1: a gang's van (a tag-12 0x164 on a gang list: the sections 6-9 loader 0x4474A0 and
 // the buy 0x684660 make them). A person drives it as he drives a car (0x4BFEE0 boards the
-// list's vehicle whatever its class). Reduction: it moves at the car speed of type 0 (3 px;
-// the van's own type record 3, city+9479, is not read for its speed).
+// list's vehicle whatever its class). Its speed is its own type record 3 (city+9479, [4]): the
+// mover reads it (TrafficMoverWorld::type_of: tag 12 -> record 3; 0x610F50 L100 / 0x614E10 L84),
+// not car type 0's (gaptraffic r22; the stock bank's [4] is 3 on both).
 bool is_gang_van(const Entity& e) {
     return e.kind == EntityKind::Vehicle && e.raw_tag == 12 && e.gang >= 0;
+}
+
+// Lane trucks r2: a city van on no gang's list (the +0x23C vans 0x53B0A0 makes, a ledger
+// truck once taken, 0x605EB0's new ones). The Export man's +0x154 holds one after his order
+// (0x4CB340 @0x4CB54B, never put back), and 0x4C5810 boards whatever that slot names.
+bool is_city_van(const Entity& e) {
+    return e.kind == EntityKind::Vehicle && e.raw_tag == 12 && e.gang < 0;
 }
 
 // The police classes (tags 17..20, World::is_police): the riders World puts
@@ -159,20 +163,23 @@ bool DrivingSystem::ambient_traffic(const Entity& e, const CityGrid& grid) {
     // TrafficSystem::bind's adoption (neutral tag 12 / 13, not the police fleet) less the
     // parked scenery anchor() leaves off the roadway.
     if (e.kind != EntityKind::Vehicle || (e.raw_tag != 13 && e.raw_tag != 12)) return false;
-    if (e.gang >= 0 || e.source_section == TrafficSystem::kPoliceSource) return false;
+    if (e.gang >= 0 || TrafficSystem::police_vehicle(e)) return false;
     return on_lane_net(grid.at(e.fine_col, e.fine_row));
 }
 
 
 bool DrivingSystem::hq_parking_cell(const EntityStore& entities, const CityGrid& grid,
                                     int col, int row, int& out_col, int& out_row,
-                                    int* last_col, int* last_row) {
-    // The +0x2C bits 0x80 / 0x40 / 0x20 (parked / reserved-next / carry claims): the
-    // recode's vehicle on the cell.
+                                    int* last_col, int* last_row, const TrafficMoverWorld* claims) {
+    // 0x6161E0: both lanes test +0x2C bits 5-7, including a
+    // reservation with no body on the cell. Before mover bind use placements.
     std::vector<std::uint32_t> veh_cells;
-    for (const Entity& e : entities.all())
-        if (e.kind == EntityKind::Vehicle) veh_cells.push_back(pack_cell(e.fine_col, e.fine_row));
+    if (!claims)
+        for (const Entity& e : entities.all())
+            if (e.kind == EntityKind::Vehicle && e.alive)
+                veh_cells.push_back(pack_cell(e.fine_col, e.fine_row));
     auto claimed = [&](int c, int r) {
+        if (claims) return (claims->claims_at_cell(c, r) & 0xE0u) != 0;
         const std::uint32_t key = pack_cell(c, r);
         return std::find(veh_cells.begin(), veh_cells.end(), key) != veh_cells.end();
     };
@@ -186,11 +193,12 @@ bool DrivingSystem::hq_parking_cell(const EntityStore& entities, const CityGrid&
 }
 
 bool DrivingSystem::park_new_car_at_hq(const EntityStore& entities, const CityGrid& grid,
-                                       int hq_col, int hq_row, Entity& car, IRng* rng) {
+                                       int hq_col, int hq_row, Entity& car, IRng* rng,
+                                       const TrafficMoverWorld* claims) {
     // vt+0x3C (0x5FA380 -> 0x614E10) with the command's +0x2D0: the 0x6161E0 spiral from
     // the HQ, then the subs and +0x4A by the lane code (seed_gang_garages' Y4 arm).
     int c = 0, r = 0, lc = hq_col, lr = hq_row;
-    const bool hit = hq_parking_cell(entities, grid, hq_col, hq_row, c, r, &lc, &lr);
+    const bool hit = hq_parking_cell(entities, grid, hq_col, hq_row, c, r, &lc, &lr, claims);
     if (!hit) {
         // 0x614E10 L53 ignores the return; v29 / v30 is the last position.
         c = lc;
@@ -215,91 +223,6 @@ bool DrivingSystem::park_new_car_at_hq(const EntityStore& entities, const CityGr
     car.sub_y = static_cast<std::int8_t>(sy);
     car.facing = face;
     if (rng) (void)rng->next_u32();   // 0x614E10 L170: rand(0x2F3) -> +0x60 bit 7
-    return true;
-}
-
-bool DrivingSystem::retail_car_target(const EntityStore& entities, std::size_t car_index,
-                                      int dest_col, int dest_row, IRng& rng,
-                                      CarTarget& out) const {
-    out = CarTarget{};
-    if (!grid_) return false;
-    const auto& all = entities.all();
-    if (car_index >= all.size()) return false;
-    const Entity& car = all[car_index];
-    // 0x617090: the car's current cell (+292) code. Off the lane codes the car
-    // is off-road (+96 |= 0x40) and retail sets no target (+348 stays pending).
-    const Cell* cur = grid_->at(car.fine_col, car.fine_row);
-    if (!cur) return false;
-    switch (cur->shape) {
-        case 0: case 1: case 2: case 3: case 8: case 9: case 0xA: case 0xB: case 0x36:
-            break;
-        default:
-            return false;
-    }
-    // 0x6161E0 LABEL_109: the first step from +0x4A (the recode's 16-facing
-    // car pose: 0 north, n/4 = 4 east, n/2 = 8 south, 3n/4 = 12 west); another
-    // facing takes the current cell's code; a code without a direction (0x36)
-    // draws rand(0x2F5) & 1 for the axis, then rand(0x2F6) / rand(0x2F7) & 1
-    // for the sign (0 -> -1).
-    int dx = 0, dy = 0;
-    spiral_first_step(car.facing, cur, rng, dx, dy);
-    // Claims (+0x2C 0x80 / 0x40 / 0x20): a vehicle on the cell, the other
-    // journeys' targets (their cars' +300: 0x618360 / 0x617090 set 0x40, and
-    // 0x20 on a mounted car) and, the ambient cars' trip targets
-    // (0x618360 from 0x6121F0 sets 0x40 on them too). This car's own old
-    // target is cleared first (0x617090), so its journey's is not a claim.
-    std::vector<std::uint32_t> claims;
-    for (const Entity& e : all)
-        if (e.kind == EntityKind::Vehicle) claims.push_back(pack_cell(e.fine_col, e.fine_row));
-    const auto car1 = static_cast<std::uint32_t>(car_index) + 1;
-    for (const Journey& j : journeys_)
-        if (j.car1 != car1 &&
-            (j.stage == Journey::Stage::Drive || j.stage == Journey::Stage::Alight))
-            claims.push_back(pack_cell(j.park_col, j.park_row));
-    if (traffic_) traffic_->trip_target_claims(claims);
-    auto claimed = [&](int c, int r) {
-        const std::uint32_t key = pack_cell(c, r);
-        return std::find(claims.begin(), claims.end(), key) != claims.end();
-    };
-    int fc = dest_col, fr = dest_row, lc = dest_col, lr = dest_row;
-    out.found = parking_spiral(*grid_, dest_col, dest_row, dx, dy, claimed, fc, fr, lc, lr);
-    if (!out.found) {
-        // Retail keeps the last spiral position as the target (0x617090)
-        // and runs the door / lane fix-ups 0x60C0D0 and 0x607B10 on it unconditionally
-        //The start's subs (the destination's, 48 / 48) carried (0x6161E0 L84).
-        // Off the map retail reads a null cell (0x607B10): the plain return stays.
-        out.col = lc;
-        out.row = lr;
-        if (lc >= 0 && lr >= 0 &&
-            grid_->at(static_cast<std::uint32_t>(lc), static_cast<std::uint32_t>(lr))) {
-            CarPos cp;
-            cp.x = lc;
-            cp.y = lr;
-            (void)door_point_60c0d0(*grid_, cp, rng);
-            lane_point_607b10(*grid_, cp, rng);
-            out.col = cp.x;
-            out.row = cp.y;
-            out.sub_x = cp.sub_x;
-            out.sub_y = cp.sub_y;
-        }
-        return true;
-    }
-    out.col = fc;
-    out.row = fr;
-    // 0x6161E0's tail sets the subs from the found cell's code; 0x617090 then
-    // runs 0x60C0D0 (a no-op on a type-0 cell) and 0x607B10, which draws
-    // rand(0x275) and rand(0x276) for random subs, then (the cell is not code
-    // 20) sets the same subs from the code again.
-    const Cell* t = grid_->at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr));
-    (void)rng.next_u32();   // rand(0x275)
-    (void)rng.next_u32();   // rand(0x276)
-    switch (t ? t->shape : 0xFF) {
-        case 0: case 8: out.sub_x = 72; out.sub_y = 24; break;
-        case 1: case 9: out.sub_x = 24; out.sub_y = 72; break;
-        case 2: case 0xA: out.sub_x = 72; out.sub_y = 72; break;
-        case 3: case 0xB: out.sub_x = 24; out.sub_y = 24; break;
-        default: break;
-    }
     return true;
 }
 
@@ -334,7 +257,7 @@ std::size_t DrivingSystem::seed_gang_garages(
         const std::vector<AuthoredCar>* list =
             (authored && g < authored->size()) ? &(*authored)[g] : nullptr;
         std::size_t kth = 0;   // this gang's seeded cars so far (the list entry)
-        auto place = [&](int c, int r, int sx, int sy, std::uint8_t face) {
+        auto place = [&](int c, int r, int sx, int sy, std::uint8_t face, std::uint8_t gap54 = 0) {
             Entity e;
             e.id = 0xFDA00000u + static_cast<std::uint32_t>(g * 16 + spawned);
             e.kind = EntityKind::Vehicle;
@@ -350,6 +273,10 @@ std::size_t DrivingSystem::seed_gang_garages(
                 e.raw_tag = a.tag;
                 e.type_index = a.tag == 13 ? a.model : 0;
                 e.sprite_row = a.sprite_row;
+                // 0x4474A0 constructs the car, THEN loads its PCORE. Both
+                // 0x5FA1D0 L18 and 0x606030 L13 call 0x610430, replacing
+                // the ctor's rand(0x2EB) nibble before vt+0x3C. No session draw.
+                gap54 = a.gap54;
             }
             ++kth;
             e.fine_col = static_cast<std::uint16_t>(c);
@@ -357,6 +284,7 @@ std::size_t DrivingSystem::seed_gang_garages(
             e.sub_x = static_cast<std::int8_t>(sx);
             e.sub_y = static_cast<std::int8_t>(sy);
             e.facing = face;
+            e.ctor_gap54 = gap54;
             entities.add(e);
             veh_cells.push_back(pack_cell(c, r));
             ++spawned;
@@ -370,10 +298,14 @@ std::size_t DrivingSystem::seed_gang_garages(
         // No cell in 10,000 steps (retail parks off the walk's end): the lane berth (CHOICE).
         // No break on a miss (0x614E10 parks at the spiral's last position), and one
         // rand(0x2F3) per car. Only an off-map last position (retail crashes) falls to the berths.
+        // 0x6CC190 news each car (0x403B9D -> 0x60FCA0:
+        // rand(0x2EB), +0x54 bits 3-6) before vt+0x3C (0x614E10's rand(0x2F3)). The authored-list
+        // cars (0x4474A0: the saved nibble, see place) and the berth stand-in draw nothing from rng.
         while (hq_spiral && need > 0) {
             Entity tmp;
+            const std::uint8_t gap54 = rng ? ctor_gap54_of(rng->next_u32()) : std::uint8_t{0};
             if (!park_new_car_at_hq(entities, grid, gd.hq_col, gd.hq_row, tmp, rng)) break;
-            place(tmp.fine_col, tmp.fine_row, tmp.sub_x, tmp.sub_y, tmp.facing);
+            place(tmp.fine_col, tmp.fine_row, tmp.sub_x, tmp.sub_y, tmp.facing, gap54);
         }
         // Berths: deterministic spiral around the HQ over STRAIGHT lane
         // cells, parked at the kerb-side band facing along the lane — the
@@ -430,11 +362,11 @@ void DrivingSystem::count_abort(int cause, const Journey& j,
     const Entity* car =
         (j.car1 > 0 && j.car1 <= all.size()) ? &all[j.car1 - 1] : nullptr;
     sim_log("journey abort: %s stage %d age %d person (%d,%d) car (%d,%d) "
-            "dest (%u,%u) route-left %zu",
+            "dest (%u,%u)",
             abort_cause_name(cause), static_cast<int>(j.stage), j.ticks,
             p ? p->fine_col : -1, p ? p->fine_row : -1,
             car ? car->fine_col : -1, car ? car->fine_row : -1, j.dest_col,
-            j.dest_row, j.route.size());
+            j.dest_row);
 }
 
 void DrivingSystem::bind(EntityStore& entities, const CityGrid& grid) {
@@ -445,7 +377,7 @@ void DrivingSystem::bind(EntityStore& entities, const CityGrid& grid) {
     journeys_recalled = 0;
     for (int c = 0; c < kAbortCauseCount; ++c) abort_causes[c] = 0;
     driverless_moves = 0;
-    rebuild_road_index();
+    rebuild_river();
 
     auto& all = entities.all_mutable();
     // Bindings are transient: reset (the v13 overlay restores the journeys' riders).
@@ -466,7 +398,7 @@ void DrivingSystem::bind(EntityStore& entities, const CityGrid& grid) {
     veh_indices_.clear();
     for (std::size_t i = 0; i < all.size(); ++i) {
         const Entity& e = all[i];
-        if (!(is_car(e) || is_gang_van(e)) || e.source_section == TrafficSystem::kPoliceSource)
+        if (!(is_car(e) || is_gang_van(e)) || TrafficSystem::police_vehicle(e))
             continue;
         if (ambient_traffic(e, grid)) continue;
         veh_indices_.push_back(static_cast<std::uint32_t>(i));
@@ -484,131 +416,16 @@ void DrivingSystem::adopt_car(const EntityStore& entities, std::size_t i) {
     veh_prev_pos_.push_back(0xFFFFFFFFu);
 }
 
-void DrivingSystem::heal_parked_gang_cars(EntityStore& entities) {
-    // Self-heal parked GANG cars (garage berths + journey endings restored
-    // from a save, incl. pre-fix saves that left cars on junction corners
-    // or the boulevard tram cells): enforce the kerb pose, snapping the
-    // stranded ones to the nearest free lane berth. Root cause #1:
-    // this used to run INSIDE bind(), where every driver binding had just
-    // been reset — a mid-journey gang car (driving pose, driver restored
-    // only by the v13 overlay a few lines later) read as "parked" and was
-    // force-kerbed ~20 px off its true position on EVERY load, so the
-    // replay diverged from the continuous timeline on the first tick.
-    // Callers now run it AFTER the journey overlay (loader) / after the
-    // garage seeding (fresh boot), when driver_index1 is authoritative.
-    auto& all = entities.all_mutable();
-    for (std::uint32_t vi : veh_indices_) {
-        Entity& car = all[vi];
-        if (car.gang < 0 || !car.alive || car.driver_index1 != 0) continue;
-        // A riderless trip's car (person1 == 0) is mid-drive with no driver by
-        // design (0x460300 deleted only the man's order); it is not parked.
-        bool riderless = false;
-        for (const Journey& j : journeys_)
-            if (j.person1 == 0 && j.car1 == vi + 1) { riderless = true; break; }
-        if (riderless) continue;
-        if (!finalize_park(car)) (void)snap_car_legal(entities, car);
-    }
-    // Ride (ledger2 row 5): the raid-squad police fleet + the
-    // riders' aboard flags round-trip through the v13 (journey/entity) and
-    // v20 (squad registry) layers, so a mid-ride load RESUMES the ride
-    // coherently — nothing to heal here. (Police cars are excluded from
-    // veh_indices_ above by construction, so the gang-car kerb pass never
-    // touches them either.)
-}
-
-void DrivingSystem::rebuild_road_index() {
+void DrivingSystem::rebuild_river() {
     route_dirty_ = false;
-    road_.clear();
-    road_w_ = road_h_ = 0;
     if (!grid_) return;
-    road_w_ = static_cast<int>(grid_->fine_width());
-    road_h_ = static_cast<int>(grid_->fine_height());
-    road_.assign(static_cast<std::size_t>(road_w_) * road_h_, 0);
-    // The car route BFS 0x5F6880 refuses only a building cell and
-    // shapes 20, 41 and >= 0x38, so retail's cars cross a boulevard through
-    // its median (shapes 37..39) where the road runs over it. The ambient
-    // whitelist (TrafficSystem::drivable) fences the medians out, which cut
-    // every east-west road at the boulevard columns (Scene1: 157 and 177), so a
-    // journey could not reach the city's east. The router takes the median
-    // cells that carry the road-net bit (attr bit 1, the crossings) as
-    // drive-through cells, never park spots (lane_direction refuses them).
-    // Reduction: retail's other admitted shapes stay out (no recode car route
-    // needs them, and the one-way merge rules of 0x5F6880 are not ported).
-    for (const Cell& c : grid_->cells()) {
-        const bool crossing = c.type == 0 && c.shape >= 37 && c.shape <= 39 &&
-                              (c.attr & 2u) != 0;
-        if (TrafficSystem::drivable(&c) || crossing)
-            road_[static_cast<std::size_t>(c.fine_row) * road_w_ +
-                  c.fine_col] = static_cast<std::uint8_t>(0x80u | c.shape);
-    }
     river_ = RiverCourse::from_grid(*grid_);   // (0x606540 table)
 }
 
-// ---------------------------------------------------------------------------
-// Route planning (retail's planner 0x5F2F60, at boarding)
-// ---------------------------------------------------------------------------
-
-void DrivingSystem::target_claims(std::vector<std::uint32_t>& out) const {
-    for (const Journey& j : journeys_)
-        if (j.stage == Journey::Stage::Drive || j.stage == Journey::Stage::Alight)
-            out.push_back(pack_cell(j.park_col, j.park_row));
-}
-
-// The cars a journey has on the road (0x6121F0 L390 / L508: a car that left its cell holds no
-// +0x2C 0x80); the ambient resolve's spiral does not treat their cells as parked.
-void DrivingSystem::moving_cars(std::vector<std::uint32_t>& out) const {
-    for (const Journey& j : journeys_)
-        if ((j.stage == Journey::Stage::Drive || j.stage == Journey::Stage::Alight) && j.car1 != 0)
-            out.push_back(j.car1 - 1);
-}
-
-void DrivingSystem::plan_route(Journey& j, EntityStore& entities, IRng& rng) {
-    if (TrafficSystem::perf_enabled()) ++dperf_.plan_calls;
-    auto& all = entities.all_mutable();
-    const Entity& car = all[j.car1 - 1];
-    const int cc = car.fine_col, cr = car.fine_row;
-    j.route.clear();
-    j.park_col = static_cast<std::uint16_t>(cc);
-    j.park_row = static_cast<std::uint16_t>(cr);
-    // 0x617010 / 0x617090: the target +0x12C (the parking spiral from the
-    // order's destination). The off-road arm sets none: the car stays.
-    CarTarget t;
-    const bool has_target =
-        retail_car_target(entities, j.car1 - 1, j.dest_col, j.dest_row, rng, t);
-    std::vector<std::pair<int, int>> cells;
-    if (has_target && grid_) {
-        // 0x618360 (from 0x6121F0, route exhausted with the target not
-        // reached): the start heading from the car's cell code (else its
-        // facing), then 0x5F2F60 from the car's Pos6 to +0x12C, a4 = 0.
-        CarPos from;
-        from.x = cc;
-        from.y = cr;
-        from.sub_x = static_cast<std::uint8_t>(car.sub_x);
-        from.sub_y = static_cast<std::uint8_t>(car.sub_y);
-        int dx = 0, dy = 0;
-        route_start_heading(grid_->at(static_cast<std::uint32_t>(cc), static_cast<std::uint32_t>(cr)),
-                            car.facing, from, dx, dy);
-        CarPos to;
-        to.x = t.col;
-        to.y = t.row;
-        to.sub_x = t.sub_x;
-        to.sub_y = t.sub_y;
-        if (from.x != to.x || from.y != to.y) {
-            CarPlanner planner(*grid_, river_);
-            std::vector<CarRouteNode> nodes;
-            (void)planner.plan_segment(from, to, 0, dx, dy, nodes);
-            if (TrafficSystem::perf_enabled()) dperf_.plan_pops += planner.last_flood_pops;
-            if (!nodes.empty()) {
-                CarPlanner::expand_cells(cc, cr, nodes, cells);
-                j.park_col = static_cast<std::uint16_t>(to.x);
-                j.park_row = static_cast<std::uint16_t>(to.y);
-            }
-        }
-    }
-    if (cells.empty()) cells.emplace_back(cc, cr);
-    // j.route runs reversed: back() = the first target (the car's own cell).
-    for (auto it = cells.rbegin(); it != cells.rend(); ++it)
-        j.route.push_back(pack_cell(it->first, it->second));
+bool DrivingSystem::car_called(std::uint32_t car1) const {
+    if (!traffic_ || car1 == 0) return false;
+    const auto& calls = traffic_->rider_calls();
+    return std::find(calls.begin(), calls.end(), car1 - 1) != calls.end();
 }
 
 // ---------------------------------------------------------------------------
@@ -619,6 +436,29 @@ bool DrivingSystem::riding(std::size_t person_index) const {
     const std::uint32_t p1 = static_cast<std::uint32_t>(person_index) + 1;
     for (const Journey& j : journeys_)
         if (j.person1 == p1) return true;
+    return false;
+}
+
+int DrivingSystem::car_goal_sub_state(std::size_t person_index, std::uint32_t* car1) const {
+    const std::uint32_t p1 = static_cast<std::uint32_t>(person_index) + 1;
+    for (const Journey& j : journeys_) {
+        if (j.person1 != p1) continue;
+        if (car1) *car1 = j.car1;
+        switch (j.stage) {
+            case Journey::Stage::Board: return 1;
+            case Journey::Stage::Drive: return 2;
+            case Journey::Stage::Alight: return 3;
+            default: return 0;
+        }
+    }
+    if (car1) *car1 = 0;
+    return 0;
+}
+
+bool DrivingSystem::fetching(std::size_t person_index) const {
+    const std::uint32_t p1 = static_cast<std::uint32_t>(person_index) + 1;
+    for (const Journey& j : journeys_)
+        if (j.person1 == p1) return j.stage == Journey::Stage::WalkToCar;
     return false;
 }
 
@@ -634,8 +474,33 @@ void DrivingSystem::end_ride(EntityStore& entities, std::size_t person_index,
         all[person_index].vehicle_index1 = 0;
         all[person_index].aboard = false;
         movement.cancel_goto(person_index);
+        ++journeys_recalled;   // r17b: the rider's goal ended (order replaced / reset), counted
         journeys_.erase(journeys_.begin() + static_cast<std::ptrdiff_t>(k));
         return;
+    }
+}
+
+void DrivingSystem::unlink_staff_rider(EntityStore& entities, std::size_t person_index,
+                                      std::size_t car_index) {
+    auto& all = entities.all_mutable();
+    if (person_index >= all.size() || car_index >= all.size()) return;
+    Entity& p = all[person_index];
+    // The car's +28 list holds riders, not people still approaching the door.
+    if (!p.aboard || p.vehicle_index1 != car_index + 1) return;
+    Entity& car = all[car_index];
+    if (car.driver_index1 == person_index + 1) car.driver_index1 = 0;
+    p.aboard = false;
+    p.vehicle_index1 = 0;
+    for (auto it = journeys_.begin(); it != journeys_.end(); ++it) {
+        if (it->person1 != person_index + 1 || it->car1 != car_index + 1) continue;
+        // Keep the mover's part of a driver trip. A passenger owns no mover.
+        if (it->stage == Journey::Stage::Drive && !it->co_rider && !it->squad_head1) {
+            it->person1 = 0;
+        } else {
+            count_abort(kAbortRiderLost, *it, entities);
+            journeys_.erase(it);
+        }
+        break;
     }
 }
 
@@ -653,18 +518,22 @@ bool DrivingSystem::reset_trip(EntityStore& entities, std::size_t person_index,
         const bool limbo = car_ok && car_in_limbo(all[j.car1 - 1]);
         if (car_ok && all[j.car1 - 1].driver_index1 == p1) all[j.car1 - 1].driver_index1 = 0;
         ended = true;
-        if (car_ok && !limbo && j.stage == Journey::Stage::Drive) {
+        // Lane squads r11: a squad man's goal is his own (the head's trip is the head's); his
+        // end is just his goal gone, never a riderless trip.
+        if (car_ok && !limbo && j.stage == Journey::Stage::Drive && j.squad_head1 == 0) {
             // 0x460300 deletes the order (and with it the goal-10 in phase 2); the car is
-            // not touched, so it keeps its target and route, is still ticked from its list
-            // and parks alone (0x6121F0). Riderless: person1 0.
+            // not touched, so it keeps its target and route on the mover, is still ticked
+            // from its list and parks alone (0x6121F0 case 2). Riderless: person1 0.
             j.person1 = 0;   // counted when the trip finishes: completed (or reset if removed)
         } else {
             ++journeys_reset;
+            ++journeys_recalled;   // r17b: the order died (0x460300): a dropped trip is counted
             // WalkToCar / Board: the car never got a target (0x617010 runs at phase 1's
             // end, 0x4C3DD0 L756); a door request already made still opens. Alight: the
-            // car is at its target; only its settle remains. A limbo car's frozen trip
-            // ends with no continuation (it is never ticked).
-            if (car_ok && !limbo && j.stage == Journey::Stage::Alight) park_car_half(j, entities);
+            // car stands parked at its target. A limbo car's frozen trip ends with no
+            // continuation (it is never ticked).
+            if (car_ok && !limbo && j.stage == Journey::Stage::Alight && j.squad_head1 == 0)
+                park_car_half(j, entities);
             journeys_.erase(journeys_.begin() + static_cast<std::ptrdiff_t>(k));
         }
         break;
@@ -708,10 +577,9 @@ bool DrivingSystem::maybe_start_journey(EntityStore& entities,
                                         std::size_t person_index,
                                         std::uint16_t dest_col,
                                         std::uint16_t dest_row,
-                                        MovementSystem& movement,
-                                        bool any_gang_car) {
+                                        MovementSystem& movement) {
     if (!grid_) return false;
-    if (route_dirty_) rebuild_road_index();
+    if (route_dirty_) rebuild_river();
     auto& all = entities.all_mutable();
     if (person_index >= all.size()) return false;
     Entity& p = all[person_index];
@@ -767,42 +635,46 @@ bool DrivingSystem::maybe_start_journey(EntityStore& entities,
         if (!out) return false;   // sealed building: the executor handles it
     }
     std::size_t best_car = SIZE_MAX;
-    int best_d = kFetchDistCells + 1;
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        const Entity& c = all[i];
-        if (!(is_car(c) || is_gang_van(c)) || !c.alive) continue;
-        if (c.gang != p.gang) continue;
-        if (c.driver_index1 != 0) continue;   // taken / reserved
-        // KIT1 (GOCS v109): only a car on a person's list is driven. The gangster's travel
-        // 0x4C5810 boards his own car slot +0x154 (this[85]) and walks without one.
-        //Its writers: the schedule commit 0x48FF60 (L1242, @0x491589) -> 0x49C530, which deals
-        // the lieutenant's +0x220 cars (this[136]) to his schedule groups (record +20,),
-        // then himself (this[85]) and his +0x1C0 heads (
-        // +340); the muster 0x495C00 (L150 / L354) copies a group's car to its leader's
-        // +0x154; the loader 0x42F6F0; the clears 0x48DC70 / 0x49A530 / 0x496FF0. The garage
-        // +0x19C reaches a team only through the AI binding's pop (0x6D4690) or
-        // Give vehicle (0x683F10); 0x48FF60 runs for the human's teams too (0x6D6860 L128,
-        // the local gangs' weekly). So a garage car is nobody's, and a held car is its
-        // holder's team's: his and the men whose top crew head he is (the leader drives, the
-        // hoods ride his car, 0x6F22D0 case 0xA). 0x49C530 takes any class, the vans
-        // included. Reduction: the per-group deal (record +20) is not kept; any man of the
-        // team takes the nearest free one of the holder's cars.
-        if (!any_gang_car && (c.car_holder1 == 0 || c.car_holder1 == Entity::kCarNoList))
-            continue;
-        if (!any_gang_car) {
-            const auto me1 = static_cast<std::uint32_t>(person_index) + 1;
-            if (c.car_holder1 != me1 && crew_head_of(all, me1) != c.car_holder1) continue;
-        }
-        const int fetch = cheb(p.fine_col, p.fine_row, c.fine_col, c.fine_row);
-        if (fetch >= best_d) continue;
+    bool co_rider = false;
+    {
+        // (lane teamsched): the gangster's travel 0x4C5810 boards his own car slot
+        // +0x154 (this[85]) and walks without one; nothing in it reads a
+        // gang list or a distance to other cars. The slot's writers are the commit's deal
+        // 0x49C530 and the group head's copy in 0x495C00 (World::deal_team_cars /
+        // team_handout); a hood riding his head's car is 0x6F22D0 case 0xA (start_crew_riders).
+        // Reduction kept (named, as the lawyer's own-car travel below): the walk-component
+        // test stays (the recode's walk leg to an unreachable car would only re-issue;
+        // retail has no reachability test either, its walker would stand at a failed
+        // 0x564060). A car another man holds IS taken (r24, below).
+        // Only a 0x160 team-class record (class 28 / 31) has the field; a 0xCC hood walks.
+        const std::uint32_t s1 = p.raw_tag == 28 || p.raw_tag == 31 ? p.car_slot1 : 0;
+        if (s1 == 0 || s1 > all.size()) return false;   // no car: walk
+        const Entity& c = all[s1 - 1];
+        // The slot may name a city van (the Export's, left there by 0x4CB340 ph1).
+        if (!(is_car(c) || is_gang_van(c) || is_city_van(c)) || !c.alive) return false;   // gone: walk
+        // Lane gaptraffic r24 ((i); 0x4C5810, 0x4C5940): retail
+        // tests no driver. A car another man holds is taken all the same: he boards as a second
+        // rider and his 0x617010 replaces the trip (Journey::co_rider).
+        co_rider = c.driver_index1 != 0;
         int wc = 0, wr = 0;
-        if (!board_spot(c, wc, wr)) continue;         // no kerb to stand on
-        if (!movement.reachable(pc, pr, wc, wr)) continue;
-        best_car = i;
-        best_d = fetch;
+        if (!board_spot(c, wc, wr)) return false;
+        if (!movement.reachable(pc, pr, wc, wr)) return false;
+        best_car = s1 - 1;
     }
     if (best_car == SIZE_MAX) return false;   // no car: walk (0x4BFE00 :+0)
-    Entity& car = all[best_car];
+    int wc = 0, wr = 0;
+    if (!board_spot(all[best_car], wc, wr)) return false;
+    return stage_journey(entities, person_index, best_car, pc, pr, wc, wr, dest_col, dest_row,
+                         movement, co_rider);
+}
+
+bool DrivingSystem::stage_journey(EntityStore& entities, std::size_t person_index,
+                                  std::size_t car_index, int pc, int pr, int wc, int wr,
+                                  std::uint16_t dest_col, std::uint16_t dest_row,
+                                  MovementSystem& movement, bool co_rider) {
+    auto& all = entities.all_mutable();
+    Entity& p = all[person_index];
+    Entity& car = all[car_index];
 
     // The 0x4BFE00 gate (disasm 0x4BFE14..0x4BFE9C). Fine-unit deltas from
     // the destination (sub_60AC90 / sub_60ACC0: 96*dcell - sub + sub'); the
@@ -815,16 +687,22 @@ bool DrivingSystem::maybe_start_journey(EntityStore& entities,
 
     Journey j;
     j.person1 = static_cast<std::uint32_t>(person_index) + 1;
-    j.car1 = static_cast<std::uint32_t>(best_car) + 1;
+    j.car1 = static_cast<std::uint32_t>(car_index) + 1;
     j.dest_col = dest_col;
     j.dest_row = dest_row;
-    // No route here. Retail sets the car's target when the driver
-    // boards (0x4C3DD0 @0x4C457D -> 0x617010) and plans to it (0x618360 ->
-    // 0x5F2F60): plan_route at the Board stage's end.
+    j.co_rider = co_rider;
+    // No target here: retail hands the destination to the car's mover when the
+    // driver boards (0x4C3DD0 @0x4C457D -> 0x617010), at the Board stage's end.
 
     // Step out of a building first (the executors' pocket-ring exit) — onto
     // the walkable anchor the candidate scan validated reachability from.
-    if (!movement.walkable(p.fine_col, p.fine_row)) {
+    // Stage 2 (lane gaps1to1 r5): a building whose door the scan finds is
+    // walked out of: 0x4BFEE0's walk-to-door is 0x401B5E = 0x568870 case 0 -> 0x564060, whose
+    // start arm walks him to the door point first (L74; MovementSystem's exiting leg), so no
+    // set-down. A building with no door keeps the set-down (REDUCTION, named: 0x564060 then
+    // routes from inside the building, which the recode's planner cannot).
+    if (!movement.walkable(p.fine_col, p.fine_row) &&
+        !movement.door_start(p.fine_col, p.fine_row)) {
         p.fine_col = static_cast<std::uint16_t>(pc);
         p.fine_row = static_cast<std::uint16_t>(pr);
         p.sub_x = 48;
@@ -832,18 +710,124 @@ bool DrivingSystem::maybe_start_journey(EntityStore& entities,
     }
     // Walk leg to the car (0x4BFEE0's walk-to-door) — the boarding spot the
     // candidate scan resolved (car cell, or its kerb ring).
-    int wc = 0, wr = 0;
-    if (!board_spot(car, wc, wr)) return false;
+    // (0x4C5940, 0x4BFEE0, 0x75ED20): the door is picked NOW (0x615410 on his own
+    // Pos, the cursor moving on) and he walks to its point 0x615140; the Board stage starts when
+    // that walk is spent. Without a part table, or with the door point off the pavement or out of
+    // reach, he walks to the board spot as before (REDUCTION, named: the recode's walkers do not
+    // stand on the road cells a door point falls on).
+    if (tick_aux_ && tick_aux_->ready() && aux_vehicle(car) && !is_police_person(p)) {
+        j.door = aux_pick_door(car, p, *tick_aux_);
+        const DoorPoint d = door_point_615140(car, j.door, *tick_aux_);
+        if (d.col >= 0 && d.row >= 0 && movement.walkable(d.col, d.row) &&
+            movement.reachable(pc, pr, d.col, d.row)) {
+            wc = d.col;
+            wr = d.row;
+            j.door_walk = true;
+        }
+    }
     movement.ensure_agent(person_index);
-    if (!movement.order_goto(person_index, wc, wr)) return false;
+    if (!push_board_walk(j, p, car, wc, wr, movement)) return false;
 
     // Reservation = the schedule's car-to-team attach (flags84|=4 on buy):
     // the car is assigned before anyone sits in it.
-    car.driver_index1 = j.person1;
+    if (!co_rider) car.driver_index1 = j.person1;   // a second rider reserves nothing (r24)
     p.vehicle_index1 = j.car1;
     journeys_.push_back(std::move(j));
     ++journeys_started;
+    start_crew_riders(entities, person_index, movement);
     return true;
+}
+
+// (0x4C5940): the head's embark gives every man of his +0x114 list a goal 10 of
+// his own, in list order, wherever he is: his door (0x615410 on the HEAD's Pos, the cursor moving
+// on), his walk to its point (0x564060 from his own Pos). The man's journey is the squad man's
+// (start_squad_man_ride: boards when that walk is spent, hides, rides, steps out at his own door
+// at the arrival). REDUCTION: custody, dead and detached men have no live rider. The
+// separate Kidnap captive check follows the member scan in men_waiting_board.
+void DrivingSystem::start_crew_riders(EntityStore& entities, std::size_t head_index,
+                                      MovementSystem& movement) {
+    auto& all = entities.all_mutable();
+    if (head_index >= all.size() || is_police_person(all[head_index])) return;
+    const std::uint32_t head1 = static_cast<std::uint32_t>(head_index) + 1;
+    // The +0x114 list's order (crew_list: insertion order, GOCS v285), then any follower of the
+    // order system's squad the list does not name (REDUCTION, named: the recode's followers are
+    // the squad, a man outside it is on his own business and gets no goal).
+    std::vector<std::uint32_t> men = crew_list(all, head1);
+    men.erase(std::remove_if(men.begin(), men.end(),
+                             [&](std::uint32_t m1) { return all[m1 - 1].squad_leader1 != head1; }),
+              men.end());
+    for (const std::uint32_t m1 : all[head_index].squad)
+        if (std::find(men.begin(), men.end(), m1) == men.end()) men.push_back(m1);
+    for (const std::uint32_t m1 : men) {
+        if (m1 == 0 || m1 > all.size() || all[m1 - 1].squad_leader1 != head1) continue;
+        (void)start_squad_man_ride(entities, m1 - 1, head_index, movement);
+    }
+}
+
+// The head's alight waits for his men (0x4C3DD0): any rider journey of his still open.
+bool DrivingSystem::men_waiting_alight(std::uint32_t head1) const {
+    for (const Journey& j : journeys_)
+        if (j.squad_head1 == head1 && j.squad_head1 != 0) return true;
+    return false;
+}
+
+// (lane police2): the lawyer's travel. 0x75EC00 (thunk 0x405718; callers 0x75E0E0,
+// 0x75F940, 0x75FFF0) reads his car slot this[59] (+0xEC): with a car, when 0x6064C0 (the dest a
+// building, type 1..11) fails or he stands more than 1800 from the dest on an axis, a car more
+// than 1800 from the dest on an axis drives (0x40852B = 0x75ED20); so does 0x606670 (the river);
+// else the walk 0x401B5E. 0x75ED20 builds the type-10 goal on THAT car (+8 = this[59], +16 the
+// order's dest, +22 the seat 0x615410), and walks him to the seat's point 0x615140 wherever the car
+// stands. The slot is a single pointer: Give vehicle's lawyer arm (0x683F10 -> 0x4086E3 =
+// 0x531CF0) unlinks the garage car and stores it at +0xEC over the old one; the recode keeps his
+// cars by car_holder1, so the slot is the last one given (the highest car_seq). Reduction kept
+// (named): the walk-component test stays (the recode's walk leg to an unreachable car would
+// only re-issue). Lane gaptraffic r25: 0x75ED20 tests no driver (the goal's +8 :=
+// this[59], then the door and the walk), so a car another man holds is taken all the same: he
+// boards as a second rider (Journey::co_rider, as the gangster's travel since r24).
+bool DrivingSystem::maybe_start_own_car_journey(EntityStore& entities, std::size_t person_index,
+                                                std::uint16_t dest_col, std::uint16_t dest_row,
+                                                MovementSystem& movement) {
+    if (!grid_) return false;
+    if (route_dirty_) rebuild_river();
+    auto& all = entities.all_mutable();
+    if (person_index >= all.size()) return false;
+    const Entity& p = all[person_index];
+    if (p.kind != EntityKind::Person || !p.on_map() || (p.arrested && !p.held_standing))
+        return false;
+    if (p.gang < 0 || riding(person_index) || dest_col == 0xFFFF) return false;
+    const auto me1 = static_cast<std::uint32_t>(person_index) + 1;
+    std::size_t car = SIZE_MAX;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const Entity& c = all[i];
+        if (!(is_car(c) || is_gang_van(c)) || !c.alive || c.gang != p.gang ||
+            c.car_holder1 != me1)
+            continue;
+        if (car == SIZE_MAX || c.car_seq > all[car].car_seq) car = i;
+    }
+    if (car == SIZE_MAX) return false;   // no car in the slot: the walk
+    const bool co_rider = all[car].driver_index1 != 0 && all[car].driver_index1 != me1;   // r25
+    const auto walkable_near = [&](int c0, int r0, int& oc, int& orow) {
+        oc = c0;
+        orow = r0;
+        if (movement.walkable(oc, orow)) return true;
+        for (int rad = 1; rad <= 2; ++rad)
+            for (int dy = -rad; dy <= rad; ++dy)
+                for (int dx = -rad; dx <= rad; ++dx) {
+                    if (std::max(std::abs(dx), std::abs(dy)) != rad) continue;
+                    if (movement.walkable(c0 + dx, r0 + dy)) {
+                        oc = c0 + dx;
+                        orow = r0 + dy;
+                        return true;
+                    }
+                }
+        return false;
+    };
+    int pc = 0, pr = 0, wc = 0, wr = 0;
+    if (!walkable_near(p.fine_col, p.fine_row, pc, pr)) return false;
+    if (!walkable_near(all[car].fine_col, all[car].fine_row, wc, wr)) return false;
+    if (!movement.reachable(pc, pr, wc, wr)) return false;   // (named above)
+    return stage_journey(entities, person_index, car, pc, pr, wc, wr, dest_col, dest_row,
+                         movement, co_rider);
 }
 
 // The 0x4BFE00 gate above, and the police squad's move 0x744A70 (disasm
@@ -852,15 +836,15 @@ bool DrivingSystem::maybe_start_journey(EntityStore& entities,
 // destination is a building the walker already stands within 1800 of), or when
 // walker and destination are on opposite river banks (0x606670); else a walk.
 bool DrivingSystem::vehicle_wanted(const Entity& p, const Entity& car, int dest_col,
-                                   int dest_row) const {
+                                   int dest_row, int sub_x, int sub_y) const {
     if (!grid_) return false;
     const auto dx_from_dest = [&](const Entity& e) {
         return std::abs(96 * (static_cast<int>(e.fine_col) - dest_col) -
-                        48 + e.sub_x);
+                        sub_x + e.sub_x);
     };
     const auto dy_from_dest = [&](const Entity& e) {
         return std::abs(96 * (static_cast<int>(e.fine_row) - dest_row) -
-                        48 + e.sub_y);
+                        sub_y + e.sub_y);
     };
     const Cell* dcell = grid_->at(static_cast<std::uint32_t>(dest_col),
                                    static_cast<std::uint32_t>(dest_row));
@@ -885,33 +869,41 @@ bool DrivingSystem::start_squad_ride(EntityStore& entities,
                                      std::uint16_t dest_row,
                                      MovementSystem& movement) {
     if (!grid_) return false;
-    if (route_dirty_) rebuild_road_index();
+    if (route_dirty_) rebuild_river();
     auto& all = entities.all_mutable();
     if (person_index >= all.size() || car_index >= all.size()) return false;
     Entity& p = all[person_index];
     Entity& car = all[car_index];
     if (p.kind != EntityKind::Person || !p.on_map()) return false;
-    if (!is_car(car) || !car.alive) return false;
-    if (car.driver_index1 != 0) return false;   // already reserved/driven
+    // 0x582290 L58 / L121 name the detail's +0xB4 (a tag-12 van, 0x4F6ED0).
+    if ((!is_car(car) && !(is_city_van(car) && TrafficSystem::fbi_car_slot(car))) || !car.alive)
+        return false;
     if (riding(person_index)) return false;
     if (dest_col == 0xFFFF) return false;
+    // Lane gaptraffic r25 (0x744B60): the squad's car goal tests no driver (L47: +8 :=
+    // this[46], the squad's +0xB8, then the door and the walk). A car another man holds is boarded
+    // as a second rider (Journey::co_rider): nothing reserved, set down at his own door.
+    return start_squad_ride_walk(entities, person_index, car_index, dest_col, dest_row, movement,
+                                 car.driver_index1 != 0);
+}
 
+bool DrivingSystem::start_squad_ride_walk(EntityStore& entities, std::size_t person_index,
+                                          std::size_t car_index, std::uint16_t dest_col,
+                                          std::uint16_t dest_row, MovementSystem& movement,
+                                          bool co_rider) {
+    auto& all = entities.all_mutable();
+    Entity& p = all[person_index];
+    Entity& car = all[car_index];
     Journey j;
     j.person1 = static_cast<std::uint32_t>(person_index) + 1;
     j.car1 = static_cast<std::uint32_t>(car_index) + 1;
     j.dest_col = dest_col;
     j.dest_row = dest_row;
-    // No gang/distance gate - retail spawns + rides the police car
-    // UNCONDITIONALLY (0x4F73D0). The route is planned when the
-    // leader boards (plan_route: retail's target spiral from the site, then
-    // 0x5F2F60), as for every journey; the BFS park-cell search within
-    // Chebyshev 40 and its "park = the car's own cell -> no ride" guard are
-    // gone with it.
-
-    // The leader walks to the car's kerb ring (0x4BFEE0 walk-to-door) — the
-    // precinct fleet car is parked a few cells from the muster anchor, so
-    // this is the short "boards visibly" beat. Off-pavement / stepped-out
-    // starts resolve like the gang fetch's pocket exit.
+    // 0x582290 / 0x744B60: goal 10 is already installed
+    // before the door walk is attempted. If no leg can be built the
+    // police head starts its door wait from where he is.
+    const bool police = is_police_person(p);
+    bool can_walk = true;
     int pc = p.fine_col, pr = p.fine_row;
     if (!movement.walkable(pc, pr)) {
         bool out = false;
@@ -925,11 +917,14 @@ bool DrivingSystem::start_squad_ride(EntityStore& entities,
                         out = true;
                     }
                 }
-        if (!out) return false;
-        p.fine_col = static_cast<std::uint16_t>(pc);
-        p.fine_row = static_cast<std::uint16_t>(pr);
-        p.sub_x = 48;
-        p.sub_y = 48;
+        if (!out && !police) return false;
+        can_walk = out;
+        if (out) {
+            p.fine_col = static_cast<std::uint16_t>(pc);
+            p.fine_row = static_cast<std::uint16_t>(pr);
+            p.sub_x = 48;
+            p.sub_y = 48;
+        }
     }
     int wc = car.fine_col, wr = car.fine_row;
     if (!movement.walkable(wc, wr)) {
@@ -945,72 +940,293 @@ bool DrivingSystem::start_squad_ride(EntityStore& entities,
                         found = true;
                     }
                 }
-        if (!found) return false;
+        if (!found && !police) return false;
+        can_walk = can_walk && found;
+    }
+    // r23 (0x744B60, the police squad's car goal; the same shape as
+    // 0x4C5940, the Export head's): the door is picked on his own Pos (0x403C65 on
+    // this+1, the cursor moving on) and he walks to its point (0x402F54 -> 0x407068 =
+    // 0x615140), not to the board spot. Without a part table, or with the door point off the
+    // pavement or out of reach, he walks to the board spot (REDUCTION, named: the recode's
+    // walkers do not stand on the road cells a door point falls on). Lane squads r12: the
+    // squad's goal ends at its door point (sub-state 3).
+    if (tick_aux_ && tick_aux_->ready() && aux_vehicle(car)) {
+        j.door = aux_pick_door(car, p, *tick_aux_);
+        const DoorPoint d = door_point_615140(car, j.door, *tick_aux_);
+        if (d.col >= 0 && d.row >= 0 && movement.walkable(d.col, d.row) &&
+            movement.reachable(pc, pr, d.col, d.row)) {
+            wc = d.col;
+            wr = d.row;
+            j.door_walk = true;
+        }
     }
     movement.ensure_agent(person_index);
-    if (!movement.order_goto(person_index, wc, wr)) return false;
+    if (police && (!can_walk || !movement.reachable(pc, pr, wc, wr))) {
+        movement.cancel_goto(person_index);
+        j.stage = Journey::Stage::Board;
+        j.dwell = kDoorDwellTicks;
+    } else if (!push_board_walk(j, p, car, wc, wr, movement)) return false;
 
-    car.driver_index1 = j.person1;   // reserve the fleet car for this ride
+    if (!co_rider) car.driver_index1 = j.person1;   // reserve the fleet car for this ride (r25: a second rider reserves nothing)
+    j.co_rider = co_rider;
     p.vehicle_index1 = j.car1;
+    j.squad_lead = true;
     journeys_.push_back(std::move(j));
     ++journeys_started;
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Journey machine
-// ---------------------------------------------------------------------------
-
-bool DrivingSystem::finalize_park(Entity& car) const {
-    // Kerb-side settle (the authored stock's pose): straight lane cell,
-    // travel axis 48, cross axis at the right-hand 24/72 band, facing along
-    // the lane. Junction corners / boulevard 54 cells are not park spots.
-    const std::uint8_t code = road_at(car.fine_col, car.fine_row);
-    if (code == 0) return false;
-    int sx = 0, sy = 0;
-    std::uint8_t face = 0;
-    if (!lane_park_pose(code & 0x7F, sx, sy, face)) return false;
-    car.sub_x = static_cast<std::int8_t>(sx);
-    car.sub_y = static_cast<std::int8_t>(sy);
-    car.facing = face;
+// Lane trucks (rest): 0x4C5940, the Export's drive of the ledger van (see the
+// header). The walk leg and the stages are start_squad_ride's; the van is a tag-12 vehicle of no
+// gang (0x41DB30's van off +0x23C or a new 0x605EB0), stepped by 0x41DFA0, not by a list walk.
+bool DrivingSystem::start_export_ride(EntityStore& entities, std::size_t person_index,
+                                      std::size_t van_index, std::uint16_t dest_col,
+                                      std::uint16_t dest_row, MovementSystem& movement) {
+    if (!grid_) return false;
+    auto& all = entities.all_mutable();
+    if (person_index >= all.size() || van_index >= all.size()) return false;
+    Entity& p = all[person_index];
+    const Entity& van = all[van_index];
+    if (p.kind != EntityKind::Person || !p.on_map()) return false;
+    if (van.kind != EntityKind::Vehicle || !van.alive) return false;
+    if (riding(person_index) || dest_col == 0xFFFF) return false;
+    // Lane gaptraffic r25 (0x4C5940, read in r24: the type-10 goal on this[85] whatever the
+    // van does): a van another man holds is boarded as a second rider.
+    if (!start_squad_ride_walk(entities, person_index, van_index, dest_col, dest_row, movement,
+                               van.driver_index1 != 0))
+        return false;
+    start_crew_riders(entities, person_index, movement);   // 0x4C5940: his +0x114 men
     return true;
 }
 
-bool DrivingSystem::snap_car_legal(EntityStore& entities, Entity& car) const {
-    // Stranded car (aborted/overdue journey ended off the lane net): pull it
-    // to the nearest FREE straight-lane cell so it never blocks a junction
-    // or sits on the boulevard tram tracks.
-    for (int rad = 0; rad <= 6; ++rad) {
-        for (int dy = -rad; dy <= rad; ++dy) {
-            for (int dx = -rad; dx <= rad; ++dx) {
-                if (std::max(std::abs(dx), std::abs(dy)) != rad) continue;
-                const int c = car.fine_col + dx, r = car.fine_row + dy;
-                const std::uint8_t code = road_at(c, r);
-                if (code == 0) continue;
-                int sx = 0, sy = 0;
-                std::uint8_t face = 0;
-                if (!lane_park_pose(code & 0x7F, sx, sy, face)) continue;
-                bool taken = false;
-                for (const Entity& v : entities.all()) {
-                    if (&v == &car) continue;
-                    if (v.kind != EntityKind::Vehicle) continue;
-                    if (v.fine_col == c && v.fine_row == r) {
-                        taken = true;
-                        break;
+// Lane squads r11: goal 10 per man. 0x744B60 (vt+0xE8) gives the squad its car goal (+8 the car,
+// +16 the dest, +22 the door 0x615410) and then, for each +0x98 man, a goal 10 of his own on a
+// fresh record: his door and his walk (0x75ED20's shape). The head's journey is the squad's goal;
+// this is each man's. 0x4C5940, 0x744B60, 0x582290 push
+// the car goal BEFORE asking for the walk. A failed route leaves the door wait on top.
+bool DrivingSystem::start_squad_man_ride(EntityStore& entities, std::size_t man_index,
+                                         std::size_t head_index, MovementSystem& movement) {
+    if (!grid_) return false;
+    auto& all = entities.all_mutable();
+    if (man_index >= all.size() || head_index >= all.size() || man_index == head_index)
+        return false;
+    Entity& p = all[man_index];
+    if (p.kind != EntityKind::Person || !p.alive || p.custody || !p.on_map() || p.aboard)
+        return false;
+    const std::uint32_t head1 = static_cast<std::uint32_t>(head_index) + 1;
+    const Journey* hj = nullptr;
+    for (const Journey& j : journeys_)
+        if (j.person1 == head1 && j.squad_head1 == 0) hj = &j;
+    if (!hj || (hj->stage != Journey::Stage::WalkToCar && hj->stage != Journey::Stage::Board))
+        return false;
+    if (hj->car1 == 0 || hj->car1 > all.size()) return false;
+    const Entity& car = all[hj->car1 - 1];
+    if (!car.alive) return false;
+    const auto near_walkable = [&](int c0, int r0, int& oc, int& orow) {
+        oc = c0;
+        orow = r0;
+        if (movement.walkable(oc, orow)) return true;
+        for (int rad = 1; rad <= 2; ++rad)
+            for (int dy = -rad; dy <= rad; ++dy)
+                for (int dx = -rad; dx <= rad; ++dx) {
+                    if (std::max(std::abs(dx), std::abs(dy)) != rad) continue;
+                    if (movement.walkable(c0 + dx, r0 + dy)) {
+                        oc = c0 + dx;
+                        orow = r0 + dy;
+                        return true;
                     }
                 }
-                if (taken) continue;
-                car.fine_col = static_cast<std::uint16_t>(c);
-                car.fine_row = static_cast<std::uint16_t>(r);
-                car.sub_x = static_cast<std::int8_t>(sx);
-                car.sub_y = static_cast<std::int8_t>(sy);
-                car.facing = face;
-                return true;
+        return false;
+    };
+    int pc = 0, pr = 0, wc = 0, wr = 0;
+    const bool start = near_walkable(p.fine_col, p.fine_row, pc, pr);
+    bool walk = start && near_walkable(car.fine_col, car.fine_row, wc, wr) &&
+                movement.reachable(pc, pr, wc, wr);
+    if (walk && !movement.walkable(p.fine_col, p.fine_row)) {
+        p.fine_col = static_cast<std::uint16_t>(pc);
+        p.fine_row = static_cast<std::uint16_t>(pr);
+        p.sub_x = 48;
+        p.sub_y = 48;
+    }
+    movement.ensure_agent(man_index);
+    // Lane squads r12: 0x744B60 picks his door (0x403C65 on the SQUAD's Pos, the cursor
+    // moving on) when his goal is made and walks him to its door point 0x615140 (0x407068), not
+    // to the car's board spot. Without a part table, or with the door point off the pavement or
+    // out of reach, he walks to the board spot as before (reduction, named).
+    std::uint8_t door = 0xFF;
+    bool door_walk = false;
+    {
+        Entity& carm = all[hj->car1 - 1];
+        if (tick_aux_ && tick_aux_->ready() && aux_vehicle(carm)) {
+            door = aux_pick_door(carm, all[head_index], *tick_aux_);
+            const DoorPoint d = door_point_615140(carm, door, *tick_aux_);
+            if (start && d.col >= 0 && d.row >= 0 && movement.walkable(d.col, d.row) &&
+                movement.reachable(pc, pr, d.col, d.row)) {
+                wc = d.col;
+                wr = d.row;
+                walk = true;
+                door_walk = true;
             }
         }
     }
+    Journey j;
+    j.door = door;
+    j.door_walk = door_walk;
+    j.person1 = static_cast<std::uint32_t>(man_index) + 1;
+    j.car1 = hj->car1;
+    j.dest_col = hj->dest_col;
+    j.dest_row = hj->dest_row;
+    j.squad_head1 = head1;
+    // 0x4C5940 0x744B60 discard the prior walk and
+    // goal 10. Take all the head's fields before end_ride can move the vector.
+    end_ride(entities, man_index, movement);
+    if (!walk || !push_board_walk(j, p, car, wc, wr, movement)) {
+        movement.cancel_goto(man_index);
+        j.stage = Journey::Stage::Board;
+        j.dwell = kDoorDwellTicks;
+    }
+    p.vehicle_index1 = j.car1;   // his car goal's car (+8); the car's driver slot stays the head's
+    journeys_.push_back(std::move(j));
+    ++journeys_started;
+    return true;
+}
+
+bool DrivingSystem::push_board_walk(const Journey& j, const Entity& p, const Entity& car,
+                                     int col, int row, MovementSystem& movement) const {
+    int sx = 48, sy = 48;
+    if (j.door_walk && tick_aux_) {
+        const DoorPoint d = door_point_615140(car, j.door, *tick_aux_);
+        sx = d.sub_x;
+        sy = d.sub_y;
+    }
+    // . One latch per embark, not per man. The head and all its men are
+    // installed together. The first actual prefix consumes the mark, even when
+    // already flagged (0x4C5940 L42,74-79,139-144, shared [ebp-18h]).
+    bool mark = true;
+    if (j.squad_head1) {
+        // A replacement head was appended after any old, still pending
+        // walks. Stop at that head so those stale lists cannot consume
+        // the new call's [ebp-18h] before their own replacement.
+        for (auto it = journeys_.rbegin(); it != journeys_.rend(); ++it) {
+            const bool head = it->person1 == j.squad_head1;
+            if (!head && it->squad_head1 != j.squad_head1) continue;
+            if (it->person1 && !movement.board_walk_goals(it->person1 - 1).empty())
+                mark = false;
+            if (head || !mark) break;
+        }
+    }
+    if (!movement.order_board_walk(j.person1 - 1, p, col, row, sx, sy, mark)) return false;
+    if (drive_debug_enabled())
+        sim_log("board walk: #%u tag %d from %d,%d+%d,%d to %d,%d+%d,%d goals %zu mark %d",
+                j.person1, p.raw_tag, p.fine_col, p.fine_row, p.sub_x, p.sub_y, col, row, sx, sy,
+                movement.board_walk_goals(j.person1 - 1).size(), mark ? 1 : 0);
+    return true;
+}
+
+void DrivingSystem::copy_member_ride(EntityStore& entities, std::size_t head, std::size_t man,
+                                      MovementSystem& movement, IRng& rng) {
+    auto& all = entities.all_mutable();
+    if (journeys_.empty() || head == man || head >= all.size() || man >= all.size()) return;
+    const auto h1 = static_cast<std::uint32_t>(head) + 1;
+    const auto m1 = static_cast<std::uint32_t>(man) + 1;
+    Journey source;
+    for (const auto& j : journeys_)
+        if (j.person1 == h1 && (!j.squad_head1 || all[head].arrested)) source = j;
+    // 0x4C5810 goes straight to 0x4C5940. The recode's simultaneous
+    // order handoff at embark is only bookkeeping for the walk after alighting
+    // (0x4C3DD0). Keep each newly installed door in that one case.
+    if (source.person1 && source.ticks == 0)
+        for (const auto& j : journeys_)
+            if (j.person1 == m1 && j.squad_head1 == h1 && j.ticks == 0)
+                return;
+    if (drive_debug_enabled() && (source.person1 || riding(man)))
+        sim_log("board copy: #%u -> #%u car %u", h1, m1, source.car1);
+    end_ride(entities, man, movement);
+    if (!source.person1 || !source.car1 || source.car1 > all.size()) return;
+
+    // 0x5617B0,231-241 copies the walk flags, phase, car, destination
+    // and door. 0x565E40 prefixes the route to the first remaining walk.
+    Journey j;
+    j.person1 = m1;
+    j.squad_head1 = h1;
+    j.car1 = source.car1;
+    j.dest_col = source.dest_col;
+    j.dest_row = source.dest_row;
+    j.door = source.door;
+    j.stage = source.stage;
+    j.dwell = source.dwell;
+    Entity& p = all[man];
+    movement.ensure_agent(man);
+    movement.cancel_goto(man);
+    if (j.stage == Journey::Stage::WalkToCar) {
+        const auto goals = movement.board_walk_goals(head);
+        std::vector<MovementSystem::LaneGoal> lane;
+        // lane_far -> lane_chain handles 0x562990 L47 and both 0x565F00
+        // splices. Never roll the endpoint that carries the mark.
+        if (!goals.empty() && movement.lane_far(man, p.fine_col, p.fine_row, p.sub_x, p.sub_y,
+                                                goals, rng, lane) &&
+            lane.size() <= 255 && movement.order_goto(man, goals.back().x / 96, goals.back().y / 96)) {
+            movement.set_lane(man, lane);
+            j.door_walk = true;
+        } else {
+            // REDUCTION: if the mover has no representable prefix (including a
+            // building exit or a route over 255 cells), retain the car goal alone.
+            j.stage = Journey::Stage::Board;
+            j.dwell = kDoorDwellTicks;
+        }
+    }
+    p.vehicle_index1 = j.car1;
+    p.aboard = j.stage == Journey::Stage::Drive || j.stage == Journey::Stage::Alight;
+    journeys_.push_back(std::move(j));
+    ++journeys_started;
+}
+
+bool DrivingSystem::men_waiting_board(std::uint32_t head1, const std::vector<Entity>& all,
+                                        const OrderSystem* orders) const {
+    const Entity& head = all[head1 - 1];
+    // 0x4C3DD0. A separate check of the actual +1C
+    // target, even when there is no matching journey left.
+    if (orders && (head.raw_tag == 28 || head.raw_tag == 31)) {
+        const auto* q = orders->queue(head1 - 1);
+        const auto* o = q ? q->current() : nullptr;
+        if (o && o->kind == OrderKind::Kidnap && o->target_index1 &&
+            o->target_index1 != head1 && o->target_index1 <= all.size()) {
+            const auto i = o->target_index1 - 1;
+            const auto* cq = orders->queue(i);
+            if (all[i].arrested && all[i].escort_officer == head1 && cq && cq->has_current() &&
+                car_goal_sub_state(i) <= 1) return true;
+        }
+    }
+    if (head.raw_tag == 28) {
+        // 0x4C3DD0 (@4C4270-4C42A6) reads the man's current list, looking
+        // through one pursuit. Only a top 10 past phase 1 lets the head go. A missing
+        // journey and a walk above 10 both read as zero here. Do not require the same car.
+        // REDUCTION: use the active squad as at embark. Dead, detached or imprisoned
+        // records are no longer live members (0x6F22D0 L1565ff removes a dying hood).
+        for (const std::uint32_t m1 : head.squad) {
+            if (!m1 || m1 > all.size()) continue;
+            const Entity& m = all[m1 - 1];
+            if (m.squad_leader1 == head1 && m.alive && !m.detached && !m.custody &&
+                car_goal_sub_state(m1 - 1) <= 1)
+                return true;
+        }
+        if (head.arrested) {
+            for (const auto& j : journeys_)
+                if (j.squad_head1 == head1 && (j.stage == Journey::Stage::WalkToCar ||
+                                               j.stage == Journey::Stage::Board)) return true;
+        }
+        return false;
+    }
+    for (const Journey& j : journeys_)
+        if (j.squad_head1 == head1 && j.squad_head1 != 0 &&
+            (j.stage == Journey::Stage::WalkToCar || j.stage == Journey::Stage::Board))
+            return true;
     return false;
 }
+
+// ---------------------------------------------------------------------------
+// Journey machine
+// ---------------------------------------------------------------------------
 
 void DrivingSystem::stamp_prev_pos(std::uint32_t entity_index,
                                    const Entity& car) {
@@ -1042,38 +1258,18 @@ void DrivingSystem::alight(Journey& j, EntityStore& entities,
         movement.ensure_agent(j.person1 - 1);
         return;   // his passengers stay aboard until their own weekly reset
     }
-    park_car_half(j, entities);
-    alight_person_half(j, p, car, entities, movement);
-}
-
-void DrivingSystem::park_car_half(Journey& j, EntityStore& entities) {
-    auto& all = entities.all_mutable();
-    Entity& car = all[j.car1 - 1];
-    // Park the CAR first: settle onto the kerb-side lane band; a car left
-    // off the straight lanes (aborted mid-corner / watchdog) or on a berth
-    // another car already claimed snaps to the nearest free lane berth.
-    bool stacked = false;
-    for (const Entity& v : all) {
-        if (&v == &car || v.kind != EntityKind::Vehicle) continue;
-        // Moving traffic is not a berth: a driven car, or the ambient traffic, which
-        // holds no parked claim (0x6121F0 case 2 tests and sets the cell's +0x2C bit
-        // 0x80 only when a car parks). the ambient cars have
-        // no driver to test.
-        if (v.driver_index1 != 0 || (grid_ && ambient_traffic(v, *grid_))) continue;
-        if (v.fine_col == car.fine_col && v.fine_row == car.fine_row) {
-            stacked = true;
-            break;
-        }
+    // Lane squads r11: a squad man's goal 10 phase 3 only; r24: a second rider's is the same (his
+    // own door, nothing of the car's: the driver slot is the other man's).
+    if (j.squad_head1 != 0 || j.co_rider) {
+        alight_squad_man(j, p, car, movement);
+        return;
     }
-    if (!finalize_park(car) || stacked) (void)snap_car_legal(entities, car);
-    stamp_prev_pos(j.car1 - 1, car);
+    park_car_half(j, entities);
+    alight_person_half(j, p, car, movement);
 }
 
-void DrivingSystem::alight_person_half(Journey& j, Entity& p, Entity& car,
-                                       EntityStore& entities,
-                                       MovementSystem& movement) {
-    // Goal-10 phase 3: setPos(vehicle->pos) — restore at the parked car,
-    // stepping to the kerb when the car stands on the roadway.
+void DrivingSystem::stand_at_kerb(Entity& p, const Entity& car, MovementSystem& movement,
+                                  int& col, int& row) {
     int pc = car.fine_col, pr = car.fine_row;
     bool kerb = false;
     for (int rad = 1; rad <= 2 && !kerb; ++rad)
@@ -1094,19 +1290,79 @@ void DrivingSystem::alight_person_half(Journey& j, Entity& p, Entity& car,
     p.fine_row = static_cast<std::uint16_t>(pr);
     p.sub_x = 48;
     p.sub_y = 48;
-    // No pavement within two cells: he stands in the car's own cell, as retail
-    // sets him at the vehicle, but 16 px off its anchor on both axes, which is
-    // outside the car's box whichever way it faces (TrafficSystem::
-    // point_in_box_any: 24 along, 14 across). The recode's cars keep that box
-    // clear of walkers while they move, and the car's last step is this same
-    // tick; a garage-pose car (48, 44 | 52) had him 4 px from its anchor
-    // (crossing_no_ped_inside_moving_car_footprint_scene1). Moving him to a
-    // neighbouring walkable cell instead left collectors standing where they
-    // could not route from: Scene1 g2's week-4 collection fell from 398 to
-    // 311 rackets.
+    // No pavement within two cells: he stands in the car's own cell, as retail sets him at the
+    // vehicle, but 16 px off its anchor on both axes (see alight_person_half).
     if (!kerb) {
         p.sub_x = static_cast<std::int8_t>(car.sub_x + (car.sub_x <= 48 ? 16 : -16));
         p.sub_y = static_cast<std::int8_t>(car.sub_y + (car.sub_y <= 48 ? 16 : -16));
+    }
+    col = pc;
+    row = pr;
+}
+
+// Lane squads r11: 0x516A70 case 10 sub-state 3 for a squad man: the door wait is
+// over, setPos at the door point 0x615140 of his own door, the goal off. Nothing of the car's
+// (the head's alight frees the driver slot and calls the car's half) is his. REDUCTION (named):
+// a door point on an unwalkable cell (the recode's walkers do not stand there) falls back to the
+// head's kerb stand.
+void DrivingSystem::alight_squad_man(Journey& j, Entity& p, Entity& car,
+                                     MovementSystem& movement) {
+    bool put = false;
+    if (tick_aux_ && tick_aux_->ready() && j.door != 0xFF && aux_vehicle(car)) {
+        const DoorPoint d = door_point_615140(car, j.door, *tick_aux_);
+        if (d.col >= 0 && d.row >= 0 && movement.walkable(d.col, d.row)) {
+            p.fine_col = static_cast<std::uint16_t>(d.col);
+            p.fine_row = static_cast<std::uint16_t>(d.row);
+            p.sub_x = static_cast<std::int8_t>(d.sub_x);
+            p.sub_y = static_cast<std::int8_t>(d.sub_y);
+            put = true;
+        }
+    }
+    if (!put) {
+        int c = 0, r = 0;
+        stand_at_kerb(p, car, movement, c, r);
+    }
+    p.aboard = false;
+    p.action = 2;   // stand
+    movement.stand_block(p, false, false);
+    p.vehicle_index1 = 0;
+    movement.cancel_goto(j.person1 - 1);
+    movement.ensure_agent(j.person1 - 1);
+}
+
+void DrivingSystem::park_car_half(Journey& j, EntityStore& entities) {
+    // Round 19: the car parked itself on the mover (0x6121F0's PARK scripts and its kind-2 node,
+    // the cell's +0x2C bit 7); the recode's kerb settle and stand-snap are gone.
+    stamp_prev_pos(j.car1 - 1, entities.all()[j.car1 - 1]);
+}
+
+void DrivingSystem::alight_person_half(Journey& j, Entity& p, Entity& car,
+                                       MovementSystem& movement) {
+    // Goal-10 phase 3: setPos(vehicle->pos) — restore at the parked car,
+    // stepping to the kerb when the car stands on the roadway.
+    int pc = 0, pr = 0;
+    // (The stand and its no-pavement fallback, the old footprint-box clearance kept: moving him to
+    // a neighbouring walkable cell instead left collectors standing where they could not route
+    // from: Scene1 g2's week-4 collection fell from 398 to 311 rackets)
+    stand_at_kerb(p, car, movement, pc, pr);
+    if (tick_aux_ && tick_aux_->ready() && j.door != 0xFF && aux_vehicle(car)) {
+        // Lane squads r12: the squad's goal 10 sub-state 3 (0x743CE0 @sub_402F54(door) + vt+4;
+        // 0x5815C0 case 3): the head is set down at his own door point 0x615140, the kerb stand
+        // when that cell is not one the recode's walkers stand on.
+        // (teamsched r24): every class does the same once the door is open (0x615360):
+        // 0x4C3DD0 case 3 (0x402F54(door) then vt+4), 0x4BF5D0, 0x75E0E0
+        // 0x6F22D0, 0x425A90, 0x516A70; the door
+        // is the goal's +0x16 byte picked at the embark. So a gang head, a collector or a lawyer
+        // is set down at his door point, not at a kerb ring. REDUCTION kept (named): a door
+        // point on a cell the recode's walkers cannot stand on (the road the car is on) falls
+        // back to the kerb stand; retail sets him there regardless.
+        const DoorPoint d = door_point_615140(car, j.door, *tick_aux_);
+        if (d.col >= 0 && d.row >= 0 && movement.walkable(d.col, d.row)) {
+            p.fine_col = static_cast<std::uint16_t>(d.col);
+            p.fine_row = static_cast<std::uint16_t>(d.row);
+            p.sub_x = static_cast<std::int8_t>(d.sub_x);
+            p.sub_y = static_cast<std::int8_t>(d.sub_y);
+        }
     }
     p.aboard = false;
     p.action = 2;   // stand
@@ -1115,87 +1371,6 @@ void DrivingSystem::alight_person_half(Journey& j, Entity& p, Entity& car,
     car.driver_index1 = 0;   // the car stays parked where the trip ended
     movement.cancel_goto(j.person1 - 1);
     movement.ensure_agent(j.person1 - 1);
-    // The passengers' goal-10 phase 3 — every hidden rider of this
-    // car (vehicle_index1 == car, not the driver) is setPos'd at the parked
-    // car too: the driver's kerb point, else the nearest free walkable
-    // neighbour of it.
-    alight_passengers(j.car1, j.person1, pc, pr, entities, movement);
-}
-
-int DrivingSystem::board_passengers(std::uint32_t car1, std::uint32_t driver1,
-                                    EntityStore& entities,
-                                    MovementSystem& movement) {
-    auto& all = entities.all_mutable();
-    if (car1 == 0 || car1 > all.size() || driver1 == 0 || driver1 > all.size())
-        return 0;
-    const Entity& car = all[car1 - 1];
-    int n = 0;
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        Entity& m = all[i];
-        if (m.kind != EntityKind::Person || !m.on_map()) continue;
-        if (m.squad_leader1 != driver1 || i + 1 == driver1) continue;
-        if (m.vehicle_index1 != 0) continue;   // bound to a car of his own
-        if (std::max(std::abs(static_cast<int>(m.fine_col) - car.fine_col),
-                     std::abs(static_cast<int>(m.fine_row) - car.fine_row)) >
-            kBoardReachCells)
-            continue;
-        m.aboard = true;   // goal-10 ph 1: detached, invisible while riding
-        m.vehicle_index1 = car1;
-        movement.cancel_goto(i);
-        ++n;
-    }
-    return n;
-}
-
-void DrivingSystem::alight_passengers(std::uint32_t car1, std::uint32_t driver1,
-                                      int col, int row, EntityStore& entities,
-                                      MovementSystem& movement) {
-    auto& all = entities.all_mutable();
-    int k = 0;
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        Entity& m = all[i];
-        if (i + 1 == driver1 || m.vehicle_index1 != car1 || !m.aboard) continue;
-        if (m.kind != EntityKind::Person) continue;
-        // Every rider bound to this car steps out with it, whatever
-        // his squad link says by now. Retail releases by the car, not by the
-        // squad: the arrival (0x6121F0 case 2 @0x612600) sends code 6 down the
-        // car's own occupant list +0x28, the lieutenant passes it to his
-        // followers (0x4C9A60 case 6 @0x4C9D74), each receiver's goal 10 goes
-        // to phase 3 (0x4C0610 / 0x75F7D0) and he sets himself at the car
-        // (0x460AE0 / 0x6F22D0 case 0xA). A retail follower stays on his
-        // leader's list while he lives, so none is left out; the recode's
-        // member can leave the squad aboard (OrderSystem::run_squad_member,
-        // when the leader's queue runs dry or he falls), and a test on
-        // squad_leader1 here left him in the car for good.
-        // The police squads' hidden riders (the raid squad, the backup
-        // squad) keep World's own set-down (disembark_raid_squad,
-        // pump_police_backup).
-        if (is_police_person(m)) continue;
-        // Spread the riders over the ring around the kerb point (the door
-        // slots); fall back to the kerb point itself.
-        int pc = col, pr = row;
-        static const int kRing[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1},
-                                        {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
-        for (int t = 0; t < 8; ++t) {
-            const int* d = kRing[(k + t) % 8];
-            if (movement.walkable(col + d[0], row + d[1])) {
-                pc = col + d[0];
-                pr = row + d[1];
-                break;
-            }
-        }
-        ++k;
-        m.fine_col = static_cast<std::uint16_t>(pc);
-        m.fine_row = static_cast<std::uint16_t>(pr);
-        m.sub_x = 48;
-        m.sub_y = 48;
-        m.aboard = false;
-        m.action = 2;
-        movement.stand_block(m, false, false);   // R3
-        m.vehicle_index1 = 0;
-        movement.cancel_goto(i);
-        movement.ensure_agent(i);
-    }
 }
 
 void DrivingSystem::abort_journey(Journey& j, EntityStore& entities,
@@ -1213,153 +1388,6 @@ void DrivingSystem::abort_journey(Journey& j, EntityStore& entities,
         all[j.car1 - 1].driver_index1 == j.person1)
         all[j.car1 - 1].driver_index1 = 0;
     movement.cancel_goto(j.person1 - 1);
-}
-
-bool DrivingSystem::drive_step(Journey& j, Entity& car,
-                               const MovementSystem& movement,
-                               int tick_scale) {
-    int budget = car_speed(car.type_index) * tick_scale;
-    const int full_budget = budget;
-    const bool tp = TrafficSystem::perf_enabled();
-    // [tperf] px applied = budget consumed, whatever exit path is taken.
-    struct PxTally {
-        const bool on;
-        const int& full;
-        const int& left;
-        PerfCounters& c;
-        ~PxTally() {
-            if (on) c.drive_px += full - left;
-        }
-    } tally{tp, full_budget, budget, dperf_};
-    while (budget > 0) {
-        if (j.route.empty()) return true;   // parked
-        const std::uint32_t node = j.route.back();
-        const int tc = static_cast<int>(node & 0xFFFF);
-        const int tr = static_cast<int>(node >> 16);
-        // Anchor point inside the target cell: travel axis centred, cross
-        // axis on the right-hand lane band (the 24/72 lane points).
-        const int dc = tc - static_cast<int>(car.fine_col);
-        const int dr = tr - static_cast<int>(car.fine_row);
-        int ax = 48, ay = 48;
-        if (dc != 0) ay = lane_point(dc, 0);
-        else if (dr != 0) ax = lane_point(0, dr);
-        else if (j.route.size() == 1) {
-            // Standing in the journey's final cell: pull over to the kerb
-            // pose (44/52 park band) so the trip ENDS at the road edge —
-            // finalize_park then confirms the same position (no snap).
-            int sx = 0, sy = 0;
-            std::uint8_t face = 0;
-            if (lane_park_pose(road_at(tc, tr) & 0x7F, sx, sy, face)) {
-                ax = sx;
-                ay = sy;
-            }
-        } else {
-            // Standing in an intermediate cell: settle onto its lane band —
-            // or, on a CORNER cell, onto the turn ELBOW: keep the entry
-            // band and align the cross axis onto the NEXT leg's lane point
-            // (Route_insertTurnNodes 0x5F31E0 geometry). The old (48,48)
-            // centre settle dragged the footprint over the corner's
-            // pavement quadrant — across the pedestrian crossing — and
-            // knotted junctions against the last-metre hold.
-            int ldx = 0, ldy = 0;
-            if (lane_direction(road_at(tc, tr) & 0x7F, ldx, ldy)) {
-                if (ldx != 0) ay = lane_point(ldx, 0);
-                else ax = lane_point(0, ldy);
-            } else if (j.route.size() >= 2) {
-                const std::uint32_t nxt = j.route[j.route.size() - 2];
-                const int nc = static_cast<int>(nxt & 0xFFFF);
-                const int nr = static_cast<int>(nxt >> 16);
-                const int ndx = nc - tc, ndy = nr - tr;
-                if (ndx != 0) {          // exiting horizontally
-                    ay = lane_point(ndx, 0);
-                    ax = car.sub_x;      // hold the entry band
-                } else if (ndy != 0) {   // exiting vertically
-                    ax = lane_point(0, ndy);
-                    ay = car.sub_y;
-                }
-            }
-        }
-        const long wx = static_cast<long>(car.fine_col) * 96 + car.sub_x;
-        const long wy = static_cast<long>(car.fine_row) * 96 + car.sub_y;
-        const long txp = static_cast<long>(tc) * 96 + ax;
-        const long typ = static_cast<long>(tr) * 96 + ay;
-        if (wx == txp && wy == typ) {
-            j.route.pop_back();
-            continue;
-        }
-        // One px per budget unit — CROSS AXIS FIRST when heading to an
-        // adjacent cell: reach the exit leg's lane band, THEN travel, the
-        // ambient mover's corner-elbow geometry (Route_insertTurnNodes
-        // 0x5F31E0). The old dominant-axis order cut turns through the
-        // corner cell's centre — over the pavement quadrant — which parks
-        // the car's footprint across the pedestrian crossing and (with the
-        // last-metre hold) knotted junctions against the crowd.
-        long nx = wx, ny = wy;
-        const long adx = std::labs(txp - wx), ady = std::labs(typ - wy);
-        int sdx = 0, sdy = 0;
-        if (dr != 0) {          // vertical leg: align x onto the band first
-            if (adx > 0) sdx = (txp > wx) ? 1 : -1;
-            else sdy = (typ > wy) ? 1 : -1;
-        } else if (dc != 0) {   // horizontal leg: align y first
-            if (ady > 0) sdy = (typ > wy) ? 1 : -1;
-            else sdx = (txp > wx) ? 1 : -1;
-        } else if (adx >= ady) {   // in-cell settle: dominant axis
-            sdx = (txp > wx) ? 1 : -1;
-        } else {
-            sdy = (typ > wy) ? 1 : -1;
-        }
-        nx += sdx;
-        ny += sdy;
-        // Crossing interaction: a journey car never advances or
-        // pivots its footprint over a person on the road — it waits exactly
-        // like the ambient mover's last-metre hold (crossers clear in well
-        // under the journey watchdogs).
-        if (movement.car_step_blocked(static_cast<int>(nx),
-                                      static_cast<int>(ny), sdx, sdy)) {
-            if (tp) ++dperf_.ped_blocks;
-            // Age the hold in scaled units when the whole tick
-            // passed without one applied pixel; any progress below resets
-            // it. Past kStationarySweepUnits the sweep rebuild stops
-            // projecting this car's approach marks (traffic.h) so the
-            // pedestrians it was kerb-gating clear its corridor.
-            if (budget == full_budget) j.held_ticks += tick_scale;
-            if (debug_enabled() && movement.traffic_debug())
-                std::fprintf(stderr,
-                             "[drive] ped-block car at (%u,%u sub %d,%d) "
-                             "step (%d,%d) ped w(%d,%d)\n",
-                             car.fine_col, car.fine_row, car.sub_x, car.sub_y,
-                             sdx, sdy,
-                             movement.traffic_debug()->last_block_ped_wx(),
-                             movement.traffic_debug()->last_block_ped_wy());
-            return false;
-        }
-        car.fine_col = static_cast<std::uint16_t>(nx / 96);
-        car.fine_row = static_cast<std::uint16_t>(ny / 96);
-        car.sub_x = static_cast<std::int8_t>(nx % 96);
-        car.sub_y = static_cast<std::int8_t>(ny % 96);
-        j.held_ticks = 0;   // advanced a pixel: the hold is over
-        if (sdx != 0 || sdy != 0) {
-            const std::uint8_t nf = heading_of(sdx, sdy);
-            // Pose pivots are gated too (the box orientation follows the
-            // facing): hold the old pose while a bystander sits inside the
-            // NEW orientation's box.
-            if (nf != car.facing &&
-                movement.car_step_blocked(static_cast<int>(nx),
-                                          static_cast<int>(ny),
-                                          (nf == 4)    ? 1
-                                          : (nf == 12) ? -1
-                                                       : 0,
-                                          (nf == 8)   ? 1
-                                          : (nf == 0) ? -1
-                                                      : 0)) {
-                // keep the previous facing this px
-            } else {
-                car.facing = nf;
-            }
-        }
-        --budget;
-    }
-    return j.route.empty();
 }
 
 // Goal-10 phases 1 (boarding) and 3 (alighting). With the
@@ -1387,17 +1415,19 @@ bool DrivingSystem::door_wait(Journey& j, const Entity& p, Entity& car,
 }
 
 void DrivingSystem::tick(EntityStore& entities, MovementSystem& movement,
-                         int tick_scale, const VehicleAuxTable* aux, IRng* rng) {
+                         int tick_scale, const VehicleAuxTable* aux, IRng* rng,
+                         const OrderSystem* orders) {
     // A rig without a World passes no stream: a zero-draw stand-in.
     struct ZeroRng final : IRng {
         std::uint32_t next_u32() override { return 0; }
         void seed(std::uint32_t) override {}
     } zero_rng;
     IRng& plan_rng = rng ? *rng : static_cast<IRng&>(zero_rng);
-    if (route_dirty_) rebuild_road_index();
+    if (route_dirty_) rebuild_river();
     const bool tp = TrafficSystem::perf_enabled();
     const auto tick_t0 = std::chrono::steady_clock::now();
     auto& all = entities.all_mutable();
+    tick_aux_ = aux;
 
     for (std::size_t ji = 0; ji < journeys_.size();) {
         Journey& j = journeys_[ji];
@@ -1416,11 +1446,10 @@ void DrivingSystem::tick(EntityStore& entities, MovementSystem& movement,
             if (car_in_limbo(car)) {
                 done = true;   // a removed car is never ticked: nothing left to finish
                 ++journeys_reset;
-            } else if (j.stage != Journey::Stage::Drive ||
-                       j.ticks > kJourneyHardUnits ||
-                       drive_step(j, car, movement, tick_scale)) {
-                // 0x6121F0 case 2: the car parks where its route ends. No person half
-                // (nobody rides), no code 6 here (part B is not ported).
+                ++journeys_recalled;   // r17b: dropped, counted
+            } else if (j.stage != Journey::Stage::Drive || car_called(j.car1)) {
+                // 0x6121F0 case 2: the car parked at its target on the mover. No person half
+                // (nobody rides); its code 6 reaches no rider (part B is not ported).
                 park_car_half(j, entities);
                 ++journeys_completed;
                 done = true;
@@ -1438,8 +1467,9 @@ void DrivingSystem::tick(EntityStore& entities, MovementSystem& movement,
             // traverses the bridge leg). A walk now aborts only when the
             // walker sits PINNED in a ±1-cell neighbourhood for
             // kWalkStallUnits (plan starvation, oscillation, blocked
-            // gates); the hard caps stay as backstops (a drive cannot
-            // stall — drive_step is open-loop along the planned route).
+            // gates); the hard caps stay as backstops. Round 19: a car on
+            // the mover waits in its queues as retail's does, so the Drive
+            // stage has no watchdog (the weekly reset ends it).
             if (j.stage == Journey::Stage::WalkToCar) {
                 if (std::abs(static_cast<int>(p.fine_col) - j.pin_col) > 1 ||
                     std::abs(static_cast<int>(p.fine_row) - j.pin_row) > 1 ||
@@ -1453,8 +1483,16 @@ void DrivingSystem::tick(EntityStore& entities, MovementSystem& movement,
                     j.pin_since = j.ticks;
                 }
             }
+            // A captive with his own escort's goal-10 copy is meant
+            // to ride while held, 0x747EC0 / 0x584EF0.
+            // 0x4D5607: a captive head also copies to his +114 men.
+            const bool held_man = p.arrested && j.squad_head1 && j.squad_head1 <= all.size() &&
+                                  p.head_index1 == j.squad_head1 &&
+                                  all[j.squad_head1 - 1].arrested;
+            const bool escorted = held_man || (p.arrested && j.squad_head1 != 0 &&
+                                               p.escort_officer == j.squad_head1);
             const bool rider_lost =
-                !p.alive || p.custody || (p.arrested && !p.held_standing);
+                !p.alive || p.custody || (p.arrested && !p.held_standing && !escorted);
             const bool walk_stalled =
                 j.stage == Journey::Stage::WalkToCar &&
                 (j.ticks - j.pin_since > kWalkStallUnits ||
@@ -1462,8 +1500,31 @@ void DrivingSystem::tick(EntityStore& entities, MovementSystem& movement,
             // A frozen trip (the car was removed from the world) is exempt from the
             // recode-only watchdogs; retail has none and the weekly reset ends it.
             const bool overdue =
-                !frozen && (j.ticks > kJourneyHardUnits || walk_stalled);
-            if (rider_lost || overdue || (!car.alive && !frozen)) {
+                !frozen && j.stage != Journey::Stage::Drive &&
+                (j.ticks > kJourneyHardUnits || walk_stalled);
+            // Lane squads r11: a squad man still on foot or at his door whose head's car goal is
+            // gone (the head's trip ended, was reset or aborted) has no car to board: his goal
+            // goes too (0x743CE0 pops the men's goals with the squad's own).
+            bool orphan = false;
+            if (j.squad_head1 != 0 && (j.stage == Journey::Stage::WalkToCar ||
+                                       j.stage == Journey::Stage::Board)) {
+                orphan = true;
+                for (const Journey& h : journeys_)
+                    if ((!h.squad_head1 || held_man) && h.car1 == j.car1 &&
+                        (h.person1 == j.squad_head1 || h.person1 == 0)) {
+                        orphan = false;
+                        break;
+                    }
+            }
+            if (orphan && !rider_lost && car.alive) {
+                abort_journey(j, entities, movement);
+                ++journeys_recalled;
+                done = true;
+            } else if (rider_lost || overdue || (!car.alive && !frozen)) {
+                // A rider lost on the road: 0x611300 drops him from the car's rider list
+                // and the car drives on to its target alone (a riderless trip).
+                const bool drive_on = j.stage == Journey::Stage::Drive && car.alive && !frozen &&
+                                      j.squad_head1 == 0 && !j.co_rider;
                 abort_journey(j, entities, movement);
                 count_abort(rider_lost ? kAbortRiderLost
                             : !car.alive
@@ -1471,7 +1532,8 @@ void DrivingSystem::tick(EntityStore& entities, MovementSystem& movement,
                                 : (walk_stalled ? kAbortWalkOverdue
                                                 : kAbortTripOverdue),
                             j, entities);
-                done = true;
+                if (drive_on) j.person1 = 0;
+                else done = true;
             } else if (frozen && j.stage != Journey::Stage::WalkToCar) {
                 // 0x618CD0 took the car off every list: its door frames never advance
                 // (0x611300), 0x6121F0 never runs. The rider stays hidden at his
@@ -1484,8 +1546,14 @@ void DrivingSystem::tick(EntityStore& entities, MovementSystem& movement,
                         // Board adjacent — or from a completed walk to a
                         // ring-2 kerb spot (a car whose whole ring-1 is
                         // unwalkable boards over the bonnet).
-                        if (d <= 1 ||
-                            (d <= 2 && movement.goto_arrived(j.person1 - 1))) {
+                        // Lane squads r12: a man walking to his door point boards when that
+                        // walk goal is spent (0x516A70 case 10 sub-state 1 follows it).
+                        const bool at_door =
+                            j.door_walk ? (movement.goto_done(j.person1 - 1) &&
+                                           movement.goto_arrived(j.person1 - 1))
+                                        : (d <= 1 ||
+                                           (d <= 2 && movement.goto_arrived(j.person1 - 1)));
+                        if (at_door) {
                             movement.cancel_goto(j.person1 - 1);
                             // The car goal's boarding phase (goal
                             // 10, +12 == 1: 0x4C3DD0 case 10, 0x4BF5D0's arm) runs once the walk
@@ -1543,34 +1611,137 @@ void DrivingSystem::tick(EntityStore& entities, MovementSystem& movement,
                         break;
                     }
                     case Journey::Stage::Board:
-                        if (door_wait(j, p, car, aux, tick_scale, true)) {
+                        if (j.squad_head1 != 0) {
+                            // Lane squads r11: a squad man's own goal 10 phase 1 (0x516A70 case
+                            // 10): his door wait, then hidden and in sub-state 2.
+                            // The car's close and trip are the head's (0x743CE0). His
+                            // door is picked from the SQUAD's Pos (0x744B60: 0x403C65 on this+1
+                            // in the per-man loop), so a squad takes doors on its own side.
+                            const Entity& side = j.squad_head1 <= all.size()
+                                                     ? all[j.squad_head1 - 1]
+                                                     : p;
+                            // A held head waits for his own copied list.
+                            if (door_wait(j, side, car, aux, tick_scale, true) &&
+                                (!escorted || held_man || is_police_person(side) ||
+                                 !men_waiting_board(j.person1, all, orders))) {
+                                p.aboard = true;
+                                j.stage = Journey::Stage::Drive;
+                            }
+                            break;
+                        }
+                        // Lane squads r11: the head waits for every man (0x743CE0):
+                        // the door is open (0x4050FB / 0x4077DE) but the squad has not shut it
+                        // and gone while a man's top goal is still in sub-state 1 (or none yet).
+                        if (door_wait(j, p, car, aux, tick_scale, true) &&
+                            !men_waiting_board(j.person1, all, orders)) {
                             p.aboard = true;   // goal-10 ph 1: hidden rider
-                            // His gathered squad rides along.
-                            (void)board_passengers(j.car1, j.person1, entities,
-                                                   movement);
-                            // 0x4C3DD0 @0x4C457D -> 0x617010: the
-                            // car's target, then 0x618360 plans to it.
-                            plan_route(j, entities, plan_rng);
-                            j.stage = Journey::Stage::Drive;
+                            // r24 (bookkeeping, no retail field): a second rider whose car's
+                            // driver slot is free takes it (the recode's one slot per car).
+                            if (j.co_rider && car.driver_index1 == 0) {
+                                car.driver_index1 = j.person1;
+                                j.co_rider = false;
+                            }
+                            // Round 19: the boarding driver of a class other than 26 / 27
+                            // (0x4C3DD0, the raid detail 0x5815C0, the
+                            // squad 0x743CE0) hides (0x405FD3) and closes every
+                            // door of the car (0x404192 = 0x6152B0); 26 / 27 closed theirs
+                            // in door_wait. 0x611300 L245 holds the car until each part is
+                            // shut (0xFF).
+                            if (p.raw_tag != 26 && p.raw_tag != 27) aux_close_all(car);
+                            // Round 19: 0x4C3DD0 @0x4C457D -> 0x617010 with the
+                            // goal's +0x10 (the destination, its cell centre):
+                            // the car's mover takes the trip (0x617090 sets
+                            // +0x12C, 0x6121F0 plans and drives to it). An
+                            // errand of kind 4 hands +0x12C back into +0x10.
+                            MoverPos6 dest{j.dest_col, j.dest_row, 48, 48};
+                            if (traffic_ && traffic_->journey_617010(entities, j.car1 - 1, dest, plan_rng)) {
+                                j.dest_col = dest.col;
+                                j.dest_row = dest.row;
+                                j.stage = Journey::Stage::Drive;
+                            } else {
+                                // GUARD: a car on no list (none in the recode's
+                                // fleets) is never stepped; the ride ends where
+                                // it stands.
+                                j.stage = Journey::Stage::Alight;
+                                j.dwell = kDoorDwellTicks;
+                            }
                         }
                         break;
-                    case Journey::Stage::Drive:
-                        if (drive_step(j, car, movement, tick_scale)) {
+                    case Journey::Stage::Drive: {
+                        // r24: the other driver's trip ended or was dropped under a second rider
+                        // who drives on: the slot is his now (no retail field).
+                        if (j.co_rider && car.driver_index1 == 0) {
+                            car.driver_index1 = j.person1;
+                            j.co_rider = false;
+                        }
+                        // r23 (0x4C3DD0 case 2, @0x4C4591-@0x4C45CA): the head's
+                        // update re-closes every door of his car each tick (0x6152B0) unless he
+                        // is a captive (+0x84 & 0x80, the copied journey has squad_head1).
+                        // The 0x4C3DD0 classes only: 26 / 27 are 0x4BF5D0's, the police squads
+                        // 0x743CE0's.
+                        if (j.squad_head1 == 0 && !is_police_person(p) && p.raw_tag != 26 &&
+                            p.raw_tag != 27)
+                            aux_close_all(car);
+                        // (teamsched r24 / r24b; REVERSES): in
+                        // phase 2 the rider's own update copies the car's Pos onto his (Pos := car
+                        // Pos, subs included, no cell re-registration). Read, per class:
+                        //   0x4C3DD0 case 2 (@0x4C45B7)   tag 28 head
+                        //   0x4BF5D0 0x75E0E0 tag 26 / 27 (accountant, lawyer)
+                        //   0x743CE0 case 2 0x5815C0 case 2: the police
+                        //     squad's and the raid detail's own goal (j.squad_lead, police heads)
+                        //   0x6F22D0 case 0xA phase 2: class 29, a crew man (the car
+                        //     of the man his this[47] points to, +340)
+                        // 0x496DF0 sends a self-headed lieutenant (raw 28, type
+                        // 31) through 0x4C3DD0 too. Export uses this same +154 slot.
+                        // 0x516A70: a tag 17 follows +88 -> +B8. The FBI path
+                        // 0x425A90 tests 17 too (so its tag 19 never copies).
+                        // 0x5D2740 takes the car from the civilian goal itself.
+                        // The base 0x460AE0 only advances its counter.
+                        const bool follows_head = j.squad_head1 != 0 &&
+                                                  (p.raw_tag == 17 || p.raw_tag == 29);
+                        const bool copies_own = p.raw_tag == 16 ||
+                            (j.squad_head1 == 0 && ((j.squad_lead && is_police_person(p)) ||
+                             p.raw_tag == 26 || p.raw_tag == 27 || p.raw_tag == 28)) ||
+                            // ext G: an escorted 26 / 27 / 28 / 31 copies the car he rides in.
+                            (escorted && (p.raw_tag == 26 || p.raw_tag == 27 ||
+                                          p.raw_tag == 28 || p.raw_tag == 31));
+                        const std::uint32_t source = follows_head && j.squad_head1 <= all.size()
+                            ? all[j.squad_head1 - 1].vehicle_index1
+                            : (copies_own ? j.car1 : 0u);
+                        if (source && source <= all.size()) {
+                            const Entity& vehicle = all[source - 1];
+                            p.fine_col = vehicle.fine_col;
+                            p.fine_row = vehicle.fine_row;
+                            p.sub_x = vehicle.sub_x;
+                            p.sub_y = vehicle.sub_y;
+                        }
+                        // Goal 10 phase 2: the car's arrival sends code 6 to its
+                        // riders (0x6121F0 L310 / L421 / L513 / L782).
+                        // 0x4C3DD0: the held passenger hides and
+                        // copies the car position, but is absent from +28.
+                        // Follow the captor's set-down, not the rider call.
+                        const bool captive = escorted && j.squad_head1 <= all.size() &&
+                            !is_police_person(all[j.squad_head1 - 1]);
+                        const int lead = captive ? car_goal_sub_state(j.squad_head1 - 1) : 0;
+                        if (captive ? (lead == 3 || lead == 0) : car_called(j.car1)) {
                             j.stage = Journey::Stage::Alight;
                             j.dwell = kDoorDwellTicks;
                         }
-                        // The hidden rider keeps the Pos he boarded
-                        // at. Goal 10's phase 2 (0x460AE0) only counts and delivers, phase 3
-                        // setPos's him at the car (alight); the car's own setPos 0x615E80 ->
-                        // 0x7125C0 moves the car alone, 0x611300's walk of its occupant list
-                        // +0x28 only drops the dead / held, and 0x6121F0's four walks of it
-                        // send code 6 (vt+0x5C). So a Kill's hunter works from his boarding
-                        // cell (fix39). The recode moved him with the wheel.
                         break;
+                    }
                     case Journey::Stage::Alight:
-                        if (door_wait(j, p, car, aux, tick_scale, false)) {
+                        // (0x4C3DD0): the head steps out last: his set-down waits
+                        // while a man's goal 10 is still open (each rider steps out at his own
+                        // door, 0x4C9A60 case 6 -> phase 3). The police squads' World-side men
+                        // are not on journeys of his.
+                        if (door_wait(j, p, car, aux, tick_scale, false) &&
+                            (j.squad_head1 != 0 || !men_waiting_alight(j.person1))) {
                             alight(j, entities, movement);
                             ++journeys_completed;
+                            // A squad man's end is his goal off (the squad's walk is the squad's,
+                            // 0x743CE0): no ended ride for the order system.
+                            if (j.squad_head1 == 0)
+                                ended_rides_.push_back({j.person1, j.dest_col, j.dest_row});
                             done = true;
                         }
                         break;

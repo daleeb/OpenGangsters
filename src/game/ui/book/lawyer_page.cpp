@@ -2,6 +2,9 @@
 #include "game/ui/book/gang_page.h"   // FU1: the specialists' clip
 #include "core/sim/person_identity.h"
 #include "game/ui/book/lawyer_page.h"
+#include "game/ui/book/payroll_card.h"
+#include "game/ui/book/piece_hit.h"
+#include "game/ui/book/int_pips.h"
 #include "game/ui/book/strip_hit.h"
 
 #include <cctype>
@@ -10,14 +13,19 @@
 #include <string>
 #include <vector>
 
+#include "core/sim/election.h"   // gapai: campaign_card_cost (0x6C6C60)
+#include "game/setup_cover.h"     // police2: employ_police_types (0x5BB630)
 #include "core/sim/world.h"
 #include "game/cell_info.h"
 #include "game/pixel_font.h"
 #include "game/sim_commands.h"
+#include "game/sound_events.h"
 #include "game/ui/area_band.h"
 #include "game/ui/retail_text_break.h"
 #include "core/orders/order_results.h"
 #include "game/ui/book_layout.h"
+#include "game/ui/book_tables.h"
+#include "game/ui/book_map.h"
 #include "game/ui/drag_payload.h"
 #include "game/ui/scaled_blit.h"
 #include "game/ui/verb_picker.h"
@@ -117,53 +125,17 @@ std::vector<const core::OrderResult*> LawyerPage::crimes_of_type(int t) const {
     return out;
 }
 
-// Recorded reduction: the lawyer's case nodes are built from the docket —
-// one record per (crime, human-gang suspect); dropped -> 2, in court -> 3,
-// an arrested suspect -> 1, else wanted (0). The court status comes from
-// the crime's CourtCase record (state byte 0 / verdict byte +3).
-// (lane LAW2): a convict stays listed until 0x4849C0 removes him. 0x485030 writes
-// his faction bits back right after the release (@0x48531C-@0x48533D: the old +0x84 & 0x1F
-// over the released man's), so he still reads as the gang's man and 0x6C7D50 prints
-// "Verdict: Guilty" (case byte0 3 / byte+3 2); the recode's release clears the one gang
-// field, so the crime's gang stands in for his kept faction.
-std::vector<LegalCase> LawyerPage::legal_cases() const {
+// The Legal Proceedings list is retail's node list (0x6C6D00 + 0x6C70A0), built when the
+// management screen is entered (0x5FD8A0 -> 0x6C9640) and kept while the book is up. Its query is
+// World::lawyer_legal_nodes (police docket, F.B.I. docket, court list; merge rule). The current
+// node (+15040) is rewound here and nowhere else: 723's press and the report close leave it.
+// (lane LAW2): a convict stays listed until 0x4849C0 removes him - the query keeps the
+// crime's gang as his kept faction.
+void LawyerPage::snapshot_legal() const {
     const core::World& w = bx_.app.world;
-    const int human = static_cast<int>(human_gang_slot(w));
-    const auto& all = w.entities().all();
-    std::vector<LegalCase> out;
-    for (const core::CrimeEvent& c : w.justice().crimes()) {
-        if (c.state == core::CrimeState::Deleting) continue;
-        std::vector<std::size_t> ours;
-        for (const std::uint32_t s1 : c.suspects)
-            if (s1 > 0 && s1 <= all.size() && all[s1 - 1].alive &&
-                (all[s1 - 1].gang == human || (all[s1 - 1].convicted && c.gang == human)))
-                ours.push_back(s1 - 1);
-        for (const std::size_t pi : ours) {
-            LegalCase lc;
-            lc.fbi = c.owner == 1;
-            lc.person = pi;
-            lc.order_type = c.order_type;
-            lc.judge1 = c.judge_index1;
-            lc.attorney1 = c.attorney_index1;
-            lc.people = ours;
-            if (c.state == core::CrimeState::Dropped)
-                lc.state = 2;
-            else if (c.state == core::CrimeState::InCourt ||
-                     c.state == core::CrimeState::Concluded)
-                lc.state = 3;
-            else if (all[pi].arrested || all[pi].custody)
-                lc.state = 1;
-            else
-                lc.state = 0;
-            for (const core::CourtCase& cc : w.justice().court_cases())
-                if (cc.crime_serial == c.serial) {
-                    lc.court_state = cc.state;
-                    lc.verdict = cc.verdict;
-                }
-            out.push_back(std::move(lc));
-        }
-    }
-    return out;
+    bx_.st.law_nodes = w.lawyer_legal_nodes(human_gang_slot(w));
+    bx_.st.law_node = 0;
+    bx_.st.law_map_node = -1;
 }
 
 // (lane PAY1): 0x600940 starts the six report bytes +39..+44 at 2 (
@@ -202,7 +174,7 @@ std::array<int, 6> LawyerPage::report_states() const {
         }
     const std::uint8_t phase = w.politics().race_phase;
     if (phase >= 1 && phase <= 6) st[kLawRepElection] = 0;
-    if (!legal_cases().empty()) st[kLawRepLegal] = 0;
+    if (!bx_.st.law_nodes.empty()) st[kLawRepLegal] = 0;   // 0x600940: +15036 != 0
     if (clipboard_payroll_any(bx_)) st[kLawRepPolice] = 0;
     return st;
 }
@@ -213,7 +185,9 @@ void LawyerPage::open_report(int rep) const {
     // 0x6C7A90 cases 1 / 5: closing the Squealers / Employed Police report shuts the
     // Clipboard it opened (0x50ED00(0)); a different tab's press closes the old report first.
     const int old = st.law_report;
+    st.law_map_node = -1;   // 0x5E8D70 psL273-L276: 0x6C7D50 runs again (re-centres the map)
     if (old == kLawRepSquealers || old == kLawRepPolice) clipboard_close(bx_);
+    if (old == kLawRepPolice) payroll_card_hide(st);   // 0x6C7A90 case 5
     // Clicking the open report again closes it (0x6C7A90).
     if (old == rep) {
         st.law_report = kLawRepNone;
@@ -238,7 +212,7 @@ void LawyerPage::open_report(int rep) const {
                                                 : clipboard_open_payroll(bx_);
         if (!ok) st.law_report = kLawRepNone;
         else if (rep == kLawRepPolice && st.right_mode != BookRight::Map)
-            set_pages(st, bx_.confirm, st.left_mode, BookRight::Map);
+            set_pages(st, bx_.confirm, BookLeft::Keep, BookRight::Map);
         if (ok) st.law_report = rep;
     } else if (rep == kLawRepCrimes) {
         // 721: +14628 = the first type with records, +14936 = 0.
@@ -259,6 +233,15 @@ bool lawyer_retained(const core::World& w) {
     return l1 > 0 && l1 <= all.size() && all[l1 - 1].alive;
 }
 
+bool page_specialist_retained(const core::World& w, BookLeft l) {
+    if (l == BookLeft::Lawyer) return lawyer_retained(w);
+    if (l != BookLeft::Accountant) return true;
+    if (w.gangs().empty()) return false;
+    const std::uint32_t a1 = w.gangs()[human_gang_slot(w)].accountant_index1;
+    const auto& all = w.entities().all();
+    return a1 > 0 && a1 <= all.size() && all[a1 - 1].alive;
+}
+
 // The job card's Confirm (736): the action the old chip ran, through the
 // same gates and dialogs. A blocker refuses with the invalid cue and keeps the
 // card up; the reason shows on the card's fourth row.
@@ -268,6 +251,14 @@ void LawyerPage::confirm_order() const {
     const core::World& world = bx_.app.world;
     const std::size_t human = human_gang_slot(world);
     const auto human32 = static_cast<std::uint32_t>(human);
+    // 0x5BBEE0's speaker is the LAWYER (his +0x28 bit 0), not the leader.
+    const auto refuse_voice = [&](int reason) {
+        if (reason == core::kRefusalNone || !bx_.refusal_voice_g) return;
+        const std::uint32_t l1 =
+            human < world.gangs().size() ? world.gangs()[human].attorney_index1 : 0;
+        const auto& all = world.entities().all();
+        bx_.refusal_voice_g(reason, l1 > 0 && l1 <= all.size() && person_female(all[l1 - 1]));
+    };
     const auto done = [this] {
         bx_.st.law_order = -1;
         bx_.st.law_pick = -1;
@@ -275,7 +266,9 @@ void LawyerPage::confirm_order() const {
     };
     switch (st.law_order) {
         case 0: {
-            static constexpr BT kOfficials[5] = {BT::Mayor, BT::Chief, BT::Judge, BT::DA, BT::FbiHead};
+            static constexpr BT kOfficials[7] = {BT::Mayor,   BT::Chief,     BT::Judge,
+                                                 BT::DA,      BT::FbiHead,   BT::Constable,
+                                                 BT::Investigator};
             if (st.law_pick < 0) {
                 bx_.cues.play(UiCue::Invalid);
                 return;
@@ -285,7 +278,9 @@ void LawyerPage::confirm_order() const {
             const CmdResult r = bx_.app.cmd.bribe_official(
                 {human32, kOfficials[st.law_pick],
                  st.law_pick_ent != SIZE_MAX ? static_cast<std::uint32_t>(st.law_pick_ent) + 1 : 0u});
-            st.lawyer_status = r.ok ? std::string() : r.reason;
+            // A refusal is voice only (0x5BBEE0 prints nothing); the card stays up.
+            st.lawyer_status.clear();
+            if (!r.ok) refuse_voice(r.refusal);
             bx_.cues.play(r.ok ? UiCue::Message : UiCue::Invalid);
             if (r.ok) done();
             return;
@@ -311,7 +306,8 @@ void LawyerPage::confirm_order() const {
                 static_cast<int>(world.grid()->fine_width()),
                 static_cast<int>(world.grid()->fine_height()));
             const CmdResult r = bx_.app.cmd.issue_order({human32, law1 - 1, o});
-            st.lawyer_status = r.ok ? std::string() : r.reason;
+            st.lawyer_status.clear();   // Voice only (0x5BBEE0 prints nothing)
+            if (!r.ok) refuse_voice(r.refusal);
             bx_.cues.play(r.ok ? UiCue::Message : UiCue::Invalid);
             if (r.ok) done();
             return;
@@ -393,7 +389,7 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
         });
         wl.add(kLawConfirmId, btn(ui::kBJcConfirm, 4), [this] { confirm_order(); });
     }
-    clipboard_layout(bx_, ps, wl);   // 0x5E8D70 hosts it on page 8
+    clipboard_layout(bx_, ps, wl, press_x_);   // 0x5E8D70 hosts it on page 8
     // ---- 0x475570 / 0x5E8D70: the header buttons, the column toggles,
     // then the Orders column (its job card's buttons are laid out above) ----
     const core::World& wo = bx_.app.world;
@@ -419,30 +415,35 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
             };
             bx_.cues.play(UiCue::Click);
         };
-        const auto cb = [&](int i) -> WidgetRect {
-            return {ps.BX(ui::kBCardBtn[i]), ps.BY(ui::kBCardBtn[i]), ps.W(26), ps.W(25)};
+        // The record's fr0 (6 / 9 / 18) at record + hotspot, plus its mask (0x591450).
+        const auto cb = [&](int i) {
+            static constexpr std::size_t kFr[3] = {6, 9, 18};
+            return ll_btn(bx_.app.assets, ps, ui::kBCardBtn[i], kFr[i]);
         };
-        wl.add(kLawSackId, cb(0), [fire] { fire(false); });
-        wl.add(kLawKillId, cb(1), [fire] { fire(true); });
+        cb(0).add(wl, kLawSackId, [fire] { fire(false); });
+        cb(1).add(wl, kLawKillId, [fire] { fire(true); });
         // FU1: 'j' (0x5E8D70 case 'j') opens / shuts the money clip on the lawyer
         // (0x4182C0 / 0x417300 -> 0x6803C0, the wage). The recode's +$5 step is gone.
-        wl.add(kLawPayId, cb(2), [this] {
+        cb(2).add(wl, kLawPayId, [this] {
             bx_.cues.play(UiCue::Click);   // 0x407798
             spec_clip_toggle(bx_, 2);
         });
         spec_clip_layout(bx_, ps, wl);
     }
-    wl.add(kLawTogReportsId, page_widget(ps, ui::kTogReportsHit), [this] {
+    tog_piece(bx_.app.assets, ps, true).add(wl, kLawTogReportsId, [this] {
         bx_.st.law_orders = false;
         bx_.st.law_order = -1;
         bx_.st.law_pick = -1;
         drop_area_card(bx_.st);
         bx_.cues.play(UiCue::Click);
     });
-    wl.add(kLawTogOrdersId, page_widget(ps, ui::kTogOrdersHit), [this] {
+    tog_piece(bx_.app.assets, ps, false).add(wl, kLawTogOrdersId, [this] {
         bx_.st.law_orders = true;
         bx_.cues.play(UiCue::Click);
     });
+    // 'm' the officer card's button (+5096 +652, while +14559; 0x591450
+    // tests it before the column strips).
+    payroll_card_layout(bx_, ps, wl);
     if (so.law_orders) {
         for (int i = 0; i < 4; ++i)
             wl.add(kLawOrderId0 + i,
@@ -454,6 +455,16 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
                        BookState& c = bx_.st;
                        c.law_order = c.law_order == i ? -1 : i;
                        c.law_pick = -1;
+                       // gapai: page 28 (Launch campaign, not yet standing) quotes 0x6C6C60 at the
+                       // open (0x5B1D70 case 0x1C); page 29 (Withdraw) writes no cost.
+                       {
+                           const core::World& w = bx_.app.world;
+                           const std::size_t hs = human_gang_slot(w);
+                           c.law_cost = c.law_order == 3 && w.grid() && hs < w.gangs().size() &&
+                                                !w.politics().campaigning[hs]
+                                            ? core::election::campaign_card_cost(*w.grid(), hs)
+                                            : 0;
+                       }
                        c.lawyer_status.clear();
                        bx_.cues.play(UiCue::Click);
                        // Bribe Officials (kind 25) picks its target on the
@@ -470,6 +481,17 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
                            c.target_staged = false;
                            c.area_sel.clear();
                            c.area_sel_kind = -1;
+                           // (lane police2): 0x5E8D70, the first
+                           // type not dim (state != 2) becomes +14628 (none: type 0); the page
+                           // open (0x5B1D70 case 0x1A) installs its plane (map_page).
+                           const game::EmployPoliceTypes ep = game::employ_police_types(
+                               bx_.app.world, human_gang_slot(bx_.app.world));
+                           c.law_type = 0;
+                           for (int t = 0; t < kLawTypes; ++t)
+                               if (ep.live[static_cast<std::size_t>(t)]) {
+                                   c.law_type = t;
+                                   break;
+                               }
                        } else {
                            drop_area_card(c);
                        }
@@ -497,28 +519,36 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
     const bool legal = st.law_report == kLawRepLegal;
     if (crimes || legal) {
         const int n = crimes ? static_cast<int>(crimes_of_type(st.law_type).size())
-                             : static_cast<int>(legal_cases().size());
-        if (n > 0 && st.law_idx > 0)
-            wl.add(kLawPrevId, lrec_rect(a, ps, a.mg_lwl, kLPrev), [this] {
-                --bx_.st.law_idx;
+                             : static_cast<int>(st.law_nodes.size());
+        int& pos = crimes ? bx_.st.law_idx : bx_.st.law_node;
+        if (n > 0 && pos > 0)
+            wl.add(kLawPrevId, lrec_rect(a, ps, a.mg_lwl, kLPrev), [this, &pos] {
+                --pos;
                 bx_.st.law_person = 0;
                 bx_.cues.play(UiCue::Click);
             });
-        if (n > 0 && st.law_idx < n - 1)
-            wl.add(kLawNextId, lrec_rect(a, ps, a.mg_lwl, kLNext), [this] {
-                ++bx_.st.law_idx;
+        if (n > 0 && pos < n - 1)
+            wl.add(kLawNextId, lrec_rect(a, ps, a.mg_lwl, kLNext), [this, &pos] {
+                ++pos;
                 bx_.st.law_person = 0;
                 bx_.cues.play(UiCue::Click);
             });
     }
     // The in-court person pager 226 / 227 (0x6C86F0 / 0x6C8700 ->
-    // 0x6C8570): 226 off at index 0, 227 at count - 1.
+    // 0x6C8570): 226 off at index 0, 227 at count - 1; it walks ALL of the
+    // crime's suspects (count +0x0C, array +0x10).
     if (legal) {
-        const std::vector<LegalCase> cs = legal_cases();
-        if (st.law_idx >= 0 && st.law_idx < static_cast<int>(cs.size()) &&
-            cs[static_cast<std::size_t>(st.law_idx)].state == 3) {
-            const int np = static_cast<int>(
-                cs[static_cast<std::size_t>(st.law_idx)].people.size());
+        if (st.law_node >= 0 && st.law_node < static_cast<int>(st.law_nodes.size()) &&
+            st.law_nodes[static_cast<std::size_t>(st.law_node)].state == 3) {
+            const core::World& w = bx_.app.world;
+            const core::CrimeEvent* cr = nullptr;
+            for (const core::CrimeEvent& k : w.justice().crimes())
+                if (k.serial ==
+                    st.law_nodes[static_cast<std::size_t>(st.law_node)].crime_serial) {
+                    cr = &k;
+                    break;
+                }
+            const int np = cr ? static_cast<int>(cr->suspects.size()) : 0;
             if (np > 0 && st.law_person > 0)
                 wl.add(kLawPersPrevId, lrec_rect(a, ps, a.mg_lwl, kLPersPrev),
                        [this] {
@@ -538,22 +568,36 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
     // GL1: retail's strip hit (book/strip_hit.h; 0x58FE00 -> 0x40569B ->
     // 0x62ACA0 with the +14632 states): the LawyerRight fr0 plate, the fr1 lit
     // face's size; a dim type (state 2, fr12+i) is a dead hit (11).
-    if (crimes) {
+    // (lane police2): the strip is also up while the Employ Police card is open
+    // (+5344 == 0, 0x471280 with the +14632 states of 0x5BB630); a type click then
+    // re-installs the card's plane (0x5E8D70 -> 0x5BBAA0, map_page reads law_type).
+    const bool ep_card = st.order_pending == kEmployPoliceKind;
+    if (crimes || ep_card) {
         const StripHit type_hit{ps, book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_lwr),
                                 kTypeStrip, 0, 1};
+        const game::EmployPoliceTypes ep =
+            ep_card ? game::employ_police_types(bx_.app.world, human_gang_slot(bx_.app.world))
+                    : game::EmployPoliceTypes{};
         for (int t = 0; t < kLawTypes; ++t) {
             const WidgetRect r = type_hit.item(ui::verb_slot_b(kTypeStrip, t));
-            if (crimes_of_type(t).empty()) {   // dim fr12+i
+            const bool dim = ep_card ? !ep.live[static_cast<std::size_t>(t)]
+                                     : crimes_of_type(t).empty();
+            if (dim) {   // dim fr12+i
                 wl.add(kLawTypeId0 + t, r).live = false;
                 continue;
             }
             wl.add(kLawTypeId0 + t, r,
-                   [this, t] {
+                   [this, t, ep_card] {
                        // 0x5E8D70 psL357-378: the current type only plays the click
-                       // (0x407798); another type restarts the list.
+                       // (0x407798); another type restarts the list, or with the Employ
+                       // Police card up (+5336 == 26) re-installs its plane (0x5BBAA0).
                        if (bx_.st.law_type != t) {
                            bx_.st.law_type = t;
-                           bx_.st.law_idx = 0;
+                           // 0x5E8D70 -> 0x5BBAA0 sends the
+                           // selected 0x1000 plane to both map views. The
+                           // City Plan caches its pixels until invalidated.
+                           if (ep_card) bx_.st.map_dirty = true;
+                           else bx_.st.law_idx = 0;
                        }
                        bx_.cues.play(UiCue::Click);
                    });
@@ -615,6 +659,14 @@ void LawyerPage::draw(const BookPaint& p) const {
         // FU1: 'j' lit (its piece's second frame) while the clip is open (+5206 = 1).
         p.put_hotB(a8.mg_ll, clip.pay_clip_spec == 2 && clip.pay_clip_ent == le ? 19u : 18u,
                    ui::kBCardBtn[2]);
+        // 0x475570 the card's car digit (0x408CD8 on the lawyer's +0xEC,
+        // the personal car; the accountant page draws it the same way) and the Intelligence
+        // pips (+240 / +270 records, count from +14612).
+        if (a8.mg_ll1)
+            draw_digits(out, *p.bk(a8.mg_ll1), 43, ps.BX(ui::kBCardDigit[2]),
+                        ps.BY(ui::kBCardDigit[2]), ps.W(18), ps.W(13),
+                        lp.vehicle_index1 != 0 ? 1 : 0, false, ps.s);
+        draw_int_pips(p, a8.mg_ll1, lp.intelligence);
     }
     // ---- the Reports strip (LawyerLeft fr0 at the gang column
     // berth; the open report's lit face fr2+i) ----
@@ -662,6 +714,11 @@ void LawyerPage::draw(const BookPaint& p) const {
     const auto pager = [&](const LRec& r, bool on) {
         p.putB(mg_lwl, r.f[on ? 0 : 2], r.b);
     };
+    if (clip.law_report != kLawRepLegal && clip.law_map_node != -1) {
+        clip.law_map_node = -1;   // 0x6C7A90 case 4: the report close clears the overlay
+        clip.law_hl.clear();
+        clip.map_dirty = true;
+    }
     if (clip.law_orders) {
         // The report plates give way to the Orders column.
     } else if (clip.law_report == kLawRepCrimes) {
@@ -677,7 +734,7 @@ void LawyerPage::draw(const BookPaint& p) const {
             if (c.reporter_index1 > 0 && c.reporter_index1 <= all.size())
                 who = wq.person_nick_sur(c.reporter_index1 - 1);
             p.textB(kLCrimeRow[0], who, kCol87);
-            p.textB(kLCrimeRow[1], core::order_name(c.kind), kCol87);
+            p.textB(kLCrimeRow[1], ui::order_ui_name(c.kind), kCol87);   // 0x5AA9B0 via 0x6C8710 ("Order: " prefix is)
         }
         pager(kLPrev, n > 0 && clip.law_idx > 0);
         pager(kLNext, n > 0 && clip.law_idx < n - 1);
@@ -685,56 +742,123 @@ void LawyerPage::draw(const BookPaint& p) const {
         // Legal Proceedings (0x6C7D50 psL40-210): states 0/1/2 print one
         // line; in court the Judge / Attorney / person rows + the status.
         p.putB(mg_lwl1, 0, kLCrimePlate);
-        const std::vector<LegalCase> cs = legal_cases();
+        const std::vector<core::LegalNode>& cs = clip.law_nodes;
         const int n = static_cast<int>(cs.size());
-        if (clip.law_idx >= n) clip.law_idx = n > 0 ? n - 1 : 0;
+        if (clip.law_node >= n) clip.law_node = n > 0 ? n - 1 : 0;
         if (n > 0) {
-            const LegalCase& cse = cs[static_cast<std::size_t>(clip.law_idx)];
-            const std::string nm = wq.person_nick_sur(cse.person);
-            const std::string agency = cse.fbi ? "the FBI" : "the police";
-            const std::string crime =
-                core::order_name(static_cast<core::OrderKind>(cse.order_type));
+            const core::World& w = bx_.app.world;
+            const core::LegalNode& nd = cs[static_cast<std::size_t>(clip.law_node)];
+            const core::CrimeEvent* cr = nullptr;
+            for (const core::CrimeEvent& k : w.justice().crimes())
+                if (k.serial == nd.crime_serial) {
+                    cr = &k;
+                    break;
+                }
+            // 0x595CC0 for the names, 0x596160 for the crime.
+            // Map part: 0x6C81D0 / 0x6C7D50 psL151-L198 run per node change: the
+            // overlay is cleared, a state 0-2 node's merged bitmap is assigned to +0x2DF8, and
+            // the map is centred on the crime cell (the victim's when it is unset), unless the
+            // cell is type 2 and unknown to the local gang. The two rungs centre as 0x50F050
+            // does for one building (Rooftop at the cell, City Plan at its block).
+            if (clip.law_map_node != clip.law_node || clip.law_map_serial != nd.crime_serial) {
+                clip.law_map_node = clip.law_node;
+                clip.law_map_serial = nd.crime_serial;
+                clip.law_hl.clear();
+                const core::CityGrid* grid = w.grid();
+                if (grid) {
+                    const int fw = static_cast<int>(grid->fine_width());
+                    const int fh = static_cast<int>(grid->fine_height());
+                    const std::size_t human_g = human_gang_slot(w);
+                    const auto known_ok = [&](int col, int row) -> const core::Cell* {
+                        if (col < 0 || col == 0xFFFF || row < 0 || row == 0xFFFF) return nullptr;
+                        const core::Cell* c = grid->at(static_cast<std::uint32_t>(col),
+                                                       static_cast<std::uint32_t>(row));
+                        if (!c) return nullptr;
+                        return (static_cast<std::int8_t>(c->type) != 2 ||
+                                c->known_to(static_cast<int>(human_g)))
+                                   ? c
+                                   : nullptr;
+                    };
+                    if (nd.state < 3 && !nd.merged_cells.empty()) {
+                        clip.law_hl.assign(static_cast<std::size_t>(fw) * fh, 0);
+                        for (const auto& [mc, mr] : nd.merged_cells)
+                            if (mc >= 0 && mr >= 0 && mc < fw && mr < fh)
+                                clip.law_hl[static_cast<std::size_t>(mr) * fw + mc] = 1;
+                    }
+                    if (cr) {
+                        int col = cr->col, row = cr->row;
+                        const auto& ents = w.entities().all();
+                        if (col == 0xFFFF && cr->victim_index1 > 0 &&
+                            cr->victim_index1 <= ents.size()) {
+                            col = ents[cr->victim_index1 - 1].fine_col;
+                            row = ents[cr->victim_index1 - 1].fine_row;
+                        }
+                        if (known_ok(col, row)) {
+                            if (clip.map_zoom >= ui::kBookMapRoofLevel) {
+                                clip.map_cx = ui::book_cell_world(col);
+                                clip.map_cy = ui::book_cell_world(row);
+                            } else {
+                                clip.map_cx = ui::book_cell_world(5 * (col / 5) + 2);
+                                clip.map_cy = ui::book_cell_world(5 * (row / 5) + 2);
+                            }
+                        }
+                    }
+                }
+                clip.map_dirty = true;
+            }
+            const std::string nm = w.lawyer_person_name(nd.person1);
+            const std::string agency = nd.agency == 1 ? "the FBI" : "the police";
+            const std::string crime = w.lawyer_crime_text(cr);
             std::string line;
             std::string status;
-            if (cse.state == 0) {
+            if (nd.state == 0) {
                 line = nm + " wanted by " + agency + " for " + crime;
-            } else if (cse.state == 1) {
+            } else if (nd.state == 1) {
                 line = nm + " arrested by " + agency + " for " + crime;
-            } else if (cse.state == 2) {
-                line = agency + " have dropped the case against " + nm +
-                       " for " + crime;
-                line[0] = static_cast<char>(
-                    std::toupper(static_cast<unsigned char>(line[0])));
+            } else if (nd.state == 2) {
+                line = agency + " have dropped the case against " + nm + " for " + crime;
+                // 0x595E50 psL79: a-z, 0xE0-0xF6 and 0xF8-0xFE upcase (not std::toupper).
+                const auto u = static_cast<unsigned char>(line[0]);
+                if ((u >= 0x61 && u <= 0x7A) || (u >= 0xE0 && u <= 0xF6) ||
+                    (u >= 0xF8 && u <= 0xFE))
+                    line[0] = static_cast<char>(u - 32);
             } else {
                 line = "For " + crime + ".";
+                // 0x6C7D50 psL114-L150: case byte 0 picks the status; byte 0 == 3 switches on
+                // the verdict byte; any other value leaves the "For %s." buffer, which then
+                // prints in row 5.
                 static constexpr const char* kStatus[3] = {
                     "Status: Interrogating", "Status: Part read",
                     "Status: Adjourned"};
                 static constexpr const char* kVerdict[4] = {
                     "Status: No verdict", "Verdict: Not guilty",
                     "Verdict: Guilty", "Status: Case dropped"};
-                status = cse.court_state < 3
-                             ? kStatus[cse.court_state < 0 ? 0 : cse.court_state]
-                             : kVerdict[cse.verdict & 3];
-                // The in-court sub-panel (+14821).
+                int cs0 = -1, vb = -1;
+                if (nd.court_idx >= 0 &&
+                    nd.court_idx < static_cast<int>(w.justice().court_cases().size())) {
+                    const core::CourtCase& cc =
+                        w.justice().court_cases()[static_cast<std::size_t>(nd.court_idx)];
+                    cs0 = cc.state;
+                    vb = cc.verdict;
+                }
+                if (cs0 >= 0 && cs0 < 3) status = kStatus[cs0];
+                else if (cs0 == 3 && vb >= 0 && vb < 4) status = kVerdict[vb];
+                else status = line;
+                // The in-court sub-panel (+14821): the person pager over all suspects.
                 p.putB(mg_lwl1, 17, kLCourtPlate);
-                const int np = static_cast<int>(cse.people.size());
+                const int np = cr ? static_cast<int>(cr->suspects.size()) : 0;
                 if (clip.law_person >= np) clip.law_person = np > 0 ? np - 1 : 0;
                 if (np > 0)
                     p.textB(kLCourtRow[0],
-                            wq.person_nick_sur(
-                                cse.people[static_cast<std::size_t>(
-                                    clip.law_person)]),
+                            w.lawyer_person_name(
+                                cr->suspects[static_cast<std::size_t>(clip.law_person)], false),
                             kCol101);
-                if (cse.judge1 > 0 && cse.judge1 <= all.size())
-                    p.textB(kLCourtRow[1],
-                            "Judge: " + wq.person_nick_sur(cse.judge1 - 1),
+                if (cr && cr->judge_index1 != 0)
+                    p.textB(kLCourtRow[1], "Judge: " + w.lawyer_person_name(cr->judge_index1),
                             kCol101);
-                if (cse.attorney1 > 0 && cse.attorney1 <= all.size())
+                if (cr && cr->attorney_index1 != 0)
                     p.textB(kLCourtRow[2],
-                            "Attorney: " +
-                                wq.person_nick_sur(cse.attorney1 - 1),
-                            kCol101);
+                            "Attorney: " + w.lawyer_person_name(cr->attorney_index1), kCol101);
                 p.putB(mg_lwl, kLPersPrev.f[np > 0 && clip.law_person > 0 ? 0 : 2],
                        kLPersPrev.b);
                 p.putB(mg_lwl,
@@ -759,9 +883,12 @@ void LawyerPage::draw(const BookPaint& p) const {
                 }
             }
         }
-        pager(kLPrev, n > 0 && clip.law_idx > 0);
-        pager(kLNext, n > 0 && clip.law_idx < n - 1);
+        pager(kLPrev, n > 0 && clip.law_node > 0);
+        pager(kLNext, n > 0 && clip.law_node < n - 1);
     }
+    // The officer card (+14559; 0x475570 over the accountant
+    // table's records).
+    payroll_card_draw(bx_, p, portrait_);
 }
 
 // The card goes over the Clipboard (0x473150, then 0x4735E0), so the
@@ -788,8 +915,8 @@ void LawyerPage::draw_card(const BookPaint& p) const {
                                                  : true;
         p.put_hotB(os, ready ? 4u : 14u, ui::kBJcConfirm);
         p.putB(a8.mg_os1, 2, ui::kBJobSheet);
-        static constexpr const char* kOrderName[4] = {"Bribe Officials", "Employ Police",
-                                                      "Go Straight", "Run for Office"};
+        // The card title is 0x5AA9B0's page text (0x5B1D70 L84): Bribe 25, Employ police
+        // 26, Go straight 27 / Resume crime 30, Launch campaign 28 / Withdraw from campaign 29.
         const Rgba c87 = (*a8.pal)[87];
         const bool stra = world.politics().straight[human];
         const bool camp = world.politics().campaigning[human];
@@ -797,9 +924,9 @@ void LawyerPage::draw_card(const BookPaint& p) const {
         if (has_lawyer) nm = wq.person_nick_sur(law1 - 1);
         p.textB(ui::kBJobLine[0], nm, c87);
         p.textB(ui::kBJobLine[1],
-                clip.law_order == 2 && stra ? "Resume Crime"
-                : clip.law_order == 3 && camp ? "Withdraw"
-                                              : kOrderName[clip.law_order],
+                ui::job_page_name(clip.law_order == 2 && stra   ? 30
+                                  : clip.law_order == 3 && camp ? 29
+                                                                : 25 + clip.law_order),
                 c87);
         if (clip.law_order == 0) {
             // 0x5B8920: the target row is "%s %s", the person's two names.
@@ -812,6 +939,8 @@ void LawyerPage::draw_card(const BookPaint& p) const {
                         who = first + " " + sur;
                 } else if (world.official_name(clip.law_pick == kClipOfficialMayor
                                                    ? core::World::kOfficialMayor
+                                               : clip.law_pick == kClipOfficialChief
+                                                   ? core::World::kOfficialPoliceChief
                                                    : core::World::kOfficialFbiHead,
                                                first, sur)) {
                     who = first + " " + sur;
@@ -829,9 +958,13 @@ void LawyerPage::draw_card(const BookPaint& p) const {
         }
         if (!clip.lawyer_status.empty()) {
             p.textB(ui::kBJobLine[3], clip.lawyer_status, c87);
+        } else if (clip.law_order == 3 && !camp) {
+            // gapai: 0x5B1D70 case 0x1C: "Cost $%i" (+12612, 0x6C6C60) on record +226.
+            p.textB(ui::kBJobLine[3], "Cost $" + std::to_string(clip.law_cost), c87);
         } else if (clip.law_order == 0 && clip.law_pick >= 0) {
             using BT = core::World::BribeTarget;
-            static constexpr BT kWho[5] = {BT::Mayor, BT::Chief, BT::Judge, BT::DA, BT::FbiHead};
+            static constexpr BT kWho[7] = {BT::Mayor, BT::Chief,     BT::Judge,       BT::DA,
+                                           BT::FbiHead, BT::Constable, BT::Investigator};
             // 0x5B8920 L80: "With $%i", the person's quote vt+0x64 (on the picked
             // official's own resistance and case).
             const std::uint32_t ent1 = clip.law_pick_ent != SIZE_MAX
@@ -847,8 +980,23 @@ void LawyerPage::draw_card(const BookPaint& p) const {
 
 void LawyerPage::draw_type_strip(const BookPaint& p) const {
     const BookState& st = bx_.st;
-    if (st.left_mode != BookLeft::Lawyer || st.law_report != kLawRepCrimes)
-        return;
+    if (st.left_mode != BookLeft::Lawyer) return;
+    // (lane police2): 0x471280, the Employ Police card's strip
+    // (+5344 != -1) with the 0x5BB630 states +14632: dim fr12+t (state 2), the current type lit
+    // fr1+t (state 1, 0x629B10). The Crimes strip draws after it.
+    if (st.order_pending == kEmployPoliceKind) {
+        const auto& lwr = bx_.app.assets.mg_lwr;
+        const game::EmployPoliceTypes ep =
+            game::employ_police_types(bx_.app.world, human_gang_slot(bx_.app.world));
+        p.put_hotB(lwr, 0, kTypeStrip);
+        for (int t = 0; t < kLawTypes; ++t) {
+            const ui::B sb = ui::verb_slot_b(kTypeStrip, t);
+            const auto ut = static_cast<std::size_t>(t);
+            if (!ep.live[ut]) p.put_hotB(lwr, 12 + ut, sb);
+            else if (t == st.law_type) p.put_hotB(lwr, 1 + ut, sb);
+        }
+    }
+    if (st.law_report != kLawRepCrimes) return;
     // 0x471280 psL75-81: the base plate and the types without records dimmed (fr12+t).
     // +14924 holds only 0 and 2 (0x6C6740 psL55-67) and 0x629B10 draws lit only for
     // state 1, so the selected type is never drawn lit in the Crimes report.

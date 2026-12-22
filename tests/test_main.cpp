@@ -3,7 +3,10 @@
 #include <cstring>
 #include <string>
 
+#include "core/move/traffic.h"
+#include "core/move/vehicle_mover.h"
 #include "data/xtx/data_file.h"
+#include "data/xtx/vehicle_script.h"
 #include "test_framework.h"
 
 namespace goctest {
@@ -17,6 +20,10 @@ int& checks() { static int c = 0; return c; }
 // order, so N processes with K = 0..N-1 together run each matching test exactly once.
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // keep output on crashes
+    goc::core::mover_spin_fatal() = true;        // a mover spin aborts the run (kMoverPassCap)
+    // VehicleScript.vs, as the app gives it to every World (Session::inject_tables).
+    static const auto vehicle_scripts = goc::data::VehicleScriptTable::load(GOC_GAME_ROOT);
+    if (vehicle_scripts) goc::core::TrafficSystem::default_vehicle_scripts() = &*vehicle_scripts;
     std::string filter;
     long shard_k = 0, shard_n = 1;
     for (int i = 1; i + 1 < argc + 1; ++i) {

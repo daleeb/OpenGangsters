@@ -449,3 +449,59 @@ GOC_TEST(m4_snap_block_kind_arm_walks_the_kind_axis) {
     if (checked == 0) std::printf("  (no block-kind cell in Scene1)\n");
     EXPECT(checked > 0);
 }
+
+// A pushed walk's route rolls (0x712500, call tag 6 rand % 2, tag 0x14
+// rand % 12; the crawler's side and the lane bytes) are draws on the shared stream, in the man's own
+// update; a router built to probe takes none. The route is the same one either way (it ends on the
+// destination), only the bytes come from the stream.
+namespace {
+struct M4CountRng final : goc::core::IRng {
+    std::uint32_t n = 0, v = 7;
+    std::uint32_t next_u32() override {
+        ++n;
+        v = v * 1664525u + 1013904223u;
+        return v >> 8;
+    }
+    void seed(std::uint32_t) override {}
+};
+}  // namespace
+GOC_TEST(gaps1to1_r11_route_rolls_are_stream_draws) {
+    if (!m4_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    M4Fixture f = m4_fixture();
+    EXPECT(f.ok);
+    if (!f.ok) return;
+    const auto& g = *f.w->grid();
+    PedRouter probe(g, f.rc, 11u);
+    const M4Case k = m4_case(g, probe, true);
+    EXPECT(k.ok);
+    if (!k.ok) return;
+    const PedPos from{k.sx, k.sy, k.ssx, k.ssy}, to{k.dx, k.dy, 72, 48};
+    M4CountRng quiet;
+    PedRouter hashed(g, f.rc, 11u);
+    EXPECT(hashed.route(from, to, 0));
+    EXPECT_EQ(quiet.n, 0u);   // no rng handed over: nothing drawn
+    M4CountRng a;
+    PedRouter drawn(g, f.rc, 11u);
+    drawn.drawing(&a);
+    EXPECT(drawn.route(from, to, 0));
+    std::printf("  the push drew %u rolls\n", a.n);
+    EXPECT(a.n > 0u);
+    const auto walk = m4_walk(drawn);
+    EXPECT(!walk.empty());
+    if (!walk.empty()) {
+        EXPECT_EQ(walk.back().x, k.dx);
+        EXPECT_EQ(walk.back().y, k.dy);
+    }
+    // The same stream state gives the same route (the rolls are the stream's, not a hash of the salt).
+    M4CountRng b;
+    PedRouter again(g, f.rc, 99u);
+    again.drawing(&b);
+    EXPECT(again.route(from, to, 0));
+    EXPECT_EQ(b.n, a.n);
+    const auto w2 = m4_walk(again);
+    EXPECT_EQ(w2.size(), walk.size());
+    for (std::size_t i = 0; i < walk.size() && i < w2.size(); ++i) {
+        EXPECT_EQ(w2[i].sx, walk[i].sx);
+        EXPECT_EQ(w2[i].sy, walk[i].sy);
+    }
+}

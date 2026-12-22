@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "core/economy/gang_finance.h"
+#include "core/entity/crew_list.h"
 #include "core/sim/save_state.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
@@ -901,6 +902,21 @@ GOC_TEST(ownership_finance_wage_ladder) {
 // till * ((65 + 256) >> 1) >> 8.
 // Re-stage helper: a block of plain cells whose cell (2, 2) is a type-3 master run by entity 1
 // (the posted man 0x4C3AA0 banks; the remit no longer skims a hood's till).
+// A posted man's 0x4C3AA0 runs in the gang weekly's +0x1BC walk (0x6CFB30 L1214), ahead of
+// the remit pass; World::posted_weekly does it in the rollover, so these rigs run the pass's
+// posted arm (the gate and the money) the way the walk does, then the pass.
+static void own_walk_and_pass(std::vector<goc::core::GangDef>& gangs, goc::core::EntityStore& ents,
+                              goc::core::CityGrid& grid, goc::core::PoliticsState& pol) {
+    for (std::size_t i = 0; i < ents.size(); ++i) {
+        auto& m = ents.all_mutable()[i];
+        bool named = false;
+        for (const auto& c : grid.cells()) named = named || c.runner_entity == i + 1;
+        if (named && !m.post_cleared && m.raw_tag != 31)
+            (void)goc::core::bank_posted_till(m, static_cast<std::uint32_t>(i + 1), gangs[0], &grid);
+    }
+    goc::core::weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
+}
+
 static goc::core::CityGrid own_posted_grid() {
     std::vector<goc::core::Cell> cells;
     for (std::uint32_t sub = 0; sub < 25; ++sub) {
@@ -945,13 +961,13 @@ GOC_TEST(ownership_finance_skim_gate_reads_attitude_pair_econ6) {
     ents.add(m);
     CityGrid grid = own_posted_grid();
     PoliticsState pol;
-    weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
+    own_walk_and_pass(gangs, ents, grid, pol);
     EXPECT_EQ(ents.all()[0].skim_kept, 0);
     auto& e = ents.all_mutable()[0];
     e.attitude_hostility[0] = 193;
     e.attitude_fear[0] = 128;   // Block 65
     e.till = 1000;
-    weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
+    own_walk_and_pass(gangs, ents, grid, pol);
     EXPECT_EQ(ents.all()[0].skim_kept, 1000 * 160 >> 8);   // 625
 }
 
@@ -986,14 +1002,14 @@ GOC_TEST(ownership_finance_skim_box_week_scoped) {
     CityGrid grid = own_posted_grid();
 
     PoliticsState pol;
-    weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
+    own_walk_and_pass(gangs, ents, grid, pol);
     // Week 1: f = (127+256)>>1 = 191; skim = 1000*191>>8 = 746.
     EXPECT_EQ(ents.all()[0].skim_kept, 746);
 
     // Week 2 (0x4C3AA0 runs its gate on every weekly call and stores the cut of the empty till,
     // 0; the lieutenant's own week-scoping is the class-31 prolog): no till carried. Retail's prolog zero must reset the box
     // (the old accumulate-for-life model kept 746 here).
-    weekly_finance_pass(gangs, ents, &grid, &pol, nullptr, nullptr);
+    own_walk_and_pass(gangs, ents, grid, pol);
     EXPECT_EQ(ents.all()[0].skim_kept, 0);
 }
 
@@ -1233,10 +1249,13 @@ GOC_TEST(ownership_extort_takes_demand_plus_backlog_only) {
     EXPECT(w.has_value());
     if (!w) return;
     auto& all = const_cast<EntityStore&>(w->entities()).all_mutable();
+    // A gang code alone can pick a section-15 orphan who never gets
+    // an order tick (0x663EF0). Use a hired extorter.
     std::size_t thug = SIZE_MAX;
     for (std::size_t i = 0; i < all.size() && thug == SIZE_MAX; ++i)
         if (all[i].kind == EntityKind::Person && all[i].alive &&
-            all[i].gang >= 0 && all[i].raw_tag >= 27 && all[i].raw_tag <= 29)
+            !all[i].no_employer && all[i].gang >= 0 &&
+            all[i].raw_tag >= 27 && all[i].raw_tag <= 29)
             thug = i;
     EXPECT(thug != SIZE_MAX);
     if (thug == SIZE_MAX) return;
@@ -1425,6 +1444,61 @@ std::optional<std::vector<goc::data::Section>> scene_sections(int n,
 }
 }  // namespace
 
+// 0x65EBC0 -> 0x54F610 -> 0x524500. Independent Tutorial1.dat
+// section-12 slot walk (step 1).
+GOC_TEST(ext5_saved_fronts_resolve_the_occupier_not_the_command) {
+    const auto path = fs::path(GOC_GAME_ROOT) / "Tutorials" / "Tutorial1.dat";
+    std::ifstream in(path, std::ios::binary);
+    if (!in) { std::puts("  (skipped: no Tutorial1.dat)"); return; }
+    Bytes raw{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    std::vector<goc::data::Section> secs;
+    EXPECT(goc::data::parse_sections(goc::data::decompress(raw), secs));
+    goc::core::World w;
+    const bool loaded = w.load(secs, true);
+    EXPECT(loaded && w.grid());
+    if (!loaded || !w.grid()) return;
+    w.apply_retail_overlay();
+    const auto& links = w.scenario_extras().cell_links;
+    EXPECT(links.ok);
+    EXPECT_EQ(links.links.size(), 7236u);
+    EXPECT_EQ(links.cursor, 65700u);
+    // 0x524500 restores the racket separately from the host.
+    // Test all master cells, including the explicit null links.
+    std::size_t owned[4]{};
+    const auto& gd = w.scenario_extras().gang_detail;
+    EXPECT(gd.ok);
+    for (const auto& link : links.links) {
+        const auto* c = w.grid()->at(link.fine_col, link.fine_row);
+        if (!c || c->master_col != 0xFFFF || c->master_row != 0xFFFF) continue;
+        int gang = -1;
+        if (link.has_racket) {
+            for (const auto& d : gd.gangs)
+                if (d.boss.id == link.racket_id) gang = d.gang_index;
+            EXPECT(gang >= 0 && gang < 4);
+        }
+        EXPECT_EQ(int(c->racket_gang), gang);
+        if (gang < 0 || gang >= 4) continue;
+        ++owned[gang];
+        const auto* levels = w.grid()->block_prot_levels(link.fine_col / 5, link.fine_row / 5);
+        EXPECT(levels && c->racket_level == (*levels)[gang]);
+        EXPECT(c->known_to(gang));
+    }
+    for (const auto count : owned) EXPECT_EQ(count, std::size_t{2});
+    const auto& all = w.entities().all();
+    struct Front { unsigned x, y, id; int gang; };
+    for (const auto& f : {Front{31,18,5114,0}, Front{63,116,5273,1},
+                          Front{176,17,5275,2}, Front{126,137,5887,3}}) {
+        const auto* c = w.grid()->at(f.x, f.y);
+        EXPECT(c && c->runner_entity && c->runner_entity <= all.size());
+        if (!c || !c->runner_entity || c->runner_entity > all.size()) continue;
+        const auto& host = all[c->runner_entity - 1];
+        EXPECT_EQ(host.id, f.id);
+        EXPECT_EQ(int(host.raw_tag), 28);
+        EXPECT_EQ(int(host.gang), f.gang);
+        EXPECT_EQ(int(c->runner_gang), f.gang);
+    }
+}
+
 GOC_TEST(ownership_flow2_section12_racket_links_oracle) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     for (const RacketOracle& o : kRacketOracle) {
@@ -1446,6 +1520,7 @@ GOC_TEST(ownership_flow2_section12_racket_links_oracle) {
         const goc::data::Section12Cells& cl = content.extras.cell_links;
         const goc::data::GangSections& gd = content.extras.gang_detail;
         EXPECT(cl.ok);
+        EXPECT(content.extras.crew_links.ok);
         EXPECT(gd.ok);
         if (!cl.ok || !gd.ok) continue;
         EXPECT_EQ(cl.links.size(), o.cells);
@@ -1514,6 +1589,139 @@ GOC_TEST(ownership_flow2_section12_racket_links_oracle) {
         EXPECT(!goc::data::parse_section12_cells(s12, s2).ok);
         EXPECT(!goc::data::parse_section12_cells(s12, Bytes(12, 0)).ok);
     }
+}
+
+// 0x42FB90. The section-12 reader encounters 16274 and 16275
+// before 16270 even though their IDs sort the other way. All three have
+// a +C0 link in stock Scene1, and no +BC. Change only the latter in RAM.
+GOC_TEST(ownership_section12_direct_head_order) {
+    if (!install_present()) { std::puts("  (skipped: no install)"); return; }
+    bool stock = false;
+    auto secs = scene_sections(1, &stock);
+    EXPECT(stock && secs.has_value());
+    if (!secs || !stock) return;
+    auto it = std::find_if(secs->begin(), secs->end(), [](const auto& x) { return x.id == 12; });
+    EXPECT(it != secs->end());
+    if (it == secs->end()) return;
+    auto& b = it->data;
+    if (b.size() < 172147) { EXPECT(false); return; }
+    const auto add = [&](std::size_t offset, std::uint32_t id) {
+        EXPECT_EQ(b[offset], 0u);
+        b[offset] = 1;
+        b.insert(b.begin() + offset + 4, 4, 0);
+        std::memcpy(b.data() + offset + 4, &id, 4);
+    };
+    add(171421, 0xFFFFFFFE);   // no such head
+    add(171384, 2619);
+    add(171253, 2619);
+    add(171216, 2619);
+    const auto check = [&](bool truncated) {
+        goc::core::World w;
+        const bool loaded = w.load(*secs);
+        EXPECT(loaded);
+        if (!loaded) return;
+        const auto& all = w.entities().all();
+        const auto index1 = [&](std::uint32_t id) -> std::uint32_t {
+            for (std::size_t i = 0; i < all.size(); ++i)
+                if (all[i].id == id && all[i].source_section == 9) return static_cast<std::uint32_t>(i + 1);
+            return 0;
+        };
+        const auto head = index1(2619), lt = index1(16276), last = index1(16270);
+        const auto missing = index1(16271);
+        EXPECT(head && lt && last && missing);
+        if (!head || !lt || !last || !missing) return;
+        const auto crew = goc::core::crew_by_link(all, head);
+        EXPECT_EQ(all[last - 1].crew_leader_index1, lt);
+        EXPECT_EQ(all[missing - 1].head_index1, 0u);
+        if (truncated) {
+            EXPECT(crew.empty());
+            return;
+        }
+        EXPECT_EQ(crew.size(), 3u);
+        if (crew.size() == 3) {
+            EXPECT_EQ(crew[0], index1(16274));
+            EXPECT_EQ(crew[1], index1(16275));
+            EXPECT_EQ(crew[2], last);
+        }
+        EXPECT_EQ(all[last - 1].head_seq, 3u);
+    };
+    check(false);
+    b.resize(172147 + 16 - 1);  // truncate the final gang after all four references
+    check(true);
+}
+
+// Authored nested team. Transfer three Scene1 records from +1A0 to a
+// +1C0 head and its +114 list. The independent section walker reads all
+// 25 sections and finds 16275,16274 -> 16280 (+BC) and 2619.
+GOC_TEST(ownership_section12_subordinate_squad) {
+    if (!install_present()) { std::puts("  (skipped: no install)"); return; }
+    bool stock = false;
+    auto secs = scene_sections(1, &stock);
+    EXPECT(stock && secs.has_value());
+    if (!secs || !stock) return;
+    for (auto& section : *secs) {
+        if (section.id != 9 && section.id != 12) continue;
+        const Bytes& src = section.data;
+        Bytes dst;
+        const auto copy = [&](std::size_t a, std::size_t b) {
+            dst.insert(dst.end(), src.begin() + a, src.begin() + b);
+        };
+        const auto word = [&](std::uint32_t value) {
+            for (unsigned i = 0; i < 32; i += 8) dst.push_back(static_cast<std::uint8_t>(value >> i));
+        };
+        if (section.id == 9) {
+            if (src.size() < 5877) { EXPECT(false); return; }
+            copy(0, 5425);
+            word(1);
+            copy(5429, 5539);  // 2620 stays on +1A0
+            word(0);
+            word(1);           // one subordinate head
+            dst.insert(dst.end(), 9, 0);  // empty roster
+            copy(5759, 5869);
+            dst.insert(dst.end(), 12, 0);
+            word(2);
+            copy(5649, 5759);
+            copy(5539, 5649);
+            dst.insert(dst.end(), 5, 0);  // no orders, no flags
+            copy(5877, src.size());
+        } else {
+            if (src.size() < 171302) { EXPECT(false); return; }
+            copy(0, 171191);
+            copy(171265, 171302);  // 16280
+            for (std::size_t offset : {171228u, 171191u}) {
+                copy(offset, offset + 25);
+                word(1);
+                word(16280);
+                copy(offset + 29, offset + 37);
+            }
+            word(0);   // no car
+            copy(171302, src.size());
+        }
+        section.data = std::move(dst);
+    }
+    goc::core::World w;
+    const bool loaded = w.load(*secs);
+    EXPECT(loaded);
+    if (!loaded) return;
+    const auto& all = w.entities().all();
+    const auto one = [&](std::uint32_t id) -> std::uint32_t {
+        for (std::size_t i = 0; i < all.size(); ++i)
+            if (all[i].source_section == 9 && all[i].id == id) return static_cast<std::uint32_t>(i + 1);
+        return 0;
+    };
+    const auto team = one(2619), head = one(16280);
+    EXPECT(team && head);
+    if (!team || !head) return;
+    EXPECT_EQ(all[head - 1].raw_tag, 28);
+    EXPECT_EQ(all[head - 1].crew_leader_index1, team);
+    EXPECT_EQ(all[head - 1].team_head_seq, 1u);
+    const auto crew = goc::core::crew_by_link(all, head);
+    EXPECT_EQ(crew.size(), 2u);
+    if (crew.size() != 2) return;
+    EXPECT_EQ(crew[0], one(16275));
+    EXPECT_EQ(crew[1], one(16274));
+    EXPECT_EQ(all[crew[0] - 1].crew_leader_index1, team);
+    EXPECT_EQ(all[crew[1] - 1].crew_leader_index1, team);
 }
 
 // The World binds the stock links at load: cell+0x30 -> racket_gang

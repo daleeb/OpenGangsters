@@ -13,7 +13,7 @@
 //    ramp) and 1 (eligible 0xE3, the last arm), with the bit-1 co-gate
 //    `(layers & 1) == 0 || 0x411D30(+0x1F8)` on 2 and every layer arm; the
 //    book map installs them (game/ui/book/map_page.cpp). The 0x1000 plane
-//    (+0x1FC, Employ Police's crime-type pick) has no recode source.
+//    (+0x1FC, Employ Police's crime-type pick, 0xD6): lane police2.
 //  * Security: a type 1..10 cell known to the local gang shades
 //    ramp[vt+0xE4 >> 1]; vt+0xE4 = 0x524720 on the master (0x6FDB50
 //    forwards a part): owner = the racket gang (vt+0xB0, cell+0x30), else
@@ -318,10 +318,14 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
                 picked = true;
             }
             // bit 2, the site mask (+0x1F4) -> 0xB7, bit-1 gated.
-            // (bit 0x1000 / +0x1FC -> 0xD6, the Employ-Police type
-            // plane: no recode source, not drawn.)
             if (!picked && (f.layers & kLayerSites) && on(f.sites) && gate) {
                 tint = kTintSites;
+                picked = true;
+            }
+            // bit 0x1000 / +0x1FC -> 0xD6, the Employ Police type plane
+            // (lane police2). No bit-1 gate.
+            if (!picked && (f.layers & kLayerEmployPolice) && on(f.emp)) {
+                tint = kTintEmployPolice;
                 picked = true;
             }
             // bit 1 + eligible + mode 7 (Adjust Protection) + bit 4

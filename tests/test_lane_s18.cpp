@@ -14,6 +14,7 @@
 
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -89,6 +90,7 @@ GOC_TEST(s18_directed_walkers_are_not_shuffled_between_legs) {
             go.kind = goc::core::OrderKind::GoTo;
             go.dest_col = 95;
             go.dest_row = 51;
+            EXPECT(goctest::link_test_man(*w, human));
             w->orders().clear(human);
             w->orders().assign(human, go);
         }

@@ -27,7 +27,6 @@ enum class ModalLayer : std::uint8_t {
     BookAutoPaper,  // the week-end paper the rollover auto-presented
     BookConfirm,    // the pending YES/NO dialog
     Reader,         // the telegram reader (street view only)
-    WeekEnd,        // the week-ended interstitial
     PickMode,       // an armed order mode / the rotate arm
     QuitDialog,     // "Do you really want to quit?" (0x5A8D00)
 };
@@ -35,7 +34,6 @@ enum class ModalLayer : std::uint8_t {
 // The frame's modal state, sampled where Cancel is handled.
 struct ModalFlags {
     bool pick_armed = false;      // PickMode Armed / Rotate
-    bool week_end = false;
     bool reader_open = false;
     bool book_open = false;
     bool book_confirm = false;
@@ -75,11 +73,6 @@ public:
             // clears the selection.
             h.pick_mode();
             h.street();
-        } else if (top == ModalLayer::WeekEnd) {
-            // Esc does nothing on the week-ended interstitial. Retail's
-            // update 0x43DE20 has exactly three exits, all into the book open
-            // 0x4045FC -> 0x738AA0: OK widget 408, RETURN (byte_8FCC2C) and the
-            // attract 300-frame auto-advance. Confirmed live.
         } else if (top == ModalLayer::Reader) {
             // The reader stays open (its close box 400 shuts it); the street's
             // Esc block runs underneath. Seen live.
@@ -87,8 +80,12 @@ public:
         } else if (top == ModalLayer::Session) {
             h.session();
         } else {
-            // A book layer. The bare planning book answers false: retail's Esc does
-            // nothing there (seen live), and it's left by hitting the streets.
+            // A book layer. Byte 8FCC11 (Esc) has three readers only: 0x5A8D40 (the
+            // type-17 quit dialog), 0x6B83B0 (the Smacker player) and 0x709380 (the street window).
+            // The book is layer 1 (0x738AA0 -> 0x62ECA0 marks every other layer's windows
+            // inactive, 0x62D850 L156 updates only active ones) and every book confirm is the
+            // generic type-14 dialog (0x4A6060: Return and the pointer, no Esc). Seen live
+            // (Check 2): the planning book and its paper ignore Esc.
             (void)h.book(top);
         }
     }
@@ -105,8 +102,9 @@ public:
                 s.push(ModalLayer::BookAutoPaper);
             if (f.book_confirm) s.push(ModalLayer::BookConfirm);
         }
+        // The week-ended window (type 18) is no modal layer: it is a plain list window and
+        // nothing reads Esc for it (0x43DE20 has three exits; the street window 0x709380 still does).
         if (f.reader_open && !f.book_open) s.push(ModalLayer::Reader);
-        if (f.week_end) s.push(ModalLayer::WeekEnd);
         if (f.pick_armed) s.push(ModalLayer::PickMode);
         if (f.quit_dialog) s.push(ModalLayer::QuitDialog);
         return s;

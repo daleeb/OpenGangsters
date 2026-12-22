@@ -148,6 +148,10 @@ GOC_TEST(s36_priest_spread_pulls_a_keeper_toward_the_priest) {
     if (!k) return;
     const std::uint8_t set[4] = {0, 255, 200, 100};
     for (std::size_t g = 0; g < 4; ++g) k->occ_hostility[g] = set[g];
+    // Lane GAPMISC re-pin: the newspaper orgs' weekly 0x6F0320 spreads too (same loop, centre
+    // +0xCC) and reaches this keeper; it is pinned in test_lane_gapmisc.cpp, so it is off here
+    // and this test keeps pinning the priests' 0x4692D0 alone.
+    for (auto& o : w.reporters_mutable().orgs_mutable()) o.gone = true;   // off city+0x44: no 0x6F0320
     s36_roll_weeks(w, 1);
     std::printf("  keeper (%u,%u): racket %d, hostility %u %u %u %u\n", k->fine_col, k->fine_row,
                 k->racket_gang, k->occ_hostility[0], k->occ_hostility[1], k->occ_hostility[2],
@@ -311,6 +315,10 @@ GOC_TEST(s36_racket_tier_drift_books_once_a_week) {
         k[i]->occ_hostility[h] = start[i];
         k[i]->order_flags = 1;
     }
+    // Lane GAPMISC re-pin: the newspaper orgs' opinion spread 0x6F0320 also reaches these
+    // keepers (pinned in test_lane_gapmisc.cpp); off here, so the test pins 0x6272B0's tier
+    // drift alone, as before.
+    for (auto& o : w.reporters_mutable().orgs_mutable()) o.gone = true;   // off city+0x44: no 0x6F0320
     s36_roll_weeks(w, 1);
     const int want[2] = {184, 110};
     for (std::size_t i = 0; i < 2; ++i) {
@@ -368,7 +376,7 @@ GOC_TEST(s36_savestate_v76_priest_anchor_ladder) {
     p->anchor_row = 20;
     const std::string tmp = goctest::temp_fixture("goc_s36_v76_anchor");
     EXPECT(goc::core::save_world_state(w, "Scene1", tmp));
-    EXPECT_EQ(s36_stamp(tmp), 161u);   // the current stamp (v76 S36; chained to v108 at merge 48; KIT1 v109; PAY1 v110; WK1 v114; FU1 v115; ACB1 v116) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161
+    EXPECT_EQ(s36_stamp(tmp), 301u);   // the current stamp (v76 S36; chained to v108 at merge 48; KIT1 v109; PAY1 v110; WK1 v114; FU1 v115; ACB1 v116) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161; merge 55: W51L41 v163, W51L29 v165, W51L46 v166, W51L30 v167, W51L47 v169, W51L51 v175, W51POLICE v181, W51L21B v184, W51L504 v186, W51SNITCH v187, W51L368 v189 (header), W51L28B v190, PR5CHIEF v191, PR4LASTWEEK v192, v193, GENCITYFBI v196, W51L500+GAPTRAFFIC v202; gapcity v204; people2 v215; civilians v224; w51left v233; civilians r3 v234; cards r2 v236; birds v238; gaptraffic r11 v239; exporttruck v244; aiweight v245; fightgroup v248; teamsched r3 v249; gaptraffic r13 v250; teamsched r4 v251; squads r4 v252; squads r5 v253; simrest v254; gaptraffic r18 v255; gaptraffic r19 v256; fightgroup r9 v257; simrest r4 v258; simrest r5 v259; gaptraffic r21 v260; fightgroup r10 v261; teamsched r9 v262; fightgroup r11 v263; squads r11 v264; teamsched r10 v265; bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
     {
         World w2;
         EXPECT(w2.load(*secs));
@@ -421,8 +429,8 @@ std::optional<goc::core::CityGenResult> s36_gen(std::uint32_t seed) {
 
 }  // namespace
 
-// GOCS v76 on a generated city: its class-24 anchors keep the Pos6 ctor's -1 / -1 (0x606340)
-// unless set; a set one rides a v76 save into the regenerated city.
+// GOCS v76 on a generated city: its class-24 anchors are the church cells step 23 sets (simrest
+// round 5; were the Pos6 ctor's -1 / -1); a changed one rides a v76 save into the regenerated city.
 GOC_TEST(s36_savestate_v76_generated_city_anchor_round_trip) {
     if (!s36_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto r = s36_gen(76);
@@ -434,13 +442,19 @@ GOC_TEST(s36_savestate_v76_generated_city_anchor_round_trip) {
     Entity* p = s36_first_priest(w);
     EXPECT(p != nullptr);
     if (!p) return;
-    EXPECT_EQ(static_cast<int>(p->anchor_col), -1);
-    EXPECT_EQ(static_cast<int>(p->anchor_row), -1);
+    // Re-pin (lane simrest round 5): a generated city's class-24 records are
+    // 0x654C50 step 23's church keepers, whose +0x70 / +0x72 the loop sets to the church cell
+    // (5x + 1, 5y + 2), where he stands. Was -1 / -1: the recode's class-24 records
+    // were civic anchors with no cell.
+    EXPECT_EQ(static_cast<int>(p->anchor_col), static_cast<int>(p->fine_col));
+    EXPECT_EQ(static_cast<int>(p->anchor_row), static_cast<int>(p->fine_row));
+    EXPECT_EQ(p->anchor_col % 5, 1);
+    EXPECT_EQ(p->anchor_row % 5, 2);
     p->anchor_col = 33;
     p->anchor_row = 44;
     const std::string tmp = goctest::temp_fixture("goc_s36_v76_gen_anchor");
     EXPECT(goc::core::save_world_state(w, "New City #76", tmp));
-    EXPECT_EQ(s36_stamp(tmp), 161u);   // the current stamp (v76 S36; chained to v108 at merge 48; KIT1 v109; PAY1 v110; WK1 v114; FU1 v115; ACB1 v116) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161
+    EXPECT_EQ(s36_stamp(tmp), 301u);   // the current stamp (v76 S36; chained to v108 at merge 48; KIT1 v109; PAY1 v110; WK1 v114; FU1 v115; ACB1 v116) Merge 51: W51L61 v118, W51L58 v119, W51L09 v120 (v117 unused). Merge 52: W51L01 v121, W51L05 v123, W51L11 v125 (v122 / v124 unused).; merge 53: W51L03 v127, W51L15 v130, W51L25 v133, W51L36 v134; merge 54: W51L22 v139, W51L42 v151, W51L54 v156, W51L33 v160, W51L24 v161; merge 55: W51L41 v163, W51L29 v165, W51L46 v166, W51L30 v167, W51L47 v169, W51L51 v175, W51POLICE v181, W51L21B v184, W51L504 v186, W51SNITCH v187, W51L368 v189 (header), W51L28B v190, PR5CHIEF v191, PR4LASTWEEK v192, v193, GENCITYFBI v196, W51L500+GAPTRAFFIC v202; gapcity v204; people2 v215; civilians v224; w51left v233; civilians r3 v234; cards r2 v236; birds v238; gaptraffic r11 v239; exporttruck v244; aiweight v245; fightgroup v248; teamsched r3 v249; gaptraffic r13 v250; teamsched r4 v251; squads r4 v252; squads r5 v253; simrest v254; gaptraffic r18 v255; gaptraffic r19 v256; fightgroup r9 v257; simrest r4 v258; simrest r5 v259; gaptraffic r21 v260; fightgroup r10 v261; teamsched r9 v262; fightgroup r11 v263; squads r11 v264; teamsched r10 v265; bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
     auto r2 = s36_gen(76);
     EXPECT(r2.has_value());
     if (!r2) return;
@@ -547,11 +561,13 @@ GOC_TEST(s36_gang_host_install_claims_and_teardown_releases) {
     // median router (9eda4432) g1's car route is plannable, so the 0x4BFE00 gate (car vs the
     // street door, which 0x4CC470 hands BeginTravel via 0x607530) sends him to fetch a car
     // ~30 rows off and the drive outlasts the window. The pin is the 0x525710 claim step, not
-    // the journey: g1's free cars are taken, so he walks the one cell.
+    // the journey: g1's men have no car slot (0x4C5810: boards only his own +0x154 and
+    // walks with it empty), so he walks the one cell. (Round 26: was a fake driver on the cars,
+    // a state retail has not.)
     for (auto& v : w.entities_mutable().all_mutable())
-        if (v.kind == goc::core::EntityKind::Vehicle && v.raw_tag == 13 && v.gang == 1 &&
-            v.driver_index1 == 0)
-            v.driver_index1 = 1;
+        if (v.kind == goc::core::EntityKind::Person && v.gang == 1 &&
+            (v.raw_tag == 28 || v.raw_tag == 31))
+            v.car_slot1 = 0;
     w.orders().clear(man);
     w.orders().assign(man, buy);
     for (int t = 0; t < 3000 && w.orders().queue(man)->has_current(); ++t) w.debug_run_ticks(1);

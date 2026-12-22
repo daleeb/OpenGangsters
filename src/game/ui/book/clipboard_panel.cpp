@@ -1,5 +1,7 @@
 #include "game/ui/book/clipboard_panel.h"
+#include "game/ui/book/payroll_card.h"
 #include "game/ui/book/lawyer_page.h"
+#include "game/ui/book/edit_line.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -8,9 +10,12 @@
 #include <string_view>
 
 #include "core/sim/command_tabs.h"
+#include "core/sim/keeper_attitudes.h"
 #include "core/sim/world.h"
 #include "game/app_context.h"
 #include "game/cell_info.h"
+#include "game/pixel_font.h"
+#include "game/spr_font.h"
 #include "game/setup_cover.h"
 #include "game/target_gate.h"
 #include "game/ui/book_layout.h"
@@ -268,6 +273,10 @@ int list_index(int mode, int cat, int sub) {
 ClipMask active_mask(const BookContext& bx) {
     const BookState& st = bx.st;
     if (st.cb.has_report_mask) return st.cb.report_mask;
+    // The Audit card's mask {4, 0, 0, 0} (0x5B1D70 case 0x18 ->
+    // 0x50B600; 0x5BC170 UI id 24): mode 2 alone, lists 30 / 31.
+    if (st.acct_card && st.left_mode == BookLeft::Accountant)
+        return clipboard_verb_mask(24, own_colour(bx));
     if (st.left_mode == BookLeft::Lawyer && st.law_orders && st.law_order == 0)
         return clipboard_verb_mask(25, own_colour(bx));   // Bribe Officials
     // U9.3: Recruit's mask is its class's (0x5BB160).
@@ -281,9 +290,9 @@ ClipMask active_mask(const BookContext& bx) {
 // bitmap +11784 the map reads). Retail filters the Clipboard by them while the card composes
 // (+11828): the person rows by 0x50B9A0 (a binary search of the page list), the building rows
 // by 0x50BBE0 (the cell set in the plane), and the categories by 0x50BD30. PARTIAL: the recode
-// builds the page list for Bribe / Intimidate / Kidnap / Assault / Kill only (SetupSites
-// *_men); the other pages' occupier lists are not built, so those pages keep the old stage
-// gate on person rows and no narrowing of the person categories.
+// builds the page list for Bribe / Intimidate / Kidnap / Assault / Kill and Deliver Money
+// (simrest round 5) only (SetupSites *_men); the other pages' occupier lists are not built, so
+// those pages keep the old stage gate on person rows and no narrowing of the person categories.
 struct ClipPage {
     const std::vector<std::size_t>* list = nullptr;
     const game::SiteMask* plane = nullptr;
@@ -307,6 +316,41 @@ ClipPage clip_page(const BookContext& bx) {
 // holds it. A page without a built list keeps the recode's stage gate on its person verbs.
 void apply_verb_filter(const BookContext& bx, std::vector<ClipRow>& rows) {
     const BookState& st = bx.st;
+    // (a) (lane simrest round 4): the lawyer's Bribe Officials card is job
+    // card page 0x19; 0x5B1D70 hands its 0x5AB500 list (sub+0x5D8, the class 0x15 / 0x16 / 0x20 /
+    // 0x21 persons on the occupant chain of a type-8 building of civic kind 0 / 1 / 7) to the
+    // Clipboard (0x5BB0F0 -> 0x50B600), and 0x50B9A0 keeps only the rows it holds. The mayor
+    // (class 0x20: the mayor org ctor 0x4C2E20 writes +0x52 = 32) and the chief (class 0x21:
+    // 0x56D040 writes +0x0A = 33) are embedded persons that their builders SetPos (vt+4 ->
+    // 0x5D1E50 -> 0x7125C0: off the old cell's chain, onto the new one's) on City Hall (city+9212,
+    // 0x4C2FD0) and the police HQ (city+9200, 0x56D040); the recode holds them as rows with no
+    // entity standing on World::official_post, so such a row stays when its post cell is lit in
+    // the page's plane. The F.B.I. head's post is the F.B.I. HQ (civic kind 3, not lit): off the
+    // list, as are the constables and investigators (classes 0x11 / 0x12).
+    if (st.left_mode == BookLeft::Lawyer && st.law_orders && st.law_order == 0) {
+        bx.st.strip_cover.refresh(bx.app.world);
+        const game::SetupSites& sites = bx.st.strip_cover.sites;
+        const std::vector<std::size_t>* list = game::page_person_list(sites, 0x19);
+        const game::SiteMask* plane = game::page_person_plane(sites, 0x19);
+        const core::World& w = bx.app.world;
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [&](const ClipRow& r) {
+                                      if (r.ent != SIZE_MAX)
+                                          return !list || std::find(list->begin(), list->end(),
+                                                                    r.ent) == list->end();
+                                      if (r.official != kClipOfficialMayor &&
+                                          r.official != kClipOfficialChief)
+                                          return true;
+                                      const core::World::OfficialPost at = w.official_post(
+                                          r.official == kClipOfficialMayor
+                                              ? core::World::kOfficialMayor
+                                              : core::World::kOfficialPoliceChief);
+                                      return !plane || at.col < 0 || at.row < 0 ||
+                                             !plane->test(at.col, at.row);
+                                  }),
+                   rows.end());
+        return;
+    }
     if (st.order_pending < 0) return;
     const ClipPage pg = clip_page(bx);
     const auto k = static_cast<core::OrderKind>(st.order_pending);
@@ -426,6 +470,7 @@ void rebuild(const BookContext& bx) {
     // Every list rebuild empties the search box (0x5083A0, 0x508FD0,
     // 0x50AA60 L22, 0x50AB60 L77: 0x5FB5F0(box, "") and +1788 := 0).
     bx.st.cb.search.clear();
+    bx.st.cb.caret = 0;   // 0x5FB5F0 (the set text): the caret goes to the end of ""
     bx.st.cb.scroll = 0;
     rebuild_states(bx);
     rebuild_rows(bx);
@@ -476,7 +521,29 @@ void set_mode(const BookContext& bx, int mode) {
 
 // 0x50F050 / 0x50F3C0: the map's highlight plane (+11644) and its centring,
 // which runs only when exactly one building lit.
-void highlight_cells(const BookContext& bx, const std::vector<std::pair<int, int>>& masters) {
+// Whether a map child is up (+17780 City Plan / +17784 Rooftop, created only while
+// the map page shows: 0x414BA0). 0x50F3C0 0x50F050
+// recentre through it only.
+bool clip_map_up(const BookState& st) {
+    return st.right_mode == BookRight::Map || st.left_mode == BookLeft::Map;
+}
+
+// The recentre both row pickers end in: the Rooftop child (0x754180(96*x, 96*y, 3)) on the
+// cell's TOP-LEFT corner, the City Plan child (0x4EBB10(480*(x/5), 480*(y/5), 4)) on the
+// block's top-left corner (no flash rect: a4 3 / 4).
+void clip_recentre(BookState& st, int col, int row) {
+    if (!clip_map_up(st)) return;
+    if (st.map_zoom >= kBookMapRoofLevel) {
+        st.map_cx = 96.0f * static_cast<float>(col);
+        st.map_cy = 96.0f * static_cast<float>(row);
+    } else {
+        st.map_cx = 480.0f * static_cast<float>(col / 5);
+        st.map_cy = 480.0f * static_cast<float>(row / 5);
+    }
+}
+
+void highlight_cells(const BookContext& bx, const std::vector<std::pair<int, int>>& masters,
+                     bool building_row = true) {
     BookState& st = bx.st;
     const core::World& w = bx.app.world;
     if (!w.grid()) return;
@@ -506,18 +573,52 @@ void highlight_cells(const BookContext& bx, const std::vector<std::pair<int, int
                 sy += r;
                 ++n;
             }
-    if (n > 0 && w.economy() &&
+    if (building_row && n > 0 && w.economy() &&
         game::size_class(*w.grid(), w.economy()->state(), first_c, first_r) == n) {
-        const int cx = static_cast<int>(sx / n), cy = static_cast<int>(sy / n);
-        if (st.map_zoom >= kBookMapRoofLevel) {
-            st.map_cx = book_cell_world(cx);
-            st.map_cy = book_cell_world(cy);
-        } else {
-            st.map_cx = book_cell_world(5 * (cx / 5) + 2);
-            st.map_cy = book_cell_world(5 * (cy / 5) + 2);
-        }
+        clip_recentre(st, static_cast<int>(sx / n), static_cast<int>(sy / n));
     }
     st.map_dirty = true;
+}
+
+// 0x50F3C0(row), a person row. The plane is cleared; then, only when the person's
+// cell is a building (type 1..10) and - for a gang member (0x712D30: raw tags 26..31) -
+// known to the viewing gang, his footprint paints and the map child (if up) recentres on
+// the cell's corner. An off-map person has no cell here: the plane is cleared only.
+void clip_person_row(const BookContext& bx, int col, int row, bool gang_member) {
+    BookState& st = bx.st;
+    const core::World& w = bx.app.world;
+    st.cb.highlight.clear();
+    st.map_dirty = true;
+    if (!w.grid() || col < 0 || row < 0) return;
+    const core::Cell* c = w.grid()->at(static_cast<std::uint32_t>(col), static_cast<std::uint32_t>(row));
+    if (!c || c->kind_code < 1 || c->kind_code > 10) return;
+    if (gang_member && !c->known_to(human_of(bx))) return;
+    const int mc = c->master_col != 0xFFFF ? c->master_col : col;
+    const int mr = c->master_row != 0xFFFF ? c->master_row : row;
+    highlight_cells(bx, {{mc, mr}}, false);
+    clip_recentre(st, col, row);
+}
+
+// 0x50F3C0(-1) / 0x50F050(-1): a category or sub press. People modes clear the plane; the
+// Buildings mode paints every building of the shown list (the same centroid gate).
+void clip_press_repaint(const BookContext& bx) {
+    ClipboardState& cb = bx.st.cb;
+    if (cb.mode != 1) {
+        cb.highlight.clear();
+        bx.st.map_dirty = true;
+        return;
+    }
+    cb.highlight.clear();
+    if (cb.cat < 0 || cb.sub < 0 || !bx.app.world.grid()) {
+        bx.st.map_dirty = true;
+        return;
+    }
+    std::vector<std::pair<int, int>> ms;
+    each_master(bx.app.world, [&](const core::Cell& c) {
+        if (building_in_slot(bx, c, cb.cat, cb.sub)) ms.emplace_back(c.fine_col, c.fine_row);
+    });
+    if (!ms.empty()) highlight_cells(bx, ms);
+    else bx.st.map_dirty = true;
 }
 
 void pick_row(const BookContext& bx, int idx) {
@@ -542,24 +643,49 @@ void pick_row(const BookContext& bx, int idx) {
         st.law_pick = r.official;
         st.law_pick_ent = r.ent;
         if (r.ent != SIZE_MAX && r.official < 0) {
+            // The picked person's class byte (0x75F940's switch): a police row is a constable
+            // (0x11) or an investigator (0x12), not the chief (he is his own
+            // row, kClipOfficialChief).
             const std::uint8_t tag = w.entities().all()[r.ent].raw_tag;
-            if (tag == 18) st.law_pick = 1;
+            if (tag == 17) st.law_pick = kLawPickConstable;
+            if (tag == 18) st.law_pick = kLawPickInvestigator;
             if (tag == 21) st.law_pick = 2;
             if (tag == 22) st.law_pick = 3;
         }
     }
     if (r.ent == SIZE_MAX) {
+        if (r.keeper_col >= 0) {
+            clip_person_row(bx, r.keeper_col, r.keeper_row, false);
+            return;
+        }
         // An embedded person stands on his post (0x4030C1 reads the row person's cell).
-        if (r.official == kClipOfficialMayor || r.official == kClipOfficialFbiHead) {
+        if (r.official == kClipOfficialMayor || r.official == kClipOfficialFbiHead ||
+            r.official == kClipOfficialChief) {
             const core::World::OfficialPost at = w.official_post(
-                r.official == kClipOfficialMayor ? core::World::kOfficialMayor
-                                                 : core::World::kOfficialFbiHead);
-            if (at.col >= 0) highlight_cells(bx, {{at.col, at.row}});
+                r.official == kClipOfficialMayor   ? core::World::kOfficialMayor
+                : r.official == kClipOfficialChief ? core::World::kOfficialPoliceChief
+                                                   : core::World::kOfficialFbiHead);
+            clip_person_row(bx, at.col, at.row, false);   // His post cell stands in
         }
         return;
     }
+    // 0x5B85F0: on the accountant's Police on Payroll (page 7,
+    // +5324 == 2) or the lawyer's Employed Police (page 8, +5324 == 5) the pick only shows the
+    // officer card (0x51F1A0); the row's highlight is the caller's (0x50E940 -> 0x4030C1).
+    const bool to_card = payroll_card_route(st);
+    if (to_card) payroll_card_show(bx, r.ent);
     const core::Entity& e = w.entities().all()[r.ent];
-    if (e.on_map()) highlight_cells(bx, {{e.fine_col, e.fine_row}});
+    // 0x50F3C0 (an off-map person: the plane clears, nothing paints or moves).
+    clip_person_row(bx, e.on_map() ? e.fine_col : -1, e.on_map() ? e.fine_row : -1,
+                    e.raw_tag >= 26 && e.raw_tag <= 31);
+    if (to_card) return;
+    // On the Audit card (page 0x18) a mode-2 row is the pick (0x5B85F0 stores
+    // +12644; 0x5B8DC0 case 0x18 packs it into the order's +24). No class test here: the rows are
+    // lists 30 / 31; the exec 0x4C0780 ph0 tests the class.
+    if (st.acct_card && st.left_mode == BookLeft::Accountant && cb.mode == 2) {
+        st.acct_card_target = r.ent;
+        return;
+    }
     // 0x5B85F0: a person row stages an armed person verb's target.
     if (st.order_pending >= 0 &&
         stage_target_class(static_cast<core::OrderKind>(st.order_pending)) ==
@@ -570,6 +696,7 @@ void pick_row(const BookContext& bx, int idx) {
         st.target_fc = e.fine_col;
         st.target_fr = e.fine_row;
         st.target_victim = r.ent;
+        st.target_place = 0;   // econ2: an entity row or none
         st.target_staged = true;
         clamp_staged_crew(st);   // 0x5B5340
         st.map_dirty = true;
@@ -585,6 +712,7 @@ void pick_row(const BookContext& bx, int idx) {
         st.target_fc = e.fine_col;
         st.target_fr = e.fine_row;
         st.target_victim = r.ent;
+        st.target_place = 0;   // econ2: an entity row or none
         st.target_staged = true;
         clamp_staged_crew(st);
         st.map_dirty = true;
@@ -701,7 +829,7 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
                 if (r.ent != SIZE_MAX) {
                     const core::Entity& pe = all[r.ent];
                     if (pe.raw_tag == 16) r.mark = pe.case_witness_mark == h + 1;
-                    else if (pe.raw_tag == 23) r.mark = pe.case_juror_mark == h + 1;
+                    else if (pe.raw_tag == 23) r.mark = false;   // class 23: no ctor writes it
                 }
                 out.push_back(std::move(r));
             }
@@ -755,18 +883,54 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
             }
             break;
         }
-        case 1: each_person([](const core::Entity& e) { return e.raw_tag == 18; }); break;
+        // 0x502830 (0x4FE990 L732): the force's embedded person city+0x29C +
+        // 0x48 (game[167]) is list 1 (this+4) alone, his vt+0x3C 0x5A3C10 tick (+0x24 bit 16+g,
+        // PoliceChief::bribed, the bit the kind-41 bribe's vt+0x34 sets). The force object is
+        // always built (0x56D040), so the row is there whenever his names resolve (was: every
+        // live tag-18 man).
+        case 1: official(core::World::kOfficialPoliceChief, kClipOfficialChief); break;
         case 2: official(core::World::kOfficialFbiHead, kClipOfficialFbiHead); break;
-        case 3: each_person([](const core::Entity& e) { return e.raw_tag == 21; }); break;
-        case 4: each_person([&](const core::Entity& e) { return e.raw_tag == 21 && on_case(e, true); }); break;
+        // GAPBOOK: lists 3 / 4 are 0x503470's fill (from 0x4FE990): every judge of the city list
+        // +0xE4 goes on this[3] (count +0x484), the ones whose 0x4872F0(viewer) holds - the
+        // judge's +0x70 + 4 g case word - on this[4] (+0x488); each list's ticked rows (vt+0x3C)
+        // go on this[34] / this[35].
+        case 3: each_person([](const core::Entity& e) { return e.raw_tag == 21 && !e.retired_judge; }); break;
+        case 4: each_person([&](const core::Entity& e) { return e.raw_tag == 21 && !e.retired_judge && on_case(e, true); }); break;
         case 5: each_person([](const core::Entity& e) { return e.raw_tag == 22; }); break;
         case 6: each_person([&](const core::Entity& e) { return e.raw_tag == 22 && on_case(e, false); }); break;
-        case 7: each_person([](const core::Entity& e) { return e.raw_tag == 17 || e.raw_tag == 18; }); break;
-        case 8:
-            each_person([&](const core::Entity& e) { return e.raw_tag >= 17 && e.raw_tag <= 18 && bribed_by(e, h); });
+        // 0x502830: list 7 (this+0x1C) takes the chief first, then the force
+        // walk 0x573BA0 / 0x573CA0 / 0x573EC0 (the squads' heads and members and the free
+        // constables: the recode's live tag 17 / 18 men), each with his vt+0x3C tick; the
+        // pre-count 0x5012D0 adds 0x573720 (1 + the force), so the sort @0x4FFF45 below covers
+        // the chief too and files him by surname. Was: the force alone.
+        case 7:
+            official(core::World::kOfficialPoliceChief, kClipOfficialChief);
+            each_person([](const core::Entity& e) { return e.raw_tag == 17 || e.raw_tag == 18; });
             break;
-        // 9: Investigating Crimes (+144, 0x51B550): the recode's investigation is
-        // a per-crime skill, no officer holds it. Empty.
+        // 0x502830: list 8 (this+0x20) is the local command's (game+0x210) lawyer's
+        // (+0x48C) list +0xCC (count +0xD8; each node's record +4 the officer): his payroll, in
+        // list order, no class or life test, each with his vt+0x3C tick. Was: every live tag
+        // 17 / 18 man with the viewer's payroll bit.
+        case 8: {
+            if (h >= static_cast<int>(w.gangs().size())) break;
+            const std::uint32_t l1 = w.gangs()[static_cast<std::size_t>(h)].attorney_index1;
+            if (l1 == 0 || l1 > all.size()) break;
+            for (const core::Entity::PayrollNode& n : all[l1 - 1].payroll)
+                if (n.officer_index1 > 0 && n.officer_index1 <= all.size() &&
+                    all[n.officer_index1 - 1].kind == core::EntityKind::Person)
+                    add_person(bx, out, n.officer_index1 - 1, h);
+            break;
+        }
+        // 0x502830: list 9 (this+0x24) is the force walk's men for whom 0x51B550(g) holds
+        // (+0x90 bit 4+g, "investigating gang g", set by 0x51B4B0 when 0x576B30 promotes him to
+        // an investigation head: Entity::payroll_flags' high nibble), each with his vt+0x3C tick.
+        // The chief is not tested. Was: empty.
+        case 9:
+            each_person([&](const core::Entity& e) {
+                return (e.raw_tag == 17 || e.raw_tag == 18) &&
+                       (e.payroll_flags & (0x10u << static_cast<unsigned>(h))) != 0;
+            });
+            break;
         case 10:
             // the head leads this list too.
             official(core::World::kOfficialFbiHead, kClipOfficialFbiHead);
@@ -787,7 +951,8 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
                 const std::uint32_t b1 = w.designated_boss_index1(g);
                 if (b1 == 0 || b1 > all.size()) continue;
                 const core::Entity& e = all[b1 - 1];
-                if (e.kind != core::EntityKind::Person || !(e.alive || e.burning)) continue;
+                // 0x501C80 L115,160 excludes state 2 alone. A fall is state 1 (0x5DB940 L352).
+                if (e.kind != core::EntityKind::Person || !(e.alive || e.burning || e.falling)) continue;
                 if (!e.identity_known_to(h)) continue;
                 add_person(bx, out, b1 - 1, h);
             }
@@ -808,7 +973,7 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
             // accountant +0x488 and the lawyer +0x48C go on list 12, not here (was:
             // every known live tag 26..31 man of the gang, the boss by raw_tag 31).
             // The lists are the recode's "on gang g's lists" (0x6D8B80,
-            // gang_list_strength_of: live, unconvicted) less the section-15 records
+            // gang_list_strength_of, including unpurged deaths) less the section-15 records
             // on the city's mobile list (T1, 0x450F80). REDUCTION: a promoted meeting
             // host (a 0x160 on no list, U17) is listed: the recode cannot
             // tell him from the +0x1BC owners (class 28, +0xBC 0 both).
@@ -817,30 +982,53 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
             const std::uint32_t b1 = w.designated_boss_index1(static_cast<std::size_t>(g));
             if (b1 > 0 && b1 <= all.size()) {
                 const core::Entity& c = all[b1 - 1];
-                if (c.kind == core::EntityKind::Person && (c.alive || c.burning) &&
+                if (c.kind == core::EntityKind::Person && (c.alive || c.burning || c.falling) &&
                     c.identity_known_to(h))
                     add_person(bx, out, b1 - 1, h);
             }
-            each_person([&](const core::Entity& e) {
-                if (e.gang != g || e.raw_tag < 28 || e.raw_tag > 31) return false;
-                if (static_cast<std::uint32_t>(&e - all.data()) + 1 == b1) return false;
-                if (e.convicted || e.source_section == 15) return false;
-                return e.identity_known_to(h);
-            });
+            // Lane simrest round 4: the walk starts at the command, so a man whose list hangs off a
+            // retired record (the +0x1BC re-make, the first lieutenant killed captive:
+            // core::on_retired_record) and the retired record itself (`detached`) are not reached.
+            // (lane trucks r2): the members carry no life test, only the
+            // command does (@0x501D8A-@0x501DAE), and a dead man leaves the lists at the weekly
+            // purge 0x6DF710 alone (+0xFC, +0x11C with the teams, +0x13C, +0x15C and +0x1BC are
+            // all among the lists it walks). So a man who died stays on the colour list until
+            // that purge (Entity::purged), and a burning or falling one (not yet dead) is on it.
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                const core::Entity& e = all[i];
+                if (e.kind != core::EntityKind::Person) continue;
+                const bool lying = e.died && !e.purged && !e.delisted;
+                if (!(e.alive || e.burning || e.falling || lying)) continue;
+                if (e.gang != g || e.raw_tag < 28 || e.raw_tag > 31) continue;
+                if (i + 1 == b1) continue;
+                // 0x502240 L35/81/107 walks +0x1A0, +0x1C0 and each
+                // head's +0x114. No +0x1E0 until he moves to +0x15C.
+                if (e.convicted || e.held_list || e.source_section == 15) continue;
+                if (e.detached || core::on_retired_record(e, all)) continue;
+                if (!e.identity_known_to(h)) continue;
+                add_person(bx, out, i, h);
+            }
             break;
         }
         case 17:
+            // 0x502640: the city's free lists +0x124 and +0x64, each known record. A retired record
+            // (`detached`, e.g. the re-made head: gang -1, no employer) is on neither (lane
+            // simrest round 4).
             each_person([&](const core::Entity& e) {
-                return e.gang < 0 && e.raw_tag >= 28 && e.raw_tag <= 31 &&
+                return e.gang < 0 && !e.detached && e.raw_tag >= 28 && e.raw_tag <= 31 &&
                        (e.identity_known_mask & (1u << static_cast<unsigned>(h)));
             });
             break;
-        case 18: case 19:   // Charity people: the churches' keepers; 20, 21 are dead in retail.
-            each_master(w, [&](const core::Cell& c) {
-                if (c.type != 7) return;
-                const std::size_t m = bx.wq.biz_manager(c.fine_col, c.fine_row);
-                if (m != SIZE_MAX) add_person(bx, out, m, h);
-            });
+        case 18: case 19:
+            // (b) (lane simrest round 5): 0x503120 (thunk 0x408E36, from
+            // 0x4FE990) walks city+0x04 and puts every record of class byte 24 on both this[18] and
+            // this[19] (and on 48 / 49 when vt+0x3C(viewer) holds), in list order: no life, known or
+            // building test (the count pass 0x4FE990 the same). The class-24 records are
+            // the church keepers (World::is_class24_record without its life test). 20 and 21 are
+            // dead in retail. Was: the occupier of every type-7 master (biz_manager).
+            for (std::size_t i = 0; i < all.size(); ++i)
+                if (all[i].kind == core::EntityKind::Building && all[i].raw_tag == 24)
+                    add_person(bx, out, i, h);
             break;
         case 22: each_person([](const core::Entity& e) { return e.raw_tag == 25; }); break;
         case 23:
@@ -850,8 +1038,29 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
                 if (m != SIZE_MAX) add_person(bx, out, m, h);
             });
             break;
-        case 25:   // 0x500B50: the D.A. bribe's juror mark (0x5A47E0)
-            each_person([&](const core::Entity& e) { return e.case_juror_mark == h + 1; });
+        case 25:
+            // 0x4FE990 L698/728/828 calls 0x502C40.,180-214 append marked
+            // occupiers to 25 and the bribed subset to 55. Their sizes are the two
+            // allocation counts at 0x500B50 /113-119. Types 7 and 8 skip both.
+            each_master(w, [&](const core::Cell& c) {
+                if ((c.type < 1 || c.type > 6) && c.type != 9) return;
+                if (!core::keeper_is_class15(c) || c.occ_juror_mark != h + 1) return;
+                // REDUCTION: the cell keeps no rolled name. Use its existing civilian
+                // display name like the gang report, and its position for 0x4030C1.
+                const auto owner = w.owner_at(c.fine_col, c.fine_row);
+                ClipRow r;
+                r.keeper_col = c.fine_col;
+                r.keeper_row = c.fine_row;
+                const auto split = owner.name.find(' ');
+                if (split == std::string::npos) r.sur = owner.name;
+                else {
+                    r.first = owner.name.substr(0, split);
+                    r.sur = owner.name.substr(split + 1);
+                }
+                r.text = row_text(r.first, r.sur);
+                r.tick = (c.occ_bribed & (1u << h)) != 0;
+                out.push_back(std::move(r));
+            });
             break;
         case 27: each_person([](const core::Entity& e) { return e.raw_tag == 16; }); break;
         case 28:   // 0x501970: the D.A. bribe's witness mark (0x5DDC60)
@@ -869,7 +1078,7 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
                     second.push_back(gd.lieutenants[k].id);
             }
             each_person([&](const core::Entity& e) {
-                if (e.gang != h || e.raw_tag != 28) return false;
+                if (e.gang != h || e.raw_tag != 28 || e.type_index != 31) return false;
                 const std::size_t i = static_cast<std::size_t>(&e - all.data());
                 return std::find(tabs.begin(), tabs.end(), i) != tabs.end() || e.second_list ||
                        std::find(second.begin(), second.end(), e.id) != second.end();
@@ -919,6 +1128,10 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
     return out;
 }
 
+void clipboard_page_filter(const BookContext& bx, std::vector<ClipRow>& rows) {
+    apply_verb_filter(bx, rows);
+}
+
 std::vector<ClipRow> clipboard_buildings(const BookContext& bx, int cat, int sub) {
     std::vector<ClipRow> out;
     std::set<std::string> names;
@@ -932,6 +1145,8 @@ std::vector<ClipRow> clipboard_buildings(const BookContext& bx, int cat, int sub
         std::string nm = bx.wq.cell_get_name(c);
         if (!nm.empty()) names.insert(std::move(nm));
     });
+    // GAPBOOK: 0x503AF0 sorts each list with 0x406E92 over 0x507450 (thunk 0x402171): strcmp
+    // of the records' vt+0xF8 names - the std::set's order.
     for (const std::string& nm : names) {   // 0x5074F0: one row per type name
         ClipRow r;
         r.text = nm;
@@ -940,12 +1155,26 @@ std::vector<ClipRow> clipboard_buildings(const BookContext& bx, int cat, int sub
     return out;
 }
 
+// A fresh box (0x5FADD0 L59 caret 0, 0x5FA5A0 caret hidden, blink
+// deadline now + 500) that takes the keyboard (0x5FBB70: only when no edit
+// holds it; the recode's other holders are the team line and the save-name edit).
+static void clipboard_take_keyboard(const BookContext& bx) {
+    BookState& st = bx.st;
+    ClipboardState& cb = st.cb;
+    cb.caret = 0;
+    cb.caret_on = false;
+    cb.blink_ms = st.clock_ms + 500;
+    cb.search_held = false;
+    cb.focus = !setup_has_keyboard(st.setup);   // 0x5FBB70: only when no edit holds it (GAPUI: the picker's)
+}
+
 void clipboard_open(const BookContext& bx) {
     ClipboardState& cb = bx.st.cb;
     if (cb.open) return;
     const ClipMask m = page_mask(bx);
     cb.open = true;
     cb.search.clear();
+    clipboard_take_keyboard(bx);
     cb.highlight.clear();
     // 0x5ED8F0: People if the mask allows, else Buildings, else 2, else 3.
     if (m[0] & 1) set_mode(bx, 0);
@@ -953,7 +1182,7 @@ void clipboard_open(const BookContext& bx) {
     if (cb.cat < 0 && (m[0] & 4)) set_mode(bx, 2);
     if (cb.cat < 0 && (m[0] & 8)) set_mode(bx, 3);
     if (cb.cat < 0) cb.open = false;
-    cb.focus = cb.open;   // 0x50ED00 -> 0x5FBB70: the new box has the keyboard
+    cb.focus = cb.open;   // 0x50ED00 -> 0x5FBB70: the new box has the keyboard (above)
     bx.st.map_dirty = true;
 }
 
@@ -963,10 +1192,14 @@ void clipboard_close(const BookContext& bx) {
     if (!cb.open) return;
     cb.open = false;
     cb.focus = false;   // 0x5FA720: the box goes, and the keyboard with it
+    cb.search_held = false;
     cb.has_report_mask = false;
     cb.highlight.clear();
     cb.rows.clear();
     st.map_dirty = true;
+    // 0x50ED00's report close (0x5207F0 case 2 / 0x6C7A90 case 5) clears
+    // +14559, the officer card.
+    if (payroll_card_route(st)) payroll_card_hide(st);
     // 0x50ED00: closing it on left page 8 ends the Lawyer report it served (the
     // Squealers 720 / Employed Police 724; 0x6C7A90 cases 1 / 5 reset the rest).
     if (st.left_mode == BookLeft::Lawyer &&
@@ -977,10 +1210,27 @@ void clipboard_close(const BookContext& bx) {
         st.acct_report = -1;
 }
 
+// 0x686CA0: after the card's dismiss the lists rebuild (0x4FE290 /
+// 0x507B00), +11448 = -1 / +11464 = 1 and 0x5083A0 picks the first enabled category under the
+// report's mask. A list left: 0x50E000 shows it again. None: 0x50ED00(0) shuts the Clipboard (and
+// the report it served), 0x50B660 restores the open mask, +5324 = -1.
+void clipboard_payroll_reselect(const BookContext& bx) {
+    BookState& st = bx.st;
+    ClipboardState& cb = st.cb;
+    if (cb.open) {
+        set_mode(bx, cb.mode);
+        if (cb.cat >= 0 && cb.sub >= 0) return;
+        clipboard_close(bx);
+    }
+    cb.has_report_mask = false;
+    if (st.left_mode == BookLeft::Accountant) st.acct_report = -1;
+    if (st.left_mode == BookLeft::Lawyer) st.law_report = kLawRepNone;
+}
+
 bool clipboard_open_bribed(const BookContext& bx) {
     ClipboardState& cb = bx.st.cb;
     cb.open = true;
-    cb.focus = true;
+    clipboard_take_keyboard(bx);
     cb.has_report_mask = false;
     cb.search.clear();
     cb.highlight.clear();
@@ -994,7 +1244,7 @@ bool clipboard_open_bribed(const BookContext& bx) {
 bool clipboard_open_payroll(const BookContext& bx) {
     ClipboardState& cb = bx.st.cb;
     cb.open = true;
-    cb.focus = true;
+    clipboard_take_keyboard(bx);
     cb.search.clear();
     cb.highlight.clear();
     cb.has_report_mask = true;
@@ -1016,7 +1266,7 @@ bool clipboard_open_squealers(const BookContext& bx) {
     // list's whitelist 0x50BD30 (not ported), which the recode cannot honour.
     ClipboardState& cb = bx.st.cb;
     cb.open = true;
-    cb.focus = true;
+    clipboard_take_keyboard(bx);
     cb.search.clear();
     cb.highlight.clear();
     cb.has_report_mask = true;
@@ -1130,11 +1380,9 @@ void search_rows(const BookContext& bx) {
 // init block's +28 is 0) the filter keeps a byte only when it is in the
 // string at off_7A5954 (0x7A59A0, read from the exe): a-z, space, A-Z, 0-9,
 // the Latin-1 0xC0-0xFF and , . ? ! " £ $ % & * ( ) [ ] + - # > < /.
-bool search_char_ok(unsigned char c) {
-    static constexpr std::string_view kSet =
-        "abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        ",.?!\"" "\xA3" "$%&*()[]+-#></";   // 0xA3 = the pound sign
-    return c >= 0xC0u || kSet.find(static_cast<char>(c)) != std::string_view::npos;
+void blink_restart(const BookContext& bx) {   // 0x5FAAF0: each key read
+    bx.st.cb.blink_ms = bx.st.clock_ms + 500;
+    bx.st.cb.caret_on = true;
 }
 }  // namespace
 
@@ -1142,39 +1390,126 @@ void clipboard_type(const BookContext& bx, const std::string& text, bool hi_rung
     ClipboardState& cb = bx.st.cb;
     // (0x5FAAF0 reads the key queue only while the box has the keyboard, +272.)
     if (!clipboard_has_keyboard(bx.st) || text.empty()) return;
-    // G10 / up to the box's length - the record's count
-    // (0x5FB110 inserts nothing once the length +328 is the capacity +288) -
-    // each character one byte of the set above (search_char_ok). The typed
-    // text arrives as UTF-8: a code point U+0000-00FF is that Latin-1 byte
-    // (the bytes retail's WM_CHAR delivered), anything else is refused, as
-    // the menu's name fields do. The box holds Latin-1 bytes, as
-    // the Names.dat names it is matched against do. (This retires the
-    // CHOICE of keeping a UTF-8 sequence whole as one character.)
+    // Per key (0x5FAAF0): the blink restarts, a character outside
+    // the charset (0x5FB7A0, off_7A5954) is dropped, any other goes in at the caret
+    // (0x5FB110, refused on a full line) and message 9 -> 0x50B720 runs per key,
+    // inserted or refused. Latin-1 bytes as before; a code point above
+    // 0xFF is no byte and is refused.
     const std::size_t max = clipboard_search_max(hi_rung);
-    for (std::size_t i = 0; i < text.size();) {
-        const unsigned char c = static_cast<unsigned char>(text[i]);
-        std::size_t n = 1;
-        unsigned cp = c;
-        if (c >= 0x80u) {
-            n = (c & 0xE0u) == 0xC0u ? 2 : (c & 0xF0u) == 0xE0u ? 3 : (c & 0xF8u) == 0xF0u ? 4 : 1;
-            cp = n == 2 && i + 1 < text.size()
-                     ? ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3Fu)
-                     : 0x110000u;   // a longer sequence or a stray byte
+    edit_for_each_cp(text, [&](unsigned cp) {
+        blink_restart(bx);
+        if (cp > 0xFFu || cp <= 0x1Fu || !edit_char_ok(cp)) return;
+        (void)edit_insert(cb.search, cb.caret, max,
+                          static_cast<char>(static_cast<unsigned char>(cp)));
+        search_rows(bx);
+    });
+}
+
+int clipboard_search_x(const PageSpace& ps) { return search_rect(ps).x; }
+WidgetRect clipboard_search_rect(const PageSpace& ps) { return search_rect(ps); }
+
+// GAPUI: the Set Up picker's edit box (0x5424B0(1) -> 0x62A1D0 from the Clipboard's record +502): the same
+// window, painted as the Clipboard's (0x5FA7B0): text from the top-left on a surface of the box's size, the
+// caret (2 px) while it has the keyboard, blinking each 500 ms.
+void setup_box_paint(const BookContext& bx, const BookPaint& p) {
+    const AppAssets& a = bx.app.assets;
+    if (!a.pal || !a.ui_font || !bx.st.setup.open) return;
+    SetupBox& box = bx.st.setup.box;
+    fill_search_band(bx, p);
+    const WidgetRect sr = search_rect(p.ps);
+    if (!box.text.empty()) {
+        present::Framebuffer surf;
+        surf.w = sr.w;
+        surf.h = sr.h;
+        surf.px.assign(static_cast<std::size_t>(sr.w) * static_cast<std::size_t>(sr.h), (*a.pal)[245]);
+        a.ui_font->draw(surf, 0, 0, box.text, (*a.pal)[87], p.ps.ts);
+        for (int y = 0; y < sr.h; ++y) {
+            const int oy = sr.y + y;
+            if (oy < 0 || oy >= p.out.h) continue;
+            for (int x = 0; x < sr.w; ++x) {
+                const int ox = sr.x + x;
+                if (ox < 0 || ox >= p.out.w) continue;
+                p.out.px[static_cast<std::size_t>(oy) * static_cast<std::size_t>(p.out.w) +
+                         static_cast<std::size_t>(ox)] =
+                    surf.px[static_cast<std::size_t>(y) * static_cast<std::size_t>(sr.w) +
+                            static_cast<std::size_t>(x)];
+            }
         }
-        i += n;
-        if (cp > 0xFFu || cp <= 0x1Fu) continue;
-        const unsigned char b = static_cast<unsigned char>(cp);
-        if (!search_char_ok(b) || cb.search.size() >= max) continue;
-        cb.search += static_cast<char>(b);
     }
-    search_rows(bx);
+    if (!box.focus) return;
+    if (bx.st.clock_ms > box.blink_ms) {
+        box.blink_ms = bx.st.clock_ms + 500;
+        box.caret_on = !box.caret_on;
+    }
+    if (box.caret_on) {
+        const std::size_t c = std::min(box.caret, box.text.size());
+        const int bar = std::max(1, static_cast<int>(2.0f * p.ps.ts));
+        const int cx = c == 0 ? 0 : a.ui_font->text_width(box.text.substr(0, c), p.ps.ts) - bar;
+        fill_rect(p.out, sr.x + cx, sr.y, bar, a.ui_font->line_height(p.ps.ts), (*a.pal)[87]);
+    }
+}
+
+// A press on the picker's box (0x5FAAF0): the other edits lose the keyboard, this one takes
+// it and the caret goes to the pressed column (rel_x < 0: the end of the text).
+void setup_box_press(const BookContext& bx, const SprFont* font, float rel_x, float scale,
+                     bool hi_rung) {
+    BookState& st = bx.st;
+    SetupBox& box = st.setup.box;
+    st.team_focus = false;
+    st.save_name_focus = false;
+    st.cb.focus = false;
+    box.focus = true;
+    const std::size_t len = box.text.size();
+    const std::size_t cap = clipboard_search_max(hi_rung);
+    if (rel_x < 0.0f || font == nullptr) {
+        box.caret = std::min(len, cap);
+        return;
+    }
+    std::string padded = box.text;
+    if (padded.size() < cap) padded.append(cap - padded.size(), ' ');
+    std::size_t k = 0;
+    while (k < cap && static_cast<float>(font->text_width(padded.substr(0, k), scale)) < rel_x) ++k;
+    box.caret = k == cap ? std::min(len, cap) : std::min(k, len);
 }
 
 void clipboard_backspace(const BookContext& bx) {
     ClipboardState& cb = bx.st.cb;
-    if (!clipboard_has_keyboard(bx.st) || cb.search.empty()) return;
-    cb.search.pop_back();   // one character is one byte
-    search_rows(bx);
+    if (!clipboard_has_keyboard(bx.st)) return;
+    blink_restart(bx);
+    edit_backspace(cb.search, cb.caret);   // 0x5FB280: nothing at caret 0
+    search_rows(bx);                       // posted even then
+}
+
+void clipboard_key(const BookContext& bx, EditKey k, bool hi_rung) {
+    ClipboardState& cb = bx.st.cb;
+    if (!clipboard_has_keyboard(bx.st)) return;
+    blink_restart(bx);
+    edit_key(cb.search, cb.caret, clipboard_search_max(hi_rung), k);
+    if (k == EditKey::Delete) search_rows(bx);   // 0x5FB400 posts message 9; the caret keys none
+}
+
+void clipboard_search_press(const BookContext& bx, const SprFont* font, float rel_x,
+                            float scale, bool hi_rung) {
+    BookState& st = bx.st;
+    ClipboardState& cb = st.cb;
+    // 0x5FAAF0: the other edits lose the keyboard (0x62EDC0), this one takes it
+    // (the key queue flushed, +272 = 1); the blink fields stay.
+    st.team_focus = false;
+    st.save_name_focus = false;
+    st.setup.box.focus = false;   // GAPUI
+    cb.focus = true;
+    const std::size_t len = cb.search.size();
+    const std::size_t cap = clipboard_search_max(hi_rung);
+    if (rel_x < 0.0f || font == nullptr) {
+        cb.caret = std::min(len, cap);
+        return;
+    }
+    // Over the column table +320 (the text padded to the capacity).
+    std::string padded = cb.search;
+    if (padded.size() < cap) padded.append(cap - padded.size(), ' ');
+    std::size_t k = 0;
+    while (k < cap && static_cast<float>(font->text_width(padded.substr(0, k), scale)) < rel_x) ++k;
+    cb.caret = k == cap ? std::min(len, cap) : std::min(k, len);
 }
 
 void clipboard_return(const BookContext& bx) {
@@ -1184,6 +1519,9 @@ void clipboard_return(const BookContext& bx) {
 std::vector<ClipRow> clipboard_diplomacy_rows(const BookContext& bx) {
     const BookState& st = bx.st;
     const core::World& w = bx.app.world;
+    // Tab 713 (Unattached): the people tray's list 17 (0x751140: cat 3, sub 6);
+    // the buildings tray greys the tab (+17108 = 2), so there is no list then.
+    if (st.dip_unattached) return st.dip_tray == 0 ? clipboard_people(bx, 17) : std::vector<ClipRow>{};
     if (st.dip_gang < 0 || static_cast<std::size_t>(st.dip_gang) >= w.gangs().size()) return {};
     const int colour = w.gangs()[static_cast<std::size_t>(st.dip_gang)].colour_index;
     if (st.dip_tray == 0) return clipboard_people(bx, 13 + (colour & 3));   // 0x751140
@@ -1226,6 +1564,18 @@ void clipboard_diplomacy_layout(const BookContext& bx, const PageSpace& ps, Widg
         wl.add(kClipTrayId0 + i, frame_rect(bx, ps, tray_item(i), 248 + static_cast<std::size_t>(i)),
                [&bx, i] {
                    bx.st.dip_tray = i;
+                   // 0x5ECBA0: the buildings tray greys tab 713 and a
+                   // selected 713 falls back to tab 0.
+                   if (i == 1 && bx.st.dip_unattached) {
+                       bx.st.dip_unattached = false;
+                       bx.st.dip_gang = std::max(0, human_of(bx));   // the fallback if no red gang
+                       const auto& gs = bx.app.world.gangs();
+                       for (std::size_t g = 0; g < gs.size() && g < 4; ++g)
+                           if ((gs[g].colour_index & 3) == 0) {
+                               bx.st.dip_gang = static_cast<int>(g);
+                               break;
+                           }
+                   }
                    bx.st.dip_list_scroll = 0;
                    bx.cues.play(UiCue::Click);
                });
@@ -1244,11 +1594,9 @@ void clipboard_diplomacy_layout(const BookContext& bx, const PageSpace& ps, Widg
                    c.dip_card = -1;
                    if (r.ent != SIZE_MAX) {
                        const core::Entity& e = bx.app.world.entities().all()[r.ent];
-                       if (e.on_map()) {
-                           c.map_cx = book_cell_world(e.fine_col);
-                           c.map_cy = book_cell_world(e.fine_row);
-                           c.map_dirty = true;
-                       }
+                       clip_person_row(bx, e.on_map() ? e.fine_col : -1,
+                                       e.on_map() ? e.fine_row : -1,
+                                       e.raw_tag >= 26 && e.raw_tag <= 31);   // 0x50F3C0
                        if (c.dip_list_target) c.dip_list_target(r.ent);
                    }
                });
@@ -1285,7 +1633,7 @@ void clipboard_diplomacy_draw(const BookContext& bx, const BookPaint& p, float m
     }
 }
 
-void clipboard_layout(const BookContext& bx, const PageSpace& ps, WidgetList& wl) {
+void clipboard_layout(const BookContext& bx, const PageSpace& ps, WidgetList& wl, float press_x) {
     ClipboardState& cb = bx.st.cb;
     if (!cb.open) return;
     wl.add(kClipCloseId, frame_rect(bx, ps, kCloseB, 245), [&bx] {
@@ -1326,6 +1674,7 @@ void clipboard_layout(const BookContext& bx, const PageSpace& ps, WidgetList& wl
                        c.scroll = 0;
                        c.sel = -1;
                        rebuild(bx);
+                       clip_press_repaint(bx);   // 0x50F3C0(-1) / 0x50F050(-1)
                    });
     if (const ClipStrip* ss = sub_strip(cb.mode, cb.cat))
         for (int i = 0; i < ss->n; ++i)
@@ -1339,6 +1688,7 @@ void clipboard_layout(const BookContext& bx, const PageSpace& ps, WidgetList& wl
                            c.scroll = 0;
                            c.sel = -1;
                            rebuild(bx);
+                           clip_press_repaint(bx);
                        });
     for (int i = 0; i < kClipRows && cb.scroll + i < n; ++i) {
         const B b = row_b(i);
@@ -1352,9 +1702,16 @@ void clipboard_layout(const BookContext& bx, const PageSpace& ps, WidgetList& wl
                });
     }
     // The search box (rec +502, its own edit window in retail): a press on it
-    // takes the keyboard back after a Return gave it up (0x5FAAF0;
-    // the caret it also places is not modelled, the box types at its end).
-    wl.add(kClipSearchId, search_rect(ps), [&bx] { bx.st.cb.focus = true; });
+    // takes the keyboard back after a Return gave it up and places the caret at the
+    // pressed column (0x5FAAF0).
+    wl.add(kClipSearchId, search_rect(ps),
+           [&bx, rel = press_x < 0.0f ? -1.0f
+                                      : std::max(0.0f, press_x - static_cast<float>(search_rect(ps).x)),
+            sc = ps.ts, hi = ps.hi] {
+               clipboard_search_press(bx, bx.app.assets.ui_font ? &*bx.app.assets.ui_font : nullptr, rel,
+                                      sc, hi);
+               bx.st.cb.search_held = true;   // +148 == 9 stays latched while the button is down
+           });
     // 0x5903D0's tail: the plate itself takes the click (returns 9).
     // And 9 is the deny cursor - 0x5FF080 answers 8 only for
     // the ids 10 / 100-298 / 400 / 418-438 / 700-818, so the bare plate is
@@ -1408,15 +1765,41 @@ void clipboard_draw(const BookContext& bx, const BookPaint& p, float mx, float m
     }
     if (a.pal) {
         fill_search_band(bx, p);
-        if (!cb.search.empty()) {
-            // The box shows what fits it - the tail, where the
-            // caret is - and never paints past its band onto the page.
-            std::string shown = cb.search;
-            const int box = search_rect(ps).w;
-            if (a.ui_font)
-                while (shown.size() > 1 && a.ui_font->text_width(shown, ps.ts) > box)
-                    shown.erase(0, 1);
-            p.textB(kSearchB, shown, (*a.pal)[87]);
+        // The text draws from the window's top-left (0x5FADD0 L145: no text-widget
+        // -3 bias) on a surface of the box's size, so a glyph crossing the right edge is cut
+        // (0x5FA7B0 L50); then the caret while the box holds the keyboard.
+        const WidgetRect sr = search_rect(ps);
+        if (!cb.search.empty() && a.ui_font) {
+            present::Framebuffer surf;
+            surf.w = sr.w;
+            surf.h = sr.h;
+            surf.px.assign(static_cast<std::size_t>(sr.w) * static_cast<std::size_t>(sr.h), (*a.pal)[245]);
+            a.ui_font->draw(surf, 0, 0, cb.search, (*a.pal)[87], ps.ts);
+            for (int y = 0; y < sr.h; ++y) {
+                const int oy = sr.y + y;
+                if (oy < 0 || oy >= p.out.h) continue;
+                for (int x = 0; x < sr.w; ++x) {
+                    const int ox = sr.x + x;
+                    if (ox < 0 || ox >= p.out.w) continue;
+                    p.out.px[static_cast<std::size_t>(oy) * static_cast<std::size_t>(p.out.w) +
+                             static_cast<std::size_t>(ox)] =
+                        surf.px[static_cast<std::size_t>(y) * static_cast<std::size_t>(sr.w) +
+                                static_cast<std::size_t>(x)];
+                }
+            }
+        }
+        if (clipboard_has_keyboard(bx.st) && a.ui_font) {
+            ClipboardState& wc = bx.st.cb;
+            if (bx.st.clock_ms > wc.blink_ms) {
+                wc.blink_ms = bx.st.clock_ms + 500;
+                wc.caret_on = !wc.caret_on;
+            }
+            if (wc.caret_on) {
+                const std::size_t c = std::min(wc.caret, wc.search.size());
+                const int bar = std::max(1, static_cast<int>(2.0f * ps.ts));
+                const int cx = c == 0 ? 0 : a.ui_font->text_width(wc.search.substr(0, c), ps.ts) - bar;
+                fill_rect(p.out, sr.x + cx, sr.y, bar, a.ui_font->line_height(ps.ts), (*a.pal)[87]);
+            }
         }
         for (int i = 0; i < kClipRows && cb.scroll + i < n; ++i) {
             const ClipRow& r = cb.rows[static_cast<std::size_t>(cb.scroll + i)];

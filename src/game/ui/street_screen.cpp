@@ -40,6 +40,10 @@ bool guard_hand(const core::World& w, std::size_t gi) {
     const core::Order* co = q ? q->current() : nullptr;
     if (!co) return false;
     if (co->kind == core::OrderKind::GuardPosition) return true;
+    // Carry r12: goal 5 (the flee's straight run) on top of the stack is no Stop: no hand while he
+    // runs (the flee no longer preempts the queue with a GoTo that hid the Stand).
+    const auto& all = w.entities().all();
+    if (gi < all.size() && all[gi].flee_from1 != 0) return false;
     return co->kind == core::OrderKind::Stand && !w.orders().bout_covers_stop(gi) &&
            !w.orders().stand_hand_gap(gi);
 }
@@ -143,7 +147,7 @@ void StreetScreen::draw(FrameContext& fc) {
         // / / (fixR app one-liner): feed the view timebase so
         // junction signals phase-step and the goods train + trams move.
         view->set_anim_time(world_.sim_ticks());
-        view->render(fb, cam);
+        render_pick(fb, cam);
         // The flip badge, right after the compose (0x7074E0)
         // : the client starts at (4, title + strip) and the draw hands
         // the badge the OUTER window width (0x738490), the whole frame here.
@@ -175,25 +179,6 @@ void person_map_world(const core::Entity& e, float& wx, float& wy) {
     present::IsoView::cell_to_view(e.fine_col, e.fine_row, e.sub_x, e.sub_y,
                                    wx, wy);
 }
-
-// Did the compose draw him (so that 0x5CC720 gave him a hit-rect)? The
-// view's own rule (IsoView::render, the tag-6 mobile stream): on the map,
-// and not indoors - walkers on a multi-level cell are inside the building;
-// the tag-21/22 officials draw on flat cells only.
-bool person_drawn(const core::World& w, const core::Entity& e) {
-    if (e.kind != core::EntityKind::Person || !e.on_map() || !w.grid())
-        return false;
-    const core::Cell* c = w.grid()->at(e.fine_col, e.fine_row);
-    if (!c) return false;
-    if (e.raw_tag == 21 || e.raw_tag == 22) return c->type == 0;
-    return c->levels.size() <= 1;
-}
-
-// The body box that stands for the sprite's hit-rect, view px about the
-// map point (recorded reduction: the view keeps no hit-rect list).
-constexpr float kBodyHalfW = 10.0f;
-constexpr float kBodyUp = 44.0f;
-constexpr float kBodyDown = 4.0f;
 
 // 0x70E340: line 1 = person vt+0x70, line 2 = vt+0x74 - the forename
 // and the surname (0x5A3A10 / 0x5A3A40 on every mobile vtable; the gang byte
@@ -258,41 +243,65 @@ void StreetScreen::tick_labels(double dt) {
     if (labels_left_ < 0.0) clear_labels();
 }
 
-bool StreetScreen::person_box(const FrameContext& fc, std::size_t ent, int& x0,
-                              int& y0, int& x1, int& y1) const {
+std::size_t StreetScreen::pick_index(const present::PickHit& h) const {
     const auto& all = world_.entities().all();
-    if (ent >= all.size() || !person_drawn(world_, all[ent])) return false;
-    float sx = 0.0f, sy = 0.0f;
-    map_point(fc, all[ent], sx, sy);
-    const float z = fc.cam.zoom();
-    x0 = static_cast<int>(std::floor(sx - kBodyHalfW * z));
-    x1 = static_cast<int>(std::ceil(sx + kBodyHalfW * z));
-    y0 = static_cast<int>(std::floor(sy - kBodyUp * z));
-    y1 = static_cast<int>(std::ceil(sy + kBodyDown * z));
-    return true;
+    if (!h.ent || all.empty() || h.ent < all.data() || h.ent >= all.data() + all.size())
+        return SIZE_MAX;
+    return static_cast<std::size_t>(h.ent - all.data());
 }
 
-std::size_t StreetScreen::person_at(const FrameContext& fc, float x, float y,
-                                    std::size_t skip) const {
-    // 0x5C6010 returns the first hit-rect holding the point, and the compose
-    // appends them front to back: the front-most person = the one lowest
-    // on the screen.
-    const auto& all = world_.entities().all();
-    std::size_t best = SIZE_MAX;
-    int best_y = 0;
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        if (i == skip) continue;
-        if (!person_box(fc, i, x0, y0, x1, y1)) continue;
-        if (x < static_cast<float>(x0) || x >= static_cast<float>(x1) ||
-            y < static_cast<float>(y0) || y >= static_cast<float>(y1))
-            continue;
-        if (best == SIZE_MAX || y1 >= best_y) {
-            best = i;
-            best_y = y1;
+void StreetScreen::build_pick(const FrameContext& fc) {
+    // The compose's own pass (rebuildPick = 1, 0x5C5400 f.64-f.74), into a scratch frame: the
+    // list is what the view drew. The app's draw() fills it the same way every frame.
+    present::Framebuffer scratch;
+    scratch.w = fc.fb.w;
+    scratch.h = fc.fb.h;
+    scratch.px.assign(fc.fb.px.size(), Rgba{0, 0, 0, 255});
+    render_pick(scratch, fc.cam);
+}
+
+void StreetScreen::render_pick(present::Framebuffer& fb, const present::Camera& cam) {
+    // 0x7074E0 f.53-f.63 composes with rebuildPick 1 (0x5C5400 empties the vector);
+    // each blit with an owner appends its rect (0x5CC720). The recode paints back to front, so
+    // the list is reversed to retail's front-to-back order (a man's layers m-1 .. 0).
+    pick_.clear();
+    view->set_pick_sink(&pick_);
+    view->render(fb, cam);
+    view->set_pick_sink(nullptr);
+    std::reverse(pick_.begin(), pick_.end());
+}
+
+bool StreetScreen::person_box(const FrameContext&, std::size_t ent, int& x0, int& y0,
+                              int& x1, int& y1) const {
+    // The union of one man's layer rects (a debug / test query; the pick and the drag test
+    // each read the single rects).
+    bool any = false;
+    for (const present::PickHit& h : pick_) {
+        if (pick_index(h) != ent) continue;
+        if (!any) {
+            x0 = h.x; y0 = h.y; x1 = h.x + h.w; y1 = h.y + h.h;
+            any = true;
+        } else {
+            x0 = std::min(x0, h.x); y0 = std::min(y0, h.y);
+            x1 = std::max(x1, h.x + h.w); y1 = std::max(y1, h.y + h.h);
         }
     }
-    return best;
+    return any;
+}
+
+std::size_t StreetScreen::person_at(const FrameContext&, float x, float y,
+                                    std::size_t skip) const {
+    // 0x5C6010 L-walk: begin to end, the first rect with x0 <= px < x0 + w and y0 <= py < y0 + h
+    // (half-open) wins; the list is the compose's front-to-back one.
+    for (const present::PickHit& h : pick_) {
+        if (x < static_cast<float>(h.x) || x >= static_cast<float>(h.x + h.w) ||
+            y < static_cast<float>(h.y) || y >= static_cast<float>(h.y + h.h))
+            continue;
+        const std::size_t i = pick_index(h);
+        if (i == SIZE_MAX || i == skip) continue;
+        return i;
+    }
+    return SIZE_MAX;
 }
 
 bool StreetScreen::own_live_rank_man(std::size_t who) const {
@@ -360,7 +369,7 @@ bool StreetScreen::team_key(int n, present::Camera& cam) {
     for (std::size_t i = 0; i < all.size() && hg >= 0; ++i) {
         const core::Entity& e = all[i];
         if (e.kind != core::EntityKind::Person || !e.alive || e.gang != hg ||
-            e.raw_tag != 28)
+            e.raw_tag != 28 || e.type_index != 31)
             continue;
         if (seen++ == n) {
             lead = i;
@@ -437,13 +446,21 @@ void StreetScreen::box_track(const FrameContext& fc,
     const auto& all = world_.entities().all();
     const int hg = human_gang_idx(world_);
     std::vector<std::size_t> toggled;   // the drag's own list (v52..v53)
-    int hits = 0;
-    for (std::size_t i = 0; i < all.size() && hits < kLabelBoxCap; ++i) {
-        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        if (!person_box(fc, i, x0, y0, x1, y1)) continue;
-        if (static_cast<float>(x0) < bx0 || static_cast<float>(x1) >= bx1 ||
-            static_cast<float>(y0) <= by0 || static_cast<float>(y1) >= by1)
+    // 0x5C6080: walk the rects in order, keep one wholly inside the box, append its man unless he
+    // is the last one appended (a man's layers are consecutive, so he lands once).
+    std::vector<std::size_t> inside;
+    for (const present::PickHit& h : pick_) {
+        if (static_cast<float>(h.x) < bx0 || static_cast<float>(h.x + h.w) >= bx1 ||
+            static_cast<float>(h.y) <= by0 || static_cast<float>(h.y + h.h) >= by1)
             continue;
+        const std::size_t i = pick_index(h);
+        if (i == SIZE_MAX) continue;
+        if (!inside.empty() && inside.back() == i) continue;
+        inside.push_back(i);
+    }
+    int hits = 0;
+    for (std::size_t k = 0; k < inside.size() && hits < kLabelBoxCap; ++k) {
+        const std::size_t i = inside[k];
         show_label(i);
         ++hits;
         // A man of tag 0x1A..0x1F (0x712D30), not
@@ -580,13 +597,8 @@ std::size_t StreetScreen::selected_unit(const std::vector<std::size_t>& roster,
 
 void StreetScreen::arm_keys(const ActionFrame& act, PickMode& pick,
                             SimCommands& cmd, UiCues& cues) {
-    // A right-click disarms like Esc (the pan starting on the same
-    // press proceeds normally; cancel-then-pan is the retail feel).
-    // The disarm is 0x70DA90(0), which closes the Order Box too.
-    if (act.fired(Action::Disarm, kCtxStreet) && pick_armed(pick)) {
-        disarm(pick);
-        std::printf("[armed] disarmed (right-click)\n");
-    }
+    // No right-press disarm - retail has no +0x1E0 writer on a right
+    // press (the drag 0x736740 / 0x7079B0 leave the mode and the Order Box).
     // F1-F4 arm modes 0-3, End = mode 4 (STOP: issued immediately,
     // then auto-disarm — §2.2's per-frame issue + reset, so no
     // persistent mode-4 state exists here). Arming is unconditional
@@ -623,17 +635,19 @@ void StreetScreen::stop_selection(PickMode& pick, SimCommands& cmd,
     // cleared and the list kept.
     const std::vector<std::size_t> men = issue_targets();
     if (!men.empty()) {
-        // Drop every order NOW (SimCommands::stop_unit).
         const int hgi = human_gang_idx(world_);
         const std::size_t hg =
             hgi < 0 ? 0 : static_cast<std::size_t>(hgi);
-        for (const std::size_t m : men) {
-            cmd.stop_unit({static_cast<std::uint32_t>(hg),
-                           static_cast<std::uint32_t>(m)});
-            std::printf("[armed] stop -> entity %zu\n", m);
-        }
-        // 0x70D680 -> 0x6DA370 -> 0x6DA6D0: the stop is a kind-0 dispatch, acked per head.
+        // 0x70D680 -> 0x6DA370 -> 0x6DA6D0: the stop is a kind-0 dispatch, acked per head (the
+        // ack reads the heads before the dispatch remakes them). (teamsched
+        // round 8): the list goes as one command (SimCommands::street_stop). Was: each man's
+        // orders dropped (stop_unit per man).
         cmd.street_ack(static_cast<std::uint32_t>(hg), men, core::OrderKind::GoTo);
+        StreetStopCmd sc;
+        sc.gang = static_cast<std::uint32_t>(hg);
+        for (const std::size_t m : men) sc.men.push_back(static_cast<std::uint32_t>(m));
+        cmd.street_stop(sc);
+        std::printf("[armed] stop -> %zu men\n", men.size());
         cues.play(UiCue::Click);
     } else {
         std::printf("[armed] stop: no live selection\n");
@@ -902,20 +916,22 @@ void StreetScreen::finish_issue(const core::Order& o, const std::vector<std::siz
                                 UiCues& ui_cues) {
     const int hgi = human_gang_idx(world_);
     const std::size_t hg = hgi < 0 ? 0 : static_cast<std::size_t>(hgi);
-    // PLANNING: armed issues book into the week plan exactly like the order-book paths
-    // (SimCommands' one planning-vs-live routing; the row's entity sub-command id).
-    // 0x6DA370 hands the order to the whole list.
-    // REDUCTION (named): retail groups the list by crew head (a tag-29 man's +0xBC, else
-    // himself) and issues once per head with his selected crew (0x404E35); the recode issues
-    // the same order to each listed man, as its one-man path always did.
-    for (const std::size_t m : men) {
-        cmd.issue_armed_order({static_cast<std::uint32_t>(hg), static_cast<std::uint32_t>(m), o});
-        std::printf("[armed] %s -> entity %zu target %u dest %u,%u%s\n", am.name, m,
-                    o.target_index1, o.dest_col, o.dest_row,
-                    world_.planning() ? " (planned)" : "");
-    }
-    // 0x6DA6D0 the ack, once per crew head.
+    // / (teamsched round 8): 0x6DA370 hands the order to the
+    // whole list - grouped by crew head (a tag-29 man's +0xBC, else himself; a hood with no head
+    // gets nothing) and dispatched once per head with his selected crew (0x404E35 = 0x6DA6D0:
+    // the group's meeting, the new leader's order copy, the regroup walk back when it is done).
+    // One command (SimCommands::street_group_order, ids 10-13). PLANNING keeps the recode's
+    // week-plan routing per man inside it. Was: the same order issued to each listed man.
+    // 0x6DA6D0 the ack, once per crew head, read before the dispatch
+    // remakes the heads.
     cmd.street_ack(static_cast<std::uint32_t>(hg), men, o.kind);
+    StreetGroupCmd gc;
+    gc.gang = static_cast<std::uint32_t>(hg);
+    gc.order = o;
+    for (const std::size_t m : men) gc.men.push_back(static_cast<std::uint32_t>(m));
+    cmd.street_group_order(gc);
+    std::printf("[armed] %s -> %zu men target %u dest %u,%u%s\n", am.name, men.size(),
+                o.target_index1, o.dest_col, o.dest_row, world_.planning() ? " (planned)" : "");
     ui_cues.play(ui::UiCue::Click);
     // The issue tail (0x70C780): every mark cleared, the list kept; then 0x70DA90(0).
     select_unmark();
@@ -1236,7 +1252,6 @@ void StreetScreen::world_click(FrameContext& ctx,
             // discarded (the original destroys + re-creates
             // the panel).
             biz.mode = 1;
-            biz.status.clear();
             biz.confirm_text.clear();
         } else {
             sel.active = false;
@@ -1282,11 +1297,14 @@ void StreetScreen::view_input(FrameContext& fc, const ActionFrame& act,
         }
     }
     if (city_plan_.active() && !book_open) {
-        // 0x4EC770's client press is past its L151 lock.
-        if (in.clicked && !window_hit && world_.grid() && !input_lock_) {
+        // 0x4EC770's label press is past its L151 lock; the armed-footprint
+        // press (0x4EB9C0) runs before that gate, so it stays live at 8X / 10X.
+        if (in.clicked && !window_hit && world_.grid() &&
+            (!input_lock_ || city_plan_.footprint_armed())) {
             int wx = 0, wy = 0;
             const auto pr = city_plan_.click(*world_.grid(), in.click_x,
-                                             in.click_y, kWndScale, wx, wy);
+                                             in.click_y, kWndScale, wx, wy,
+                                             input_lock_);
             if (pr == CityPlanWindow::Press::OpenStreet)
                 hooks_.leave_city_plan(false, wx, wy);
             else if (pr == CityPlanWindow::Press::OpenRooftop)
@@ -1302,13 +1320,28 @@ void StreetScreen::view_input(FrameContext& fc, const ActionFrame& act,
         in.zoom_mul = 1.0f;
     }
     if (rooftop_.active() && !book_open) {
-        // 0x754E30's client press is past its L406 lock.
-        if (in.clicked && !window_hit && !input_lock_) {
+        // 0x754E30's client press is past its L406 lock. The
+        // armed-footprint press (> 0x40150A = 0x753FD0) runs before that lock, so it
+        // stays live at 8X / 10X, as the City Plan's 0x4EB9C0 does.
+        if (in.clicked && !window_hit && (!input_lock_ || rooftop_.footprint_armed())) {
             int wx = 0, wy = 0;
-            if (rooftop_.legends.click(in.click_x, in.click_y, kWndScale)) {
+            if (!input_lock_ && rooftop_.legends.click(in.click_x, in.click_y, kWndScale)) {
                 in.clicked = false;
             } else if (rooftop_.click(in.click_x, in.click_y, kWndScale, wx, wy))
                 hooks_.close_rooftop(wx, wy);
+        }
+        if (!input_lock_) {
+            // The kind windows' held ids / thumb drag (0x6FF460) and the focused edit
+            // box's keys (0x5FAAF0 -> message 9 -> the typed search 0x544350).
+            rooftop_.legends.tick(in.lmb_down, in.mouse_x, in.mouse_y, kWndScale);
+            if (rooftop_.legends.has_keyboard()) {
+                std::vector<book::EditKey> eks;
+                for (const platform::Key k : in.keys) {
+                    book::EditKey ek{};
+                    if (book::edit_key_from(k, ek)) eks.push_back(ek);
+                }
+                rooftop_.legends.type(in.text, in.backspace, eks, in.enter);
+            }
         }
         if (rooftop_.active() && world_.grid())
             rooftop_.tick(*world_.grid(), dt, in.mouse_x, in.mouse_y,
@@ -1428,7 +1461,6 @@ void StreetScreen::cancel_pick(PickMode& pick) {
 void StreetScreen::session_keys(const ActionFrame& act,
                                 const platform::InputFrame& in,
                                 bool book_open, bool autoplay,
-                                const std::string& session_restart_pick,
                                 present::IsoView* view_ptr,
                                 SimCommands& cmd) {
     const core::World& world = world_;
@@ -1461,26 +1493,9 @@ void StreetScreen::session_keys(const ActionFrame& act,
                            book_open ? kCtxBook : kCtxStreet);
          n > 0; --n)
         cmd.set_paused({!world.scheduler().paused()});
-    // Restart wrappers: live only on the
-    // outcome overlay — R re-runs the SESSION'S OWN city fresh
-    // (retail 0x7047D0 "Restart this City": the stored start
-    // snapshot; seeded new:<seed> picks replay the same generated
-    // map), G rolls a new city on the current settings (0x7045F0
-    // "Start a new City" — corrected the swapped
-    // labels; the same verbs as the Game Options Quit panel).
-    if (world.outcome() != core::Outcome::None && !book_open)
-        for (const ActionEvent& e : act.events()) {
-            if (!(e.ctx & kCtxStreet)) continue;
-            if (e.action == Action::RestartSame &&
-                !session_restart_pick.empty()) {
-                std::printf("[outcome] play again -> %s\n",
-                            session_restart_pick.c_str());
-                hooks_.restart_same();
-            } else if (e.action == Action::RestartNew) {
-                std::printf("[outcome] next city -> fresh map\n");
-                hooks_.restart_new();
-            }
-        }
+    // No R / G outcome restarts. Retail ends the session at the outcome (0x72C570)
+    // and returns to the shell; "play this city again" / "new city" exist only as Game
+    // Options verbs in a live session (0x7047D0 / 0x7045F0).
     // The cheat matcher (see the state block) — the retail
     // 0x62D850 gate ran only while no chat line owned the queue;
     // the recode gates on the book the same way. Uppercase only,

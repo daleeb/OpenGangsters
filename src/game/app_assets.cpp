@@ -84,7 +84,9 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         std::fprintf(stderr, "[app] furniture bank missing/unparsed - props skipped\n");
 
     // Person sprites (optional; police/civilians as paper-doll sprites).
-    if (auto b = binary_bytes(vfs, 0x7A4BC8, "graphics\\PeopleSprites.dat"))
+    // 0x5C2780's pick (PeopleSprites2.dat on a German host).
+    people_file = people_bank_file(host_german, true);
+    if (auto b = binary_bytes(vfs, people_file.addr, people_file.name))
         people = assets::PeopleBank::parse(*b, *pal);
     if (!people)
         std::fprintf(stderr, "[app] people bank missing/unparsed - marker fallback\n");
@@ -112,6 +114,10 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         game_constants = data::GameConstants::load_from_dir(dPath->string(), &err);
         print_errors(err);
     }
+    // The vehicle mover's scripts (0x6A5150 reads Graphics\VehicleScript.vs at start).
+    vehicle_scripts = data::VehicleScriptTable::load(vfs.root());
+    if (!vehicle_scripts)
+        std::fprintf(stderr, "[app] VehicleScript.vs missing - car scripts end at once\n");
     if (game_constants)
         std::printf("[app] Constants.txt: %zu values\n", game_constants->size());
     else
@@ -301,6 +307,12 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         if (hd8 && fd8)
             heads_cat_hi = assets::HeadsCatalog::load(
                 hd8->string(), fd8->string(), *pal, *pal, std::string());
+        // The 640 rung's book art, Interface\640\Heads.dat + Faces on game.pal
+        // (as the 800 twin above), not the front end's Menu faces.
+        auto hd6 = vfs.resolve("Graphics/Interface/640/Heads.dat");
+        if (hd6 && fb)
+            heads_cat_640 = assets::HeadsCatalog::load(
+                hd6->string(), fb->string(), *pal, *pal, std::string());
         // 0x5FDF90 loads the twin manager
         // dword_7AFA04 from "%sHatless Heads.dat" under the same rung prefix
         // (this+4588 = Graphics\Interface\<640|800>\) and cell (64 / 80);
@@ -485,6 +497,17 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     if (auto p = vfs.resolve("Graphics/Interface/800/newspaper1024.bmp"))
         desk1024_bmp = assets::load_bmp8(p->string());
     mh_pagebottom = load_ibank8("PAGEBOTTOM.spr");
+    // The Loading / Prison backdrops (0x62F890). A missing file leaves
+    // the slot empty: black (0x62C960 fills with no surface).
+    {
+        static const char* const kBackdrop[6] = {
+            "Graphics/Loading640.bmp", "Graphics/Loading800.bmp",
+            "Graphics/Loading1024.bmp", "Graphics/Prison640.bmp",
+            "Graphics/Prison800.bmp", "Graphics/Prison1024.bmp"};
+        for (std::size_t i = 0; i < 6; ++i)
+            if (auto p = vfs.resolve(kBackdrop[i]))
+                backdrop_bmp[i] = assets::load_bmp8(p->string());
+    }
     hi_ok = mh_ll && mh_ll1 && mh_lr && mh_lr1 && mh_lwr1;
     if (!hi_ok)
         std::fprintf(stderr,
@@ -558,7 +581,30 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // scenario's own section-1 state inside the World).
     // "Data\\economics.txt" through 0x701470's rule (0x450F80 @0x45105F).
     if (auto t = table_text(vfs, 0x7BE1DC, "Data\\economics.txt")) econ = data::EconomicsTable::parse(*t);
+    // The type-2 cell's grammar columns (0x526A40; 0x5331D9 names).
+    if (auto t = table_text(vfs, 0x79D15C, "Data\\illegal economics.txt")) illegal_econ = data::IllegalEconomicsTable::parse(*t);
     return true;
+}
+
+std::string AppAssets::first_missing_sim_table() const {
+    // Retail order: 0x650EE0 @0x651936 Business Suspicion, @0x6523AC crime,
+    // @0x65261D actions, @0x65285F Hit / Damage (0x5A8200), @0x652A0E Hoods,
+    // @0x652AAB Character Generation; 0x654C50 @0x654F54 CART; 0x72AEF3 Constants.
+    if (!suspicion_table) return "Data\\Business Suspicion.txt";
+    if (!crime_table) return "Data\\crime.txt";
+    if (!actions) return "graphics\\actions.txt";
+    if (!combat) return "Data\\Hit Table.txt";
+    if (!hoods_table) return "data\\Hoods.txt";
+    if (!chargen_table) return "data\\Character Generation.txt";
+    if (!cart_table) return "Data\\CART.txt";
+    if (!game_constants) return "Data\\Constants.txt";
+    // The binaries the sim reads: the name pools, the portrait catalog, the
+    // PeopleSprites pools + anim shapes, the vehicle aux part table.
+    if (!names_dat) return "Data\\Names\\Names.dat";
+    if (!heads_cat) return "Interface\\640\\Heads.dat";
+    if (!people) return people_file.name;
+    if (!furniture) return "graphics\\VehicleAndStreetFurnitureSprites.dat";
+    return {};
 }
 
 }  // namespace goc::game

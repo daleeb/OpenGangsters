@@ -150,22 +150,13 @@ std::string assault_rel_path(bool female, bool killed) {
     return female ? "Samples/WomenAssault.wav" : "Samples/ManAssault.wav";
 }
 
-// Gender resolution (see the header note). An AUTHORED identity bit on
-// the entity wins (Entity::gender, the person+0x28 bit0 model); otherwise a
-// deterministic stand-in derives: police + gang units male, civilians ~50/50
-// on a stable hash of id ^ appearance group (sprite_row packs 4 carried-item
-// variants per group, so >>2 = the group). The Knuth multiplicative mix
-// avalanches the bit so correlated id/group streams (sequential spawner ids)
-// still split evenly.
+// Gender resolution: the identity bit the entity carries (Entity::gender, the person +0x28
+// bit 0 model; bark gender = `entity flags & 1`, OnPersonDied `person+0x28 & 1`).
+// step 6: retail reads the bit and a clear bit is a man, so 0 (unrolled: the spy, a pre-rolled
+// record) is male; the old id ^ appearance-group hash stand-in is gone (an old save's civilians
+// keep their voice through World::freeze_legacy_identities).
 bool person_female(const core::Entity& e) {
-    if (e.kind != core::EntityKind::Person) return false;
-    if (e.gender == 1) return false;                        // authored male
-    if (e.gender == 2) return true;                         // authored female
-    if (e.raw_tag >= 17 && e.raw_tag <= 20) return false;   // police: male-only rip
-    if (e.gang >= 0) return false;                          // stock gang walks
-    const std::uint32_t h =
-        (e.id ^ (static_cast<std::uint32_t>(e.sprite_row) >> 2)) * 2654435761u;
-    return ((h >> 16) & 1u) != 0;
+    return e.kind == core::EntityKind::Person && e.gender == 2;
 }
 
 // ==================================================== order -> bark table
@@ -178,9 +169,9 @@ namespace {
 // site; kinds whose fail branch has no RE'd bark stay {0,0} (the
 // Msg_OrderFailed telegram is their only surface). Still unobservable and
 // FILED ( addendum): PrivBomb 36..38 / PrivFail 40 (the
-// 0x4D2950 public-vs-private target split is not decompiled), the parley
-// Offer/Books 13/14 exchange (0x4C0780). (The 0x75E0E0 13 / 66 exchange rides
-// OrderSystem::take_employ_police_barks since V2.2.)
+// 0x4D2950 public-vs-private target split is not decompiled). (The 0x75E0E0
+// 13 / 66 exchange rides OrderSystem::take_employ_police_barks since V2.2; so
+// does the Audit's 14 at the accountant, 0x4C0780 ph2.)
 // (Enemyspotted 2/3 — the 0x6F66E0 rival contact —
 // rides World::take_street_look_barks.)
 const OrderBarks kOrderBarkTable[] = {
@@ -446,15 +437,6 @@ void SoundEventService::clip_def(int sample, int& base_vol, int& min_d,
     min_d = kDefaultMinDist;
     max_d = kDefaultMaxDist;
     doppler = 0;
-    if (is_construction_sample(sample)) {
-        // The construction raws carry no Sound.dat def row; the profile is
-        // the def 70..73 family's (2000/535/107 - the rows
-        // associates with embedded construction copies): a short-range
-        // city-ambience bed, audible only near the site.
-        min_d = 107;
-        max_d = 535;
-        return;
-    }
     if (dat_ != nullptr && sample >= 0 &&
         dat_->valid_clip(static_cast<std::size_t>(sample))) {
         const assets::SoundClip& c = dat_->clip(static_cast<std::size_t>(sample));
@@ -465,46 +447,184 @@ void SoundEventService::clip_def(int sample, int& base_vol, int& min_d,
     }
 }
 
-// The request 0x6AB330 for a second voice, live in retail: all
-// three defs start with loop = 0 and are never stopped early. A def with a period
-// (+0x20) is refused unless the shared roll divides by it, so the tram's period of 120
-// rings about once in 12 s. A voice already playing isn't restarted (ev+10 & 1), and
-// 0x6A99B0 culls beyond the def's max distance. Byte +13 is the instance count less one.
-void SoundEventService::request_second_voice(std::vector<AudioEvent>& out,
-                                             std::uint32_t owner, int def, int x, int y,
-                                             int dist, const SoundListener& lis) {
-    if (dat_ == nullptr || !dat_->valid_clip(static_cast<std::size_t>(def))) return;
-    const assets::SoundClip& c = dat_->clip(static_cast<std::size_t>(def));
-    if (c.period != 0 && second_roll_ % static_cast<std::uint32_t>(c.period) != 0) return;
-    if (dist > c.max_dist) return;
-    std::size_t playing = 0;
-    for (const SecondVoice& v : second_voices_) {
-        if (v.owner == owner && v.def == def) return;
-        if (v.def == def) ++playing;
-    }
-    if (playing > ((c.flags >> 8) & 0xFFu)) return;
-    const std::size_t before = out.size();
-    emit_clip(out, def, x, y, lis, false, "second voice");
-    // Slot 0's one-shots (14, 17, 18, 5; the set first_voice_busy names) are stoppable.
-    if (out.size() != before && (def == kSampleSiren || def == 17 || def == 18 ||
-                                 def == kSampleEngineStart))
-        out.back().voice_key = ((owner + 1u) << 2) | 0u;
-    second_voices_.push_back(
-        {owner, def, static_cast<double>(c.pcm.size()) / dat_->sample_rate()});
-}
-
 bool SoundEventService::clip_loops(int def) const {
     if (dat_ == nullptr || !dat_->valid_clip(static_cast<std::size_t>(def))) return true;
-    return ((dat_->clip(static_cast<std::size_t>(def)).flags >> 16) & 0xFFu) != 0;
+    return dat_->clip(static_cast<std::size_t>(def)).loops();
 }
 
-bool SoundEventService::first_voice_busy(std::uint32_t owner) const {
-    // The van's def 5 is a first-voice one-shot too (loop byte 0).
-    for (const SecondVoice& v : second_voices_)
-        if (v.owner == owner && (v.def == kSampleSiren || v.def == 17 || v.def == 18 ||
-                                 v.def == kSampleEngineStart))
-            return true;
-    return false;
+// s1c: the owner window, Sound.dat header +0 x +4 = 20 x 20 fine cells around the camera
+// block (0x6A5E10; 0x6A7B50 lists only the cells inside). The camera block is the fine
+// cell under the camera focus (the inverse of cell_iso_pos). CHOICE: the retail rebuild is
+// staged (4 rows per update, 0x6A5E40) and swapped in when the window is covered; the
+// recode lists the whole window each update (the steady state, a few updates of latency less).
+void SoundEventService::camera_block(const SoundListener& lis, int& col, int& row) {
+    const double u = (static_cast<double>(lis.x) - 48.0) / 96.0;    // col + row
+    const double v = (static_cast<double>(lis.y) - 16.0) / 48.0;    // row - col
+    col = static_cast<int>(std::floor((u - v) / 2.0));
+    row = static_cast<int>(std::floor((u + v) / 2.0));
+}
+
+bool SoundEventService::in_window(int fine_col, int fine_row, const SoundListener& lis) const {
+    const int cols = board_.window_cols(), rows = board_.window_rows();
+    int cc = 0, cr = 0;
+    camera_block(lis, cc, cr);
+    return fine_col >= cc - cols / 2 && fine_col < cc + (cols - cols / 2) &&
+           fine_row >= cr - rows / 2 && fine_row < cr + (rows - rows / 2);
+}
+
+// ---- the cell-sound driver ----------------------------------------------------------
+// 0x6A8070 (thunk 0x406F5A): the node count of a cell, by the cell type byte (vt+0x20).
+int cell_sound_nodes(const core::CityGrid& grid, const core::Cell& c) {
+    const int col = c.fine_col, row = c.fine_row;
+    switch (c.type) {
+        case 0:   // a lane code 41 cell on the 4 x 4 lattice
+            return c.shape == 41 && (col & 3) == 0 && (row & 3) == 0 ? 1 : 0;
+        case 2: {   // premises: +0x54 in {1, 2, 4, 6, 7, 8, 9, 0xB, 0xC, 0xE}
+            if (!c.premises) return 0;
+            switch (c.premises->ill_type) {
+                case 1: case 2: case 4: case 6: case 7: case 8: case 9: case 0xB: case 0xC:
+                case 0xE: return 1;
+                default: return 0;
+            }
+        }
+        case 3:   // business: the master (vt+0x11C null) with economics kind {0, 7, 0x11, 0x8B, 0x8E}
+            if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) return 0;
+            switch (c.biz_kind) {
+                case 0: case 7: case 0x11: case 0x8B: case 0x8E: return 1;
+                default: return 0;
+            }
+        case 7:   // a church (0x55EBD0 == 1) on the 5 x 5 lattice
+            return grid.charity_subkind(c.fine_col, c.fine_row) == 1 && col % 5 == 2 &&
+                           row % 5 == 2
+                       ? 1
+                       : 0;
+        case 8:   // municipal sub-kind {1, 5, 0xB} at col % 5 == 2, row % 5 == 3
+            if (col % 5 != 2 || row % 5 != 3) return 0;
+            return c.civic_kind == 1 || c.civic_kind == 5 || c.civic_kind == 0xB ? 1 : 0;
+        default: return 0;   // types 4, 5, 6 and the rest
+    }
+}
+
+// 0x6A9BD0 (thunk 0x40360C): the def the node of this cell asks for, requested through 0x6AB3E0.
+int cell_sound_def(const core::CityGrid& grid, const core::Cell& c, std::uint32_t roll,
+                   core::IRng& rng, bool playing) {
+    (void)grid;
+    const bool even = (roll & 1u) == 0;
+    switch (c.type) {
+        case 0: {
+            if (playing) return -1;   // the pick is made only when not playing
+            switch (rng.next_u32() & 7u) {
+                case 0: case 1: case 2: return 7;
+                case 3: return 8;
+                case 4: return 9;
+                case 5: return 10;
+                default: return 11;
+            }
+        }
+        case 2:
+            if (!c.premises) return -1;
+            switch (c.premises->ill_type) {
+                case 1: return 22;
+                case 2: return 25;
+                case 4: case 9: return 72;
+                case 6: return 29;
+                case 7: return 71;
+                case 8: return even ? 31 : 30;
+                case 0xB: return 33;
+                case 0xC: return 37;
+                case 0xE: return 70;
+                default: return -1;
+            }
+        case 3:
+            switch (c.biz_kind) {
+                case 0: case 0x11: return 12;
+                case 7: return 13;
+                case 0x8B: return 32;
+                case 0x8E: return 34;
+                default: return -1;
+            }
+        case 7: return even ? 24 : 23;
+        case 8:
+            switch (c.civic_kind) {
+                case 1: return 26;
+                case 5: return 28;
+                case 0xB: return even ? 36 : 35;
+                default: return -1;
+            }
+        default: return -1;
+    }
+}
+
+// 0x6A99B0 / 0x6AABD0 inputs written into the node (+12 volume, +32 distance, +54 pan, doppler),
+// then 0x6AB330's request. `label_combat` only tags the start for the jukebox request.
+bool SoundEventService::ask(SoundNode& n, int def, const SoundListener& lis, bool label_combat,
+                            const char* what) {
+    int base_vol, min_d, max_d, dop;
+    clip_def(def, base_vol, min_d, max_d, dop);
+    const double dx = static_cast<double>(n.x) - lis.x;
+    const double dy = static_cast<double>(n.y) - lis.y;
+    const int dist = static_cast<int>(std::sqrt(dx * dx + dy * dy));
+    const int vol = attenuate_volume(base_vol, dist, min_d, max_d);
+    if (vol >= 0) {
+        n.vol = vol;
+        n.dist = dist;
+        float l, r;
+        pan_gains(curve_.pan_cb(static_cast<int>((lis.x - static_cast<double>(n.x)) * lis.zoom)),
+                  l, r);
+        const float g = curve_.vol_gain(vol);
+        n.left = g * l;
+        n.right = g * r;
+        // Doppler (0x6AABD0 step 2): d = (dist - prevDist) * dopplerByte, clamped +-400.
+        n.freq = 1.0f;
+        if (dop != 0 && n.prev_dist >= 0) {
+            const int d = std::clamp((dist - n.prev_dist) * dop, -400, 400);
+            const int freq = 22050 + ((dist * d) >> 12);
+            n.freq = std::clamp(static_cast<float>(freq) / 22050.0f, 0.5f, 2.0f);
+        }
+        n.prev_dist = dist;
+    }
+    n.combat = label_combat;
+    n.what = what;
+    return board_.request(n, def, vol >= 0, second_roll_);
+}
+
+// 0x6AB6B0 (thunk 0x405402): Sound_PlayCombatOneShot 0x6ABCA0 builds the command with priority 7
+// and `volume - 1000`; 0x6ABB70 / 0x6ABBE0 / 0x6ABC40 pass the def's own priority and volume. A
+// command out of range is dead at once (0x6A89D0: a culled, not started command sets
+// its death flag); one in range waits for a voice (the 5-voice cap) until its voice ends.
+// `duration_ms` is 0x6AB6B0's a6: > 0 stamps the deadline (+36) at which the command's voice is
+// stopped (0x6ABC40 passes 10000 for the blast def 46, a loop; the others pass 0).
+bool SoundEventService::emit_command(int def, int x, int y, const SoundListener& lis, bool combat,
+                                     const char* what, int duration_ms) {
+    if (!board_.valid_def(def)) return false;
+    int base_vol, min_d, max_d, dop;
+    clip_def(def, base_vol, min_d, max_d, dop);
+    if (combat && base_vol > 0) base_vol = std::max(0, base_vol - 1000);
+    const double dx = static_cast<double>(x) - lis.x;
+    const double dy = static_cast<double>(y) - lis.y;
+    const int dist = static_cast<int>(std::sqrt(dx * dx + dy * dy));
+    const int vol = attenuate_volume(base_vol, dist, min_d, max_d);
+    if (vol < 0) {
+        if (snd_debug_enabled())
+            std::printf("[snd] drop clip %d '%s' at (%d,%d) dist %d > max %d\n", def, what, x,
+                        y, dist, max_d);
+        return false;
+    }
+    SoundNode& n = board_.add_command(
+        ++command_serial_, def,
+        combat ? std::uint8_t{7} : static_cast<std::uint8_t>(board_.def_priority(def)), x, y);
+    n.vol = vol;
+    n.dist = dist;
+    n.combat = combat;
+    n.what = what;
+    n.deadline_s = duration_ms > 0 ? clock_s_ + duration_ms / 1000.0 : 0.0;
+    n.base_vol = base_vol;
+    float l, r;
+    pan_gains(curve_.pan_cb(static_cast<int>((lis.x - static_cast<double>(x)) * lis.zoom)), l, r);
+    const float g = curve_.vol_gain(vol);
+    n.left = g * l;
+    n.right = g * r;
+    return true;
 }
 
 void SoundEventService::queue_bark(int id, bool female, int x, int y,
@@ -530,54 +650,6 @@ void SoundEventService::queue_bark(int id, bool female, int x, int y,
     }
 }
 
-void SoundEventService::emit_clip(std::vector<AudioEvent>& out, int sample,
-                                  int x, int y, const SoundListener& lis,
-                                  bool combat, const char* what,
-                                  int max_dist_override) {
-    int base_vol, min_d, max_d, doppler;
-    clip_def(sample, base_vol, min_d, max_d, doppler);
-    if (max_dist_override > 0) max_d = max_dist_override;
-    // Sound_PlayCombatOneShot 0x6ABCA0 plays its category one-shots at
-    // `def volume - 1000` (the minor-BUG row). The
-    // service's combat flag marks exactly those emits (death gunshot/
-    // scream + the cadence shots); the 0x6ABB70/0x6ABBE0/0x6ABC40
-    // helpers (gunshots 39/40, explosion 74, blast 46) are separate
-    // functions with no offset and emit with combat == false here.
-    if (combat && base_vol > 0) base_vol = std::max(0, base_vol - 1000);
-    const double dx = static_cast<double>(x) - lis.x;
-    const double dy = static_cast<double>(y) - lis.y;
-    const int dist = static_cast<int>(std::sqrt(dx * dx + dy * dy));
-    const int vol = attenuate_volume(base_vol, dist, min_d, max_d);
-    if (vol < 0) {
-        // 0x6A99B0: beyond the def's max distance -> never played. Logged
-        // so the faithful quiet-when-far model stays observable:
-        // the sim DID fire the event; the listener was simply too far.
-        if (snd_debug_enabled())
-            std::printf("[snd] drop clip %d '%s' at (%d,%d) dist %d > max %d\n",
-                        sample, what, x, y, dist, max_d);
-        return;
-    }
-    const float gain = curve_.vol_gain(vol);
-    // Screen-relative pan (0x6AABD0): rel = view half-width - screen x,
-    // which reduces to (cam - emitter) * zoom.
-    const int rel = static_cast<int>((lis.x - static_cast<double>(x)) * lis.zoom);
-    float l, r;
-    pan_gains(curve_.pan_cb(rel), l, r);
-    AudioEvent ev;
-    ev.type = AudioEvent::Type::Clip;
-    ev.sample = sample;
-    ev.left = gain * l;
-    ev.right = gain * r;
-    ev.combat = combat;
-    ev.what = what;
-    ev.ex = x;
-    ev.ey = y;
-    if (snd_debug_enabled())
-        std::printf("[snd] clip %d '%s' at (%d,%d) dist %d gain %.2f/%.2f\n",
-                    sample, what, x, y, dist, ev.left, ev.right);
-    out.push_back(std::move(ev));
-}
-
 // A Sound.dat clip's length in seconds (the slot a clip holds, ev+10 bit 0, until it ends).
 double SoundEventService::clip_len_s(int def) const {
     if (dat_ == nullptr || def < 0 || !dat_->valid_clip(static_cast<std::size_t>(def))) return 0.0;
@@ -600,6 +672,36 @@ int melee_row_def(int anim_set, core::IRng& rng) {
         case 5: return 49 + ((rng.next_u32() & 1u) == 0 ? 1 : 0);
         case 11: return 65 + ((rng.next_u32() & 1u) == 0 ? 1 : 0);
         case 0: return (rng.next_u32() & 1u) != 0 ? 48 : 64;
+        default: return -1;
+    }
+}
+
+int person_event_row(int action, int anim_set, bool slot_playing, core::IRng& rng,
+                     bool& burst) {
+    burst = false;
+    const auto bit0 = [&rng] { return (rng.next_u32() & 1u) == 0; };
+    switch (action) {
+        case 7:
+        case 8:
+        case 9:
+            switch (anim_set) {
+                case 1: return 62;
+                case 2: return 44;
+                case 3: burst = true; return bit0() ? 60 : 42;
+                case 4:
+                case 5: return slot_playing ? -1 : (bit0() ? 50 : 49);
+                case 9: return 45;
+                case 10: return 41;
+                default: return -1;
+            }
+        case 11: return 48;
+        case 12: return bit0() ? 68 : 67;
+        case 14: return 45;
+        case 15:
+        case 16:
+            if (anim_set == 0) return bit0() ? 64 : 48;
+            if (anim_set == 11) return bit0() ? 66 : 65;
+            return -1;
         default: return -1;
     }
 }
@@ -681,6 +783,18 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
         return v.driver_index1 != 0 ||
                (grid != nullptr && core::DrivingSystem::ambient_traffic(v, *grid));
     };
+    // (lane gaps1to1 r3): the vehicle rows' +79 is the mover's state byte +0x4F
+    // (VehicleMoverState::state, written by the 0x6121F0 port: 0 parked / picking, 1 moving, 4 / 6
+    // held). Every car of the traffic lists runs on the mover (the journeys hand it their trips,
+    // 0x617010), so its row reads the byte; -1 = an entity with no mover (the stand-ins stay).
+    std::vector<int> mover79(ents.size(), -1);
+    {
+        const core::TrafficSystem& tr = world.traffic();
+        for (std::size_t k = 0; k < tr.vehicle_count(); ++k) {
+            const std::uint32_t ei = tr.car_entity(k);
+            if (ei < mover79.size()) mover79[ei] = tr.car_mover(k).state;
+        }
+    }
     // Prime pass: first frame (or a scene swap, detected by the cell-count
     // change) adopts the world state without back-barking history.
     const bool prime = !primed_ || prev_racket_.size() != n_cells;
@@ -698,9 +812,13 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     // the stop-all 0x6ABA70 and no master update runs; the week-complete latch: neither. The
     // GetTickCount clock under the beds keeps running through both. No observation, no drains
     // (they stay queued until the next run frame), no speech pump, no bed fire.
+    // The Rooftop / City Plan frame calls the stop-all 0x40474B (-> 0x6ABA70) under
+    // either flag (0x754E30, 0x4EC770).
+    // The 0x7023F0 timer runs on its own, every frame, paused or not.
+    construction_timer(out, dt);
     if (lis.paused || lis.hold) {
         bed_clock_s_ += dt;
-        if (lis.paused) stop_all();
+        if (lis.paused || lis.map_view) stop_all();
         return out;
     }
 
@@ -834,58 +952,38 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
         int cx = 0, cy = 0;
         cell_iso_pos(d.col, d.row, cx, cy);
         if (d.fire_kind == 3) {
-            emit_clip(out, kDefExplosion, cx, cy, lis, false, "torch fire");
+            emit_command(kDefExplosion, cx, cy, lis, false, "torch fire");
         } else {
             // fireKind 1 bomb / 2 molotov: def 46 at radius 10000
             // (0x6ABC40's a4).
-            emit_clip(out, kDefSample46, cx, cy, lis, false,
-                      d.fire_kind == 1 ? "bomb blast" : "molotov blast",
-                      kBlastRadiusPx);
+            emit_command(kDefSample46, cx, cy, lis, false,
+                         d.fire_kind == 1 ? "bomb blast" : "molotov blast", kBlastDurationMs);
         }
     }
 
     // ---- a released shot's weapon layer (0x6A89D0) ----
     // There is no base gunshot. The shooter's own event node plays the weapon row of
     // his class (weapon_layer_def); the 51..58 pick the recode played here was the victim's
-    // dying cry (0x6A89D0), now played from the dying person's own node below. Each
-    // clip holds the shooter's single voice slot for its length (0x6AB330).
+    // dying cry (0x6A89D0), now played from the dying person's own node.
+    // s3: the anim event cue bumps the person's
+    // pending sound-event count (here the def the cue asked for, `Snap::evq`); the row
+    // requests the head of it on the person's one slot every update and takes it off only when
+    // the request succeeds, so while the slot plays (or the shooter is out of range) the events
+    // wait; a change of the action byte zeroes the count (SetPhase). CHOICE: the def is picked
+    // at the cue (retail re-rolls the tommy's rand() & 1 on each request).
     // The tommy rows 42 / 60 are a LOOPING voice (def byte +14), started once per burst
-    // and ended by the action leaving the hold set (the tail check below).
+    // and ended by the action leaving the hold set (person_slot_rows' tail check).
     for (const core::ShotRelease& r : world.orders().take_released_shots()) {
         if (prime || r.shooter_index >= ents.size()) continue;
-        core::Entity at;   // the release position through the person anchor
-        at.fine_col = r.col;
-        at.fine_row = r.row;
-        at.sub_x = r.sub_x;
-        at.sub_y = r.sub_y;
-        int sx = 0, sy = 0;
-        entity_iso_pos(at, sx, sy);
         const int layer = weapon_layer_def(ents[r.shooter_index].raw_tag,
                                            r.weapon, rnd());
         if (layer < 0) continue;
-        if (layer != kDefTommyLoopA && layer != kDefTommyLoopB) {
-            emit_clip(out, layer, sx, sy, lis, true, "weapon shot");
-            Snap& ss = snaps_[r.shooter_index];
-            ss.slot_busy_s = std::max(ss.slot_busy_s, clip_len_s(layer));
-            continue;
+        Snap& ss = snaps_[r.shooter_index];
+        if (ss.evq.empty() || ss.evq_action != ents[r.shooter_index].action) {
+            ss.evq.clear();
+            ss.evq_action = ents[r.shooter_index].action;
         }
-        TommyLatch* t = nullptr;
-        for (TommyLatch& k : tommy_)
-            if (k.shooter == r.shooter_index) t = &k;
-        if (t != nullptr && t->loop_live) continue;   // 0x6AB330 L31: the live voice refuses it
-        if (t != nullptr && t->voice_busy_s > 0.0) {   // the tail holds the voice: the counter waits
-            t->pending = true;
-            t->pending_def = layer;
-            t->pending_action = ents[r.shooter_index].action;
-            continue;
-        }
-        if (t == nullptr) {
-            tommy_.push_back({});
-            t = &tommy_.back();
-            t->shooter = r.shooter_index;
-        }
-        t->loop_def = layer;     // R1: the latch is set whether or not the start is culled
-        t->loop_live = true;     // the loop want below
+        ss.evq.push_back(layer);
     }
     // ---- Sound_PlayCombatOneShot 0x6ABCA0 cues ----------------
     // The core feeds one cue per retail call (OrderSystem::CombatSoundCue):
@@ -896,6 +994,19 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     for (const core::OrderSystem::CombatSoundCue& c :
          world.orders().take_combat_cues()) {
         if (prime) continue;
+        // d.6: an anim event (+0xC5 += 1) waits on the actor's slot as a row token
+        // (kEvRowToken); person_slot_rows picks the row when it asks.
+        if (c.category == core::OrderSystem::CombatSoundCue::kAnimEvent) {
+            if (c.actor_index1 == 0 || c.actor_index1 > ents.size()) continue;
+            const std::size_t ai = c.actor_index1 - 1;
+            Snap& ss = snaps_[ai];
+            if (ss.evq.empty() || ss.evq_action != ents[ai].action) {
+                ss.evq.clear();
+                ss.evq_action = ents[ai].action;
+            }
+            ss.evq.push_back(kEvRowToken);
+            continue;
+        }
         core::Entity at;
         at.fine_col = c.col;
         at.fine_row = c.row;
@@ -921,46 +1032,8 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
                       : c.category == core::OrderSystem::CombatSoundCue::kAnimCamera
                             ? 62
                             : combat_one_shot_def(c.category, rng_);
-        if (def >= 0) emit_clip(out, def, cx, cy, lis, true, "combat one-shot");
+        if (def >= 0) emit_command(def, cx, cy, lis, true, "combat one-shot");
     }
-    // (0x6A89D0): the tail. In the outer action switch's default arm
-    // (any action outside {7, 8, 9, 11, 12, 14, 15, 16}) with the latch set, the loop stops and
-    // the one-shot 43 (after 42) / 61 (after 60) is requested (distance-culled like any request).
-    // The tail holds the node's voice for its length; a release meanwhile waits and starts
-    // the burst afterwards only if the action is unchanged and still 7..9 (R5: every phase change
-    // zeroes the +0xC5 counter). A record that is no longer listed drops with no tail.
-    for (std::size_t k = 0; k < tommy_.size();) {
-        TommyLatch& t = tommy_[k];
-        if (prime || t.shooter >= ents.size()) {
-            tommy_.erase(tommy_.begin() + static_cast<std::ptrdiff_t>(k));
-            continue;
-        }
-        const std::uint8_t a = ents[t.shooter].action;
-        t.voice_busy_s = std::max(0.0, t.voice_busy_s - dt);
-        if (t.loop_live && !(a == 7 || a == 8 || a == 9 || a == 11 || a == 12 || a == 14 ||
-                             a == 15 || a == 16)) {
-            t.loop_live = false;
-            int tx = 0, ty = 0;
-            entity_iso_pos(ents[t.shooter], tx, ty);
-            const int tail = tommy_tail_def(t.loop_def);
-            const std::size_t before = out.size();
-            emit_clip(out, tail, tx, ty, lis, true, "tommy tail");
-            // R2: a culled request leaves the voice free; a played one holds it for its length.
-            if (out.size() != before) t.voice_busy_s = clip_len_s(tail);
-        }
-        if (t.pending && t.voice_busy_s <= 0.0) {
-            t.pending = false;
-            if (!t.loop_live && a == t.pending_action && (a == 7 || a == 8 || a == 9)) {
-                t.loop_def = t.pending_def;
-                t.loop_live = true;
-            }
-        }
-        if (!t.loop_live && !t.pending && t.voice_busy_s <= 0.0)
-            tommy_.erase(tommy_.begin() + static_cast<std::ptrdiff_t>(k));
-        else
-            ++k;
-    }
-
     // ---- Enemyspotted 2/3 (0x6F66E0 → 0x401F32 at the looker) ----
     // The core picks the id (rand % 2 + 2); the voice gender is the
     // looker's +0x28 bit 0 (female_of's stand-in where unauthored).
@@ -1002,6 +1075,14 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
             queue_bark(2 + static_cast<int>(rnd() & 1u), fem, sx, sy, "throw hold");
             continue;
         }
+        if (b.kind == 4) {
+            // teamsched r15 (0x4CE040 ph3): 0x401F32(x, y, 19, man +0x28 & 1, 63, target +0x28 & 1).
+            const bool fem2 = b.target1 != 0 && b.target1 <= ents.size()
+                                  ? female_of(ents[b.target1 - 1], b.target1 - 1)
+                                  : false;
+            queue_bark(19, fem, sx, sy, "donate", 63, fem2);
+            continue;
+        }
         if (b.kind != 0) {
             // The kind-41 bribe's answer (0x75F940 @0x75FBB6-@0x75FC23 accepted,
             // @0x75FA90-@0x75FB93 refused): 0x401F32(13, lawyer +0x28 & 1, id2, target +0x28 & 1)
@@ -1019,8 +1100,22 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     }
 
     // ---- per-entity observation ----------------------------------------
+    // Gather the 0x6A5E40 police siren states during this same
+    // read-only walk. A prisoner names the escort (def 69), which wins
+    // over pursuit (def 14) in either store order. Requests still fire
+    // in the event board's original order below.
+    std::vector<std::uint8_t> police_state(ents.size(), 0);
     for (std::size_t i = 0; i < ents.size(); ++i) {
         const core::Entity& e = ents[i];
+        if (e.kind == core::EntityKind::Person && e.on_map()) {
+            if (e.arrested && e.escort_officer > 0 && e.escort_officer <= ents.size())
+                police_state[e.escort_officer - 1] = 2;
+            if (e.raw_tag >= 17 && e.raw_tag <= 20 && !police_state[i]) {
+                const auto* q = world.orders().queue(i);
+                const auto* cur = q ? q->current() : nullptr;
+                if (cur && cur->kind == core::OrderKind::ArrestEscort) police_state[i] = 1;
+            }
+        }
         Snap& s = snaps_[i];
         int ex = 0, ey = 0;
         entity_iso_pos(e, ex, ey);
@@ -1059,8 +1154,7 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
                                      static_cast<int>(e.fine_row)) <= 1)
                             blocked = true;
                     }
-                    if (blocked)
-                        emit_clip(out, kSampleHorn, ex, ey, lis, false, "horn");
+                    if (blocked) s.horn_req = true;   // the car's slot 2 asks for def 21
                 }
             } else {
                 // Re-arm so a fresh stop waits ~4 s before the first honk.
@@ -1076,23 +1170,20 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
         // culled or late man never cries). The latch dies with the node: a new fall is a new
         // episode, and stop_all re-arms it (0x6ABA70's rebuild).
         if (e.kind == core::EntityKind::Person) {
-            s.slot_busy_s = std::max(0.0, s.slot_busy_s - dt);
             if (!e.falling) s.cry_latch = false;
             if (e.falling && !s.cry_latch && e.raw_tag >= 16 && e.raw_tag <= 34) {
                 if (prime) {
                     s.cry_latch = true;   // adopt the state; history never back-voices
-                } else {
-                    bool busy = s.slot_busy_s > 0.0;
-                    for (const TommyLatch& t : tommy_)
-                        if (t.shooter == i && (t.loop_live || t.voice_busy_s > 0.0)) busy = true;
+                } else if (in_window(e.fine_col, e.fine_row, lis)) {
+                    // The row's gate: slot idle and unlatched ((ev+10 & 0x11) == 0), frame < 5.
+                    const SoundNode* nd = board_.find(SoundNode::Kind::Owner,
+                                                      static_cast<std::uint32_t>(i), 0);
+                    const bool busy = nd != nullptr && nd->playing();
                     if (!busy && e.frame < 5) {
                         const bool fem = female_of(e, i);
-                        const int def = fem ? kDefDyingCryFemale + static_cast<int>(rnd() & 1u)
-                                            : kDefDyingCryMale + static_cast<int>(rnd() % 5u);
-                        const std::size_t before = out.size();
-                        emit_clip(out, def, ex, ey, lis, false, "dying cry");
-                        if (out.size() != before) s.slot_busy_s = clip_len_s(def);
-                        s.cry_latch = true;
+                        s.cry_def = fem ? kDefDyingCryFemale + static_cast<int>(rnd() & 1u)
+                                        : kDefDyingCryMale + static_cast<int>(rnd() % 5u);
+                        s.cry_latch = true;   // set whether or not the request plays
                     }
                 }
             }
@@ -1326,42 +1417,16 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
         }
     }
 
-    // ---- looping voices (engines / sirens; 0x6A89D0 classes
-    // 8/0xC/0xD) -------------------------------------------------------------
+    // ---- the event board (557 / 558): 0x6A5E40's node list over the owner window ----
+    // Every owner of a class with slots (0x6A83D0) inside the 20 x 20 window gets one node per
+    // slot (0x6A7B50); the rows below ask for their def through 0x6AB330's request (a slot that
+    // plays refuses, the shared roll gates the periods, the priority byte ranks it), then one
+    // sort / promote (0x6A86A0) keeps at most five nodes playing. The old loops_ / second-voice
+    // pools and their engine-voice cap are gone: this is the only voice limit.
     loops_.clear();
-    if (!lis.paused) {
-        // Police response states (the class-0xD siren rows). The recode
-        // sim has no police vehicles yet, so the sirens anchor on the
-        // responding OFFICER: an ArrestEscort order still converging on an
-        // un-cuffed perp = pursuit (def 14); the custody march back to the
-        // precinct (suspect arrested + escorted) = the precinct-scan siren
-        // (def 69).
-        std::vector<std::uint8_t> police_state(ents.size(), 0);
-        for (std::size_t i = 0; i < ents.size(); ++i) {
-            const core::Entity& e = ents[i];
-            if (e.kind != core::EntityKind::Person || !e.on_map()) continue;
-            if (e.arrested && e.escort_officer > 0 &&
-                e.escort_officer <= ents.size())
-                police_state[e.escort_officer - 1] = 2;
-        }
-        for (std::size_t i = 0; i < ents.size(); ++i) {
-            const core::Entity& e = ents[i];
-            if (e.kind != core::EntityKind::Person || !e.on_map()) continue;
-            if (e.raw_tag < 17 || e.raw_tag > 20) continue;
-            if (police_state[i] != 0) continue;
-            const core::OrderQueue* q = world.orders().queue(i);
-            const core::Order* cur = q != nullptr ? q->current() : nullptr;
-            if (cur != nullptr && cur->kind == core::OrderKind::ArrestEscort)
-                police_state[i] = 1;
-        }
-        struct Cand {
-            std::uint32_t idx;
-            int sample;
-            int dist;
-            int x, y;
-            bool priority;   // sirens outrank footsteps for the voice slots
-        };
-        std::vector<Cand> cands;
+    clock_s_ += dt;
+    board_.begin(clock_s_);
+    {
         // 0x6AB330's roll, SoundMgr+10200: rand(), re-rolled once per 100 ms
         // in 0x6A5E40. Its own RNG: presentation only, it never touches the sim's.
         second_roll_s_ -= dt;
@@ -1369,16 +1434,27 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
             second_roll_ = second_rng_.next_u32();
             second_roll_s_ = 0.1;
         }
-        for (SecondVoice& v : second_voices_) v.left_s -= dt;
-        second_voices_.erase(
-            std::remove_if(second_voices_.begin(), second_voices_.end(),
-                           [](const SecondVoice& v) { return v.left_s <= 0.0; }),
-            second_voices_.end());
-        for (std::size_t i = 0; i < ents.size(); ++i) {
+        // 0x6A6D60 (the Rooftop / City Plan listener) never runs the owner pass
+        // (0x6A7B50 a7 & 2): no owner node is listed, none asks, and the board drops the old ones.
+        // Residual: retail's shift case keeps the street's owner nodes (0x6A7DB0 culls only cell
+        // nodes) until the next full rebuild (a command's +10120, or a move past header +8 = 2).
+        for (std::size_t i = 0; !lis.map_view && i < ents.size(); ++i) {
             const core::Entity& e = ents[i];
-            if (!e.on_map()) continue;
+            // A person in the Die's fall is still a listed owner (life state 1, the dying row).
+            if (!e.on_map() && !(e.falling && !e.custody && !e.aboard)) continue;
+            const int slots = sound_slot_count(e.raw_tag);
+            if (slots == 0) continue;                         // 0x6A83D0: no node
+            if (!in_window(e.fine_col, e.fine_row, lis)) continue;
+            int ex = 0, ey = 0;
+            entity_iso_pos(e, ex, ey);
+            const std::uint32_t owner = static_cast<std::uint32_t>(i);
+            SoundNode* nd[3] = {nullptr, nullptr, nullptr};
+            board_.make_room(3);   // the three pointers stay good while the slots are touched
+            for (int k = 0; k < slots && k < 3; ++k)
+                nd[k] = &board_.touch(SoundNode::Kind::Owner, owner,
+                                      static_cast<std::uint8_t>(k), ex, ey);
+            SoundNode& n0 = *nd[0];
             int sample = -1;
-            bool priority = false;
             if (e.raw_tag == 9 || e.raw_tag == 10) {
                 // Class 9, the train head; class 10 carriages
                 // have no row. Its rows outrank the generic vehicle rows.
@@ -1391,49 +1467,56 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
                     const int st = world.rail().train_state();
                     sample = train_state_sample(st);
                     if (st == 0) {
-                        train_loop_on_ = false;
                         // (0x6A89D0 case 9): the dwell stops whatever slot 0
-                        // plays (17, 6 or 18) at once. The one-shots go through StopVoice; the
-                        // slot-1 def 16 is untouched (no state test on it).
-                        for (std::size_t k = 0; k < second_voices_.size();) {
-                            const SecondVoice& v = second_voices_[k];
-                            if (v.owner == i && (v.def == 17 || v.def == 18)) {
+                        // plays (17, 6 or 18) at once (StopVoice 0x4017AD); the slot-1 def 16 is
+                        // untouched (no state test on it).
+                        if (n0.playing()) {
+                            if (!n0.loops()) {
                                 AudioEvent stop;
                                 stop.type = AudioEvent::Type::StopVoice;
-                                stop.voice_key = ((v.owner + 1u) << 2) | 0u;
+                                stop.voice_key = n0.id();
                                 stop.what = "train dwell cut";
                                 out.push_back(std::move(stop));
-                                second_voices_.erase(second_voices_.begin() +
-                                                     static_cast<std::ptrdiff_t>(k));
-                            } else {
-                                ++k;
                             }
+                            board_.stop(n0);
                         }
-                    } else if (train_loop_on_)
-                        sample = 6;
+                        sample = -1;
+                    }
                 }
             } else if (e.raw_tag == 8) {
                 // Class 8, the tram: sample 0 while moving
                 // (owner+79; the "person A" label is wrong).
+                // (lane gaps1to1 r4), REDUCTION (named, closed): the tram's
+                // +79 has no writer in its update 0x621020 (vt+0x38; no byte store at +0x4F) and
+                // the +79 writers of the corpus's movers are the car family's (0x611300 0 / 4,
+                // 0x615730 / 0x615970 6, 0x617090 1); what the tram's byte holds after its
+                // scenario / ctor load was not settled statically, and RailSystem keeps no such
+                // byte. The stand-in (moved within 0.35 s) stays; a capture of a tram's +0x4F
+                // over a run settles it.
                 if (snaps_[i].moved_t < 0.35) sample = 0;
             } else if (e.kind == core::EntityKind::Person && police_state[i] != 0) {
                 sample = police_state[i] == 1 ? kSampleSiren
                                               : kSampleSirenPrecinct;
-                priority = true;
             } else if (e.kind == core::EntityKind::Vehicle && e.raw_tag == 12) {
                 // Class 0xC, the van (0x605EB0 writes +10 = 12).
                 // 0x6A89D0 case 0xC: +79 == 0 stops the voice, +79 == 1 (the mover's
                 // moving state, 0x6121F0 L497 / L595 / L615) asks for def 5, any other
-                // state (4 / 6, held) for def 3. Moving within 0.35 s stands in for 1.
-                if (snaps_[i].moved_t < 0.35)
+                // state (4 / 6, held) for def 3. The mover's byte; a van
+                // with no mover keeps the stand-in (moving within 0.35 s for 1).
+                if (mover79[i] >= 0) {
+                    if (mover79[i] == 1) sample = kSampleEngineStart;   // def 5
+                    else if (mover79[i] != 0) sample = kSampleVehicleIdle;   // def 3
+                } else if (snaps_[i].moved_t < 0.35) {
                     sample = kSampleEngineStart;   // def 5, a one-shot asked for again
-                else if (car_running(e))
+                } else if (car_running(e)) {
                     sample = kSampleVehicleIdle;   // def 3
+                }
             } else if (e.kind == core::EntityKind::Vehicle &&
-                       (snaps_[i].moved_t < 0.35 || car_running(e)))
+                       (mover79[i] >= 0 ? mover79[i] != 0
+                                        : (snaps_[i].moved_t < 0.35 || car_running(e))))
                 // class 0xD: +79 != 0 -> def 2, moving or held (case 0xD, ev+9 == 0:
                 // the siren test fails for a car of no force, then def 2). It asked for
-                // def 3 while held: that is the van's row.
+                // def 3 while held: that is the van's row. The mover's byte.
                 sample = kSampleVehicleDrive;
             // ev+9 == 1, the owner's second voice. Tram and train
             // run it whenever the owner is listed; a class-0xD car while its +79 is set
@@ -1445,131 +1528,146 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
             else if (e.raw_tag == 9)
                 second = 16;
             else if (e.raw_tag == 13 && e.kind == core::EntityKind::Vehicle &&
-                     (snaps_[i].moved_t < 0.35 || car_running(e)))
+                     (mover79[i] >= 0 ? mover79[i] != 0
+                                      : (snaps_[i].moved_t < 0.35 || car_running(e))))
                 second = 4;
-            if (sample < 0 && second < 0) continue;
-            int ex = 0, ey = 0;
-            entity_iso_pos(e, ex, ey);
-            const double dx = static_cast<double>(ex) - lis.x;
-            const double dy = static_cast<double>(ey) - lis.y;
-            const int dist = static_cast<int>(std::sqrt(dx * dx + dy * dy));
-            int base_vol, min_d, max_d, dop;
-            const std::uint32_t owner = static_cast<std::uint32_t>(i);
-            if (sample >= 0 && !clip_loops(sample)) {
-                // Defs 14, 17 and 18 have loop byte 0, so they are one-shots
-                // that retail asks for again when each ends: 0x6A89D0's siren arm
-                // latches ev+10 |= 0x10 until the voice is over, the train's arm
-                // just repeats the request. Live, def 14 started with loop = 0.
-                // The train's dwell cuts 17 / 18 (above).
-                if (!first_voice_busy(owner))
-                    request_second_voice(out, owner, sample, ex, ey, dist, lis);
-                sample = -1;
+            // Slot 0. The state-end rows stop a looping voice (0x4017AD); a loop whose row now
+            // names another def restarts on it (CHOICE: the recode's stand-in states swap defs
+            // - drive / idle, the two sirens - where retail's rows stop and ask again; the
+            // train keeps its refusal, state 4 never cuts def 6).
+            // (A tommy burst's loop belongs to the person rows below, not to these states.)
+            const bool burst = (n0.flags & SoundNode::kBurst) != 0;
+            if (sample < 0) {
+                if (n0.playing() && n0.loops() && !burst) board_.stop(n0);
+            } else {
+                if (n0.playing() && n0.loops() && n0.def != sample && e.raw_tag != 9 && !burst)
+                    board_.stop(n0);
+                (void)ask(n0, sample, lis);
             }
-            if (sample >= 0 && first_voice_busy(owner)) sample = -1;
-            if (sample >= 0) {
-                clip_def(sample, base_vol, min_d, max_d, dop);
-                // CullOffscreenEvents equivalent
-                if (dist <= max_d)
-                    cands.push_back({owner, sample, dist, ex, ey, priority});
-                if (e.raw_tag == 9) train_loop_on_ = dist <= max_d;
-            }
-            if (second >= 0)
-                request_second_voice(out, static_cast<std::uint32_t>(i), second, ex, ey,
-                                     dist, lis);
+            if (slots >= 2 && second >= 0) (void)ask(*nd[1], second, lis, false, "second voice");
+            // Slot 2 (the car's skid / horn def 21), requested on the blocked-car cadence.
+            if (slots >= 3 && snaps_[i].horn_req) (void)ask(*nd[2], kSampleHorn, lis, false, "horn");
+            snaps_[i].horn_req = false;
+            if (e.kind == core::EntityKind::Person) person_slot_rows(i, e, n0, lis);
         }
-        // R2: the burst's looping voice 42 / 60, one want per live latch (the node's own
-        // voice; gang persons have no other loop want). 0x6A99B0's cull is the def's max distance.
-        for (const TommyLatch& t : tommy_) {
-            if (!t.loop_live || t.shooter >= ents.size()) continue;
-            int tx = 0, ty = 0;
-            entity_iso_pos(ents[t.shooter], tx, ty);
-            const double dx = static_cast<double>(tx) - lis.x;
-            const double dy = static_cast<double>(ty) - lis.y;
-            const int dist = static_cast<int>(std::sqrt(dx * dx + dy * dy));
-            int base_vol, min_d, max_d, dop;
-            clip_def(t.loop_def, base_vol, min_d, max_d, dop);
-            if (dist <= max_d)
-                cands.push_back({static_cast<std::uint32_t>(t.shooter), t.loop_def, dist, tx,
-                                 ty, false});
-        }
-        // Construction beds at developing lots (rows;
-        // ConstructionSounds_Load 0x702270 - see the header note).
-        // A cell under NEW CONSTRUCTION (works_state 4: lot-churn develops
-        // + order builds, 0x556110's push 4) hosts a looping raw picked by
-        // the cell-identity hash; sites join the ordinary loop budget as
-        // non-priority candidates keyed 0x80000000 | cell index (disjoint
-        // from every entity key). Fire-shared repair states 1..3 stay
-        // silent - a burning building must not hammer.
+        // The cell nodes of the window (0x6A7B50 a7 & 1), rebuilt when the camera block
+        // moves and kept across the per-update owner rebuilds; each asks for its def through
+        // 0x6AB3E0 (a playing node is not restarted). CHOICE: a strip rebuild of a short camera
+        // move (header +8 = 2) and a full rebuild produce the same set; one full pass is used.
         if (grid != nullptr) {
-            const std::vector<core::Cell>& cells = grid->cells();
-            for (std::size_t c = 0; c < cells.size(); ++c) {
-                const core::Cell& cell = cells[c];
-                if (cell.works_state != 4 || cell.works_weeks == 0) continue;
-                int cx = 0, cy = 0;
-                cell_iso_pos(cell.fine_col, cell.fine_row, cx, cy);
-                const double dx = static_cast<double>(cx) - lis.x;
-                const double dy = static_cast<double>(cy) - lis.y;
-                const int dist =
-                    static_cast<int>(std::sqrt(dx * dx + dy * dy));
-                const int sample =
-                    kSampleConstructionBase +
-                    static_cast<int>(
-                        ((static_cast<std::uint32_t>(cell.fine_col) * 31u) ^
-                         cell.fine_row) %
-                        static_cast<std::uint32_t>(kConstructionRawCount));
-                int base_vol, min_d, max_d, dop;
-                clip_def(sample, base_vol, min_d, max_d, dop);
-                if (dist > max_d) continue;
-                cands.push_back({0x80000000u | static_cast<std::uint32_t>(c),
-                                 sample, dist, cx, cy, false});
-            }
-        }
-        std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
-            if (a.priority != b.priority) return a.priority;
-            return a.dist < b.dist;
-        });
-        if (cands.size() > static_cast<std::size_t>(kMaxLoops))
-            cands.resize(static_cast<std::size_t>(kMaxLoops));
-        for (const Cand& c : cands) {
-            int base_vol, min_d, max_d, dop;
-            clip_def(c.sample, base_vol, min_d, max_d, dop);
-            const int vol = attenuate_volume(base_vol, c.dist, min_d, max_d);
-            if (vol < 0) continue;
-            float l, r;
-            pan_gains(curve_.pan_cb(static_cast<int>(
-                          (lis.x - static_cast<double>(c.x)) * lis.zoom)),
-                      l, r);
-            LoopWant w;
-            w.entity = c.idx;
-            w.sample = c.sample;
-            w.left = curve_.vol_gain(vol) * l;
-            w.right = curve_.vol_gain(vol) * r;
-            // Doppler (0x6AABD0 step 2): d = (dist - prevDist) * dopplerByte,
-            // clamped +-400; freq = 22050 + ((dist * d) >> 12). Cell-keyed
-            // sites (construction beds) carry no snap and no doppler - the
-            // emitter never moves.
-            if (c.idx < snaps_.size()) {
-                Snap& s = snaps_[c.idx];
-                if (dop != 0 && s.prev_dist >= 0) {
-                    const int d =
-                        std::clamp((c.dist - s.prev_dist) * dop, -400, 400);
-                    const int freq = 22050 + ((c.dist * d) >> 12);
-                    w.freq_ratio = std::clamp(
-                        static_cast<float>(freq) / 22050.0f, 0.5f, 2.0f);
+            int cc = 0, cr = 0;
+            camera_block(lis, cc, cr);
+            if (cell_grid_ != grid || cell_grid_cells_ != n_cells || cc != cell_block_c_ ||
+                cr != cell_block_r_) {
+                cell_grid_ = grid;
+                cell_grid_cells_ = n_cells;
+                cell_block_c_ = cc;
+                cell_block_r_ = cr;
+                cell_sites_.clear();
+                const int cols = board_.window_cols(), rows = board_.window_rows();
+                for (int fr = cr - rows / 2; fr < cr + (rows - rows / 2); ++fr) {
+                    for (int fc = cc - cols / 2; fc < cc + (cols - cols / 2); ++fc) {
+                        if (fc < 0 || fr < 0) continue;
+                        const core::Cell* cell = grid->at(static_cast<std::uint32_t>(fc),
+                                                          static_cast<std::uint32_t>(fr));
+                        if (cell == nullptr || cell_sound_nodes(*grid, *cell) == 0) continue;
+                        CellSite cs;
+                        cs.col = static_cast<std::uint16_t>(fc);
+                        cs.row = static_cast<std::uint16_t>(fr);
+                        cs.key = (static_cast<std::uint32_t>(fr) << 10) |
+                                 static_cast<std::uint32_t>(fc & 1023);
+                        cell_iso_pos(fc, fr, cs.x, cs.y);
+                        cell_sites_.push_back(cs);
+                    }
                 }
-                s.prev_dist = c.dist;
             }
-            if (snd_debug_enabled()) {
-                bool had = false;
-                for (const LoopWant& p : prev_loops_)
-                    if (p.entity == w.entity && p.sample == w.sample) had = true;
-                if (!had)
-                    std::printf("[snd] loop+ ent %u sample %d gain %.2f/%.2f\n",
-                                w.entity, w.sample, w.left, w.right);
+            for (const CellSite& cs : cell_sites_) {
+                const core::Cell* cell = grid->at(cs.col, cs.row);
+                if (cell == nullptr) continue;
+                SoundNode& n = board_.touch(SoundNode::Kind::Cell, cs.key, 0, cs.x, cs.y);
+                const int def = cell_sound_def(*grid, *cell, second_roll_, cell_rng_, n.playing());
+                if (def >= 0) (void)ask(n, def, lis);
             }
-            loops_.push_back(w);
         }
     }
+
+    // ---- ambient beds (the AmbientDef consumer) --------------------
+    update_ambient_beds(out, lis, dt);
+
+    // The command row (0x6A89D0 case 0x26): measured against the camera every update.
+    // Playing: past its deadline (+36) or out of range -> priority 0xFF (a loop is stopped, a
+    // one-shot released); not playing and already started -> dead; never started and out of range
+    // -> dead; else it waits for a voice (pending) with fresh gains.
+    for (SoundNode& n : board_.nodes()) {
+        if (n.kind != SoundNode::Kind::Command) continue;
+        if (!n.playing() && n.started_once) {
+            n.sticky = false;
+            n.seen = false;
+            continue;
+        }
+        int base_vol, min_d, max_d, dop;
+        clip_def(n.def, base_vol, min_d, max_d, dop);
+        const double dx = static_cast<double>(n.x) - lis.x;
+        const double dy = static_cast<double>(n.y) - lis.y;
+        const int dist = static_cast<int>(std::sqrt(dx * dx + dy * dy));
+        const int vol = attenuate_volume(n.base_vol >= 0 ? n.base_vol : base_vol, dist, min_d, max_d);
+        const bool expired = n.deadline_s > 0.0 && clock_s_ >= n.deadline_s;
+        if (vol < 0 || expired) {
+            if (n.playing()) {
+                n.prio = 0xFF;
+            } else {
+                n.sticky = false;
+                n.seen = false;
+                n.flags = 0;
+            }
+            continue;
+        }
+        n.vol = vol;
+        float l, r;
+        pan_gains(curve_.pan_cb(static_cast<int>((lis.x - static_cast<double>(n.x)) * lis.zoom)),
+                  l, r);
+        const float g = curve_.vol_gain(vol);
+        n.left = g * l;
+        n.right = g * r;
+    }
+
+    // 0x6A8580 / 0x6A78C0 / 0x6A86A0: continuity, sort, promote under the cap.
+    board_.resolve();
+    for (const SoundNode& n : board_.nodes()) {
+        if (!n.playing()) continue;
+        if (n.loops()) {
+            LoopWant w;
+            // Owner nodes key by entity index; the other kinds get disjoint high-bit keys.
+            w.entity = n.kind == SoundNode::Kind::Cell      ? (0xA0000000u | n.key)
+                       : n.kind == SoundNode::Kind::Command ? (0x40000000u | n.key)
+                       : n.kind == SoundNode::Kind::Ambient ? (0x60000000u | n.key)
+                                                            : n.key;
+            w.slot = n.slot;
+            w.inst = n.inst;
+            w.sample = n.def;
+            w.left = n.left;
+            w.right = n.right;
+            w.freq_ratio = n.freq;
+            loops_.push_back(w);
+        } else if (n.started_now) {
+            AudioEvent ev;
+            ev.type = AudioEvent::Type::Clip;
+            ev.sample = n.def;
+            ev.inst = n.inst;
+            ev.left = n.left;
+            ev.right = n.right;
+            ev.voice_key = n.id();
+            ev.combat = n.combat;
+            ev.what = n.what;
+            ev.ex = n.x;
+            ev.ey = n.y;
+            if (snd_debug_enabled())
+                std::printf("[snd] clip %d '%s' inst %d at (%d,%d) dist %d gain %.2f/%.2f\n", n.def,
+                            n.what, n.inst, n.x, n.y, n.dist, ev.left, ev.right);
+            out.push_back(std::move(ev));
+        }
+    }
+    board_.drop_dead_commands();
     if (snd_debug_enabled()) {
         for (const LoopWant& p : prev_loops_) {
             bool still = false;
@@ -1578,14 +1676,68 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
             if (!still)
                 std::printf("[snd] loop- ent %u sample %d\n", p.entity, p.sample);
         }
+        for (const LoopWant& w : loops_) {
+            bool had = false;
+            for (const LoopWant& p : prev_loops_)
+                if (p.entity == w.entity && p.sample == w.sample) had = true;
+            if (!had)
+                std::printf("[snd] loop+ ent %u sample %d gain %.2f/%.2f\n", w.entity, w.sample,
+                            w.left, w.right);
+        }
         prev_loops_ = loops_;
     }
 
-    // ---- ambient beds (the AmbientDef consumer) --------------------
-    update_ambient_beds(out, lis, dt);
-
     primed_ = true;
     return out;
+}
+
+// s1h / s3: the person classes' one slot (0x6A89D0). In order: the dying cry the
+// observer drew (requested on the slot; the latch is already set whether or not it plays), the
+// tail of a tommy burst when the action left the hold set, and the head of the
+// pending sound-event count (the weapon row: the count drops only when the request succeeds,
+// the tommy row latches 0x20 whenever the count is non-zero).
+void SoundEventService::person_slot_rows(std::size_t i, const core::Entity& e, SoundNode& n,
+                                         const SoundListener& lis) {
+    Snap& s = snaps_[i];
+    if (e.action != s.evq_action) {   // SetPhase 0x6F63F0 zeroes the counts
+        s.evq.clear();
+        s.evq_action = e.action;
+    }
+    if (s.cry_def >= 0) {
+        (void)ask(n, s.cry_def, lis, false, "dying cry");
+        s.cry_def = -1;
+    }
+    const std::uint8_t a = e.action;
+    const bool hold = a == 7 || a == 8 || a == 9 || a == 11 || a == 12 || a == 14 || a == 15 ||
+                      a == 16;
+    if ((n.flags & SoundNode::kBurst) != 0 && !hold) {
+        // The default arm: stop the loop, clear its bits, request 43 after 42 else 61.
+        n.prio = 0xFF;
+        const bool was_loop = n.playing();
+        if (was_loop) board_.stop(n);
+        n.flags = static_cast<std::uint8_t>(n.flags & ~(SoundNode::kLoop | SoundNode::kPending));
+        (void)was_loop;
+        (void)ask(n, n.def == kDefTommyLoopA ? kDefTommyTailA : kDefTommyTailB, lis, true,
+                  "tommy tail");
+        n.flags = static_cast<std::uint8_t>(n.flags & ~SoundNode::kBurst);
+    }
+    if (!s.evq.empty() && s.evq.front() == kEvRowToken) {
+        // d.6: 0x6A89D0, one request per update while +0xC5 != 0, the
+        // count down only when the request succeeds.
+        bool burst = false;
+        const int def = person_event_row(a, e.anim_set, n.playing(), rng_, burst);
+        if (def >= 0) {
+            const bool ok = ask(n, def, lis, true, "anim event");
+            if (ok) s.evq.erase(s.evq.begin());
+            if (burst) n.flags = static_cast<std::uint8_t>(n.flags | SoundNode::kBurst);
+        }
+    } else if (!s.evq.empty() && (a == 7 || a == 8 || a == 9)) {
+        const int def = s.evq.front();
+        const bool tommy = def == kDefTommyLoopA || def == kDefTommyLoopB;
+        const bool ok = ask(n, def, lis, true, "weapon shot");
+        if (ok) s.evq.erase(s.evq.begin());
+        if (tommy) n.flags = static_cast<std::uint8_t>(n.flags | SoundNode::kBurst);
+    }
 }
 
 // The ambient sound bed, closing the last soundscape gap: Sound.dat's
@@ -1637,10 +1789,45 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
 // each bed whose deadline elapsed fires once and re-arms from `now`. Fast-forward stays
 // wall-clock like retail. Presentation-only by construction: wall-clock dt, a dedicated RNG,
 // zero sim reads - determinism digests unaffected.
+// (lane gaps1to1 r2): 0x702470, run by the 0x7023F0 timer every 1000 ms
+// (070/00702470.txt; disasm @0x70248C-@0x7024FD): per handle in order, rand() & 7 >= 3, then
+// 0x4016E0 = 0x733BB0's status (playing or looping: skip), then volume -(rand() & 0x1FFF), pan
+// (rand() & 0x3FFF) - 0x2000 (hundredths of a dB, the DirectSound units the pan curve takes)
+// and one Play (0x733910, flags 0). Handle k plays raw k (k < 5), else raw (k - 5) / 2.
+// REDUCTION (named): the app's stop-all on a paused street frame stops these one-shots with the
+// event voices (retail's are separate buffers 0x6ABA70 does not reach).
+void SoundEventService::construction_timer(std::vector<AudioEvent>& out, double dt) {
+    build_clock_s_ += dt;
+    if (build_clock_s_ < build_next_s_) return;
+    build_next_s_ += 1.0;
+    if (build_next_s_ <= build_clock_s_) build_next_s_ = build_clock_s_ + 1.0;
+    for (int k = 0; k < kConstructionHandles; ++k) {
+        if ((build_rng_.next_u32() & 7u) < 3u) continue;
+        const int raw = k < kConstructionRawCount ? k : (k - kConstructionRawCount) / 2;
+        const int sample = kSampleConstructionBase + raw;
+        if (instance_playing_ && instance_playing_(sample, k)) continue;
+        const int vol = -static_cast<int>(build_rng_.next_u32() & 0x1FFFu);
+        const int pan = static_cast<int>(build_rng_.next_u32() & 0x3FFFu) - 0x2000;
+        float l, r;
+        pan_gains(pan, l, r);
+        const float g = centibels_to_gain(vol);   // SetVolume takes hundredths of a dB
+        AudioEvent ev;
+        ev.type = AudioEvent::Type::Clip;
+        ev.sample = sample;
+        ev.inst = k;
+        ev.voice_key = 0xC0000000u | static_cast<std::uint32_t>(k);
+        ev.left = g * l;
+        ev.right = g * r;
+        ev.what = "construction";
+        out.push_back(std::move(ev));
+    }
+}
+
 void SoundEventService::update_ambient_beds(std::vector<AudioEvent>& out,
                                             const SoundListener& lis,
                                             double dt) {
     (void)lis;
+    (void)out;
     bed_clock_s_ += dt;
     if (dat_ == nullptr || dat_->ambients().empty()) return;
     const std::vector<assets::AmbientDef>& defs = dat_->ambients();
@@ -1648,8 +1835,12 @@ void SoundEventService::update_ambient_beds(std::vector<AudioEvent>& out,
     for (std::size_t i = 0; i < beds_.size(); ++i) {
         const assets::AmbientDef& d = defs[i];
         AmbientBed& b = beds_[i];
+        // The emitter's own event node (0x6A5E40: one per ambient def, every rebuild,
+        // no position: city-global), requested through the class-0x25 row below. Priority = the
+        // def's flag byte (+44 = 10, L688), so a bed is the first thing the 5-voice cap drops.
+        SoundNode& n = board_.touch(SoundNode::Kind::Ambient, static_cast<std::uint32_t>(i), 0, 0, 0);
         // 0x6A89D0: a bed whose hum still plays never re-fires (and keeps its deadline).
-        if (bed_clock_s_ < b.playing_until_s) continue;
+        if (n.playing()) continue;
         // deadline 0 or strictly in the past; retail's initial deadline is the refire
         // base as an absolute GetTickCount value (0x6AB490), always past, so the first update fires.
         if (!(b.next_fire_s == 0.0 || b.next_fire_s < bed_clock_s_)) continue;
@@ -1685,20 +1876,17 @@ void SoundEventService::update_ambient_beds(std::vector<AudioEvent>& out,
         const float gain = curve_.vol_gain(vol_word);
         float l, r;
         pan_gains(pan_cb, l, r);
-        AudioEvent ev;
-        ev.type = AudioEvent::Type::Clip;
-        ev.sample = clip;
-        ev.left = gain * l;
-        ev.right = gain * r;
-        ev.what = "ambient bed";
-        b.playing_until_s = bed_clock_s_ + clip_len_s(clip);
+        n.left = gain * l;
+        n.right = gain * r;
+        n.vol = vol_word;
+        n.def = clip;
+        n.prio = static_cast<std::uint8_t>(d.flag());   // L688: node +8 = def +44
+        n.flags = static_cast<std::uint8_t>(
+            SoundNode::kPending | (board_.def_loops(clip) ? SoundNode::kLoop : 0));
+        n.what = "ambient bed";
         if (snd_debug_enabled())
-            std::printf(
-                "[snd] ambient bed %zu clip %d vol %d pan %d cb gain "
-                "%.3f/%.3f next %.1fs\n",
-                i, clip, vol_word, pan_cb, ev.left, ev.right,
-                b.next_fire_s - bed_clock_s_);
-        out.push_back(std::move(ev));
+            std::printf("[snd] ambient bed %zu clip %d vol %d pan %d cb gain %.3f/%.3f next %.1fs\n",
+                        i, clip, vol_word, pan_cb, n.left, n.right, b.next_fire_s - bed_clock_s_);
     }
 }
 

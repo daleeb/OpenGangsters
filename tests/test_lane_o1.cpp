@@ -34,6 +34,7 @@
 #include "data/xtx/xtx_tables.h"
 #include "game/app_assets.h"
 #include "platform/vfs/vfs.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -221,6 +222,7 @@ GOC_TEST(o1_kill_party_man_takes_the_order_when_the_hunter_falls_at_the_door) {
     }
     EXPECT(hunter != SIZE_MAX);
     if (hunter == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(w, hunter));
     const int hg = all[hunter].gang;
 
     // A plain business master (no premises: E = 105, one position) with a doorstep.
@@ -298,6 +300,7 @@ GOC_TEST(o1_kill_party_man_takes_the_order_when_the_hunter_falls_at_the_door) {
     if (party.size() != 3) return;
     for (const std::uint32_t m1 : party) {
         Entity& m = all[m1 - 1];
+        EXPECT(goctest::link_test_man(w, m1 - 1));
         w.orders().clear(m1 - 1);
         m.fine_col = all[hunter].fine_col;
         m.fine_row = all[hunter].fine_row;

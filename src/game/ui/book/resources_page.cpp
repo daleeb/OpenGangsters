@@ -1,4 +1,5 @@
 #include "game/ui/book/resources_page.h"
+#include "game/ui/book/piece_hit.h"
 
 #include <cstdint>
 #include <string>
@@ -7,6 +8,7 @@
 #include "core/sim/world.h"
 #include "game/sim_commands.h"
 #include "game/ui/book/book_faces.h"
+#include "game/ui/book/int_pips.h"
 #include "game/ui/scaled_blit.h"
 #include "game/ui/verb_picker.h"
 #include "game/world_queries.h"
@@ -138,9 +140,6 @@ constexpr Box kLVhCount[3] = {{{148, 183, 186, 241}, 26, 21, 26, 26},
 B rep_item_berth(int i) {
     return B{static_cast<short>(kCatColX + kCatSlotX), kRepItemY6[i],
              static_cast<short>(kBCatCol.x8 + kCatItemX8), kRepItemY8[i]};
-}
-B roster_item_berth(std::size_t i) {
-    return B{kRosterItemX6, kRosterItemY6[i], kRosterItemX8, kRosterItemY8[i]};
 }
 
 // A drawn frame's window rect (BookPaint::put_at's arithmetic, hot spot
@@ -278,8 +277,11 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
                          const std::optional<assets::SpriteBank>& bank,
                          bool on, std::function<void()> fn) {
         if (!on) return;   // a disabled hit3 takes no press
-        wl.add(id, frame_rect(a, ps, bank, rec_fr(r, ps, 0), r.b),
-               std::move(fn));
+        // The record's fr0 box through its 1-bit mask (0x62A6C0 -> 0x6A1420).
+        add_piece(wl, id,
+                  piece_box(ps, book_bank(a, ps.hi, bank), r.b, rec_fr(r, ps, 0),
+                            frame_rect(a, ps, bank, rec_fr(r, ps, 0), r.b)),
+                  std::move(fn));
     };
     // The price clip's accept / reject (265 / 266). Accept is off with no
     // quote or while a buy's price beats the cash (0x530E00 / 0x5306E0
@@ -304,7 +306,10 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
             reset_quote(bx_.st);
             bx_.cues.play(UiCue::Click);
         });
-        wl.add(kResClipPlateId, frame_rect(a, ps, a.mg_ll, 97, kRClipPlate))
+        // 0x62A670: the dead plate swallows only its opaque pixels.
+        add_piece(wl, kResClipPlateId,
+                  piece_box(ps, book_bank(a, ps.hi, a.mg_ll), kRClipPlate, 97,
+                            frame_rect(a, ps, a.mg_ll, 97, kRClipPlate)))
             .live = false;
     };
     // The hit chain's order is 0x591B10's. The Vehicle Purchase
@@ -545,7 +550,7 @@ void ResourcesPage::draw_left(const BookPaint& p) const {
         const std::size_t ei = t1 - 1;
         const core::Entity& e = all[ei];
         const std::uint32_t bias = w.grid() ? w.grid()->appearance_seed() : 0u;
-        if (const assets::Sprite* pt = person_portrait(bx_.st, a, e, bias))
+        if (const assets::Sprite* pt = person_portrait(bx_.st, a, e, bias, &w))
             draw_sprite_scaled(p.out, *pt, ps.BX(kBCardPort), ps.BY(kBCardPort),
                                ps.W(kCardPortS), ps.W(kCardPortS));
         p.put_hotB(a.mg_ll1, 1, kBCardSlip);
@@ -584,7 +589,7 @@ void ResourcesPage::draw_left(const BookPaint& p) const {
             // card's rules stay: a boss's team carries the gang name, an unset
             // lieutenant's line reads "No name" (0x687170).
             std::string team;
-            if (e.raw_tag == 28)
+            if (e.raw_tag == 28 && e.type_index == 31)
                 team = e.team_name.empty() ? std::string("No name") : e.team_name;
             if (team.empty()) team = w.gangs()[g].name;
             p.textB(kBCardBanner, team, ink);
@@ -615,6 +620,10 @@ void ResourcesPage::draw_left(const BookPaint& p) const {
             }
             // L96 / L140: the one digit: the person holds a car (+0xAC / +0xEC).
             tally(2, e.vehicle_index1 != 0 || vehicles != 0 ? 1 : 0);
+            // 0x4766B0 the Intelligence pips of the accountant (target 1,
+            // +260 / +290) and the lawyer (target 2, +240 / +270), the same records the
+            // staff pages draw.
+            draw_int_pips(p, a.mg_ll1, e.intelligence);
         }
     }
     const auto put = [&](const Rec& r, int state) {
@@ -804,10 +813,8 @@ void ResourcesPage::draw_ghost(const BookPaint& p, const DragPayload& d,
     if (!bank || fr >= bank->size()) return;
     const assets::Sprite& s = (*bank)[fr];
     if (s.w <= 0 || mx < 0.0f || my < 0.0f) return;
-    // The person ghost's berth (spread_chrome: cursor + 6 px).
-    const PageSpace& ps = p.ps;
-    p.put_at(bx_.app.assets.mg_spres, fr, static_cast<int>(mx) + ps.W(6),
-             static_cast<int>(my) + ps.W(6), false);
+    // 0x6A0870 the frame at the mouse point plus its own +4 / +6 offsets.
+    p.put_at(bx_.app.assets.mg_spres, fr, static_cast<int>(mx), static_cast<int>(my), true);
 }
 
 }  // namespace goc::game::ui::book

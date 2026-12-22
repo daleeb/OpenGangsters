@@ -25,6 +25,7 @@ void rebuild_roster(BookState& st, const core::World& w) {
         } else {
             drop_job_card(st);
             st.target_victim = SIZE_MAX;
+            st.target_place = 0;   // econ2: an entity row or none
             st.team_sel = SIZE_MAX;
             st.map_dirty = true;
         }
@@ -34,6 +35,10 @@ void rebuild_roster(BookState& st, const core::World& w) {
 
 void drop_job_card(BookState& st) {
     st.order_pending = -1;
+    // The accountant's Audit card is the same job card page (+5336 = 24);
+    // 0x5B1B60(0) / 0x403E45(0) take it down with its pick (+12644).
+    st.acct_card = false;
+    st.acct_card_target = SIZE_MAX;
     st.target_staged = false;
     st.order_pref = SIZE_MAX;
     setup_close(st.setup);   // U9.1: 0x5424B0(0) goes with the card
@@ -58,10 +63,12 @@ void reset_session(BookState& st) {
     st.cb = {};                 // The Clipboard does not outlive its session
     st.faces.clear();           // G11: keyed by entity id
     st.roster.clear();
+    st.news_sub = {};           // S8: 0x5FC8F0 -> 0x594EA0 resets the sub pages
     st.roster_sel = 0;
     st.team_sel = SIZE_MAX;
     drop_job_card(st);          // order_pending / target_staged / order_pref
     st.target_victim = SIZE_MAX;
+    st.target_place = 0;   // econ2: an entity row or none
     st.area_sel.clear();
     st.area_sel_kind = -1;
     st.map_label = {};          // The map press label and its request
@@ -73,10 +80,26 @@ void reset_session(BookState& st) {
     st.law_pick = -1;
     st.law_pick_ent = SIZE_MAX;
     st.dip_row = SIZE_MAX;
+    // 0x74E8D0 (run by 0x5FC8F0 at every session start): tabs spent / unfilled, no snitch
+    // selected, the card shown, toggles clear, no offer (the Reject state +17761 is always 2).
+    st.dip_snitch = -1;
+    st.dip_tab_spy = {};
+    st.dip_tab_state = {2, 2, 2};
+    st.dip_card_shown = true;
+    st.dip_toggle = {};
+    st.dip_price = 0;
+    st.dip_clip = false;
+    st.dip_accept = 2;
+    st.dip_latch = 0;
+    st.dip_text.clear();
     st.dip_card = -1;
-    st.acct_audit_l = SIZE_MAX;
+    st.pay_card = SIZE_MAX;
     st.hood_sel = -1;
     st.pers_sel = -1;
+    st.pers_tab = 0;            // 0x5FC8F0 L67
+    st.pers_card_tab = -1;      // GU27: +14084 := 1 (L75), the next 0x602230 fills
+    st.pers_dirty = true;       // GU27 snapshot: +14084 := 1 (L75): the next 0x602230 rebuilds the lists
+    for (auto& l : st.pers_lists) l.clear();
     st.hp_clip = false;
     st.strip_cover = {};        // U12: the next session builds its own HUD
     st.map_dirty = true;
@@ -87,9 +110,13 @@ void options_reset(BookState& st) {
     o.panel = OptPanel::None;   // +16928 / +16968 / +16973 / +16997 = 0
     o.slot_mode = 0;            // +16952
     o.objectives = false;       // +17037 (the popup window destroyed)
+    o.objectives_enter = false;
     o.quit_lit = 0;
     o.drag = 0;
     o.test = false;             // +17030 (the shell stops the live stream)
+    o.busy = false;             // +16929 / the deferred step (0x703A20)
+    o.step = 0;
+    o.run = nullptr;
     st.slot_sel = -1;           // +16820
 }
 
@@ -98,10 +125,19 @@ void set_pages(BookState& st, BookConfirm& confirm, BookLeft l, BookRight r,
     // 0x414BA0 runs the Game Options reset 0x703A20 on the way
     // into and out of view 13 (both sites reset).
     if (l == BookLeft::SaveLoad || st.saveload) options_reset(st);
+    if (l == BookLeft::SaveLoad) st.close_building_windows = true;   // GAPBOOK: 0x753110
+    // The 0x414BA0 degrade guard, on the LITERAL request, before the
+    // restore tokens resolve: setMode(7, x) without an accountant
+    // (+14108 == 0) forces right 7, setMode(8, x) without a lawyer (+14596 == 0)
+    // right 8. GU22: a (1, 2) / (1, 4) return that restores left 7 / 8 keeps the
+    // asked right page. `keep_right` = the asked page's specialist is retained.
+    if (l == BookLeft::Accountant && !keep_right && r != BookRight::Ledger)
+        r = BookRight::Ledger;
+    if (l == BookLeft::Lawyer && !keep_right && r != BookRight::Court)
+        r = BookRight::Court;
+    if (l == BookLeft::Keep) l = st.left_mode;   // setMode(0, x)
     if (l == BookLeft::Restore) l = st.prev_left;
     if (r == BookRight::Restore) r = st.prev_right;
-    // The 0x414BA0 degrade guard: left 8 without a lawyer forces right 8.
-    if (l == BookLeft::Lawyer && !keep_right) r = BookRight::Court;
     // Graphs own the SPREAD (retail 705 -> setMode(12,12)). A switch
     // to a left page that would strand a stale graphs right half degrades
     // that half to the map (save&load keeps it so the fold-return restores
@@ -110,14 +146,24 @@ void set_pages(BookState& st, BookConfirm& confirm, BookLeft l, BookRight r,
         r = BookRight::Graphs;
     else if (r == BookRight::Graphs && l != BookLeft::SaveLoad)
         r = BookRight::Map;
-    if (st.left_mode != BookLeft::Map && st.left_mode != BookLeft::TargetMap &&
-        st.left_mode != BookLeft::News && st.left_mode != BookLeft::SaveLoad)
+    // 0x414BA0: resolve first. Only a changed left page writes
+    // +284 and only old 2 / 4 are exempt. A right-only switch keeps it.
+    if (l != st.left_mode && st.left_mode != BookLeft::Map &&
+        st.left_mode != BookLeft::TargetMap)
         st.prev_left = st.left_mode;
-    if (st.right_mode != BookRight::Map &&
-        st.right_mode != BookRight::TargetMap &&
-        st.right_mode != BookRight::News &&
-        st.right_mode != BookRight::SaveLoad)
-        st.prev_right = st.right_mode;
+    // 0x414BA0 (@0x416219): the right page's stash is unconditional -- when the
+    // (resolved) right page differs from the current one, +288 := +280 for EVERY page
+    // (Map / TargetMap / News / SaveLoad / Blank included); the same page leaves it alone.
+    if (r != st.right_mode) st.prev_right = st.right_mode;
+    const BookLeft was_left = st.left_mode;
+    // 0x414BA0 right-page tear-down, case 6 (@0x4159D5-@0x415A78): leaving right page 6 for
+    // another page clears the report selection +5324 (@0x415A6E).
+    if (st.right_mode == BookRight::Personnel && r != BookRight::Personnel)
+        st.report_tab = -1;
+    // GU27: entering right 6 runs 0x602230 + 0x601760 (0x414BA0, only when the
+    // right page changes): the cards are filled for the tab byte.
+    if (r == BookRight::Personnel && st.right_mode != BookRight::Personnel)
+        st.pers_card_tab = -1;
     st.left_mode = l;
     st.right_mode = r;
     st.hp_latch = 0;   // A page switch drops the hire pages latch
@@ -125,9 +171,19 @@ void set_pages(BookState& st, BookConfirm& confirm, BookLeft l, BookRight r,
     st.saveload = (l == BookLeft::SaveLoad);
     if (l != BookLeft::Gang) st.book_open = false;   // leave-side hook
     if (l != BookLeft::Gang) st.report_tab = -1;     // reports column
+    // GU28: entering left 3 (0x414BA0 L740 -> 0x600EF0 when +276 changes): with the Reports
+    // column (no +11724) the sheet follows the mode, +17913 ? (+5203 := 1, rec +50 := 1)
+    // : (+5203 := 0, 0x417780(1), rec +50 := 0) (0x600EF0).
+    if (l == BookLeft::Gang && was_left != BookLeft::Gang && !st.book_open) {
+        st.show_skills = st.skills_mode;
+        if (!st.skills_mode) st.team_sel = SIZE_MAX;
+    }
     // Leaving the accountant page closes its report panels and
     // drops the selection (0x5207F0 + the +5324=-1 reset); the Finances
     // flag dies with the right-page ledger (0x5207F0 case 0).
+    // The officer card goes with the report that showed it (0x5207F0
+    // case 2 / 0x6C7A90 case 5 clear +14559).
+    if (l != was_left) st.pay_card = SIZE_MAX;
     if (l != BookLeft::Accountant) {
         st.acct_report = -1;
         st.acct_tax = false;

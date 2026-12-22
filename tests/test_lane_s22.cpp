@@ -189,6 +189,17 @@ GOC_TEST(s22_witnessed_crime_queues_no_constable_alert) {
         if (all[i].kind != goc::core::EntityKind::Person || !all[i].alive ||
             all[i].raw_tag != 16 || !all[i].on_map())
             continue;
+        // Re-pin: 0x4DB700 sweeps round the CRIMINAL's cell (@0x4DBA6B, his
+        // +4 / +6), not the filed one, so he stands at the civilian's feet.
+        all[hood].fine_col = all[i].fine_col;
+        all[hood].fine_row = all[i].fine_row;
+        all[hood].sub_x = all[i].sub_x;
+        all[hood].sub_y = all[i].sub_y;
+        // 0x4DBD10 takes a civilian whose own hostility - fear toward the gang is over 64; a
+        // fresh civilian never passes (0x5D1FB0: fear = base + hostility + rand % range, base
+        // -20, range 100), so this one is set to pass.
+        all[i].attitude_hostility[g] = 200;
+        all[i].attitude_fear[g] = 0;
         const std::uint32_t serial = w->justice().file_crime(
             0x1A, ents, hood, 0, all[i].fine_col, all[i].fine_row, w->grid(), rng);
         for (const auto& c : w->justice().crimes())

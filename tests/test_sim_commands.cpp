@@ -116,7 +116,7 @@ GOC_TEST(sim_commands_retail_ids) {
         CmdId::BribeOfficial,
         CmdId::EmployPolice, CmdId::GoStraight,
         CmdId::ResumeCrime, CmdId::RunForOffice, CmdId::WithdrawCampaign,
-        CmdId::SetEvadeTax, CmdId::Audit, CmdId::SnitchBuy,
+        CmdId::SetEvadeTax, CmdId::SnitchBuy,
         CmdId::SetPrisonerAction, CmdId::SetPrisonerCursor, CmdId::SetGangColour,
         CmdId::ToggleGenMute, CmdId::SetEconomyStrength,
         CmdId::SetOpponentsAi, CmdId::SetHumanGangName,

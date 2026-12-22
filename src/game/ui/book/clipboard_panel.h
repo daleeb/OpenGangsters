@@ -26,6 +26,11 @@
 #include <vector>
 
 #include "game/ui/book/book_page.h"
+#include "game/ui/book/edit_line.h"
+
+namespace goc::game {
+class SprFont;
+}
 
 namespace goc::game::ui::book {
 
@@ -39,7 +44,11 @@ inline constexpr int kClipBackId = 0x2508;  // the plate eats its clicks
 inline constexpr int kClipSearchId = 0x2509;   // the search box (rec +502)
 inline constexpr int kClipRows = 11;
 // ClipRow::official for an embedded person (the Lawyer's Bribe card's pick).
-inline constexpr int kClipOfficialMayor = 0, kClipOfficialFbiHead = 4;
+// The police chief (city+0x29C + 0x48) is 1, the card's Chief slot.
+inline constexpr int kClipOfficialMayor = 0, kClipOfficialChief = 1, kClipOfficialFbiHead = 4;
+// The Bribe card's pick (BookState::law_pick) indexes {Mayor, Chief, Judge, D.A., F.B.I. head,
+// constable, investigator}: a picked police row is 5 / 6 (classes 0x11 / 0x12).
+inline constexpr int kLawPickConstable = 5, kLawPickInvestigator = 6;
 
 // Retail's list indices (panel+9804 + 4i), mode 0, 2, 3.
 inline constexpr int kClipListCount = 60;
@@ -60,6 +69,8 @@ int clipboard_ui_id(int order_kind);
 
 // One retail list (0x4FE990's fill rules on the recode's entities).
 std::vector<ClipRow> clipboard_people(const BookContext& bx, int list);
+// The armed card's page filter (0x50B9A0) on person rows `rows`, as the panel applies it.
+void clipboard_page_filter(const BookContext& bx, std::vector<ClipRow>& rows);
 // Mode 1: the row names of category `cat`, slot `sub` (0x505C60 / 0x506A90).
 std::vector<ClipRow> clipboard_buildings(const BookContext& bx, int cat, int sub);
 // Sub-list count of building category `cat` (the strip's n).
@@ -74,6 +85,8 @@ void clipboard_close(const BookContext& bx);  // 0x50ED00(0)
 // On Payroll enabled. False, and the panel stays shut, when the list is empty.
 bool clipboard_open_bribed(const BookContext& bx);
 bool clipboard_open_payroll(const BookContext& bx);
+// (0x686CA0): the Clipboard after the officer card's dismiss.
+void clipboard_payroll_reselect(const BookContext& bx);
 // 0x6C97D0 (the Squealers report 720): People masked to lists 26 / 29.
 bool clipboard_open_squealers(const BookContext& bx);
 // Those two reports' tab states (0x6004C0, +11611 and +10520).
@@ -104,6 +117,18 @@ inline constexpr std::size_t clipboard_search_max(bool hi_rung) {
 // `hi_rung` = the page space's rung (PageSpace::hi): which record the box is.
 void clipboard_type(const BookContext& bx, const std::string& text, bool hi_rung);
 void clipboard_backspace(const BookContext& bx);
+// The caret keys and Delete (0x5FAAF0; edit_line.h).
+void clipboard_key(const BookContext& bx, EditKey k, bool hi_rung);
+// A press (or the held button, 0x5FAAF0) on the box: it takes the
+// keyboard from the other edits and the caret goes to the pressed column;
+// rel_x < 0 (no pointer) = the end of the text.
+int clipboard_search_x(const PageSpace& ps);   // the box's left edge on screen
+WidgetRect clipboard_search_rect(const PageSpace& ps);   // GAPUI: the Set Up picker's box is the same window
+void setup_box_paint(const BookContext& bx, const BookPaint& p);
+void setup_box_press(const BookContext& bx, const SprFont* font, float rel_x, float scale,
+                     bool hi_rung);
+void clipboard_search_press(const BookContext& bx, const SprFont* font, float rel_x, float scale,
+                            bool hi_rung);
 // The box has the keyboard (ClipboardState::focus on an open Clipboard).
 // While it does the box takes the typed text and Backspace, and none of the
 // Organizer's hotkeys fire: retail's hotkey routine 0x593080 (F1-F8, Ctrl+L /
@@ -117,7 +142,8 @@ inline bool clipboard_has_keyboard(const BookState& st) {
 // box (kClipSearchId) takes the keyboard again (0x5FAAF0).
 void clipboard_return(const BookContext& bx);
 
-void clipboard_layout(const BookContext& bx, const PageSpace& ps, WidgetList& wl);
+void clipboard_layout(const BookContext& bx, const PageSpace& ps, WidgetList& wl,
+                      float press_x = -1.0f);
 // Page 14 (0x473150 L25, 0x5903D0 L20, 0x751140): the plate, the tray, the rows
 // and the arrows only; the list is the shown gang's, people or held buildings.
 std::vector<ClipRow> clipboard_diplomacy_rows(const BookContext& bx);

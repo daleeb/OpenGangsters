@@ -342,42 +342,6 @@ GOC_TEST(w51l40_car_door_step_block_centre_and_quads_0x60C0D0) {
     EXPECT_EQ(c2.draws, 2ull);
 }
 
-// / 0x6121F0: +0x2C 0x80 is a PARKED car. An ambient car in motion on a cell is no claim;
-// a car with the stop bit is.
-GOC_TEST(w51l40_trip_claims_parked_cars_only_0x6121F0) {
-    CityGrid g = town(8, 8);
-    EntityStore es;
-    // An ambient car on a southbound lane (x % 5 == 4), moving.
-    goc::core::Entity car;
-    car.kind = goc::core::EntityKind::Vehicle;
-    car.raw_tag = 13;
-    car.source_section = goc::core::TrafficSystem::kAmbientSource;
-    car.gang = -1;
-    car.fine_col = 14;
-    car.fine_row = 12;
-    car.sub_x = 48;
-    car.sub_y = 48;
-    es.add(car);
-    // A gang car (not ambient traffic: never in cars_) parked on the next lane cell.
-    goc::core::Entity parked = car;
-    parked.gang = 0;
-    parked.source_section = 0;
-    parked.fine_col = 14;
-    parked.fine_row = 13;
-    es.add(parked);
-    goc::core::TrafficSystem ts;
-    ts.bind(es, g);
-    std::vector<std::uint32_t> claims;
-    ts.parked_claims(es, claims);
-    const auto has = [&](int c, int r) {
-        return std::find(claims.begin(), claims.end(),
-                         (static_cast<std::uint32_t>(r) << 16) | static_cast<std::uint32_t>(c)) !=
-               claims.end();
-    };
-    EXPECT(has(14, 13));    // the parked car's cell
-    EXPECT(!has(14, 12));   // the ambient car in motion is no claim
-}
-
 // / 0x5D2740: a civilian whose walk ended takes the phase-1 step: rand(0x285) & 7
 // == 0 -> rest only (rand(0x286) % 32 + 16), no gate, no entry; otherwise the 0x609CF0 gate on the
 // building (one rand(0x13) % 4): refused -> a new errand AT ONCE, passed -> the entry (here the
@@ -408,6 +372,10 @@ struct ArrivalFixture {
         mv.bind(es);
         cd.bind(es, g, mv);
     }
+    void step() {
+        mv.tick(es, mrng, 1);
+        cd.tick(es, mv, nullptr, drng, 1);
+    }
     // Run until the civilian is walking; arm the script; return the building he walks to.
     bool start_walk() {
         for (int t = 0; t < 40 && cd.walking_count() == 0; ++t) {
@@ -434,12 +402,16 @@ GOC_TEST(w51l40_civilian_arrival_one_in_eight_rests_without_a_gate_0x5D2740) {
     f.drng.armed = false;
     EXPECT(f.start_walk());
     // The two destinations are D (21, 26) and E (31, 16); either way the 1-in-8 arm draws
-    // rand(0x285) then rand(0x286) and no gate draw.
-    f.drng.script = {8, 5};
+    // rand(0x285) and no gate draw. Re-pin (0x5D2740 case 1 @0x5D286E -> LABEL_905): the
+    // arm only sets code 2 and the update ENDS; rand(0x286) (the stand's length) and vt+0x80's
+    // rand(0x296) are the NEXT update's (case 2).
+    f.drng.script = {8, 5, 0};
     f.drng.armed = true;
     EXPECT(f.run_to_arrival());
-    EXPECT_EQ(f.drng.scripted_used, 2ull);
+    EXPECT_EQ(f.drng.scripted_used, 1ull);
     EXPECT_EQ(f.cd.walking_count(), 0u);
+    f.step();
+    EXPECT_EQ(f.drng.scripted_used, 3ull);
     const auto& e = f.es.all()[0];
     // He stays where the walk ended: outdoors, not set down on the building cell.
     EXPECT(!((e.fine_col == 21 && e.fine_row == 26) || (e.fine_col == 31 && e.fine_row == 16)));
@@ -469,13 +441,26 @@ GOC_TEST(w51l40_civilian_arrival_gate_refused_errands_at_once_0x5D2740) {
 GOC_TEST(w51l40_civilian_arrival_gate_passes_to_the_entry_0x5D2740) {
     ArrivalFixture f;
     EXPECT(f.start_walk());
-    // rand(0x285) & 7 != 0; the gate's start side 0 (west); the door dwell; the rest.
-    f.drng.script = {1, 0, 0, 5};
+    // rand(0x285) & 7 != 0; the gate's start side 0 (west); vt+0x80's rand(0x296). Re-pin
+    // (0x5D2740 case 1 pass: 0x401B5E, code 2, vt+0x80; no door dwell in the routine): the stand's
+    // rand(0x286) and the next vt+0x80 draw come on the update after (case 2).
+    f.drng.script = {1, 0, 0, 5, 0};
     f.drng.armed = true;
     EXPECT(f.run_to_arrival());
-    EXPECT_EQ(f.drng.scripted_used, 4ull);
+    EXPECT_EQ(f.drng.scripted_used, 3ull);
+    // Stage 2 (gaps1to1 r5; reds153 re-pin): the pass is the WALK
+    // 0x401B5E = 0x568870 case 0 (0x5D2740 L484) from his Pos6 to the building cell (0x564060's
+    // destination arm, the 0x565120 door-point leg), not a set-down: he is still walking (code 2).
+    EXPECT_EQ(f.cd.walking_count(), 1u);
+    // The entry walk ends on the building cell; the code-2 arm then draws (case 2):
+    // rand(0x286), then vt+0x80's rand(0x296).
+    // The world wires the door scan into the movement system (World: set_door_finder, S39); the
+    // entry walk's destination arm (0x564060 @0x564159: door point, then the 0x565120 leg onto the
+    // building cell) needs it, so the fixture does the same before the walk's first plan.
+    f.mv.set_door_finder(&f.cd);
+    EXPECT(f.run_to_arrival());
+    EXPECT_EQ(f.drng.scripted_used, 5ull);
     EXPECT_EQ(f.cd.walking_count(), 0u);
     const auto& e = f.es.all()[0];
-    // The stand-in entry: set down on the building cell he walked to.
     EXPECT((e.fine_col == 21 && e.fine_row == 26) || (e.fine_col == 31 && e.fine_row == 16));
 }

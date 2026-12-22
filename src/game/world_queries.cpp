@@ -8,6 +8,7 @@
 #include "core/map/city_grid.h"
 #include "core/police/witness.h"   // vt+0x64 value_score_person
 #include "core/sim/business_rows.h"
+#include "data/scenario/econ_state.h"
 #include "core/sim/command_tabs.h"
 #include "core/sim/person_identity.h"
 #include "game/spr_font.h"
@@ -210,7 +211,7 @@ std::string WorldQueries::person_rank_name(std::size_t ent_idx) const {
     if (ns.empty()) return {};
     const core::Entity& e = w_.entities().all()[ent_idx];
     const char* rank = e.raw_tag == 31   ? "Boss"
-                       : e.raw_tag == 28 ? "Lieutenant"
+                       : (e.raw_tag == 28 && e.type_index == 31) ? "Lieutenant"   // B: a class-28 head is a gangster
                        : e.raw_tag == 26 ? "Accountant"
                        : e.raw_tag == 27 ? "Lawyer"
                                          : "Gangster";
@@ -228,7 +229,7 @@ std::string WorldQueries::member_label(
     int pos = 0;
     for (std::size_t i = 0; i < roster.size(); ++i)
         if (roster[i] == ent_idx) pos = static_cast<int>(i) + 1;
-    return std::string(e.raw_tag == 28 ? "Lieutenant " : "Hood ") +
+    return std::string((e.raw_tag == 28 && e.type_index == 31) ? "Lieutenant " : "Hood ") +
            std::to_string(pos);
 }
 
@@ -311,6 +312,16 @@ std::string WorldQueries::place_label(int fc, int fr) const {
     return w_.location_text(fc, fr);
 }
 
+std::string WorldQueries::buy_card_label(int fc, int fr) const {
+    // 0x5B7AD0 149-153: the Buy card names a type-1 Lot
+    // independently of the general Clipboard and map names.
+    const auto* grid = w_.grid();
+    const auto* cell = grid && fc >= 0 && fr >= 0
+                           ? grid->at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr))
+                           : nullptr;
+    return cell && cell->type == 1 ? "Free site" : place_label(fc, fr);
+}
+
 // The retail job-card cost row (Property_QuoteOrderPrice 0x5271C0 by
 // branch: type-3 business / type-6 warehouse / type-7 charity). The
 // confirm stamps this on Order.money; the settle debits exactly it.
@@ -368,141 +379,58 @@ std::int32_t WorldQueries::bribe_quote_for(std::size_t ent_idx) const {
     return q > 0 ? q : 0;
 }
 
+std::int32_t WorldQueries::bribe_quote_for_place(std::uint8_t place, std::uint8_t org, int fc,
+                                                 int fr) const {
+    const int g = human_gang_idx(w_);
+    if (g < 0 || g > 3) return 0;
+    if (place == core::Order::kTargetKeeper) {
+        const core::CityGrid* grid = w_.grid();
+        if (!grid || fc < 0 || fr < 0) return 0;
+        const core::Cell* c = grid->at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr));
+        if (c && c->master_col != 0xFFFF && c->master_row != 0xFFFF)
+            c = grid->at(c->master_col, c->master_row);
+        if (!c) return 0;
+        const int q = core::value_score_keeper(*c, g, w_.constants());
+        return q > 0 ? q : 0;
+    }
+    if (place == core::Order::kTargetOrg) {
+        const auto& orgs = w_.newspaper_orgs();
+        if (org >= orgs.size()) return 0;
+        const auto G = static_cast<std::size_t>(g);
+        const int res = ((static_cast<int>(orgs[org].hostility[G]) -
+                          static_cast<int>(orgs[org].fear[G]) + 256) >> 1) & 0xFF;
+        return data::constant_or(w_.constants(), 116, 2000) +
+               data::constant_or(w_.constants(), 117, 2000) * res / 255;
+    }
+    return 0;
+}
+
 // ---- orders --------------------------------------------------------------------
-// person_order_status_text port (0x68E120): the canonical
-// verb table keyed by the order-kind byte + the target suffix builders
-// (person target -> initial+'.', cell target -> vtbl+248 cell name with
-// the "road" fallback for Go to).
+// ONE builder, 0x68E120 (thunk 0x408558), tab included on order lines. The
+// watch band (0x4AB250) drops the leading 0x09; the Tagged Characters rows keep it.
+//  - Dead: (+0x24 & 0x38000000) == 0x10000000, life state 2 only (a burning man is not "Dead").
+//  - Class 0x1A..0x1F (0x712D30) with +0x84 bit 0x80: "I've been arrested!" (recode: arrested / custody;
+//    the projection itself is the).
+//  - A class-29 hood with +0xBC (head_index1) set reads that man's order (@0x68E1FA-@0x68E20B).
+//  - No order (+0x54): "No current orders."; flags & 0x8000: "\tWaiting for hoods".
+//  - Verb by kind (default "Waiting": kinds 5, 0xD, 0x20 and anything above 0x29 included). Suffix
+//    arms: person (3, 0x11, 0x13, 0x18, 0x1A, 0x1D, 0x29: " F.Surname"; a null target: none), cell (1, 2, 6, 8, 0x15, 0x19, 0x1B, 0x1C: vt+248 when the
+//    cell's type is 1..10), Go to (else "road"), Recruiting, Set up (0x68E6D0). Kidnapping and every
+//    other kind: bare verb. Nothing counts the queued orders.
 std::string WorldQueries::order_status_text(std::size_t ent_idx) const {
     const auto& all = w_.entities().all();
     if (ent_idx >= all.size()) return "No current orders.";
-    const core::Entity& p = all[ent_idx];
-    if (!p.alive) return "Dead";
-    if (p.arrested || p.custody)
-        return "I've been arrested!";
-    const core::OrderQueue* q = w_.orders().queue(ent_idx);
-    if (q == nullptr || !q->has_current()) return "No current orders.";
-    const core::Order& o = *q->current();
-    const auto k = static_cast<std::uint8_t>(o.kind);
-    const char* verb = "Waiting";
-    switch (k) {
-        case 0x00: verb = o.dest_col != 0xFFFF ? "Go to" : "Waiting"; break;
-        case 0x01: verb = "Guard"; break;
-        case 0x02: verb = "Run"; break;
-        case 0x03: verb = "Kill"; break;
-        case 0x05: verb = "Adjusting protection"; break;
-        case 0x06: verb = "Buying"; break;
-        case 0x07: verb = "Collect protection"; break;
-        case 0x08: verb = "Donate to"; break;
-        case 0x09: verb = "Set up"; break;
-        case 0x0C: verb = "Exploring"; break;
-        case 0x0D: verb = "Working"; break;
-        case 0x0E: verb = "Patrolling"; break;
-        case 0x0F: verb = "Recruiting"; break;   // Row 0xF
-        case 0x10: verb = "Returning to base"; break;
-        case 0x11: verb = "Bribing"; break;
-        case 0x12: verb = "Extorting"; break;
-        case 0x13: verb = "Intimidating"; break;
-        case 0x14: verb = "Kidnapping"; break;
-        case 0x15: verb = "Raiding"; break;
-        case 0x17: verb = "Ambushing"; break;
-        case 0x18: verb = "Assaulting"; break;
-        case 0x19: verb = "Bombing"; break;
-        case 0x1A: verb = "Killing"; break;
-        case 0x1B: verb = "Smashing up"; break;
-        case 0x1C: verb = "Torching"; break;
-        case 0x1D: verb = "Tailing"; break;
-        case 0x1E: verb = "Waiting"; break;
-        case 0x1F: verb = "Exporting goods"; break;
-        case 0x20: verb = "Escorting"; break;
-        case 0x24: verb = "Auditing"; break;
-        case 0x25: verb = "Evading tax"; break;
-        case 0x26: verb = "Employing police"; break;
-        case 0x27: verb = "Going straight"; break;
-        case 0x28: verb = "Running for office"; break;
-        case 0x29: verb = "Bribing"; break;
-        default: break;
-    }
-    std::string line = verb;
-    // Person-target verbs append the target's initial + '.'.
-    const bool person_target = k == 0x03 || k == 0x11 || k == 0x13 ||
-                               k == 0x14 || k == 0x18 || k == 0x1A ||
-                               k == 0x1D || k == 0x29;
-    if (person_target && o.target_index1 > 0 &&
-        o.target_index1 - 1 < all.size()) {
-        const std::string nm = person_name(all[o.target_index1 - 1]);
-        if (!nm.empty()) line += std::string(" ") + nm[0] + ".";
-    } else if (!person_target && o.dest_col != 0xFFFF && econ_) {
-        // Cell-target verbs append the cell's display name (vtbl+248);
-        // "Go to" falls back to "road" on unnamed ground.
-        std::string nm = order_cell_name(o.dest_col, o.dest_row);
-        if (nm.empty() && k == 0x00) nm = "road";
-        if (!nm.empty()) line += " " + nm;
-    }
-    if (q->pending_count() > 0)
-        line += "  (+" + std::to_string(q->pending_count()) + " queued)";
-    return line;
-}
-
-// The cell's display name (vtbl+248) for an order line, "" when it has none.
-std::string WorldQueries::order_cell_name(std::uint16_t col, std::uint16_t row) const {
-    if (!econ_ || !w_.grid()) return {};
-    std::string nm;
-    if (auto ci = make_cell_info(*w_.grid(), *econ_, col, row, w_.economy()))
-        nm = ci->kind_name;
-    // The status line obeys the same name gate as the
-    // chip/popup title (vt+0x90 predicate) — a masked
-    // venue's REAL type must not leak through the in-book order row
-    // while the popup still says "Unknown". (Inline known-or-ours
-    // union, kept self-contained like the app's composer.)
-    if (!nm.empty()) {
-        const core::Cell* kc = w_.grid()->at(static_cast<std::uint32_t>(col),
-                                             static_cast<std::uint32_t>(row));
-        if (kc) kc = game::resolve_master(*w_.grid(), *kc);
-        const int human = human_gang_idx(w_);
-        if (kc && (kc->is_business() || kc->type == 2 || kc->type == 4) &&
-            !kc->known_to(human) &&
-            !(human >= 0 &&
-              (kc->racket_gang == human || kc->runner_gang == human ||
-               (kc->premises && kc->premises->owner_gang == human))))
-            nm = "Unknown";
-    }
-    return nm;
-}
-
-// 0x68E120 as the watch window's band
-// reads it (0x4AB250 drops the leading tab, so the line here has none).
-//  - Dead ((+0x24 & 0x38000000) == 0x10000000): "Dead".
-//  - Class 0x1A..0x1F (0x712D30) with +0x84 bit 0x80: "I've been arrested!".
-//  - A hood (class 29) with +0xBC set shows that man's order.
-//  - No order (+0x54): "No current orders."; OTGT flag 0x8000: "Waiting for hoods".
-//  - The verb by the kind byte (cases 4, 5, 10, 11, 13, 22, 32-35 and any other:
-//    "Waiting"). Suffixes, "\t%s %s": a person kind (3, 0x11, 0x13, 0x18, 0x1A,
-//    0x1D, 0x29) appends the target's forename initial, '.', and his surname with
-//    no space (v33 / v34 share one buffer: "J.Smith"); Guard, Run, Buying, Donate
-//    to, Raiding, Bombing, Smashing up, Torching append the destination cell's
-//    name when its type (vt+32) is 1..10; Go to the same, else "road"; Set up the
-//    type's name (0x68E6D0: mode 2 the illegal row, mode 3 the Economics row);
-//    Recruiting " an accountant" / " a lawyer" / " a hood" by the order's class
-//    byte. No other kind takes a suffix, and nothing counts the queued orders.
-// Reductions: the recode's arrest is arrested / custody; it sets no
-// OTGT bit 15 (B); the recruit class rides the order
-// (Order::recruit_class, A); the cell name is order_cell_name (with the gate).
-std::string WorldQueries::order_band_text(std::size_t ent_idx) const {
-    const auto& all = w_.entities().all();
-    if (ent_idx >= all.size()) return "No current orders.";
     const core::Entity& p0 = all[ent_idx];
-    if (!p0.alive) return "Dead";
-    if (p0.raw_tag >= 0x1A && p0.raw_tag <= 0x1F &&
-        (p0.arrested || p0.custody))
+    if (!p0.alive && !p0.burning) return "Dead";
+    if (p0.raw_tag >= 0x1A && p0.raw_tag <= 0x1F && (p0.arrested || p0.custody))
         return "I've been arrested!";
     std::size_t who = ent_idx;
-    if (p0.raw_tag == 29 && p0.squad_leader1 > 0 && p0.squad_leader1 <= all.size())
-        who = p0.squad_leader1 - 1;
+    if (p0.raw_tag == 29 && p0.head_index1 > 0 && p0.head_index1 <= all.size())
+        who = p0.head_index1 - 1;
     const core::OrderQueue* q = w_.orders().queue(who);
     if (q == nullptr || !q->has_current()) return "No current orders.";
     const core::Order& o = *q->current();
-    if ((o.flags & 0x8000u) != 0) return "Waiting for hoods";
+    if ((o.flags & 0x8000u) != 0) return "\tWaiting for hoods";
     const auto k = static_cast<std::uint8_t>(o.kind);
     const char* verb = "Waiting";
     enum class Sfx { None, Person, Cell, GoTo, SetUp, Recruit } sfx = Sfx::None;
@@ -546,7 +474,7 @@ std::string WorldQueries::order_band_text(std::size_t ent_idx) const {
         case 0x29: verb = "Bribing"; sfx = Sfx::Person; break;
         default: break;
     }
-    std::string line = verb;
+    std::string line = std::string("\t") + verb;
     const auto cell_typed = [&]() {
         if (!w_.grid() || o.dest_col == 0xFFFF) return false;
         const core::Cell* c = w_.grid()->at(static_cast<std::uint32_t>(o.dest_col),
@@ -555,36 +483,27 @@ std::string WorldQueries::order_band_text(std::size_t ent_idx) const {
     };
     switch (sfx) {
         case Sfx::Person:
+            // 0x68E120: a null target ptr -> the bare verb; else "\t%s %s".
             if (o.target_index1 > 0 && o.target_index1 - 1 < all.size()) {
                 core::PersonName n;
+                line += " ";
                 if (core::person_name_parts(names_, all[o.target_index1 - 1], n) &&
                     !n.first.empty())
-                    line += std::string(" ") + n.first[0] + "." + n.sur;
+                    line += std::string(1, n.first[0]) + "." + n.sur;
             }
             break;
         case Sfx::Cell:
-            if (cell_typed()) {
-                const std::string nm = order_cell_name(o.dest_col, o.dest_row);
-                line += " " + nm;
-            }
+            if (cell_typed()) line += " " + cell_vt248_name(o.dest_col, o.dest_row);
             break;
         case Sfx::GoTo:
-            line += " " + (cell_typed() ? order_cell_name(o.dest_col, o.dest_row)
+            line += " " + (cell_typed() ? cell_vt248_name(o.dest_col, o.dest_row)
                                         : std::string("road"));
             break;
         case Sfx::SetUp:
-            if (o.setup_mode == 2) {
-                line += std::string(" ") + core::illegal_row_name(o.bkind);
-            } else if (o.setup_mode == 3) {
-                line += " ";
-                if (econ_ && o.bkind < econ_->size()) line += (*econ_)[o.bkind].name;
-            } else {
-                line += " ";
-            }
+            line += " " + setup_type_name(o.setup_mode, o.bkind);
             break;
         case Sfx::Recruit:
-            // A: 0x68E120, the record's +32 byte (order +0x24, written by the
-            // card 0x5B8DC0 case 0xB @0x5B937B; the ctor 0x566900 L24 sets 16): 26 an
+            // A: 0x68E120, the record's +32 byte (order +0x24): 26 an
             // accountant, 27 a lawyer, 29 a hood, any other value the bare verb.
             if (o.recruit_class == 26) line += " an accountant";
             else if (o.recruit_class == 27) line += " a lawyer";
@@ -596,8 +515,71 @@ std::string WorldQueries::order_band_text(std::size_t ent_idx) const {
     return line;
 }
 
+// The watch band: the same line without its leading tab (0x4AB250).
+std::string WorldQueries::order_band_text(std::size_t ent_idx) const {
+    std::string s = order_status_text(ent_idx);
+    if (!s.empty() && s[0] == '\t') s.erase(0, 1);
+    return s;
+}
+
+// vt+248 = 0x5268E0 (every cell vtable's +0xF8): the static Economics name by the cell's
+// type (vt+32), NOT gated by knownness (0x68E120 calls neither vt+0x90 nor the gate):
+// 1 startGrp2, 2 the illegal row (+0x54), 3 the business kind, 6 startGrp4, 7 startGrp5 + the
+// charity sub-kind, 8 startGrp6 + the civic kind, 9 startGrp7, 10 startGrp3; 4, 5, other
+// "Unknown".
+std::string WorldQueries::cell_vt248_name(std::uint16_t col, std::uint16_t row) const {
+    if (!w_.grid() || !econ_) return "Unknown";
+    const core::Cell* c = w_.grid()->at(static_cast<std::uint32_t>(col),
+                                        static_cast<std::uint32_t>(row));
+    if (!c) return "Unknown";
+    const core::Cell* m = game::resolve_master(*w_.grid(), *c);
+    if (!m) m = c;
+    const data::EconState* es = w_.econ_state();
+    const auto rec = [&](long long i) -> std::string {
+        return i >= 0 && i < static_cast<long long>(econ_->size())
+                   ? (*econ_)[static_cast<std::size_t>(i)].name
+                   : std::string();
+    };
+    const auto gs = [&](int g) -> long long { return es ? es->group_starts[static_cast<std::size_t>(g)] : -1; };
+    switch (c->type) {
+        case 1: return rec(gs(2));
+        case 2: return m->premises ? core::illegal_row_name(m->premises->ill_type) : "";
+        case 3: return rec(m->biz_kind);
+        case 6: return rec(gs(4));
+        case 7: {
+            const int sub = w_.grid()->charity_subkind(m->fine_col, m->fine_row);
+            return rec(gs(5) + (sub > 0 ? sub : 0));
+        }
+        case 8: return rec(gs(6) + m->civic_kind);
+        case 9: return rec(gs(7));
+        case 10: return rec(gs(3));
+        default: return "Unknown";
+    }
+}
+
+// 0x68E6D0(mode = order +0x48, kind = order +0x49): the Set up type's name.
+std::string WorldQueries::setup_type_name(int mode, int kind) const {
+    if (mode == 2) return core::illegal_row_name(kind);
+    if (!econ_) return {};
+    const data::EconState* es = w_.econ_state();
+    const auto rec = [&](long long i) -> std::string {
+        return i >= 0 && i < static_cast<long long>(econ_->size())
+                   ? (*econ_)[static_cast<std::size_t>(i)].name
+                   : std::string();
+    };
+    const auto gs = [&](int g) -> long long { return es ? es->group_starts[static_cast<std::size_t>(g)] : -1; };
+    switch (mode) {
+        case 3: return rec(kind);
+        case 6: return rec(gs(4) + kind);
+        case 7: return rec(gs(5) + kind);
+        case 8: return rec(gs(6) + kind);
+        case 10: return rec(gs(3) + kind);
+        default: return {};
+    }
+}
+
 // Popup action plumbing: orders go to the clipboard's selected roster unit
-// when valid, else the first free field unit (tags 28/29/31).
+// when valid, else the first free field unit (tags 28/29; the command is on no book list).
 std::size_t WorldQueries::popup_unit(const std::vector<std::size_t>& roster,
                                      int roster_sel) const {
     const int human = human_gang_idx(w_);
@@ -607,7 +589,7 @@ std::size_t WorldQueries::popup_unit(const std::vector<std::size_t>& roster,
         const std::size_t sel_i = roster[static_cast<std::size_t>(
             std::clamp(roster_sel, 0, static_cast<int>(roster.size()) - 1))];
         if (sel_i < all.size() && all[sel_i].alive &&
-            all[sel_i].gang == human && !all[sel_i].arrested &&
+            all[sel_i].gang == human && all[sel_i].raw_tag != 31 && !all[sel_i].arrested &&
             !all[sel_i].custody)
             return sel_i;
     }
@@ -615,7 +597,7 @@ std::size_t WorldQueries::popup_unit(const std::vector<std::size_t>& roster,
         const core::Entity& e = all[i];
         if (e.kind == core::EntityKind::Person && e.alive &&
             e.gang == human &&
-            (e.raw_tag == 28 || e.raw_tag == 29 || e.raw_tag == 31) &&
+            (e.raw_tag == 28 || e.raw_tag == 29) &&   // Never the command (raw 31)
             !e.arrested && !e.custody)
             return i;
     }
@@ -713,10 +695,50 @@ BizActionGates WorldQueries::biz_action_gates(int fc, int fr) const {
 // line (gang-coloured), protection line, empty/bankrupt enders,
 // Profit:/Loss: (loss red, palette 176), Value:, Security: (skipped for
 // type 9). Non-businesses show their one-liner, wrapped.
+// 0x6B10A0's snapshot. Types 3 / 5 / 9: +0x158 = 0x46F1F0 (the kind's CC / NP percent),
+// +0x16C = 1; type 2: +0x158 = 0x4FB880 (illegal_pr of the premises' type) and +0x16C = 1
+// unless the Office (10); every other type leaves +0x16C = 0. +0x1A4 = works state, +0x1D4 =
+// (works == 4), +0x1B4 = (order flags & 0x40) == 0 (@0x6B1382-@0x6B1393).
+BizSnap WorldQueries::biz_populate(const core::Cell* cell) const {
+    BizSnap s;
+    if (!cell) return s;
+    s.valid = true;
+    s.col = cell->fine_col;
+    s.row = cell->fine_row;
+    s.works = cell->works_state;
+    s.setting_up = cell->works_state == 4;
+    s.trading = (cell->order_flags & 0x40) == 0;
+    if (cell->type == 3 || cell->type == 5 || cell->type == 9) {
+        if (const core::Economy* eco = w_.economy()) {
+            s.market_row = true;
+            s.market_ratio = eco->demand_ratio(cell->biz_kind);
+        }
+    } else if (cell->type == 2 && cell->premises && cell->premises->ill_type <= 14 &&
+               cell->premises->ill_type != 10) {
+        if (const goc::data::EconState* es = w_.econ_state()) {
+            s.market_row = true;
+            s.market_ratio = es->illegal_pr(cell->premises->ill_type);
+        }
+    }
+    return s;
+}
+
+// 0x6B3DE0 f.65-115: re-populate when the works state differs from the +0x1A4 byte, or the
+// business reopens-to-closed (vt+0x88 & 0x40 while +0x1B4). A closed business that reopens keeps
+// "Closed"; the Market band does not follow a week's CC / NP change. TODO: the +0x1CC
+// pending flag's setter is not traced.
+bool WorldQueries::biz_snap_stale(const BizSnap& s, const core::Cell* cell) const {
+    if (!cell) return s.valid;
+    if (!s.valid || s.col != cell->fine_col || s.row != cell->fine_row) return true;
+    if (cell->works_state != s.works) return true;
+    return s.trading && (cell->order_flags & 0x40) != 0;
+}
+
 std::vector<BizLine> WorldQueries::biz_body_lines(const CellInfo& info,
                                                   const core::Cell* cell,
                                                   const SprFont* font,
-                                                  int wrap_width) const {
+                                                  int wrap_width,
+                                                  const BizSnap* snap) const {
     using assets::Rgba;
     std::vector<BizLine> out;
     const Rgba ink{10, 10, 10, 255};
@@ -755,55 +777,234 @@ std::vector<BizLine> WorldQueries::biz_body_lines(const CellInfo& info,
         out.push_back({"This business is empty.", ink});
         return out;
     }
+    if (cell && (cell->type == 2 || cell->type == 4) && cell->premises)
+        return premises_body_lines(info, cell, snap);
     if (info.is_business) {
+        // GAPBOOK: 0x6B1840's known business pages (types 3 / 5 / 9 / 1).
+        // Known, not ours (@0x6B1CE0..): the enders "Business appears to be empty." (+0x178 =
+        // vt+0xDC, the vacant bit) / "...bankrupt." (+0x174 = vt+0xB8, the +0x34 byte), the control
+        // line 0x6B4D60, Profit / Loss, Value, Security (not type 9), [Status, Market]. Ours
+        //"You're paying <rank name> $<wage> a week." (+0x170, a class 0x1A..0x1F
+        // controller that is not the command), the control line, the enders, the same rows, then
+        // Cost (0x628D10 = +0x60) / Time (+0x35, "%i weeks") while the works state (vt+0xC8) is set.
+        // The recode's "Protection: %s a week (level %d)" row is gone: 0x6B1840 has no such string.
         const int human = human_gang_idx(w_);
-        if (cell && cell->racket_gang >= 0) {
-            const std::size_t g = static_cast<std::size_t>(cell->racket_gang);
-            const bool ours = human >= 0 && cell->racket_gang == human;
-            // A racket gang is always valid; no line without one.
-            if (ours || g < w_.gangs().size()) {
-                const std::string who =
-                    ours ? "You are" : w_.gangs()[g].name + " is";
-                out.push_back({who + " in control of this place.",
-                               present::gang_text_colour_row(gang_colour_row(
-                                   w_, static_cast<int>(g)))});   // T22 text LUT
-            }
-            char pl[64];
-            std::snprintf(
-                pl, sizeof(pl), "Protection: %s a week (level %d)",
-                game::format_money(
-                    static_cast<long long>(cell->biz_prot_demand))
-                    .c_str(),
-                cell->racket_level);
-            out.push_back({pl, ink});
+        const Rgba pal21{49, 24, 0, 255};   // palette 21 (game.pal)
+        const bool ours = biz_ours(cell);
+        const auto& all = w_.entities().all();
+        const core::Entity* ctrl = nullptr;
+        if (cell && cell->runner_entity > 0 && cell->runner_entity <= all.size()) {
+            const core::Entity& e = all[cell->runner_entity - 1];
+            if (e.kind == core::EntityKind::Person && e.alive) ctrl = &e;
         }
-        if (info.empty) {
-            out.push_back({"This business is empty.", ink});
-        } else if (info.bankrupt) {
-            out.push_back({"This business is bankrupt.", ink});
-        } else {
-            // Profit==0 prints aProfit_2 = "Profit: Broke even" (IDA
-            // 0x6B242D's == branch; the old bare "Profit:" mis-read
-            // the original as quirky).
-            if (info.profit > 0)
-                out.push_back(
-                    {"Profit: " + game::format_money(info.profit), ink});
-            else if (info.profit < 0)
-                out.push_back(
-                    {"Loss: " + game::format_money(-info.profit), red});
+        const auto control_line = [&] {
+            int g = -1;
+            if (ctrl) {
+                if (ctrl->raw_tag >= 0x1A && ctrl->raw_tag <= 0x1F) g = ctrl->gang;
+            } else if (cell) {
+                g = cell->runner_gang;   // the command itself (class 0x1E)
+            }
+            if (g < 0 || static_cast<std::size_t>(g) >= w_.gangs().size()) return;
+            if (g == human)
+                out.push_back({"You are in control of this place.", ink});
             else
-                out.push_back({"Profit: Broke even", ink});
+                out.push_back({w_.gangs()[static_cast<std::size_t>(g)].name +
+                                   " is in control of this place.",
+                               present::gang_text_colour_row(gang_colour_row(w_, g))});   // T22 text LUT
+            out.push_back({"", ink});   // 0x6B4D60's "\n\n"
+        };
+        const auto enders = [&]() -> bool {
+            if (cell && cell->vacant) {
+                out.push_back({"Business appears to be empty.", ink});
+                return true;
+            }
+            if (cell && cell->closed_weeks != 0) {
+                out.push_back({"Business appears to be bankrupt.", ink});
+                return true;
+            }
+            return false;
+        };
+        if (ours && ctrl && ctrl->raw_tag >= 0x1A && ctrl->raw_tag <= 0x1F) {
+            const std::size_t ci = static_cast<std::size_t>(ctrl - all.data());
+            BizLine l{"You're paying " + person_rank_name(ci) + " ", ink};
+            l.runs = {{std::string("$") + std::to_string(ctrl->paid_wage()),
+                       ctrl->paid_wage() + 20 < ctrl->wage_demand ? red : pal21},
+                      {" a week.", ink}};
+            out.push_back(std::move(l));
+        }
+        if (!ours && enders()) return out;
+        control_line();
+        if (ours && enders()) return out;
+        {
+            // The rows are retail's "Profit:\x01 x5 %s\n" strings (0x7BC078..): the
+            // value sits in the five-tab column like Status / Market.
+            if (info.profit > 0)
+                out.push_back({"Profit:", ink, game::format_money(info.profit)});
+            else if (info.profit < 0)
+                out.push_back({"Loss:", red, game::format_money(-info.profit)});
+            else
+                out.push_back({"Profit:", ink, "Broke even"});
             // (lane ORD7): "Value:" prints panel +0x168 = vt+0xE0 = 0x626CA0
             // (0x6B10A0; @0x6B251C / @0x6B2D17) over the live cell.
             const long long quote =
                 cell ? w_.cell_quote_value(cell->fine_col, cell->fine_row) : info.value;
-            out.push_back({"Value: " + game::format_money(quote), ink});
-            if (info.type != 9)
-                out.push_back({"Security: " + info.security_text, ink});
+            out.push_back({"Value:", ink, game::format_money(quote)});
+            if (info.type != 9) {
+                // Panel +0x160 = the cell's vt+0xE4 0x524720 (0x6B10A0 @0x6B12CC).
+                out.push_back({"Security:", ink,
+                               cell ? game::security_label(w_.cell_security_524720(
+                                          cell->fine_col, cell->fine_row))
+                                    : info.security_text});
+                // 0x6B1840 f.1155: the Security text carries an extra "\n": one blank row.
+                out.push_back({"", ink});
+            }
+            // (0x6B1840 @0x6B2289-@0x6B2330): when the populate set +0x16C, "Status:"
+            // (Setting up / Trading / Closed off the +0x1D4 / +0x1B4 snapshot) and the banded
+            // "Market:". These rows read the populate snapshot, not the live cell.
+            const BizSnap fresh = snap ? BizSnap{} : biz_populate(cell);
+            const BizSnap& sn = snap ? *snap : fresh;
+            if (sn.valid && sn.market_row) {
+                out.push_back({"Status:",
+                               ink,
+                               sn.setting_up ? "Setting up" : sn.trading ? "Trading" : "Closed"});
+                out.push_back(
+                    {"Market:", ink,
+                     core::Economy::market_band_name(core::Economy::market_band(sn.market_ratio))});
+            }
+            if (ours && cell && cell->works_state != 0) {   // vt+0xC8: Cost (+0x60) / Time (+0x35)
+                out.push_back({"Cost:", ink, game::format_money(static_cast<long long>(cell->works_pool))});
+                out.push_back({"Time:", ink, std::to_string(cell->works_weeks) + " weeks"});
+            }
         }
     } else if (!info.type_text.empty()) {
         for (const std::string& l : wrap_text(font, info.type_text, wrap_width))
             out.push_back({l, ink});
+    }
+    return out;
+}
+
+// GAPBOOK: 0x6B1840's type 2 / 4 pages (an illegal premises or an HQ;
+// the populate 0x6B10A0 over the premises vtable 0x781600). +0x150 ours = vt+0x5C 0x61FB40
+// (biz_ours), +0x154 known = vt+0x90 (biz_known), +0x148 the controller vt+0xA8 (the runner or,
+// without one, the owning gang's command), +0x164 profit vt+0x108 0x6EE4E0 = +0x5E, +0x168 value
+// vt+0xE0 0x6ED570 = 0x527530 (6 x the block's empty-land quote / 5), +0x174 vt+0xB8 = the +0x34
+// timer, +0x178 vt+0xDC = the vacant bit, +0x16C the Market row (not for the Office, 10).
+//  - known, not ours (@0x6B23BD-@0x6B26A9): empty / bankrupt enders, the control line,
+//    Profit / Loss, Value, Security, [Status, Market];
+//  - ours (@0x6B2FE0-@0x6B3534): "You're paying <rank name> $<wage> a week." (the
+//    controller a class 0x1A..0x1F man, not the command, not the Office; the wage red when
+//    0x603030 +0x7E + 20 < +0x9A, else palette 21), the control line, the enders, Float (the
+//    Office: the treasury) or Profit / Loss, Value, Security, [Status, Market, Produced /
+//    Dispatched for a still (8, (v + 99) / 100) or a press (2: Produced (v + 99) / 100,
+//    Dispatched v / 100)], then Cost / Time while the works state (vt+0xC8) is set.
+// BizPopupWindow wraps the coloured wage runs before measuring the body.
+std::vector<BizLine> WorldQueries::premises_body_lines(const CellInfo& /*info*/,
+                                                       const core::Cell* cell,
+                                                       const BizSnap* snap) const {
+    using assets::Rgba;
+    std::vector<BizLine> out;
+    const Rgba ink{10, 10, 10, 255};
+    const Rgba red{158, 23, 29, 255};     // palette 176
+    const Rgba pal21{49, 24, 0, 255};     // palette 21 (game.pal)
+    const core::CellPremises& pr = *cell->premises;
+    const bool ours = biz_ours(cell);
+    if (!biz_known(cell)) return out;     // ours without known: no page (both arms need +0x154)
+    const int human = human_gang_idx(w_);
+    const auto& all = w_.entities().all();
+    const core::Entity* ctrl = nullptr;
+    if (cell->runner_entity > 0 && cell->runner_entity <= all.size()) {
+        const core::Entity& e = all[cell->runner_entity - 1];
+        if (e.kind == core::EntityKind::Person && e.alive) ctrl = &e;
+    }
+    // The control line 0x6B4D60: a class 0x1A..0x1F controller's gang (+0x84 & 0x1F); without a
+    // man the command (class 0x1E) of the owning gang. "\n\n": the row and a blank one.
+    const auto control_line = [&] {
+        int g = -1;
+        if (ctrl) {
+            if (ctrl->raw_tag >= 0x1A && ctrl->raw_tag <= 0x1F) g = ctrl->gang;
+        } else {
+            g = pr.owner_gang;
+        }
+        if (g < 0 || static_cast<std::size_t>(g) >= w_.gangs().size()) return;
+        if (g == human)
+            out.push_back({"You are in control of this place.", ink});
+        else
+            out.push_back({w_.gangs()[static_cast<std::size_t>(g)].name + " is in control of this place.",
+                           present::gang_text_colour_row(gang_colour_row(w_, g))});
+        out.push_back({"", ink});
+    };
+    const auto enders = [&]() -> bool {
+        if (cell->vacant) {
+            out.push_back({"Business appears to be empty.", ink});
+            return true;
+        }
+        if (cell->closed_weeks != 0) {
+            out.push_back({"Business appears to be bankrupt.", ink});
+            return true;
+        }
+        return false;
+    };
+    const auto profit_row = [&] {
+        const int p = pr.last_profit;
+        if (p > 0) out.push_back({"Profit:", ink, game::format_money(p)});
+        else if (p < 0) out.push_back({"Loss:", red, game::format_money(-p)});
+        else out.push_back({"Profit:", ink, "Broke even"});
+    };
+    const BizSnap fresh = snap ? BizSnap{} : biz_populate(cell);
+    const BizSnap& sn = snap ? *snap : fresh;
+    const auto rest = [&](bool produce) {
+        const core::Economy* eco = w_.economy();
+        out.push_back({"Value:", ink, game::format_money(eco ? eco->quote_empty_land(cell->land_value) : 0)});
+        // Panel +0x160 = the cell's vt+0xE4 0x524720 (0x6B10A0 @0x6B12CC).
+        out.push_back({"Security:", ink,
+                       game::security_label(w_.cell_security_524720(cell->fine_col,
+                                                                    cell->fine_row))});
+        out.push_back({"", ink});   // the "\n" the Security row carries
+        if (sn.valid && sn.market_row) {
+            out.push_back({"Status:", ink,
+                           sn.setting_up ? "Setting up" : sn.trading ? "Trading" : "Closed"});
+            out.push_back({"Market:", ink,
+                           core::Economy::market_band_name(core::Economy::market_band(sn.market_ratio))});
+            if (produce && pr.ill_type == 8) {
+                out.push_back({"Produced:", ink, std::to_string((pr.produced + 99) / 100)});
+                out.push_back({"Dispatched:", ink, std::to_string((pr.dispatched + 99) / 100)});
+            }
+            if (produce && pr.ill_type == 2) {
+                out.push_back({"Produced:", ink, std::to_string((pr.produced + 99) / 100)});
+                out.push_back({"Dispatched:", ink, std::to_string(pr.dispatched / 100)});
+            }
+        }
+    };
+    if (!ours) {
+        if (enders()) return out;
+        control_line();
+        profit_row();
+        rest(false);
+        return out;
+    }
+    if (pr.ill_type != 10 && ctrl && ctrl->raw_tag >= 0x1A && ctrl->raw_tag <= 0x1F) {
+        const std::size_t ci = static_cast<std::size_t>(ctrl - all.data());
+        BizLine l{"You're paying " + person_rank_name(ci) + " ", ink};
+        l.runs = {{std::string("$") + std::to_string(ctrl->paid_wage()),
+                   ctrl->paid_wage() + 20 < ctrl->wage_demand ? red : pal21},
+                  {" a week.", ink}};
+        out.push_back(std::move(l));
+    }
+    control_line();
+    if (enders()) return out;
+    if (pr.ill_type == 10) {
+        const std::int64_t cash =
+            human >= 0 && static_cast<std::size_t>(human) < w_.gangs().size()
+                ? w_.gangs()[static_cast<std::size_t>(human)].cash
+                : 0;
+        out.push_back({"Float:", ink, game::format_money(static_cast<long long>(cash))});
+    } else {
+        profit_row();
+    }
+    rest(true);
+    if (pr.status != 0) {   // vt+0xC8: Cost (0x6EE4D0 = +0x70) and Time (vt+0xC0 = +0x35)
+        out.push_back({"Cost:", ink, game::format_money(static_cast<long long>(pr.pool))});
+        out.push_back({"Time:", ink, std::to_string(pr.count) + " weeks"});
     }
     return out;
 }

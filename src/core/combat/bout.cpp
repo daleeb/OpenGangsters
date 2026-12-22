@@ -266,6 +266,8 @@ bool bout_pick(const BoutTables& t, Entity& a, const Entity& opp, BoutRecord& re
         }
         rec.step_x = static_cast<std::int16_t>(5 * sx);
         rec.step_y = static_cast<std::int16_t>(5 * sy);
+        rec.set_step_direction();   // 0x4653B0's five-pixel walk
+        rec.walk_live = rec.step_x != 0 || rec.step_y != 0;   // equal points push no goal (0x565120)
         rec.phase = 0;
         return false;
     }

@@ -499,7 +499,9 @@ GOC_TEST(w51l06_016_box_banks_only_for_class_31) {
                 static_cast<long long>(w->gangs()[3].ledger.illegal_income - ill0),
                 static_cast<long long>(w->gangs()[3].cash - cash0));
     EXPECT_EQ(static_cast<int>(all[lt].team_box), 0);
-    EXPECT_EQ(static_cast<int>(all[hd].team_box), 500);
+    // D.5 (0x48E140): the class-28 head is re-made a 0xCC hood at the rollover,
+    // a record with no +0x180 (0x6F8B60), so his unbanked box goes with the old record: 500 -> 0.
+    EXPECT_EQ(static_cast<int>(all[hd].team_box), 0);
     EXPECT_EQ(w->gangs()[3].ledger.illegal_income - ill0, 500);
 }
 

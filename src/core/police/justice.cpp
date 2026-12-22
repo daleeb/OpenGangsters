@@ -3,8 +3,14 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "core/combat/combat.h"         // los_clear (0x609200)
+#include "core/entity/crew_list.h"      // The +0x114 crew list
 #include "core/entity/person_class.h"
+#include "core/map/ring_walk.h"         // 0x60AD60
+#include "core/orders/group_time.h"      // retail_list_sort (docket sort)
+#include "core/police/payroll.h"         // on_payroll_of
 #include "core/sim/gang.h"
+#include "core/sim/keeper_attitudes.h"   // keeper_is_class15
 #include "core/sim/sim_log.h"
 
 namespace goc::core {
@@ -84,6 +90,7 @@ void JusticeSystem::clear() {
     // they are not touched here.
     news_arrests_.clear();
     fbi_custody_.clear();
+    police_commands_.clear();
     chief_hits_ = 0;
 }
 
@@ -146,11 +153,13 @@ std::uint32_t JusticeSystem::file_crime(int order_type, EntityStore& entities,
             : nullptr;
     const std::uint32_t perp1 = static_cast<std::uint32_t>(perp_index) + 1;
     // The perpetrator's +0x114 team list (0x4DB700 @0x4DB71D / @0x4DB7C4 / @0x4DB8DD /
-    // @0x4DB96D): the same-gang persons whose +0xBC crew-head backref (head_index1,
-    // not the +0xC0 team) names him.
+    // @0x4DB96D): his crew list (crew_list: the one list the challenge
+    // forward and the crew holds walk too; the +0xBC back-links, not the +0xC0 team). Retail's
+    // walk tests no gang.
+    std::vector<char> team(all.size() + 1, 0);
+    for (const std::uint32_t m1 : crew_list(all, perp1)) team[m1] = 1;
     const auto on_team = [&](const Entity& m) {
-        return m.kind == EntityKind::Person && m.head_index1 == perp1 &&
-               m.gang == perp.gang;
+        return team[static_cast<std::size_t>(&m - all.data()) + 1] != 0;
     };
 
     // (0x4DB700 head): no crime when the victim IS the perpetrator
@@ -239,74 +248,24 @@ std::uint32_t JusticeSystem::file_crime(int order_type, EntityStore& entities,
         if (all[i].alive && on_team(all[i]))
             ev.suspects.push_back(static_cast<std::uint32_t>(i) + 1);
 
-    // Witness sweep (p4 §5.3.8): outdoors radius 5, indoors 3; candidate =
-    // civilian (tag 16) whose OWN per-gang attitude passes
-    // hostility(gang) - fear(gang) > CIVIL_SPLIT (Constants #127 = 64).
-    // The original rolls each civilian's hostility/fear once at creation
-    // from the Constants bases/ranges (#38/39 hostility 20+%130, #12/13
-    // fear -20+%100); the recode's civilians carry no attitude fields, so
-    // a stable id/gang hash reproduces the same once-per-person, per-gang
-    // distribution. (the old CELL occ-attitude proxy read 128-128=0
-    // everywhere -> "cowed populace" -> ZERO witnesses ever attached in
-    // live play, so case values never grew and courts acquitted.)
-    const bool outdoors = [&] {
-        if (!grid) return true;
-        const Cell* c = grid->at(col, row);
-        return !c || c->type == 0 || c->type == 12;
-    }();
-    const int radius = outdoors ? 5 : 3;
-    const int g = perp.gang >= 0 && perp.gang < 4 ? perp.gang : -1;
-    const int host_base = static_cast<int>(data::constant_or(
-        constants_, data::GameConstants::kCivilianHostilityBase, 20));
-    const int host_range = static_cast<int>(data::constant_or(
-        constants_, data::GameConstants::kCivilianHostilityRange, 130));
-    const int fear_base = static_cast<int>(data::constant_or(
-        constants_, data::GameConstants::kCivilianFearBase, -20));
-    const int fear_range = static_cast<int>(data::constant_or(
-        constants_, data::GameConstants::kCivilianFearRange, 100));
-    const int split = static_cast<int>(data::constant_or(
-        constants_, data::GameConstants::kSplitHostility, 64));
-    const auto attitude_passes = [&](const Entity& w) {
-        if (g < 0) return true;   // gangless perp: no attitude axis
-        std::uint32_t h = (w.id ^ (static_cast<std::uint32_t>(g) * 0x9E3779B9u)) *
-                          2654435761u;
-        h ^= h >> 16;
-        const int hostility =
-            host_base + static_cast<int>(h % static_cast<std::uint32_t>(
-                                                 host_range > 0 ? host_range : 1));
-        std::uint32_t f = (w.id * 0x85EBCA6Bu) ^
-                          (static_cast<std::uint32_t>(g) * 0xC2B2AE35u);
-        f ^= f >> 13;
-        const int fear =
-            fear_base + static_cast<int>(f % static_cast<std::uint32_t>(
-                                                 fear_range > 0 ? fear_range : 1));
-        return hostility - fear > split;
-    };
-    for (std::size_t i = 0;
-         i < all.size() && ev.witnesses.size() < kMaxWitnesses; ++i) {
-        const Entity& w = all[i];
-        if (w.kind != EntityKind::Person || !w.alive || w.raw_tag != 16)
-            continue;
-        if (std::max(std::abs(static_cast<int>(w.fine_col) - col),
-                     std::abs(static_cast<int>(w.fine_row) - row)) > radius)
-            continue;
-        if (!attitude_passes(w)) continue;   // cowed civilian looks away
-        ev.witnesses.push_back(static_cast<std::uint32_t>(i) + 1);
-        // 0x723AC0 addWitness: each add grows the case value by a quarter.
-        ev.suspicion += ev.suspicion / 4;
-    }
+    // The witness sweep, retail's 0x60AD60 ring walk with the visitor
+    // 0x4DBD10 (witness_sweep, below). It replaces the hashed stand-in (radius 5 / 3 round the
+    // crime cell, an id hash for the attitude, any gangless filing witnessed).
+    // No cell under the criminal (@0x4DBA85) returns the crime as it is: no shed, no trim.
+    const bool on_cell = witness_sweep(ev, entities, perp, grid, rng);
     // Stealth shedding then the cap (0x4DB700 tail): drop
     // nWitness*stealth/64 witnesses, then keep removing while more than 4
     // remain — BOTH at random (`list[rand % n]`), and every removal cuts
     // the value by a fifth (0x723BB0 `+0x24 += +0x24 / -5`). The trim used
     // to pop the last-swept witnesses with no value effect.
     const auto remove_random = [&] {
-        ev.witnesses.erase(ev.witnesses.begin() +
-                           static_cast<std::ptrdiff_t>(rng.below(
-                               static_cast<std::uint32_t>(ev.witnesses.size()))));
-        ev.suspicion += ev.suspicion / -5;
+        // 0x723BB0 on the picked person (strike_witness_723BB0: his first slot, the value
+        // cut, his witness mark cleared).
+        const std::uint32_t w1 = ev.witnesses[rng.below(
+            static_cast<std::uint32_t>(ev.witnesses.size()))];
+        (void)strike_witness_723BB0(ev, w1, &all);
     };
-    if (!ev.witnesses.empty()) {
+    if (on_cell && !ev.witnesses.empty()) {
         int shed = static_cast<int>(ev.witnesses.size()) *
                    static_cast<int>(perp.stealth) / 64;
         for (; shed > 0 && !ev.witnesses.empty(); --shed) remove_random();
@@ -332,11 +291,208 @@ std::uint32_t JusticeSystem::file_crime(int order_type, EntityStore& entities,
     return crimes_.back().serial;
 }
 
+// (lane gapmisc r3): the jury pool. 0x723FC0 case 4 (LABEL_31-LABEL_51) draws
+// `rand(0x236) % count` over city+0x27C / +0x288 and walks the list forward (wrapping) to the first
+// object whose +0x24 bit 0x8000 is clear; the list is the class-15 keepers (the 0x5A1580 M ctor's
+// class byte 15, appended by the shop and kitchen builders; 0x5A3A70 unlinks a dying keeper).
+// The recode keeps no object for a keeper: its record is the cell's occupier bytes, so the pool is the
+// cells World::keeper_crime_drift walks (a business master or a soup kitchen whose occupier is no
+// gang's, Cell::occupied), in grid order - REDUCTION (named): retail's order is the list's, the
+// keepers' creation order, which the recode does not keep; the draw is uniform either way.
+// Entries are grid cell index + 1; the hostility read is the keeper's Cell::occ_hostility (0x5A2AB0).
+std::vector<std::uint32_t> JusticeSystem::juror_pool() const {
+    std::vector<std::uint32_t> pool;
+    if (!rig_jurors_.empty()) {
+        for (std::size_t k = 0; k < rig_jurors_.size(); ++k)
+            pool.push_back(kJurorRigBase + static_cast<std::uint32_t>(k) + 1u);
+        return pool;
+    }
+    if (!grid_) return pool;
+    const auto& cells = grid_->cells();
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const Cell& c = cells[i];
+        const bool kitchen = c.type == 7 && grid_->charity_subkind(c.fine_col, c.fine_row) == 0;
+        if (!(c.is_business() || kitchen) || c.master_col != 0xFFFF || c.master_row != 0xFFFF)
+            continue;
+        if (!keeper_is_class15(c)) continue;
+        pool.push_back(static_cast<std::uint32_t>(i) + 1u);
+    }
+    return pool;
+}
+
+bool JusticeSystem::juror_seated_ok(std::uint32_t ref) const {
+    if (ref >= kJurorRigBase) return ref - kJurorRigBase >= 1 && ref - kJurorRigBase <= rig_jurors_.size();
+    if (!grid_ || ref == 0 || ref > grid_->cells().size()) return false;
+    const Cell& c = grid_->cells()[ref - 1];
+    return c.occupied != 0 && keeper_is_class15(c);
+}
+
+int JusticeSystem::juror_hostility(std::uint32_t ref, int g) const {
+    if (g < 0 || g > 3) return 0;   // 0x5A2AB0 reads 0 for g >= 4
+    if (ref >= kJurorRigBase) {
+        const std::uint32_t k = ref - kJurorRigBase;
+        return k >= 1 && k <= rig_jurors_.size() ? rig_jurors_[k - 1][static_cast<std::size_t>(g)] : 0;
+    }
+    if (!grid_ || ref == 0 || ref > grid_->cells().size()) return 0;
+    return grid_->cells()[ref - 1].occ_hostility[static_cast<std::size_t>(g)];
+}
+
+void JusticeSystem::rig_juror_pool(std::size_t n) {
+    rig_jurors_.assign(n, std::array<std::uint8_t, 4>{128, 128, 128, 128});
+}
+
+void JusticeSystem::reseat_legacy_jurors() {
+    const std::vector<std::uint32_t> pool = juror_pool();
+    std::vector<std::uint32_t> taken;
+    std::vector<std::size_t> want(crimes_.size(), 0);
+    for (std::size_t i = 0; i < crimes_.size(); ++i) {
+        want[i] = crimes_[i].jurors.size();
+        crimes_[i].jurors.clear();
+    }
+    for (std::size_t i = 0; i < crimes_.size(); ++i)
+        for (const std::uint32_t ref : pool) {
+            if (crimes_[i].jurors.size() >= want[i]) break;
+            if (std::find(taken.begin(), taken.end(), ref) != taken.end()) continue;
+            crimes_[i].jurors.push_back(ref);
+            taken.push_back(ref);
+        }
+}
+
+void JusticeSystem::rig_juror_hostility(std::uint32_t ref, int g, std::uint8_t v) {
+    const std::uint32_t k = ref - kJurorRigBase;
+    if (ref >= kJurorRigBase && k >= 1 && k <= rig_jurors_.size() && g >= 0 && g <= 3)
+        rig_jurors_[k - 1][static_cast<std::size_t>(g)] = v;
+}
+
+// (SIMECON.1): 0x4DB700's witness sweep, @0x4DBA6B-@0x4DBB67.
+// The criminal's own cell (0x402851 on his +4 / +6; GetType vt+0x20, a part answering its
+// master's) picks the arm (jumptable @0x4DBAA6): types 0 and 12 sweep radius 5 round his Pos6;
+// types 1 and 3..11 sweep radius 3 round a copy of his Pos6 that 0x6071E0 first moves out of
+// the building (@0x4DBB25, the World's witness_door_); type 2, 13 and no cell sweep nothing.
+// The ring walker 0x60AD60 (thunk 0x4023B0; the 5 x blocks map size as its bounds) calls the
+// visitor at the centre, then ring by ring: (x, y + r), (x, y - r), (x + r, y), (x - r, y), for
+// k = 1..r-1 the eight (x +- k, y +- r) / (x +- r, y +- k) in that order, then the corners
+// (x + r, y + r), (x + r, y - r), (x - r, y + r), (x - r, y - r); a 0 return stops it.
+// The visitor 0x4DBD10 (via 0x4DBCE0 with this = the criminal; ctx = {crime, radius, centre}):
+//  - |x - cx| or |y - cy| over the radius -> 0 (so the walk ends at ring radius + 1); the
+//    ctx +0x10 cap test (>= 6 -> 0) reads a word nothing writes, so it never stops the walk;
+//  - no cell -> 1;
+//  - a cell with GetType != 0 (a building, a type-12 cell too): only the centre cell itself,
+//    every occupant there (cell chain 0x61EF40 / 0x61EF60) with no sight test;
+//  - a type-0 cell: each occupant with a clear line from him to the centre (0x407C1B = 0x609200
+//    on his +4 against ctx +8, flag 0);
+//  - an occupant counts when his +0x0A tag is 16 (a civilian), his +0x64 bit 0x10000 is clear
+//    and his own 0x5A2AB0(g) - 0x5A42B0(g) > 64, g = the criminal's +0x84 & 0x1F (both getters
+//    read 0 for g >= 4: a gangless criminal is witnessed by nobody); then 0x40828D = 0x723AC0
+//    addWitness: with fewer than 6 listed, append him, value += value / 4, his bit 0x10000 set.
+// Reductions (named): the bit 0x10000 reads as "listed in some crime's witnesses" (0x723AC0
+// sets it, 0x723BB0 clears it; the fire / intimidate readers' precedent); a cell's occupant
+// chain is its on-map persons in EntityStore::chain_sort order. GUARD (test rigs only): with no
+// grid every cell reads as a type-0 cell with a clear line.
+bool JusticeSystem::witness_sweep(CrimeEvent& ev, EntityStore& entities, const Entity& perp,
+                                  const CityGrid* grid, IRng& rng) const {
+    const auto get_type = [&](const Cell* c) -> int {
+        if (!c) return -1;
+        if (c->cls == CellClass::BusinessB &&
+            (c->master_col != 0xFFFF || c->master_row != 0xFFFF)) {
+            const Cell* m = grid->at(c->master_col, c->master_row);
+            return m ? static_cast<int>(m->type) : static_cast<int>(c->type);
+        }
+        return static_cast<int>(c->type);
+    };
+    const auto cell_at = [&](int x, int y) -> const Cell* {
+        if (!grid || x < 0 || y < 0) return nullptr;
+        return grid->at(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+    };
+    int cx = perp.fine_col, cy = perp.fine_row, csx = perp.sub_x, csy = perp.sub_y;
+    int radius = 5;
+    if (grid) {
+        const Cell* pc = cell_at(cx, cy);
+        if (!pc) return false;   // @0x4DBA85: no cell, the crime returned as it is
+        const int t = get_type(pc);
+        if (t == 0 || t == 12) {
+            radius = 5;
+        } else if (t == 1 || (t >= 3 && t <= 11)) {
+            radius = 3;
+            if (witness_door_) witness_door_(cx, cy, csx, csy, rng);
+        } else {
+            return true;   // type 2 / 13: the jumptable's default case, no sweep
+        }
+    }
+    const int g = (perp.gang >= 0 && perp.gang <= 3) ? perp.gang : -1;
+    if (g < 0) return true;   // both getters read 0 for g >= 4: 0 - 0 never passes > 64
+
+    auto& all = entities.all_mutable();
+    // The +0x64 bit 0x10000 (reduction above).
+    std::vector<std::uint8_t> listed(all.size() + 1, 0);
+    for (const CrimeEvent& c : crimes_)
+        for (std::uint32_t w1 : c.witnesses)
+            if (w1 > 0 && w1 <= all.size()) listed[w1] = 1;
+    for (std::uint32_t w1 : ev.witnesses)
+        if (w1 > 0 && w1 <= all.size()) listed[w1] = 1;
+
+    // The civilians on the cells of the square, per cell, in chain order.
+    std::vector<std::vector<std::size_t>> on_cell(
+        static_cast<std::size_t>((2 * radius + 1) * (2 * radius + 1)));
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const Entity& w = all[i];
+        if (w.kind != EntityKind::Person || !w.on_map() || w.raw_tag != 16) continue;
+        const int dx = static_cast<int>(w.fine_col) - cx;
+        const int dy = static_cast<int>(w.fine_row) - cy;
+        if (dx < -radius || dx > radius || dy < -radius || dy > radius) continue;
+        on_cell[static_cast<std::size_t>((dy + radius) * (2 * radius + 1) + (dx + radius))]
+            .push_back(i);
+    }
+    for (auto& v : on_cell)
+        if (v.size() > 1) entities.chain_sort(v);
+
+    const auto visit = [&](int x, int y) -> bool {
+        if (std::abs(x - cx) > radius || std::abs(y - cy) > radius) return false;
+        const Cell* vc = cell_at(x, y);
+        if (grid && !vc) return true;
+        const bool building = grid && get_type(vc) != 0;
+        if (building && (x != cx || y != cy)) return true;
+        for (std::size_t i : on_cell[static_cast<std::size_t>((y - cy + radius) * (2 * radius + 1) +
+                                                              (x - cx + radius))]) {
+            const Entity& w = all[i];
+            const std::uint32_t w1 = static_cast<std::uint32_t>(i) + 1;
+            if (listed[w1]) continue;
+            if (!building && grid &&
+                !los_clear(*grid, w.fine_col, w.fine_row, w.sub_x, w.sub_y, cx, cy, csx, csy))
+                continue;
+            const int h = w.attitude_hostility[static_cast<std::size_t>(g)];
+            const int f = w.attitude_fear[static_cast<std::size_t>(g)];
+            if (h - f <= 64) continue;
+            if (ev.witnesses.size() >= static_cast<std::size_t>(kMaxWitnesses)) continue;
+            ev.witnesses.push_back(w1);       // 0x723AC0
+            ev.suspicion += ev.suspicion / 4;
+            listed[w1] = 1;
+        }
+        return true;
+    };
+
+    // 0x60AD60 (core/map/ring_walk.h; its hit = the visitor's 0 return, which stops the walk).
+    const int bw = grid ? static_cast<int>(grid->fine_width()) : 1 << 20;
+    const int bh = grid ? static_cast<int>(grid->fine_height()) : 1 << 20;
+    ring_walk(cx, cy, bw, bh, [&](int x, int y) { return !visit(x, y); });
+    return true;
+}
+
 bool JusticeSystem::assign_investigator(std::uint32_t serial, int skill) {
     CrimeEvent* c = find_by_serial(serial);
     if (!c || c->state != CrimeState::Pending) return false;
     c->state = CrimeState::Investigating;
     c->investigator_skill = skill < 0 ? 0 : (skill > 255 ? 255 : skill);
+    if (c->owner == 1) {
+        // An F.B.I. crime is worked by a detail record (FbiState::details). This hook
+        // drafts one that never came from the pool (the World's openers draw from the pool,
+        // fbi_weekly_plan); its agent joins the pool tail when the detail disbands.
+        FbiAgent a;
+        a.quartet[0] = static_cast<std::uint8_t>(c->investigator_skill);
+        const std::uint32_t id = fbi_.mint_detail_id();
+        fbi_.details.push_back(FbiDetailRec{id, c->serial, a});
+        c->investigator_index1 = id;
+    }
     const data::CrimeRow rowdef = row_for(c->order_type);
     c->investigation_weeks =
         rowdef.investigation > 0 ? rowdef.investigation : 4;
@@ -483,8 +639,9 @@ void JusticeSystem::mark_suspect_captured(std::uint32_t suspect_index1) {
 // - each suspect of v2 with an employer (+0x74) loses bit 7, is released
 //   from his gang (0x40819D), gets his faction bits back and leaves the reserve
 //   city+0x124. The caller does that from the returned list.
-// Reductions: a suspect's faction is his gang, or 15 for a person of none (the
-// precedent of CrimeEvent::gang, 0x723A10); the dockets are crimes_ in vector order,
+// 0x460120 leaves +0x84 = 0x2000F. 0x5D1FB0 leaves those low bits alone:
+// a gangless suspect starts at 15. REDUCTION: nonstock authored factions 4..14
+// are not retained by the loader. The dockets are crimes_ in vector order,
 // split by owner; the court record's event is found by serial (find_by_serial, as the
 // court pass does); the recode's per-crime favor bytes and tip age are recode state,
 // not in the 0x48-byte event, and start clear on the copy.
@@ -676,6 +833,36 @@ void JusticeSystem::prisoner_pass(EntityStore& entities,
         }
         // Hold: stays in custody (re-placed at the HQ in the original).
     }
+    // Lane squads r4 (5): a gang command on the station list stands on
+    // the map (0x5D1E50), so he is no custody prisoner; the walk takes him with the same rules:
+    // not wanted, or wanted with no police docket crime naming him -> 0x80 (and 0x40) clear, off
+    // the list and home (a class 30 has no +0x74: his own +720, the gang's HQ); wanted and named
+    // -> he stays listed and held. A dead man leaves the list.
+    std::vector<std::uint32_t> keep;
+    for (const std::uint32_t idx1 : police_commands_) {
+        if (idx1 == 0 || idx1 > all.size()) continue;
+        Entity& e = all[idx1 - 1];
+        if (!e.alive) continue;
+        if (e.wanted && police_docket_crime(idx1) != 0) {
+            keep.push_back(idx1);
+            continue;
+        }
+        e.wanted = false;
+        e.arrested = false;
+        e.held_standing = false;
+        e.held_by1 = 0;
+        if (gangs && e.gang >= 0 && static_cast<std::size_t>(e.gang) < gangs->size()) {
+            const GangDef& gd = (*gangs)[static_cast<std::size_t>(e.gang)];
+            if (gd.hq_col >= 0) {
+                e.fine_col = static_cast<std::uint16_t>(gd.hq_col);
+                e.fine_row = static_cast<std::uint16_t>(gd.hq_row);
+            }
+        }
+        out.fbi_sent_home.push_back(idx1);   // the World re-seats a set-down man (vt+4)
+        ++out.releases;
+        JUS_TRACE("jus: police-held command idx1=%u released", idx1);
+    }
+    police_commands_ = std::move(keep);
 }
 
 // Stage 3 (O4) + the F.B.I. weekly 0x4F4340's
@@ -861,6 +1048,63 @@ bool JusticeSystem::squeal_check(CrimeEvent& c, EntityStore& entities) {
     return !all_held;
 }
 
+// 0x723E50 (thunk 0x407284), the racket
+// crimes' own weekly arm, which 0x723DA0 runs for kinds 44..57 (@0x723DE0) before 0x723FC0:
+//  - the crime's cell (0x402851 on its +0 / +2) must be an illegal premises (GetType vt+0x20 ==
+//    2) whose type byte +0x54 matches the kind: 1 -> 46, 2 -> 47, 4 -> 50, 6 -> 52, 7 -> 53,
+//    8 -> 49, 9 -> 54, 0x0B -> 56, 0x0C -> 57, 0x0E -> 55; anything else (no cell,
+//    another type, types 0 / 3 / 5 / 10 / 13, so kinds 44, 45, 48 and 51 always) writes
+//    +0x28 := 1 and state 3 (LABEL_23);
+//  - then a state-2 crime whose +0x2C is null or not alive (+0x24 & 0x38000000) goes back to
+//    state 1; any other state steps +0x28 down while it is non-zero, and at 0 drops
+//    ("Dropped a crime event, no more time": +0x28 := 1, state 3).
+// 0x723FC0 then runs on the crime (its own case 3 / LABEL_143 step), so outside state 2 the
+// byte counts down twice a weekly.
+void JusticeSystem::racket_crime_weekly(CrimeEvent& c, const EntityStore& entities,
+                                        JusticeWeekly& out) const {
+    bool held = false;
+    const Cell* cell = grid_ ? grid_->at(c.col, c.row) : nullptr;
+    int type = cell ? static_cast<int>(cell->type) : -1;
+    if (cell && cell->cls == CellClass::BusinessB &&
+        (cell->master_col != 0xFFFF || cell->master_row != 0xFFFF)) {
+        // GetType on a part answers its master's (0x6B79A0); the +0x54 byte is the cell's own.
+        const Cell* m = grid_->at(cell->master_col, cell->master_row);
+        type = m ? static_cast<int>(m->type) : type;
+    }
+    if (type == 2 && cell->premises) {
+        int want = -1;
+        switch (cell->premises->ill_type) {
+            case 0x01: want = 46; break;
+            case 0x02: want = 47; break;
+            case 0x04: want = 50; break;
+            case 0x06: want = 52; break;
+            case 0x07: want = 53; break;
+            case 0x08: want = 49; break;
+            case 0x09: want = 54; break;
+            case 0x0B: want = 56; break;
+            case 0x0C: want = 57; break;
+            case 0x0E: want = 55; break;
+            default: break;
+        }
+        held = want == static_cast<int>(c.order_type);
+    }
+    if (!held) {   // LABEL_23
+        if (c.state != CrimeState::Dropped) ++out.dropped;
+        c.grace = 1;
+        c.state = CrimeState::Dropped;
+    }
+    if (c.state == CrimeState::Investigating) {
+        if (investigator_lost(c, entities)) c.state = CrimeState::Pending;
+    } else if ((c.grace & 0xFF) != 0) {
+        c.grace = (c.grace - 1) & 0xFF;
+    } else {
+        JUS_TRACE("jus: crime #%u dropped, no more time", c.serial);
+        ++out.dropped;
+        c.grace = 1;
+        c.state = CrimeState::Dropped;
+    }
+}
+
 // 0x723FC0 CrimeEvent_CourtPipeline (docket-pass service for states 2/4/5).
 void JusticeSystem::court_pipeline(CrimeEvent& c, EntityStore& entities,
                                    IRng& rng, JusticeWeekly& out) {
@@ -874,6 +1118,37 @@ void JusticeSystem::court_pipeline(CrimeEvent& c, EntityStore& entities,
                                     }),
                      c.suspects.end());
 
+    // 0x723DA0 -> 0x724770, before the kind switch.
+    // A witness does not hold a body. Remove one slot at a time,
+    // rechecking the shifted entry and truncating each fifth separately.
+    const auto gone = [&](std::uint32_t i1) {
+        return !i1 || i1 > all.size() || !all[i1 - 1].alive || all[i1 - 1].burning;
+    };
+    for (std::size_t i = 0; i < c.witnesses.size();) {
+        const auto w1 = c.witnesses[i];
+        if (gone(w1)) strike_witness_723BB0(c, w1, &all);
+        else ++i;
+    }
+    // 0x724770. +44 alone is retained by a reference count.
+    // The FBI uses a separate detail ID, never a person index.
+    if (!c.owner && c.investigator_index1 && gone(c.investigator_index1)) {
+        c.investigator_index1 = 0;
+        c.investigator_skill = -1;
+    }
+    if (gone(c.judge_index1)) c.judge_index1 = 0;
+    if (gone(c.attorney_index1)) c.attorney_index1 = 0;
+    if (c.state == CrimeState::Investigating && investigator_lost(c, entities))
+        c.state = CrimeState::Pending;
+
+    // 0x724770 @0x724836-@0x7248xx walks the jury (+0x3C, count +0x38) and removes a
+    // juror whose life state (+0x24 & 0x38000000) is not normal, clearing his 0x8000 (a state-3
+    // limbo object is looked up again by its +0x40 id and dropped when it is gone). A keeper whose
+    // cell no longer holds one (killed, or sold and re-made: the cell then carries a new object under
+    // another id) leaves the jury the same way.
+    c.jurors.erase(std::remove_if(c.jurors.begin(), c.jurors.end(),
+                                  [&](std::uint32_t j1) { return !juror_seated_ok(j1); }),
+                   c.jurors.end());
+
     // The crime weekly 0x723DA0 (thunk 0x404F2A, from the
     // police weekly @0x56E36D / @0x56E249 and the F.B.I.'s @0x4F4A06 / @0x4F4B01) steps the
     // decay bits (docket_pass) and runs the 0x724770 prune (thunk 0x407013, above) for every
@@ -883,11 +1158,9 @@ void JusticeSystem::court_pipeline(CrimeEvent& c, EntityStore& entities,
     // clear -> state 1). Every recode filing (file_crime's order kinds, the tax and leader
     // raids, the F.B.I. racket rows 45-60) is of a weekly kind, so live play never reaches
     // this; a save or fixture can.
-    if (!crime_kind_weekly(c.order_type)) {
-        if (c.state == CrimeState::Investigating && c.investigator_skill < 0)
-            c.state = CrimeState::Pending;
-        return;
-    }
+    if (!crime_kind_weekly(c.order_type)) return;
+    // Kinds 44-57 take 0x723E50 first (0x407284 @0x723DE0).
+    if (c.order_type >= 44 && c.order_type <= 57) racket_crime_weekly(c, entities, out);
 
     // 0x723FC0 head (lane LAW2): a crime not dropped whose +0x44 victim is one
     // of its own suspects is dropped (+0x28 := 1, state 3), with no refund and no log line
@@ -933,32 +1206,15 @@ void JusticeSystem::court_pipeline(CrimeEvent& c, EntityStore& entities,
         }
     };
 
-    // Least-loaded judge (tag 21) / attorney (tag 22) picks — load
-    // = live court crimes naming them (the +0x70 caseload dwords).
+    // (3): the judge / D.A. picks read and bump the caseload dwords (pick_official).
     const auto least_loaded = [&](std::uint8_t tag) -> std::uint32_t {
-        std::uint32_t best = 0;
-        int best_load = 1 << 30;
-        for (std::size_t i = 0; i < all.size(); ++i) {
-            const Entity& p = all[i];
-            if (p.kind != EntityKind::Person || !p.alive ||
-                p.raw_tag != tag)
-                continue;
-            const std::uint32_t idx1 = static_cast<std::uint32_t>(i) + 1;
-            int load = 0;
-            for (const CrimeEvent& o : crimes_)
-                if (o.state == CrimeState::InCourt &&
-                    (o.judge_index1 == idx1 ||
-                     o.attorney_index1 == idx1))
-                    ++load;
-            if (load < best_load) { best_load = load; best = idx1; }
-        }
-        return best;
+        return pick_official(entities, tag, c.gang);
     };
 
     switch (c.state) {
         case CrimeState::Investigating: {
             // Investigator missing/dead -> pending again (04 §5 state 2).
-            if (c.investigator_skill < 0) {
+            if (investigator_lost(c, entities)) {
                 c.state = CrimeState::Pending;
                 break;
             }
@@ -988,22 +1244,16 @@ void JusticeSystem::court_pipeline(CrimeEvent& c, EntityStore& entities,
             }
             // Seat jurors up to 12 (0x723FC0 LABEL_31-LABEL_51, lane LAW2): each seat draws
             // rand % count (0x408D96(0x236), count = the pool list's +0x288) and walks the
-            // list forward from there, wrapping, to the first person not busy (+0x24 & 0x8000,
-            // set by the seat 0x723C40); a full lap of busy persons ends the seating. The
-            // pool is retail's city+0x27C; the recode's is the live tag-16 civilians (tag-15
-            // markers are not persons here), busy = seated on this or another live case.
+            // list forward from there, wrapping, to the first keeper not busy (+0x24 & 0x8000,
+            // set by the seat 0x723C40); a full lap of busy keepers ends the seating. The
+            // pool is retail's city+0x27C, the class-15 keepers (juror_pool
+            // retired the tag-16 civilians), busy = seated on this or another live case.
             // A short jury does not open court: LABEL_54's `+0x28 && jurors == 12` fails and
             // the crime drops "couldn't arrest anyone" with the refund. (The recode padded
             // the bench with default jurors, sentinel 0.)
             if (static_cast<int>(c.jurors.size()) < kJurorTarget) {
-                std::vector<std::uint32_t> pool;
-                for (std::size_t i = 0; i < all.size(); ++i) {
-                    const Entity& p = all[i];
-                    if (p.kind != EntityKind::Person || !p.alive ||
-                        p.raw_tag != 16 || p.custody)
-                        continue;
-                    pool.push_back(static_cast<std::uint32_t>(i) + 1);
-                }
+                // The pool is the class-15 keepers' cells (juror_pool).
+                const std::vector<std::uint32_t> pool = juror_pool();
                 const auto busy = [&](std::uint32_t idx1) {
                     if (std::find(c.jurors.begin(), c.jurors.end(), idx1) != c.jurors.end())
                         return true;
@@ -1173,55 +1423,127 @@ void JusticeSystem::court_pipeline(CrimeEvent& c, EntityStore& entities,
 void JusticeSystem::police_investigation_weekly(EntityStore& entities, JusticeWeekly& out,
                                                 IRng& rng) {
     auto& all = entities.all_mutable();
-    for (CrimeEvent& c : crimes_) {
-        if (c.owner != 0 || c.state != CrimeState::Investigating) continue;
-        if (c.investigator_skill < 0) continue;   // no squad: 0x723FC0 case 2 reverts it
-        int faction = 15;
-        if (!c.suspects.empty()) {
-            const std::uint32_t s1 = c.suspects.front();
-            if (s1 > 0 && s1 <= all.size()) {
-                const int g = all[s1 - 1].gang;
-                faction = (g >= 0 && g <= 3) ? g : 15;
-            }
+    // (0x56D5E0 @0x56D922-@0x56DB9B over +0x158, list order; 0x7425E0 @0x742FE4-@0x74325F):
+    // the arm runs per SQUAD. `+0xC0 == 0` -> disband. The crime's +0x2C not this squad -> state 3,
+    // +0x28 := 1. The squad on the crime's faction payroll (its own flag A bit, set after a
+    // lawyer employed the head; a fresh squad has it clear) -> "investigator on payroll", state 3.
+    // The squad's +0x70 is its head's. A squad persists while it holds a crime outside state 3.
+    for (const InvestigationSquadRef& ref : inv_squads_) {
+        const auto drop = [&](CrimeEvent& cr) {
+            cr.state = CrimeState::Dropped;
+            cr.grace = 1;   // +0x28 := 1
+            cr.investigator_skill = -1;
+            ++out.dropped;
+        };
+        CrimeEvent* cp = ref.crime_serial != 0 ? find_by_serial(ref.crime_serial) : nullptr;
+        if (cp && cp->owner != 0) cp = nullptr;
+        if (!cp || ref.head_index1 == 0 || ref.head_index1 > all.size()) {
+            out.investigation_disband.push_back(ref.head_index1);   // +0xC0 == 0: LABEL_178
+            continue;
         }
-        const int skill = c.investigator_skill & 0xFF;
-        const int skill4 = skill >> 2;   // `shr al, 2` on the u8
-        for (std::size_t j = 0; j < c.witnesses.size(); ++j) {
-            const std::uint32_t w1 = c.witnesses[j];
-            int hostility = 0, fear = 0;
-            if (faction < 4 && w1 > 0 && w1 <= all.size()) {
-                hostility = all[w1 - 1].attitude_hostility[static_cast<std::size_t>(faction)];
-                fear = all[w1 - 1].attitude_fear[static_cast<std::size_t>(faction)];
-            }
-            if (skill4 + hostility - fear > 0) {
-                c.witnesses.erase(c.witnesses.begin() + static_cast<std::ptrdiff_t>(j));
-                c.suspicion += c.suspicion / -5;           // 0x723BB0
-                c.suspicion = 20 * c.suspicion / 100;      // @0x7430DD-@0x7430EE
-            }
-        }
-        if (!c.witnesses.empty() &&
-            c.suspicion + static_cast<int>(rng.below(50)) + skill > 300) {
-            JUS_TRACE("jus: crime #%u solved by its squad", c.serial);
-            c.state = CrimeState::Solved;
-            if (c.order_type == 26 && c.victim_index1 > 0 && c.victim_index1 <= all.size() &&
-                is_police(all[c.victim_index1 - 1])) {
-                for (const std::uint32_t s1 : c.suspects) {
-                    if (s1 == 0 || s1 > all.size()) continue;
-                    Entity& s = all[s1 - 1];
-                    const unsigned v = s.cop_kills;
-                    s.cop_kills = static_cast<std::uint8_t>((v & 0xE0u) | ((v + 4u) & 0x1Fu));
+        CrimeEvent& c = *cp;
+        const Entity& head = all[ref.head_index1 - 1];
+        if (c.state == CrimeState::Investigating) {
+            if (c.investigator_index1 != ref.head_index1) {
+                JUS_TRACE("jus: crime #%u dropped, its +0x2C is not squad %u", c.serial,
+                          ref.head_index1);
+                drop(c);
+            } else {
+                int faction = 15;
+                if (!c.suspects.empty()) {
+                    const std::uint32_t s1 = c.suspects.front();
+                    if (s1 > 0 && s1 <= all.size()) {
+                        const int g = all[s1 - 1].gang;
+                        faction = (g >= 0 && g <= 3) ? g : 15;
+                    }
+                }
+                if (on_payroll_of(head, faction)) {
+                    JUS_TRACE("jus: crime #%u dropped, investigator on payroll", c.serial);
+                    drop(c);
+                } else {
+                    const int skill = head.police_stats[0];   // the squad's +0x70
+                    const int skill4 = skill >> 2;   // `shr al, 2` on the u8
+                    for (std::size_t j = 0; j < c.witnesses.size(); ++j) {
+                        const std::uint32_t w1 = c.witnesses[j];
+                        int hostility = 0, fear = 0;
+                        if (faction < 4 && w1 > 0 && w1 <= all.size()) {
+                            hostility =
+                                all[w1 - 1].attitude_hostility[static_cast<std::size_t>(faction)];
+                            fear = all[w1 - 1].attitude_fear[static_cast<std::size_t>(faction)];
+                        }
+                        if (skill4 + hostility - fear > 0) {
+                            (void)strike_witness_723BB0(c, w1, &all);   // 0x723BB0
+                            c.suspicion = 20 * c.suspicion / 100;      // @0x7430DD-@0x7430EE
+                        }   // j steps on after a removal too (@0x7430F1-@0x743108)
+                    }
+                    if (!c.witnesses.empty() &&
+                        c.suspicion + static_cast<int>(rng.below(50)) + skill > 300) {
+                        JUS_TRACE("jus: crime #%u solved by its squad", c.serial);
+                        c.state = CrimeState::Solved;
+                        if (c.order_type == 26 && c.victim_index1 > 0 &&
+                            c.victim_index1 <= all.size() && is_police(all[c.victim_index1 - 1])) {
+                            for (const std::uint32_t s1 : c.suspects) {
+                                if (s1 == 0 || s1 > all.size()) continue;
+                                Entity& s = all[s1 - 1];
+                                const unsigned v = s.cop_kills;
+                                s.cop_kills =
+                                    static_cast<std::uint8_t>((v & 0xE0u) | ((v + 4u) & 0x1Fu));
+                            }
+                        }
+                        c.grace = crime_window(c.order_type);
+                        ++out.squad_solved;
+                        out.investigation_disband.push_back(ref.head_index1);   // +0xC0 := 0
+                        continue;
+                    }
+                    if ((c.grace & 0xFF) == 0) {
+                        JUS_TRACE("jus: crime #%u dropped, no more time for investigation",
+                                  c.serial);
+                        drop(c);
+                    }
                 }
             }
-            c.grace = crime_window(c.order_type);
-            ++out.squad_solved;
-        } else if ((c.grace & 0xFF) == 0) {
-            JUS_TRACE("jus: crime #%u dropped, no more time for investigation", c.serial);
-            c.state = CrimeState::Dropped;
-            c.grace = 1;
-            c.investigator_skill = -1;
-            ++out.dropped;
         }
+        // a crime still set and not in state 3 -> the squad persists.
+        if (c.state == CrimeState::Dropped) out.investigation_disband.push_back(ref.head_index1);
     }
+}
+
+// (0x576B30 L38 -> 0x406979 -> 0x57E890, comparator 0x40394F -> 0x57A1E0): the police
+// docket (+0xF8) is sorted in place by the table byte_79D558[crime kind +6] (kinds 32.. read 0,
+// bytes 0x79D578..0x79D594), ascending: the pivot rand(0x272) % count stays in its equal class,
+// the inner arms rand(0x271) (retail_list_sort). The sorted police crimes take the slots the
+// police docket's crimes held in crimes_.
+void JusticeSystem::sort_police_docket(IRng& rng) {
+    static constexpr std::uint8_t kPriority[32] = {30, 10, 30, 0, 30, 7, 30, 8, 30, 30, 30,
+                                                   30, 12, 30, 11, 30, 30, 10, 9, 11, 6, 5,
+                                                   30, 1, 7, 3, 2, 8, 4, 30, 30, 12};
+    std::vector<std::size_t> slots;
+    for (std::size_t i = 0; i < crimes_.size(); ++i)
+        if (crimes_[i].owner == 0) slots.push_back(i);
+    if (slots.size() < 2) return;
+    const auto prio = [&](std::size_t slot) {
+        const unsigned k = crimes_[slot].order_type;
+        return k < 32 ? static_cast<int>(kPriority[k]) : 0;
+    };
+    std::vector<std::size_t> order = slots;
+    retail_list_sort(
+        order,
+        [&](std::size_t pivot, std::size_t e) {   // 0x57A1E0: -1 when the element's byte is greater
+            const int pe = prio(e), pp = prio(pivot);
+            return pe > pp ? -1 : (pe < pp ? 1 : 0);
+        },
+        &rng);
+    std::vector<CrimeEvent> sorted;
+    sorted.reserve(order.size());
+    for (const std::size_t o : order) sorted.push_back(std::move(crimes_[o]));
+    for (std::size_t k = 0; k < slots.size(); ++k) crimes_[slots[k]] = std::move(sorted[k]);
+}
+
+bool JusticeSystem::investigator_lost(const CrimeEvent& c, const EntityStore& entities) const {
+    if (c.owner != 0) return c.investigator_skill < 0;
+    // 0x723FC0 case 2: +0x2C null, or its life state (+0x24 & 0x38000000) not clear.
+    if (c.investigator_index1 == 0 || c.investigator_index1 > entities.size()) return true;
+    return !entities.all()[c.investigator_index1 - 1].alive;
 }
 
 // Both dockets delete a crime that sat out its state-3
@@ -1250,6 +1572,25 @@ void JusticeSystem::release_dropped_suspects(const CrimeEvent& c, EntityStore& e
         }
 }
 
+// (round 11): the crime cell's test shared by the F.B.I. docket (0x4F5AE0 @0x4F5E57-
+// @0x4F5E6D) and the detail's roll (0x580360 @0x580E08): the cell 0x664D50(+0, +2) must
+// answer GetType (vt+0x20) == 2, then its occupier (vt+0xA8) must be non-null. Nothing reads the
+// premises or its ill_type: the capture 2026-12-17 (capprobe IPREM, runs A + B: 118 tests on 19 cells,
+// every one vtable 0x781600, cell+7 = 2, vt+0x20 = 2; none a front type 3 / 9) shows the cell the
+// test reads is a building cell. A part forwards vt+0x20 / vt+0xA8 to its master (0x6B79A0, as the
+// fire port reads them). Returns the cell whose runner is the occupier, or null (gate failed).
+static const Cell* crime_building_cell_(const CityGrid* grid, const CrimeEvent& c) {
+    if (!grid) return nullptr;
+    const Cell* cell = grid->at(c.col, c.row);
+    if (!cell) return nullptr;
+    if (cell->cls == CellClass::BusinessB &&
+        (cell->master_col != 0xFFFF || cell->master_row != 0xFFFF)) {
+        const Cell* m = grid->at(cell->master_col, cell->master_row);
+        if (m) cell = m;
+    }
+    return cell->type == 2 ? cell : nullptr;
+}
+
 // Who solves an F.B.I. crime. The F.B.I. opener
 // 0x4F6BC0 draws a pool agent (rand(0x158) % count), copies him into a 0xC8 detail (0x585A80 over
 // the person copy, class 20), gives it a goal 33 and links the crime (+0xBC / +0x2C, state 2).
@@ -1271,58 +1612,133 @@ void JusticeSystem::release_dropped_suspects(const CrimeEvent& c, EntityStore& e
 //  - else with +0x28 at 0 -> "Dropped a crime event, investigation out of time", +0x28 := 1,
 //    state 3 (@0x580FAA-@0x581002).
 // A crime left in state 3 or solved disbands the detail (LABEL_183).
-// Reductions (named): the detail is the recode's investigator_skill (128, open_investigation's
-// stand-in for the drawn agent's +0x70: the F.B.I. agent pool and its draw are not modelled);
-// the illegal-premises test is the recode's premises with an ill_type (as fbi_weekly_plan's
-// kind >= 44 branch), the occupier the cell's live runner, and a faction outside 0..3 reads
-// pressure 0; the +0x2C test.
+// The detail is the pool agent the opener drew (FbiState::details, list order); the
+// roll reads his +0x70, kept on the crime as investigator_skill (>= 0 while a detail works it).
+// The walk is the details' list order (0x4F4340 @0x4F4618), not the crimes'. A detail whose crime
+// is gone, dropped by another path or past Investigating disbands (LABEL_183): the agent returns
+// at the pool tail with only +0x70 / +0x73 kept (0x427F20), no immediate return at a docket
+// deletion (the detail finds the crime gone at its next weekly).
+// (round 11): the cell test is the capture's building cell (cell type 2 = vt+0x20,
+// crime_building_cell_), no longer the recode's "premises with an ill_type".
+// Reductions (named): the occupier is the cell's live runner, and a faction outside 0..31 reads
+// pressure 0 (retail indexes force +0x190 by the manager's +0x84 & 0x1F, the recode keeps 4);
+// the +0x2C test. CHOICE: a solved crime keeps the solver's
+// investigator_skill (the court's squeal read, squeal_check, takes it as before; what retail's
+// crime +0x2C holds once the detail is gone is not settled), a dropped one resets it to -1.
 void JusticeSystem::fbi_investigation_weekly(EntityStore& entities, JusticeWeekly& out,
                                              IRng& rng) {
     auto& all = entities.all_mutable();
-    for (CrimeEvent& c : crimes_) {
-        if (c.owner != 1 || c.state != CrimeState::Investigating) continue;
-        if (c.investigator_skill < 0) continue;   // no detail: 0x723FC0 case 2 reverts it
-        const int skill = c.investigator_skill & 0xFF;
-        bool solved = false;
-        if (c.order_type < 0x2C) {
-            solved = c.suspicion + skill + static_cast<int>(rng.below(32)) > 255;
-        } else if (grid_) {
-            const Cell* cell = grid_->at(c.col, c.row);
-            if (cell && cell->premises && cell->premises->ill_type <= 14 &&
-                cell->runner_entity != 0 && cell->runner_entity <= all.size()) {
-                const Entity& mgr = all[cell->runner_entity - 1];
-                if (mgr.alive && mgr.raw_tag == 28) {
-                    const int mg = mgr.gang;
-                    const int press =
-                        (mg >= 0 && mg < 4) ? fbi_.pressure[static_cast<std::size_t>(mg)] : 0;
-                    solved = c.suspicion + skill + press >
-                             static_cast<int>(mgr.organisation) +
-                                 static_cast<int>(mgr.business) + 180;
-                }
+    for (std::size_t di = 0; di < fbi_.details.size();) {
+        // 0x580360 @0x580380: the detail's own 0x5D1EC0 first (the home gate, one draw or more).
+        if (fbi_agent_weekly_) fbi_agent_weekly_(fbi_.details[di].agent, rng);
+        if (fbi_.details[di].raid) {
+            // A raid detail (0x4F6ED0). 0x580360 @: each man's
+            // vt+0x50 (0x5D1EC0) after the detail's own. It stays while its raid is out (its order
+            // +0x54 not done); once it is done the detail disbands (@: no order): the
+            // lead agent goes back at the pool tail (0x427F20, +0x70 / +0x73 kept), then each man
+            // takes one more weekly (@) and follows, unchanged (+0x71 / +0x72 kept).
+            // (b): a detail that still holds a goal does not wait either. After
+            // the no-order test (@) 0x580360 clears the goal's work list (0x407FD1 =
+            // 0x5631B0, @L453) and tests the goal's type byte (+0x10, the goal type: 10 the car, 0x15
+            // the raid, 0x20 the escort, 0x1A the kill, 0x21 the investigation) against 33
+            // (@L455): anything but an investigation disbands at once, the same disband as the
+            // no-goal one (@: the lead copied back to the pool tail, each man's weekly and
+            // back to the pool, the car and the detail deleted). A raid detail never reaches the
+            // crime arm (@); round 5's "still out waits / mismatch arm" read was wrong. The
+            // visible squad is the detail's agents, now gone: dissolved and retired (fbi_raid_release_).
+            FbiDetailRec& rd = fbi_.details[di];
+            if (fbi_agent_weekly_)
+                for (FbiAgent& m : rd.men) fbi_agent_weekly_(m, rng);
+            if (fbi_raid_release_) fbi_raid_release_(rd);
+            FbiAgent back = rd.agent;
+            fbi_agent_copy_quartet(back);
+            fbi_.pool.push_back(back);
+            for (FbiAgent& m : rd.men) {
+                if (fbi_agent_weekly_) fbi_agent_weekly_(m, rng);
+                fbi_.pool.push_back(m);
             }
+            fbi_.details.erase(fbi_.details.begin() + static_cast<std::ptrdiff_t>(di));
+            if (di > 0) break;   // GX10: the same list remover (0x4F4340 @0x4F4618)
+            continue;
         }
-        if (solved) {
-            JUS_TRACE("jus: F.B.I. crime #%u solved by its detail", c.serial);
-            c.state = CrimeState::Solved;
-            if (c.order_type == 26 && c.victim_index1 > 0 && c.victim_index1 <= all.size() &&
-                is_police(all[c.victim_index1 - 1])) {
-                for (const std::uint32_t s1 : c.suspects) {
-                    if (s1 == 0 || s1 > all.size()) continue;
-                    Entity& s = all[s1 - 1];
-                    const unsigned v = s.cop_kills;
-                    s.cop_kills = static_cast<std::uint8_t>((v & 0xE0u) | ((v + 4u) & 0x1Fu));
-                }
-            }
-            c.grace = crime_window(c.order_type);
-            ++out.fbi_solved;
-        } else if ((c.grace & 0xFF) == 0) {
-            JUS_TRACE("jus: F.B.I. crime #%u dropped, investigation out of time", c.serial);
-            c.state = CrimeState::Dropped;
-            c.grace = 1;
-            c.investigator_skill = -1;
+        CrimeEvent* cp = find_by_serial(fbi_.details[di].crime_serial);
+        // @0x580DD2-@0x580DE6: a crime whose +0x2C names another object is dropped.
+        if (cp && cp->owner == 1 && cp->state == CrimeState::Investigating &&
+            cp->investigator_skill >= 0 && cp->investigator_index1 != fbi_.details[di].id) {
+            JUS_TRACE("jus: F.B.I. crime #%u dropped, its +0x2C is not the detail", cp->serial);
+            cp->state = CrimeState::Dropped;
+            cp->grace = 1;
+            cp->investigator_skill = -1;
             ++out.dropped;
+            cp = nullptr;
+        } else if (cp && cp->owner == 1 && cp->state == CrimeState::Investigating &&
+            cp->investigator_skill >= 0) {
+            CrimeEvent& c = *cp;
+            const int skill = c.investigator_skill & 0xFF;
+            bool solved = false;
+            if (c.order_type < 0x2C) {
+                solved = c.suspicion + skill + static_cast<int>(rng.below(32)) > 255;
+            } else if (grid_) {
+                const Cell* cell = crime_building_cell_(grid_, c);
+                if (cell && cell->runner_entity != 0 && cell->runner_entity <= all.size()) {
+                    const Entity& mgr = all[cell->runner_entity - 1];
+                    if (mgr.alive && mgr.raw_tag == 28) {
+                        const int mg = mgr.gang;
+                        const int press = (mg >= 0 && mg < 4)
+                                              ? fbi_.pressure[static_cast<std::size_t>(mg)]
+                                              : 0;
+                        solved = c.suspicion + skill + press >
+                                 static_cast<int>(mgr.organisation) +
+                                     static_cast<int>(mgr.business) + 180;
+                    }
+                }
+            }
+            if (solved) {
+                JUS_TRACE("jus: F.B.I. crime #%u solved by its detail", c.serial);
+                c.state = CrimeState::Solved;
+                if (c.order_type == 26 && c.victim_index1 > 0 && c.victim_index1 <= all.size() &&
+                    is_police(all[c.victim_index1 - 1])) {
+                    for (const std::uint32_t s1 : c.suspects) {
+                        if (s1 == 0 || s1 > all.size()) continue;
+                        Entity& s = all[s1 - 1];
+                        const unsigned v = s.cop_kills;
+                        s.cop_kills = static_cast<std::uint8_t>((v & 0xE0u) | ((v + 4u) & 0x1Fu));
+                    }
+                }
+                c.grace = crime_window(c.order_type);
+                ++out.fbi_solved;
+            } else if ((c.grace & 0xFF) == 0) {
+                JUS_TRACE("jus: F.B.I. crime #%u dropped, investigation out of time", c.serial);
+                c.state = CrimeState::Dropped;
+                c.grace = 1;
+                c.investigator_skill = -1;
+                ++out.dropped;
+            }
+            if (c.state == CrimeState::Investigating) {   // still working it
+                ++di;
+                continue;
+            }
+        } else if (cp && cp->owner == 1 && cp->state == CrimeState::Dropped) {
+            cp->investigator_skill = -1;
         }
+        // LABEL_183: the detail disbands; the agent goes back at the pool tail (0x427F20).
+        FbiAgent back = fbi_.details[di].agent;
+        fbi_agent_copy_quartet(back);
+        fbi_.pool.push_back(back);
+        fbi_.details.erase(fbi_.details.begin() + static_cast<std::ptrdiff_t>(di));
+        // GX10 (0x4F4340 @0x4F4618): the F.B.I. list's remover recycles the node with its next
+        // pointer zeroed, and the walk reads the next node from that cached node: after a detail
+        // that is not the list head dissolves the walk ends, so the later details take no weekly
+        // this week. A head that dissolves leaves the new head current, and the walk goes on.
+        if (di > 0) break;
     }
+}
+
+// The pool's weekly, 0x4F4340 @0x4F464F-@0x4F46CE: every pool agent's vt+0x50 = 0x5D1EC0
+// in pool order, after the details' weeklies and before the custody walk.
+void JusticeSystem::fbi_pool_weekly(IRng& rng) {
+    if (!fbi_agent_weekly_) return;
+    for (FbiAgent& a : fbi_.pool) fbi_agent_weekly_(a, rng);
 }
 
 // 04 §4 step 9 / §8 step 5: the crime docket pass for one owner.
@@ -1546,15 +1962,40 @@ void JusticeSystem::fbi_weekly_plan(EntityStore& entities,
     // pool is empty). Solved/court crimes keep their suspects on the wanted
     // rolls (the raid squads flag every occupant — folded to suspects); the
     // state-4 raid arm for the racket rows is World::run_police_raids.
+    // 0x4F6BC0. An empty pool (count +0xE4 <= 0, @0x4F6BDD) returns with nothing drawn
+    // or written: the crime stays Pending and is tried again next week. Else idx = rand(0x158) %
+    // count (@0x4F6BEE), the agent leaves the pool, a detail takes his +0x70 / +0x73 (0x585A80),
+    // links the crime (+0xBC / +0x2C) and the crime goes to state 2.
     const auto open_investigation = [&](CrimeEvent& c) {
+        if (fbi_.pool.empty()) return;
+        const std::size_t idx = rng.below(static_cast<std::uint32_t>(fbi_.pool.size()));
+        FbiAgent a = fbi_.pool[idx];
+        fbi_.pool.erase(fbi_.pool.begin() + static_cast<std::ptrdiff_t>(idx));
+        fbi_agent_copy_quartet(a);
+        const std::uint32_t id = fbi_.mint_detail_id();
+        fbi_.details.push_back(FbiDetailRec{id, c.serial, a});
         c.state = CrimeState::Investigating;
-        c.investigator_skill = 128;   // FBI agent interrogators
+        c.investigator_index1 = id;            // crime +0x2C := detail (@0x4F6E60-@0x4F6E8A)
+        c.investigator_skill = a.quartet[0];   // the detail's +0x70
         const data::CrimeRow rowdef = row_for(c.order_type);
         c.investigation_weeks =
             rowdef.investigation > 0 ? rowdef.investigation : 4;
     };
+    // D: 0x4F5AE0: a crime in state 4..7 whose +0x2C is
+    // null takes a random street detail while the F.B.I. holds any (+0xC4 > 0): rand(0x23C) %
+    // count (the idx-th node of +0xB8). The link is read by nothing else; the draw is the point.
+    // It runs per crime ahead of that crime's own dispatch (one loop), and again after the loop
+    // with rand(0x23D) for any crime that is still null (the first pass leaves none).
+    const auto link_street_detail = [&](CrimeEvent& c) {
+        if (c.owner != 1 || c.investigator_index1 != 0 || fbi_.details.empty()) return;
+        const int st = static_cast<int>(c.state);
+        if (st < 4 || st > 7) return;
+        const std::size_t idx = rng.below(static_cast<std::uint32_t>(fbi_.details.size()));
+        c.investigator_index1 = fbi_.details[idx].id;
+    };
     for (CrimeEvent& c : crimes_) {
         if (c.owner != 1) continue;
+        link_street_detail(c);
         if (c.state == CrimeState::Pending && c.investigator_skill < 0 &&
             c.order_type < 44) {
             if (c.suspicion + static_cast<int>(fbi_.zeal) +
@@ -1564,14 +2005,15 @@ void JusticeSystem::fbi_weekly_plan(EntityStore& entities,
         } else if (c.state == CrimeState::Pending &&
                    c.investigator_skill < 0 && grid_) {
             // The kind >= 44 racket branch (0x4F5AE0).
-            // The crime cell must be an illegal premises (vt+0x20 == 2 —
-            // the recode's premises-bearing cell) whose occupier (vt+0xA8 =
+            // The crime cell must be a building cell (vt+0x20 == 2) whose occupier (vt+0xA8 =
             // the stationed runner) is a tag-28 manager; then
             //   value + zeal + pressure[mgr+0x84 & 0x1F]
             //       > mgr+0xB5 Organisation + mgr+0xAF Business + 180.
-            const Cell* cell = grid_->at(c.col, c.row);
-            if (!cell || !cell->premises || cell->premises->ill_type > 14)
-                continue;
+            // (round 11): 0x4F5AE0 @0x4F5E57-@0x4F5E6D: the cell
+            // 0x664D50(+0, +2) non-null, vt+0x20 == 2 (a building cell, per the capture), vt+0xA8
+            // non-null, then the occupier's class (+10) 0x1C; no premises / ill_type is read.
+            const Cell* cell = crime_building_cell_(grid_, c);
+            if (!cell) continue;
             if (cell->runner_entity == 0 || cell->runner_entity > all.size())
                 continue;
             const Entity& mgr = all[cell->runner_entity - 1];
@@ -1584,26 +2026,47 @@ void JusticeSystem::fbi_weekly_plan(EntityStore& entities,
                 static_cast<int>(mgr.organisation) +
                     static_cast<int>(mgr.business) + 180)
                 open_investigation(c);
+        } else if (c.state == CrimeState::Solved && fbi_raid_dispatch_) {
+            // 0x4F5AE0 @L205: `(+0x28 & 0x1F) == 4` -> 0x4F6ED0 with the crime
+            // and nothing else (no kind, cell, premises or owner test), once per pass per crime, in
+            // docket order, after this crime's own street-detail link above.
+            fbi_raid_dispatch_(c, rng);
         }
-        if (c.state == CrimeState::Solved || c.state == CrimeState::InCourt)
-            for (std::uint32_t s1 : c.suspects)
-                if (s1 > 0 && s1 <= all.size()) all[s1 - 1].wanted = true;
+        // (round 4): the recode's fold "a Solved / InCourt crime's suspects are
+        // wanted" is retired. Retail flags the suspects at 0x723FC0 case 4 (the jury seating, above)
+        // and every tag 26..31 occupant of the crime's cell at the state-4 raid (0x4F5AE0 L205 ->
+        // 0x4F6ED0, World::run_police_raids / execute_police_raid).
     }
+
+    for (CrimeEvent& c : crimes_) link_street_detail(c);   // the second pass, rand(0x23D)
 
     // 4. Street flagging 0x4F5AE0 (@0x4F6088-@0x4F61B4), ONE draw
     // rand(0x23E) % 4 picks the start slot; for k = 0..3 slot (start + k) % 4's command lists
     // its men (0x6D93B0: never the command, never the +0x27C pool); each listed man with
     // (+0xA0 & 0x1F) > 10 takes arrest-on-sight with no draw, any other takes ONE draw
     // rand(0x23F) % 64 - wanted or not - and `draw + 200 < (i16) +0x7C` sets wanted. Reduction
-    // (named): the men are walked in store order, not 0x6D93B0's list order, and
-    // only live men are listed (retail's dead stay on the lists until the gang weekly).
+    // (named): only live men are listed (retail's dead stay on the lists until the gang weekly).
+    // The men are walked in the snapshot's order (World::gang_snapshot_6d93b0:
+    // the accountant, the lawyer, +0x13C, +0x15C, +0x1BC, the lieutenants' lists); a man the
+    // recode lists but the snapshot lacks follows in store order.
     {
         const int start = static_cast<int>(rng.below(4));
+        std::vector<std::size_t> seq;
+        std::vector<char> seen(all.size(), 0);
         for (int k = 0; k < 4; ++k) {
             const int g = (start + k) % 4;
-            for (std::size_t i = 0; i < all.size(); ++i) {
+            seq.clear();
+            std::fill(seen.begin(), seen.end(), static_cast<char>(0));
+            for (const std::uint32_t i : walk_order_[static_cast<std::size_t>(g)])
+                if (i < all.size() && !seen[i]) {
+                    seen[i] = 1;
+                    seq.push_back(i);
+                }
+            for (std::size_t i = 0; i < all.size(); ++i)
+                if (!seen[i]) seq.push_back(i);
+            for (const std::size_t i : seq) {
                 Entity& e = all[i];
-                if (!e.alive || !on_gang_lists(e, g) ||
+                if (!e.alive || !on_gang_lists(e, g, all) ||
                     is_gang_command(e, static_cast<std::uint32_t>(i + 1), &commands_))
                     continue;
                 if ((e.cop_kills & 0x1F) > 10) {   // the +0xA0 low-5 count
@@ -1646,8 +2109,7 @@ int JusticeSystem::verdict_roll(CourtCase& cc, CrimeEvent& crime,
 
     if (crime.jurors.empty()) return 3;
     int jury_sum = 0;
-    for (std::uint32_t j1 : crime.jurors)
-        if (j1 > 0 && j1 <= all.size()) jury_sum += hostility(all[j1 - 1]);
+    for (std::uint32_t j1 : crime.jurors) jury_sum += juror_hostility(j1, g);
     const int n = static_cast<int>(crime.jurors.size());
     const int jury_avg = (jury_sum + n - 1) / n;   // ceil
 
@@ -1658,7 +2120,7 @@ int JusticeSystem::verdict_roll(CourtCase& cc, CrimeEvent& crime,
         int best_load = 1 << 30;
         for (std::size_t i = 0; i < all.size(); ++i) {
             const Entity& p = all[i];
-            if (p.kind != EntityKind::Person || !p.alive || p.raw_tag != 21)
+            if (p.kind != EntityKind::Person || !p.alive || p.raw_tag != 21 || p.retired_judge)
                 continue;
             const std::uint32_t idx1 = static_cast<std::uint32_t>(i) + 1;
             int load = 0;
@@ -1679,24 +2141,12 @@ int JusticeSystem::verdict_roll(CourtCase& cc, CrimeEvent& crime,
     // (re)picked at roll time (retail seeds the pick (jurySum+n-1)%n and
     // bumps the +0x74 caseload; the recode keeps its least-loaded re-pick
     // shape — the same observable class), void when the pool is empty.
+    // (3): 0x484670: no D.A. -> 0x4017EE = 0x7252A0 (the D.A. list walk, least
+    // caseload sum, stops at 0) and ++his +0x74 word for the crime's gang.
     if (crime.attorney_index1 == 0 || crime.attorney_index1 > all.size() ||
         !all[crime.attorney_index1 - 1].alive) {
-        std::uint32_t best = 0;
-        int best_load = 1 << 30;
-        for (std::size_t i = 0; i < all.size(); ++i) {
-            const Entity& p = all[i];
-            if (p.kind != EntityKind::Person || !p.alive || p.raw_tag != 22)
-                continue;
-            const std::uint32_t idx1 = static_cast<std::uint32_t>(i) + 1;
-            int load = 0;
-            for (const CrimeEvent& o : crimes_)
-                if (o.state == CrimeState::InCourt &&
-                    o.attorney_index1 == idx1)
-                    ++load;
-            if (load < best_load) { best_load = load; best = idx1; }
-        }
-        crime.attorney_index1 = best;
-        if (best == 0) return 3;
+        crime.attorney_index1 = pick_official(entities, 22, crime.gang);
+        if (crime.attorney_index1 == 0) return 3;
     }
     const Entity& pros = all[crime.attorney_index1 - 1];
     // The authored/minted prosecutor skill (+0x70) rides Entity::stealth
@@ -1742,19 +2192,28 @@ void JusticeSystem::case_delete(CourtCase& cc, EntityStore& entities,
     CrimeEvent* crime = find_by_serial(cc.crime_serial);
     if (!crime) return;
     auto& all = entities.all_mutable();
-    for (std::uint32_t s1 : crime->suspects) {
-        if (s1 == 0 || s1 > all.size()) continue;
-        Entity& s = all[s1 - 1];
-        // (lane LAW2): every jailed-list suspect goes (vt+8), held or at large; the
-        // command was never put on the list (his latch only, 0x485030 LABEL_103).
-        if (!s.alive || !s.convicted || is_gang_command(s, s1, &commands_)) continue;
-        if (!s.custody) out.removed_at_large.push_back(s1);
-        s.alive = false;
-        s.custody = false;
-        s.convicted = false;
-        s.wanted = false;
-        s.arrested = false;
-        ++out.removed;
+    // GL2 (0x4849C0 @0x484B9D-@0x484BA0 + 0x723A60): each visited suspect leaves the crime's array
+    // by value (the tail slides down one) while the loop index keeps stepping, so every second
+    // suspect is never visited: he stays on the jailed list, alive and convicted.
+    for (std::size_t idx = 0; idx < crime->suspects.size(); ++idx) {
+        const std::uint32_t s1 = crime->suspects[idx];
+        if (s1 != 0 && s1 <= all.size()) {
+            Entity& s = all[s1 - 1];
+            // (lane LAW2): every jailed-list suspect goes (vt+8), held or at large; the
+            // command was never put on the list (his latch only, 0x485030 LABEL_103).
+            if (s.alive && s.convicted && !is_gang_command(s, s1, &commands_)) {
+                if (!s.custody) out.removed_at_large.push_back(s1);
+                s.alive = false;
+                s.custody = false;
+                s.convicted = false;
+                s.wanted = false;
+                s.arrested = false;
+                ++out.removed;
+            }
+        }
+        // 0x723A60: the first slot holding the value goes, the rest shift down.
+        const auto at = std::find(crime->suspects.begin(), crime->suspects.end(), s1);
+        if (at != crime->suspects.end()) crime->suspects.erase(at);
     }
 }
 
@@ -1839,7 +2298,7 @@ void JusticeSystem::court_case_sync(EntityStore& entities,
                         s.wanted = false;
                     }
                     ++out.acquittals;
-                } else if (cc.verdict == 2) {   // guilty
+                } else {   // guilty, or void (3): GL1, 0x485030 L177 tests only `verdict == 1`
                     // (lane LAW2): 0x485030 case 1's guilty arm walks EVERY
                     // suspect: one with an employer (+0x74, @0x485286) goes through the
                     // informant test, loses 0x80, leaves his gang (0x40819D = 0x6D87A0,
@@ -1999,7 +2458,9 @@ JusticeWeekly JusticeSystem::weekly_tick(EntityStore& entities,
     police_investigation_weekly(entities, out, rng); // 0x56D5E0 squads (0x7425E0)
     prisoner_pass(entities, gangs, out);             // 0x56D5E0 prisoner walk
     docket_pass(entities, /*owner=*/0, out, rng);    // 0x56D5E0 crime loop
+    if (fbi_detail_delivery_) fbi_detail_delivery_();   // 0x580360's captive delivery (the World's half)
     fbi_investigation_weekly(entities, out, rng);    // 0x4F4340 details (0x580360)
+    fbi_pool_weekly(rng);                            // 0x4F4340 @0x4F464F the pool (0x5D1EC0)
     fbi_custody_walk(entities, gangs, out);          // 0x4F4340 custody walk
     docket_pass(entities, /*owner=*/1, out, rng);    // 0x4F4340 crime loop
     fbi_weekly_plan(entities, gangs, out, rng);      // 0x4F5AE0
@@ -2018,10 +2479,35 @@ JusticeWeekly JusticeSystem::weekly_tick(EntityStore& entities,
     for (const Entity& e : entities.all()) {
         if (e.kind != EntityKind::Person || !e.alive) continue;
         if (e.custody) ++out.in_custody;
-        if (e.raw_tag == 21) ++out.judges;
+        if (e.raw_tag == 21 && !e.retired_judge) ++out.judges;
         if (e.raw_tag == 22) ++out.attorneys;
     }
     return out;
+}
+
+// (3): 0x723FC0 (judges, list city+0xE4) / (D.A.s, city+0x104):
+// best := 0, least := 9999; for each official in list order, a strictly smaller sum of his four
+// caseload dwords takes him; the walk stops once the least is 0 (`while (v72 && v71)`); then
+// `++(+0x70 / +0x74 + 4 * crime +0x40)`. The lists are the store's officials of the tag in order
+// (seeded, then the weekly top-ups appended). A +0x40 of 15 (no suspect gang) indexes past the
+// four words into another field of the record (+0xAC / +0xB0): that write has no recode
+// counterpart and is not modelled.
+std::uint32_t JusticeSystem::pick_official(EntityStore& entities, std::uint8_t tag, int gang) {
+    auto& all = entities.all_mutable();
+    std::uint32_t best = 0;
+    std::int64_t least = 9999;
+    for (std::size_t i = 0; i < all.size() && least != 0; ++i) {
+        const Entity& p = all[i];
+        if (p.kind != EntityKind::Person || !p.alive || p.raw_tag != tag || p.retired_judge) continue;
+        std::int64_t sum = 0;
+        for (std::uint32_t w : p.caseload) sum += static_cast<std::int32_t>(w);
+        if (sum < least) {
+            least = sum;
+            best = static_cast<std::uint32_t>(i) + 1;
+        }
+    }
+    if (best != 0 && gang >= 0 && gang < 4) ++all[best - 1].caseload[static_cast<std::size_t>(gang)];
+    return best;
 }
 
 }  // namespace goc::core

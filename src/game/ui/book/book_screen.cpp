@@ -65,14 +65,27 @@ void BookScreen::draw(FrameContext& fc) {
         chrome.draw_confirm(paint);
     };
     if (clip.saveload) {
+        // The vault's table answers the same Tooltip object (0x58EFD0 is the book's
+        // one dispatcher): the curls, the tab strips and its button row / slot rows post, and the
+        // clock runs and draws below (the vault has no overlay pass).
+        chrome.post_tips(paint, mx, my);
+        saveload.post_tips(paint.ps, mx, my);
         saveload.draw(paint, mx, my);   // The vault
         draw_book_confirm();
+        chrome.draw_curl_hint(paint, mx, my);
         return;
     }
     // U15: the curl / roster-tab hovers are posted to the book's one Tooltip
     // clock before the pages run it (the verb strip's tip_step, else the curl
     // hint's).
     chrome.post_tips(paint, mx, my);
+    // The map spread's zoom / filter strips (the right page the map's `else` arm below
+    // draws), posted ahead of the page draws like the chrome's.
+    if (clip.right_mode != BookRight::Hoods && clip.right_mode != BookRight::Personnel &&
+        clip.right_mode != BookRight::Resources && clip.right_mode != BookRight::Graphs &&
+        clip.right_mode != BookRight::Diplomacy && clip.right_mode != BookRight::Ledger &&
+        clip.right_mode != BookRight::Court)
+        map.post_tips(paint.ps, mx, my);
 
     if (clip.left_mode == BookLeft::Map ||
         clip.left_mode == BookLeft::Graphs) {
@@ -91,6 +104,7 @@ void BookScreen::draw(FrameContext& fc) {
         accountant.draw(paint, mx, my);
         chrome.draw_spine(paint);
         clipboard_draw(bx_, paint, mx, my);   // Over the spine (0x473150)
+        accountant.draw_card(paint);          // Over the Clipboard
     } else if (clip.left_mode == BookLeft::Lawyer) {
         // ---- lawyer page (left, mode 8) —
         // game/ui/book/lawyer_page.
@@ -157,6 +171,7 @@ void BookScreen::draw(FrameContext& fc) {
     lawyer.draw_type_strip(paint);
     // FU1: the specialists' money clip rides the same right pass (0x471280), over
     // whatever right page is up.
+    gang.draw_front(paint);
     spec_clip_draw(bx_, paint, mx, my);
     diplomacy.draw_cards(paint, mx, my);
     diplomacy.draw_right(paint);
@@ -189,6 +204,7 @@ bool BookScreen::live(const PageSpace& cps, float mx, float my) const {
     if (book_confirm.active)
         return page_live(
             chrome.confirm(), cps, mx, my);
+    if (clip.setup.front.open) return page_live(gang, cps, mx, my);
     // help: an open popup dismisses anywhere (all live);
     // the "?" pad is always live on the book spreads.
     if (chrome.help_live(cps, mx, my)) return true;
@@ -210,7 +226,8 @@ bool BookScreen::live(const PageSpace& cps, float mx, float my) const {
     // (739-741), corner curls (172 / the planning gate 400), the
     // roster spine tabs (709-716) — game/ui/book/
     // spread_chrome.
-    if (page_live(chrome.tabs(), cps,
+    if (page_live(chrome.curls(), cps, mx, my) ||   // First (0x58F100)
+        page_live(chrome.tabs(), cps,
                                         mx, my) ||
         page_live(chrome.tail(), cps,
                                         mx, my))
@@ -252,6 +269,8 @@ bool BookScreen::live(const PageSpace& cps, float mx, float my) const {
         page_live(graphs, cps, mx,
                                         my))
         return true;
+    // Right page 8's corner (145).
+    if (clip.right_mode == BookRight::Court && page_live(court, cps, mx, my)) return true;
     // Gang page: the toggles, the card buttons, the planning [X]
     // chips, the reports column + prisoners chips, the open orders
     // book (game/ui/book/gang_page; the job-card chips and
@@ -320,6 +339,7 @@ void BookScreen::focus_widgets(const FrameContext& fc,
         add(saveload);
         return;
     }
+    add(chrome.curls());
     add(chrome.tabs());
     add(chrome.tail());
     if (clip.left_mode == BookLeft::Lawyer) add(lawyer);
@@ -331,6 +351,7 @@ void BookScreen::focus_widgets(const FrameContext& fc,
     if (clip.right_mode == BookRight::Hoods ||
         clip.right_mode == BookRight::Personnel)
         add(hire);
+    if (clip.right_mode == BookRight::Court) add(court);
     if (clip.right_mode == BookRight::Resources) add(resources);
     if (map.up()) add(map);
 }
@@ -342,7 +363,9 @@ int BookScreen::hit(const FrameContext& fc, float x, float y) const {
     // pending-tutorial cursor (fr 20, [WSS] §6.3: "tutorial pending ->
     // 20").
     const int want = live(page_space(fc.fb.w, fc.fb.h), x, y) ? 8 : 9;
-    return ch_.help_mode ? 20 : want;
+    // 0x5FF080 tests the busy / pending-confirm state (+272) first -> 9, then help -> 20.
+    if (ch_.help_mode) return bx_.confirm.active ? 9 : 20;
+    return want;
 }
 
 // The click chain (the precedence order of the passes above); the book
@@ -360,6 +383,10 @@ bool BookScreen::click(FrameContext& fc, float click_x, float click_y) {
         page_click(chrome.confirm(),
                                          cps, click_x,
                                          click_y);
+        return true;
+    }
+    if (clip.setup.front.open) {
+        page_click(gang, cps, click_x, click_y);
         return true;
     }
     // In-game HELP (game/ui/book/spread_chrome):
@@ -398,6 +425,8 @@ bool BookScreen::click(FrameContext& fc, float click_x, float click_y) {
     // Lawyer / Diplomacy — every switch clears the pending
     // order-target first, 0x5B1B60(0)): game/ui/book/
     // spread_chrome.
+    if (!consumed)   // The curls first (0x58F100)
+        consumed = page_click(chrome.curls(), cps, click_x, click_y);
     if (!consumed)
         consumed = page_click(
             chrome.tabs(), cps, click_x,
@@ -449,6 +478,9 @@ bool BookScreen::click(FrameContext& fc, float click_x, float click_y) {
                       clip.right_mode == BookRight::Personnel))
         consumed = page_click(
             hire, cps, click_x, click_y);
+    // The Most Wanted's corner (0x58F100, 0x5E4500).
+    if (!consumed && clip.right_mode == BookRight::Court)
+        consumed = page_click(court, cps, click_x, click_y);
     // Resources page: buy buttons (game/ui/book/
     // resources_page).
     if (!consumed && clip.right_mode == BookRight::Resources)

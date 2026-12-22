@@ -73,27 +73,20 @@ inline std::string person_display_name(const data::NamesDat* names,
 // T1: retail's forename getter, vt+0x70 on the person classes (0x5A3A10 /
 // 0x461A90, both 0x406D5C -> 0x58DEC0(+0x3C, (+0x28 >> 1) & 0xF, 1, +0x28 & 1)): the cell
 // groups[ethnic].{male | female}[first-name index], whole (a forename may hold a space,
-// "Li Jian"). CHOICE: a person without a rolled identity (ethnic, first and surname bytes all
-// 0: the generated city's persons outside its gang rosters) or with an index
-// outside the pools keeps the id-keyed Names.dat pick's whole forename cell.
+// "Li Jian"), read straight off the bytes: a man nobody rolled (spies, whose 0x663480 has no
+// init2) reads group 0's first cell (W51L21C: the id-keyed Names.dat stand-in is gone). The
+// shared fallback pool serves only a rig with no name pools, or an index outside a pool
+// (retail reads past the array there; the recode cannot).
 inline std::string person_forename(const data::NamesDat* names, const Entity& e) {
     if (!e.name_first.empty() || !e.name_last.empty()) return e.name_first;   // G2B: +2036
-    if (names && (e.ethnic != 0 || e.first_name != 0 || e.second_name != 0) &&
-        e.ethnic < names->groups().size()) {
+    if (names && e.ethnic < names->groups().size()) {
         const data::NameGroup& g = names->groups()[e.ethnic];
         const std::vector<std::string>& pool = e.gender == 2 ? g.female : g.male;
         if (e.first_name < pool.size() && !pool[e.first_name].empty())
             return pool[e.first_name];
     }
-    // The id-keyed stand-in names a woman (gender 2) from the
-    // female forenames, as 0x58DD20 does with the +0x28 bit (the man's lane is unchanged).
-    // The pick's whole forename cell (a forename may hold a space: "Fu Ying"), not the
-    // joined name cut at its first space (the user's ruling 2026-11-29).
     std::string fore, sur;
-    if (names && names->pick_name_parts(person_identity_seed(e.id), e.gender == 2, fore, sur) &&
-        !fore.empty())
-        return fore;
-    person_display_parts(names, e.id, fore, sur);   // No joined-string split
+    person_display_parts(nullptr, e.id, fore, sur);   // the shared fallback pool
     return fore;
 }
 
@@ -111,6 +104,35 @@ struct PersonName {
     std::string first, nick, sur;
 };
 inline bool person_name_parts(const data::NamesDat* names, const Entity& e, PersonName& out) {
+    out = {};
+    // G2B: a command's own strings +2036 / +2064 / +2050 (vt+0x70 / +0x12C / +0x74).
+    if (!e.name_first.empty() || !e.name_last.empty()) {
+        out.first = e.name_first;
+        out.nick = e.name_nick;
+        out.sur = e.name_last;
+        return true;
+    }
+    // W51L21C: the bytes as they stand (zeros included: 0x663480's spy reads group 0); false when
+    // an index leaves its pool or there are no pools - the caller's fallback pool.
+    if (names && e.ethnic < names->groups().size()) {
+        const data::NameGroup& g = names->groups()[e.ethnic];
+        const std::vector<std::string>& pool = e.gender == 2 ? g.female : g.male;
+        if (e.first_name < pool.size() && e.second_name < g.surname.size() &&
+            !pool[e.first_name].empty()) {
+            out.first = pool[e.first_name];
+            out.sur = g.surname[e.second_name];
+            if (e.nick_name < names->nicknames().size())
+                out.nick = names->nicknames()[e.nick_name];
+            return true;
+        }
+    }
+    return false;
+}
+
+// The pre-v184 display of a person nobody rolled: the id-keyed Names.dat pick. Kept for
+// the load migration only (World::freeze_legacy_identities writes it into the record's own name
+// strings so an old save shows the names it was played with); nothing else reads it.
+inline bool person_name_parts_legacy(const data::NamesDat* names, const Entity& e, PersonName& out) {
     out = {};
     // G2B: a command's own strings +2036 / +2064 / +2050 (vt+0x70 / +0x12C / +0x74).
     if (!e.name_first.empty() || !e.name_last.empty()) {

@@ -155,6 +155,38 @@ void PoliceRaidSquads::tick(EntityStore& entities, OrderSystem& orders,
                 sq.ticks = 0;
             }
         } else if (step && sq.phase == RaidSquadPhase::Return) {
+            // 0x582060: pursuit walks belong to the whole
+            // detail. Keep the group together while its head hunts.
+            const auto head = sq.members.empty() ? 0u : sq.members.front().index1;
+            if (head && head <= all.size() && all[head - 1].raw_tag == 20) {
+                const auto* q = orders.queue(head - 1);
+                const Order* hunt = q ? q->current() : nullptr;
+                if (all[head - 1].alive && !all[head - 1].detached && hunt &&
+                    hunt->kind == OrderKind::KillPerson && (hunt->flags & kOrderFbiDetail)) {
+                    if (out != s) squads_[out] = std::move(sq);
+                    ++out;
+                    continue;
+                }
+                for (const auto& follower : sq.members) {
+                    const auto id = follower.index1;
+                    if (!id || id > all.size() || id == head) continue;
+                    const Entity& agent = all[id - 1];
+                    if (!agent.alive || agent.detached || agent.burning || agent.custody || agent.falling)
+                        continue;
+                    const auto* order = orders.current_mutable(id - 1);
+                    constexpr auto copy = kOrderFbiDetail | kOrderSquadCopy;
+                    if (!order || (order->flags & copy) != copy ||
+                        (order->kind != OrderKind::Stand && order->kind != OrderKind::KillPerson))
+                        continue;
+                    orders.clear(id - 1);
+                    Order home;
+                    home.kind = OrderKind::GoTo;
+                    home.flags = kOrderAutoIssued;
+                    home.dest_col = sq.station_col;
+                    home.dest_row = sq.station_row;
+                    orders.assign(id - 1, home);
+                }
+            }
             // A member is RELEASED once he is back at the precinct ring,
             // idle (his walk-home/escort leg finished — the pulled-officer
             // shepherd owns the re-roster from there), or still walking an

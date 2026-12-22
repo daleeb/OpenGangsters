@@ -26,6 +26,7 @@ add_library(goc_data STATIC
     data/names/names_dat.cpp
     data/xtx/scenario_manifest.cpp
     data/xtx/actions_table.cpp
+    data/xtx/vehicle_script.cpp
     data/section2/section2.cpp
     data/scenario/econ_state.cpp)
 target_include_directories(goc_data PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -52,6 +53,7 @@ add_library(goc_core STATIC
     core/rng/rng.cpp
     core/map/city_grid.cpp
     core/map/city_gen.cpp
+    core/map/road_vertex.cpp
     core/map/territory_planes.cpp
     core/sim/block_overlays.cpp
     core/tick/scheduler.cpp
@@ -61,12 +63,16 @@ add_library(goc_core STATIC
     core/combat/combat.cpp
     core/combat/choreo.cpp
     core/combat/bout.cpp
+    core/move/birds.cpp
     core/move/movement.cpp
     core/move/ped_router.cpp
     core/move/civilian_director.cpp
     core/move/reporter_patrol.cpp
     core/move/spy_patrol.cpp
     core/move/traffic.cpp
+    core/move/vehicle_mover.cpp
+    core/move/vertex_queue.cpp
+    core/move/traffic_mover.cpp
     core/move/driving.cpp
     core/move/car_planner.cpp
     core/move/rail.cpp
@@ -76,10 +82,12 @@ add_library(goc_core STATIC
     core/police/justice.cpp
     core/police/payroll.cpp
     core/police/witness.cpp
+    core/police/police_squad.cpp
     core/police/raid_squad.cpp
     core/fire/fire_system.cpp
     core/fire/appearance_gen.cpp
     core/sim/meetings.cpp
+    core/sim/legend_counts.cpp
     core/sim/ai_teams.cpp
     core/sim/news_digest.cpp
     core/sim/news_sections.cpp
@@ -190,10 +198,12 @@ add_library(goc_game STATIC
     game/ui/book/court_page.cpp
     game/ui/book/diplomacy_page.cpp
     game/ui/book/accountant_page.cpp
+    game/ui/book/payroll_card.cpp
     game/ui/book/clipboard_panel.cpp
     game/ui/book/setup_picker.cpp
     game/ui/book/gang_page.cpp
     game/ui/book/graphs_page.cpp
+    game/ui/book/graph_surface.cpp
     game/ui/book/hire_page.cpp
     game/ui/book/lawyer_page.cpp
     game/ui/book/ledger_page.cpp
@@ -211,6 +221,7 @@ add_library(goc_game STATIC
     game/ui/update_notice.cpp
     game/ui/status_plate.cpp
     game/ui/msg_reader.cpp
+    game/ui/tip_surface.cpp
     game/ui/quit_dialog.cpp
     game/ui/newspaper.cpp
     game/ui/street_overlays.cpp
@@ -268,4 +279,29 @@ endif()
 if(UNIX AND NOT APPLE)
     set_target_properties(OpenGangsters goc_render_scene PROPERTIES
         BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")
+endif()
+
+# ---- Precompiled headers ---------------------------------------------------
+# Build-speed only (no behaviour change): the STL set for the pure layers, the
+# STL set + World for core / present / game. target_precompile_headers works
+# for MSVC, GCC and Clang alike; GOC_USE_PCH=OFF restores the plain build.
+# goc_present / goc_game / goc_assets reuse goc_core's / goc_data's PCH so each
+# header is compiled once. (tests/CMakeLists.txt adds the goc_tests PCH.)
+# Default ON for MSVC only: with GCC 13 the PCH build reports 17 -Warray-bounds
+# false positives (std::string operator+ inlined through the PCH'd <string>) that
+# the plain build does not, and the Linux build is held at 0 warnings. GCC /
+# Clang can still opt in with -DGOC_USE_PCH=ON.
+if(MSVC)
+    set(_goc_pch_default ON)
+else()
+    set(_goc_pch_default OFF)
+endif()
+option(GOC_USE_PCH "Use precompiled headers (faster rebuilds)" ${_goc_pch_default})
+if(GOC_USE_PCH)
+    target_precompile_headers(goc_data PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/pch_std.h")
+    target_precompile_headers(goc_assets REUSE_FROM goc_data)
+    target_precompile_headers(goc_platform PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/pch_std.h")
+    target_precompile_headers(goc_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/pch_core.h")
+    target_precompile_headers(goc_present REUSE_FROM goc_core)
+    target_precompile_headers(goc_game REUSE_FROM goc_core)
 endif()

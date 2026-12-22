@@ -155,6 +155,36 @@ GOC_TEST(w51_161_deserter_keeps_his_loyalty) {
     // 10 + 4 (satisfied pay) - 2: the release 0x6D87A0 takes the leaver toll (0x4087A6(-2)
     // over the lists) first, while he is still listed; then no +0x9C write (not 128).
     EXPECT_EQ(static_cast<int>(w->entities().all()[lt].loyalty), 12);
+    // 0x460300 posts a type-1 event. 0x438580
+    // masks the cell at insertion. 0x437D70 frees the nodes
+    // at Begin, independently of the last employer at +0x78.
+    const auto& log = w->orders().dead_log();
+    bool logged = false;
+    for (const auto& n : log) if (n.index1 == lt + 1) logged = true;
+    EXPECT(logged);
+    Entity probe = w->entities().all()[lt];
+    bool masked = false, visible = false;
+    int human = -1;
+    for (std::size_t i = 0; i < w->gangs().size(); ++i)
+        if (w->gangs()[i].human) human = static_cast<int>(i);
+    for (const auto& cell : w->grid()->cells()) {
+        if (cell.type < 1 || cell.type > 10) continue;
+        const bool seen = cell.known_to(human);
+        if (seen ? visible : masked) continue;
+        probe.fine_col = cell.fine_col;
+        probe.fine_row = cell.fine_row;
+        w->orders().log_dead(probe, static_cast<std::uint32_t>(lt + 1), true);
+        EXPECT_EQ(log.back().col, seen ? cell.fine_col : -1);
+        EXPECT_EQ(log.back().row, seen ? cell.fine_row : -1);
+        (seen ? visible : masked) = true;
+        if (visible && masked) break;
+    }
+    EXPECT(visible && masked);
+    w->enter_planning();
+    EXPECT(!log.empty());
+    w->begin_working_week();
+    EXPECT(log.empty());
+    EXPECT_EQ(w->entities().all()[lt].deserted_gang, 1);
 }
 
 GOC_TEST(w51_160_reserve_move_skips_a_held_man) {

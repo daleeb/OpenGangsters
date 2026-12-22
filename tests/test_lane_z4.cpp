@@ -69,6 +69,16 @@ std::size_t z4_spawn(World& w, int gang, int c, int r) {
     e.source_section = 0xFF;
     e.gang = gang;
     e.loyalty = 200;
+    // merge 63 re-stage: 0x4C5D70 books Buy / Donate on the buyer's team link
+    for (std::size_t i = 0; i < ents.size(); ++i) {
+        const auto& m = ents.all()[i];
+        if (m.kind == EntityKind::Person && m.alive && m.gang == gang &&
+            w.orders().own_team_link(static_cast<std::uint32_t>(i) + 1) ==
+                static_cast<std::uint32_t>(i) + 1) {
+            e.crew_leader_index1 = static_cast<std::uint32_t>(i) + 1;   // a lieutenant's team man
+            break;
+        }
+    }
     for (int rad = 0; rad <= 10; ++rad)
         for (int dy = -rad; dy <= rad; ++dy)
             for (int dx = -rad; dx <= rad; ++dx) {
@@ -166,6 +176,7 @@ int z4_run_buy(World& w, int g, int fc, int fr) {
     w.debug_set_gang_cash(static_cast<std::size_t>(g), 50000);
     Order buy;
     buy.kind = OrderKind::BuyPremises;
+    buy.flags = goc::core::kOrderReport;   // 0x48F860 L83 0x20 (0x4C5D70)
     buy.dest_col = static_cast<std::uint16_t>(fc);
     buy.dest_row = static_cast<std::uint16_t>(fr);
     buy.money = 800;

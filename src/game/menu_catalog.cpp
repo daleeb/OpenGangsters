@@ -4,7 +4,10 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <array>
 #include <cstdlib>
+#include <cstring>
+#include <optional>
 #include <ctime>
 #include <string>
 #include <system_error>
@@ -12,9 +15,11 @@
 
 #include "core/sim/save_state.h"
 #include "data/xtx/data_file.h"
+#include "game/cell_info.h"
 #include "game/menu_flow.h"
 #include "game/spr_font.h"
 #include "game/ui/book/saveload_page.h"
+#include "platform/short_date.h"
 #include "platform/vfs/vfs.h"
 
 namespace goc::game {
@@ -34,21 +39,6 @@ std::vector<std::string> list_scenarios(const platform::Vfs& vfs) {
         std::transform(ext.begin(), ext.end(), ext.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (ext == ".dat") names.push_back(p.stem().string());
-    }
-    std::sort(names.begin(), names.end(), natural_less);
-    return names;
-}
-
-// Entries are "save:<filename>".
-std::vector<std::string> list_original_saves(const platform::Vfs& vfs) {
-    std::vector<std::string> names;
-    auto dir = vfs.resolve("Saved Games");
-    if (!dir) return names;
-    std::error_code ec;
-    for (const auto& e : std::filesystem::directory_iterator(*dir, ec)) {
-        if (!e.is_regular_file(ec)) continue;
-        if (is_original_save_ext(e.path().extension().string()))
-            names.push_back("save:" + e.path().filename().string());
     }
     std::sort(names.begin(), names.end(), natural_less);
     return names;
@@ -74,22 +64,6 @@ std::vector<std::string> list_tutorials(const platform::Vfs& vfs) {
     }
     std::sort(names.begin(), names.end(), natural_less);
     return names;
-}
-
-// "dd/mm/yyyy" of a file time (the short date the save rows carry).
-std::string short_date(std::filesystem::file_time_type ft) {
-    const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(ft);
-    const std::time_t tt = std::chrono::system_clock::to_time_t(sys);
-    std::tm tm{};
-#ifdef _WIN32
-    localtime_s(&tm, &tt);
-#else
-    localtime_r(&tt, &tm);
-#endif
-    char buf[40];
-    std::snprintf(buf, sizeof(buf), "%02d/%02d/%04d", tm.tm_mday,
-                  tm.tm_mon + 1, tm.tm_year + 1900);
-    return buf;
 }
 
 }  // namespace
@@ -143,7 +117,6 @@ MenuCatalog::MenuCatalog(const platform::Vfs& vfs,
     // stopgap).
     std::vector<std::string> scenarios = list_scenarios(vfs);
     if (scenarios.empty()) scenarios.push_back(fallback_scene);
-    for (const std::string& s : list_original_saves(vfs)) scenarios.push_back(s);
     // 0x647C20 @0x647C6B "Data\\Scenario.txt" and 0x648500 @0x64854B
     // "Data\\Tutorial.txt", both through 0x701470's rule (read_data_file).
     if (const data::DataFile f = data::read_data_file(vfs.root(), data::retail_name(0x7B83F4, "Data\\Scenario.txt"));
@@ -211,22 +184,7 @@ MenuCatalog::MenuCatalog(const platform::Vfs& vfs,
         // manifest lists none of the local maps).
         if (has_scen) scenarios = std::move(keep);
     }
-    // Save rows render "[date] - name" (0x648C40/0x6399B0: file mtime
-    // through the short date format, extension stripped). Dates resolved
-    // once here.
-    for (const std::string& s : scenarios) {
-        if (s.rfind("save:", 0) != 0) continue;
-        const std::string file = s.substr(5);
-        if (auto p = vfs.resolve("Saved Games/" + file)) {
-            std::error_code ec;
-            const auto ft = std::filesystem::last_write_time(*p, ec);
-            if (!ec) save_dates_[s] = short_date(ft);
-        }
-    }
-    // Save entries (menu list): original saves only, from the shared list.
-    for (const std::string& s : scenarios)
-        if (s.rfind("save:", 0) == 0) save_entries.push_back(s);
-    rescan_gocsaves();
+    rescan_load_slots();   // 0x634B20 @0x634D7C, at boot too
     // Rescue note: saves written BEFORE the stem sanitiser landed in
     // NTFS alternate data streams — the visible host is a 0-byte carrier
     // file and the payload is invisible to every scan. Flag them once at
@@ -245,7 +203,6 @@ MenuCatalog::MenuCatalog(const platform::Vfs& vfs,
                 de.path().filename().string().c_str());
         }
     }
-    boot_autosave_present = !newest_autosave().empty();
     // R2: the Scenarios page lists ONLY the authored
     // .dat scenarios (retail page 7 builds from Data\Scenario.txt). The
     // generated-city start is NOT a list row — it is the New Game page's
@@ -253,35 +210,12 @@ MenuCatalog::MenuCatalog(const platform::Vfs& vfs,
     scen_entries = scenario_menu_entries(scenarios);
 }
 
-const data::RetailSaveInfo& MenuCatalog::retail_peek(const std::string& stem) {
-    auto it = retail_peeks_.find(stem);
-    if (it == retail_peeks_.end()) {
-        data::RetailSaveInfo info;
-        if (auto dat = vfs_.read("Saved Games/" + stem.substr(5)))
-            info = data::peek_retail_save_file(*dat);
-        it = retail_peeks_.emplace(stem, std::move(info)).first;
-    }
-    return it->second;
-}
-
 std::string MenuCatalog::display_name(const std::string& stem) const {
     if (stem.rfind("new:", 0) == 0) return "NEW CITY  (random map)";
-    if (stem.rfind("save:", 0) == 0) {
-        // "[date] - name (original)" — date/name = the retail page's own
-        // metadata model (file mtime + filename stem); the tag marks the
-        // row as a 1998-slot IMPORT (plays as a recode session, saves
-        // forward as GOCS).
-        std::string name = stem.substr(5);
-        const std::size_t dot = name.find_last_of('.');
-        if (dot != std::string::npos) name = name.substr(0, dot);
-        const auto it = save_dates_.find(stem);
-        if (it != save_dates_.end())
-            return "[" + it->second + "] - " + name + " (original)";
-        return "[SAVE] " + name + " (original)";
-    }
-    if (stem.rfind("gocsave:", 0) == 0) {
-        const auto it = gocsave_labels_.find(stem);
-        return it != gocsave_labels_.end() ? it->second : stem.substr(8);
+    if (stem.rfind("save:", 0) == 0 || stem.rfind("gocsave:", 0) == 0) {
+        // 0x6399B0 L72: wsprintfA("[%s] - %s", date, name); resolved at the scan.
+        const auto it = labels_.find(stem);
+        return it != labels_.end() ? it->second : stem.substr(stem.find(':') + 1);
     }
     if (stem.rfind("tutorial:", 0) == 0) {
         // Page-11 rows carry the Tutorial.xtx titles ("Tutorial 1: The
@@ -299,92 +233,120 @@ std::string MenuCatalog::display_name(const std::string& stem) const {
     return stem;
 }
 
-void MenuCatalog::rescan_gocsaves() {
-    retail_peeks_.clear();   // re-peek original slots per page entry
-    gocsave_labels_.clear();
-    gocsave_invalid.clear();
-    load_entries = save_entries;
-    std::error_code gec;
-    std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>>
-        found;
-    for (const auto& de :
-         std::filesystem::directory_iterator("saves", gec)) {
-        if (!de.is_regular_file(gec)) continue;
-        // U13: the vault's retail-named slot files
-        // (<name>.01 .. <name>.012, 0x703F80) are GOCS files too.
-        if (de.path().extension() != ".gocsave" &&
-            !is_original_save_ext(de.path().extension().string()))
-            continue;
-        found.emplace_back(de.last_write_time(gec), de.path().filename());
-    }
-    std::sort(found.begin(), found.end(),
-              [](const auto& a, const auto& b) { return a.first > b.first; });
-    for (const auto& [ft, fp] : found) {
-        const std::string fn = fp.string();
-        const std::string entry = "gocsave:" + fn;
-        // The LABEL maps through the Font.spr byte mapper (the
-        // entry keeps the real name that opens the file).
-        std::string label = to_font_bytes(fp.stem());   // sans ext
-        std::string sscene;
-        std::uint32_t sweek = 0;
-        bool peek_ok = core::peek_save_state("saves/" + fn, &sscene,
-                                             &sweek);
-        // obs-1: a parseable header can still carry a garbage scene
-        // name (hand-stamped/corrupted bodies) — those rows rendered
-        // the binary bytes as glyph salad AND stayed clickable. Any
-        // non-printable byte demotes the row to the grey/dead
-        // (invalid) presentation the peek-failure path already uses.
-        if (peek_ok)
-            for (unsigned char sc : sscene)
-                if (sc < 0x20 || sc > 0x7E) { peek_ok = false; break; }
-        if (peek_ok) {
-            std::string disp = sscene;
-            if (disp.rfind("save:", 0) == 0) disp = disp.substr(5);
-            if (disp.rfind("tutorial:", 0) == 0) disp = disp.substr(9);
-            // Header week is the 0-based sim counter; display 1-based.
-            label = disp + " - Week " + std::to_string(sweek + 1);
-            const bool autosave =
-                fn.rfind("auto_", 0) == 0 || ui::book::is_autosave_name(fn);
-            if (autosave) label += " (auto)";
-            // Many saves of one scene rendered visually identical
-            // rows (22 saves = 3 pages of "scene - Week N"). Append the
-            // filename stem whenever it isn't just the sanitised scene
-            // name (quicksave), so hand-named/slot saves stay
-            // tellable-apart. Autosaves keep their "(auto)" tag instead.
-            const std::string stem = fp.stem().string();
-            if (stem != core::sanitize_save_stem(disp) &&
-                stem != core::sanitize_save_stem(sscene) && !autosave)
-                label += " [" + to_font_bytes(fp.stem()) + "]";
-        } else {
-            // Header peek failed - row stays visible but dead.
-            gocsave_invalid.insert(entry);
-            label += " (invalid)";
+// 0x648C40 (thunk 0x402A59): for slot = 1..12 `_findfirst("Saved Games\\*.0<slot>")`; a match fills
+// the next packed row {file, name = file up to its last '.', date = the short date of st_mtime}.
+// The recode's `Saved Games` is two folders after the approved %APPDATA% move: the vault's
+// saves\ (the 0x703730 model, ui::book::listed_slot_file) first, then the install's read-only
+// folder for a slot saves\ has no file for (the first in name order). No sort, no legacy files.
+void MenuCatalog::rescan_load_slots() {
+    load_slots.clear();
+    load_entries.clear();
+    labels_.clear();
+    desc_cache_.clear();
+    const auto stamp = [](const std::filesystem::path& p) {
+        std::error_code ec;
+        const auto ft = std::filesystem::last_write_time(p, ec);
+        if (ec) return std::string();
+        const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(ft);
+        return platform::short_date(std::chrono::system_clock::to_time_t(sys));
+    };
+    const std::optional<std::filesystem::path> install = vfs_.resolve("Saved Games");
+    for (int i = 0; i < 12; ++i) {
+        LoadSlot ls;
+        ls.slot = i + 1;
+        std::filesystem::path found;
+        const std::string nat = ui::book::listed_slot_file(i);
+        if (!nat.empty()) {
+            found = nat;
+            ls.native = true;
+        } else if (install) {
+            const std::string ext = ".0" + std::to_string(i + 1);
+            std::error_code ec;
+            for (const auto& de : std::filesystem::directory_iterator(*install, ec)) {
+                if (!de.is_regular_file(ec) || de.path().extension().string() != ext ||
+                    de.path().stem().empty())
+                    continue;
+                if (found.empty() ||
+                    natural_less(de.path().filename().string(), found.filename().string()))
+                    found = de.path();
+            }
         }
-        gocsave_labels_[entry] = "[" + short_date(ft) + "] - " + label;
-        load_entries.push_back(entry);
+        if (found.empty()) continue;
+        ls.file = found.filename().string();
+        ls.name = found.stem().string();
+        ls.date = stamp(found);
+        // The label's text goes through the Font.spr byte mapper (owns the font).
+        labels_[ls.token()] = "[" + ls.date + "] - " + to_font_bytes(std::filesystem::path(ls.name));
+        load_entries.push_back(ls.token());
+        load_slots.push_back(std::move(ls));
     }
+    rescan_continue();
 }
 
-std::filesystem::path MenuCatalog::newest_autosave() {
-    std::filesystem::path best;
-    std::filesystem::file_time_type best_t{};
-    std::error_code aec;
-    for (const auto& de :
-         std::filesystem::directory_iterator("saves", aec)) {
-        if (!de.is_regular_file(aec)) continue;
-        const std::string fn = de.path().filename().string();
-        // U15: retail's autosave names ("Week <n>.011" / ".012", 0x7041E0)
-        // and the pre-U15 auto_even / auto_odd files.
-        const bool legacy = fn.rfind("auto_", 0) == 0 &&
-                            de.path().extension() == ".gocsave";
-        if (!legacy && !ui::book::is_autosave_name(fn)) continue;
-        const auto t = de.last_write_time(aec);
-        if (best.empty() || t > best_t) {
-            best = de.path();
-            best_t = t;
-        }
+// 0x648C40 also records Continue's target (the 12th slot only). Continue needs the
+// 12th slot's file with a file time > 0; nothing else (no newest-by-mtime, no
+// original-save fallback, no legacy auto_* files - those stay Load Game rows).
+void MenuCatalog::rescan_continue() {
+    continue_target = ui::book::listed_slot_file(11);
+    if (continue_target.empty()) return;
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(continue_target, ec);
+    // The time is _findfirst's time_t (1970-based). file_clock's own epoch differs per library:
+    // libstdc++ counts from 2174, so a raw count is negative for every real file there.
+    if (ec || std::chrono::system_clock::to_time_t(
+                  std::chrono::clock_cast<std::chrono::system_clock>(t)) <= 0)
+        continue_target.clear();
+}
+
+const std::string& MenuCatalog::load_description(const std::string& token) {
+    const auto it = desc_cache_.find(token);
+    if (it != desc_cache_.end()) return it->second;
+    // 0x6495F0: the file at "Saved Games\<file>", its first section tagged 25, 40 bytes.
+    // The IDC_WAIT cursor around the read is not ported (the read ends inside one frame).
+    // The 40 bytes overwrite the front end's active settings (+0xA50) in retail; nothing ever
+    // shows that (0x63AC90 re-reads all ten DEFAULT_* values at the next page build and
+    // the mode-3 start copies only the path), so it is not ported.
+    std::optional<std::array<std::uint8_t, 40>> blob;
+    if (token.rfind("gocsave:", 0) == 0) {
+        std::array<std::uint8_t, 40> b{};
+        if (core::peek_settings_blob("saves/" + token.substr(8), &b)) blob = b;
+    } else if (token.rfind("save:", 0) == 0) {
+        if (auto dat = vfs_.read("Saved Games/" + token.substr(5)))
+            blob = data::peek_retail_save_file(*dat).settings_blob;
     }
-    return best;
+    return desc_cache_.emplace(token, load_slot_description(blob ? &*blob : nullptr)).first->second;
+}
+
+std::string load_slot_description(const std::array<std::uint8_t, 40>* blob) {
+    if (!blob) return std::string();
+    const auto i32at = [&](std::size_t off) {
+        std::int32_t v;
+        std::memcpy(&v, blob->data() + off, 4);
+        return v;
+    };
+    std::string out;
+    switch ((*blob)[0]) {   // 0x6495F0
+        case 0: out = "Normal length game."; break;
+        case 1:
+            out = "Short game. The winner will be the first Gang Leader to control " +
+                  std::to_string(i32at(4)) + " blocks.";
+            break;
+        case 2:   // +8 through 0x6A3C50 (format_money)
+            out = "Short game. The winner will be the first Gang Leader to possess " +
+                  format_money(i32at(8)) + " of assets.";
+            break;
+        case 3:
+            out = "Short game. The winner will be the most powerful Gang Leader after " +
+                  std::to_string(i32at(0xC)) + " game weeks.";
+            break;
+        default: break;   // > 3: retail writes nothing; its buffer is uninitialised
+    }
+    const std::uint8_t eco = (*blob)[0x14];
+    out += std::string("\nEconomy=") + (eco == 0 ? "Weak" : eco == 1 ? "Normal" : "Strong") + "\n";
+    const std::uint8_t opp = (*blob)[0x15];
+    out += std::string("Opponents=") +
+           (opp == 0 ? "Passive" : opp == 1 ? "Normal" : opp == 2 ? "Aggressive" : "Random");
+    return out;
 }
 
 }  // namespace goc::game

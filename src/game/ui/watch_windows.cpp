@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "core/entity/entity.h"
+#include "core/entity/crew_list.h"
 #include "core/map/city_grid.h"
 #include "core/sim/command_tabs.h"
 #include "core/sim/world.h"
@@ -97,23 +98,39 @@ bool WatchWindows::follow_flip(const core::CityGrid& grid, int col, int row,
 // is in the normal state ((+0x24 & 0x38000000) == 0), has an order holder
 // (+0x54) and its current goal is (10, phase 2) - riding hidden in the car
 // (0x460AE0 case 2). Both the flip test and the scroll use it.
-// The recode's +0xBC is squad_leader1 and +0xC0 crew_head_of, as
-// OrderSystem::bout_head_of reads them; goal (10, 2) is `aboard` with a
+// The commanded man is commanded_index1's; goal (10, 2) is `aboard` with a
 // bound car.
-std::size_t WatchWindows::follow_target(const std::vector<core::Entity>& all,
-                                        std::size_t man) {
-    if (man >= all.size()) return man;
+// (lane uirest): 0x4A9DA0 @0x4A9DCB switches on the class byte +0xA
+// (`mov cl, [eax+0Ah]`), not the recode's raw tag: 28 -> himself, 29 -> +0xBC (@0x4A9DDF),
+// 31 -> himself when +0xC0 is himself (@0x4A9DE7-@0x4A9DEF) else +0xBC; the command (class 30,
+// the recode's raw-31 boss) and every other class -> none. +0xBC is head_index1 and +0xC0
+// crew_leader_index1 (a lieutenant's own +0xC0 names himself; the recode keeps 0), as
+// OrderSystem::bout_head_of (0x4D6060) reads them.
+core::GangCommands WatchWindows::gang_commands(const core::World& world) {
+    core::GangCommands c{};
+    for (std::size_t g = 0; g < c.size(); ++g) c[g] = world.designated_boss_index1(g);
+    return c;
+}
+
+std::uint32_t WatchWindows::commanded_index1(const std::vector<core::Entity>& all,
+                                             std::size_t man, const core::GangCommands* cmd) {
+    if (man >= all.size()) return 0;
     const core::Entity& e = all[man];
     const auto me1 = static_cast<std::uint32_t>(man) + 1;
-    std::uint32_t who1 = 0;
-    switch (e.raw_tag) {
-        case 28: who1 = me1; break;
-        case 29: who1 = e.squad_leader1; break;
+    switch (core::person_class(e, me1, cmd)) {
+        case 28: return me1;
+        case 29: return e.head_index1;
         case 31:
-            who1 = core::crew_head_of(all, me1) == me1 ? me1 : e.squad_leader1;
-            break;
-        default: break;
+            return e.crew_leader_index1 == 0 || e.crew_leader_index1 == me1 ? me1
+                                                                            : e.head_index1;
+        default: return 0;
     }
+}
+
+std::size_t WatchWindows::follow_target(const std::vector<core::Entity>& all,
+                                        std::size_t man, const core::GangCommands* cmd) {
+    if (man >= all.size()) return man;
+    const std::uint32_t who1 = commanded_index1(all, man, cmd);
     if (who1 == 0 || who1 > all.size()) return man;
     const core::Entity& v = all[who1 - 1];
     if (v.kind != core::EntityKind::Person || !v.alive || !v.aboard)
@@ -218,17 +235,8 @@ WatchWindows::StripStates WatchWindows::strip_states(const core::World& world,
     StripStates st;
     const auto& all = world.entities().all();
     if (watched >= all.size()) return st;
-    const core::Entity& e = all[watched];
-    const auto me1 = static_cast<std::uint32_t>(watched) + 1;
-    std::uint32_t who1 = 0;
-    switch (e.raw_tag) {
-        case 28: who1 = me1; break;
-        case 29: who1 = e.squad_leader1; break;
-        case 31:
-            who1 = core::crew_head_of(all, me1) == me1 ? me1 : e.squad_leader1;
-            break;
-        default: break;
-    }
+    const core::GangCommands cmd = gang_commands(world);
+    const std::uint32_t who1 = commanded_index1(all, watched, &cmd);
     if (who1 == 0 || who1 > all.size()) return st;
     st.man = who1 - 1;
     const core::Entity& m = all[st.man];
@@ -248,8 +256,7 @@ WatchWindows::StripStates WatchWindows::strip_states(const core::World& world,
 // (0x40538A -> 0x4AB250); any other gets this[93] = 0. Read per frame here
 // (retail settles it at the retarget; a man changes gang only by dying or
 // being sacked, which closes or keeps the window - recorded reduction).
-// Not ported (core, note): for a rival 27..31 in single player whose
-// gang is AI (city+1532+g), the same arm sets his +0x84 bit 0x800000.
+// The separate 0x4A91C0 AI-rival bit is wired through scatter_mark.
 bool WatchWindows::has_band(const core::World& world, std::size_t watched) {
     const auto& all = world.entities().all();
     if (watched >= all.size()) return false;
@@ -422,16 +429,15 @@ bool WatchWindows::right_press(const FrameContext& fc, float mx, float my) {
     // or, with +420 set, opens and 0x4AB670 renders the rows. The window is
     // the front one under the press (the walk click() uses). The
     // press raises it (0x7357E0 -> this[2] -> 0x62E830), as a left press does.
-    for (std::size_t ri = wins.size(); ri > 0; --ri) {
-        const WatchWin& hw = wins[ri - 1];
-        const int code = hit_code(hw, fc.wnd_scale, mx, my);
+    // The raise is the window stack's (WindowStack::press_right, before this runs); the
+    // window is the newest-z one under the press.
+    for (const std::size_t wi : front_to_back()) {
+        WatchWin& w = wins[wi];
+        const int code = hit_code(w, fc.wnd_scale, mx, my);
         if (code == 0) continue;
-        if (ri != wins.size()) {
-            WatchWin moved = std::move(wins[ri - 1]);
-            wins.erase(wins.begin() + static_cast<std::ptrdiff_t>(ri - 1));
-            wins.push_back(std::move(moved));
-        }
-        WatchWin& w = wins.back();
+        // Standalone (no stack ahead of us) the press raises it too; after the stack's raise it is
+        // already the newest and keeps its stamp.
+        if (wi != front_to_back().front()) w.z = next_open_stamp();
         if (code == 9) {   // 0x735820: 9 is the client below the strip
             if (w.skills) {
                 w.skills = false;
@@ -519,6 +525,8 @@ bool WatchWindows::open(std::uint32_t ent_index1, int scr_w, int scr_h,
     }
     if (ok) {
         WatchWin w;
+        w.key = next_key_++;
+        w.z = next_open_stamp();   // 0x62CC00: the new window enters at the front
         w.ent_index1 = ent_index1;
         w.x = static_cast<float>(slot.l * s);
         w.y = static_cast<float>(slot.t * s);
@@ -535,6 +543,7 @@ bool WatchWindows::open(std::uint32_t ent_index1, int scr_w, int scr_h,
         WatchWin w = std::move(wins.front());
         wins.erase(wins.begin());
         w.ent_index1 = ent_index1;
+        w.z = next_open_stamp();   // 0x752820 L160 (0x62E830): the recycled window is raised
         w.dragging = false;
         w.resize_code = 0;
         set_target_band(w);   // SetTarget 0x4A91C0
@@ -556,13 +565,17 @@ void WatchWindows::close(std::size_t idx) {
 }
 
 bool WatchWindows::open_tag_list(int S) {
-    if (tags.open) return true;   // raise (0x62ED80): it is drawn on top
+    if (tags.open) {
+        tags_z_ = next_open_stamp();   // raise (0x62ED80): it is drawn on top
+        return true;
+    }
     const int hg = human_gang_idx(world_);
     // 0x709380 opens the type-8 window only when gang +0x108 (the +0xFC
     // list count) is non-zero: core::command_tabs, the gang page's list.
     if (hg < 0 || core::command_tabs(world_, hg, 1).empty()) return false;
     const int s = std::max(1, S);
     tags.open = true;
+    tags_z_ = next_open_stamp();   // 0x62CC00: created at the front
     tags.mode = 1;
     tags.x = static_cast<float>(400 * s);
     tags.y = static_cast<float>(70 * s);
@@ -575,32 +588,54 @@ void WatchWindows::populate_tags() {
     tags.row_ent.clear();
     const int hg = human_gang_idx(world_);
     const auto& all = world_.entities().all();
-    std::vector<std::size_t> walk;
-    for (std::size_t i = 0; i < all.size(); ++i)
-        if (all[i].raw_tag == 0x1E) walk.push_back(i);
-    for (std::size_t i = 0; i < all.size(); ++i)
-        if (all[i].raw_tag >= 0x1A && all[i].raw_tag <= 0x1F &&
-            all[i].raw_tag != 0x1E)
-            walk.push_back(i);
-    for (const std::size_t i : walk) {
-        const core::Entity& e = all[i];
-        if (!e.alive || hg < 0 || e.gang != hg) continue;
-        const core::OrderQueue* q = world_.orders().queue(i);
-        if (q == nullptr || !q->has_current()) continue;   // -> +0x150
+    // 0x68C450 0x68D330: +0x488, +0x48C, then +0xFC.
+    // +0x54 gates each entry. Only the lieutenant himself has a life gate.
+    const auto append = [&](std::uint32_t id1, bool head) {
+        if (id1 == 0 || id1 > all.size()) return false;
+        const auto i = static_cast<std::size_t>(id1 - 1);
+        const auto* q = world_.orders().queue(i);
+        if (!q || !q->has_current()) return false;
+        const auto& e = all[i];
         std::string nick, sur;
-        const std::string nm = wq_.person_ident(e, nick, sur)
-                                   ? leader_initial_name(nick, sur)
-                                   : wq_.person_name(e);
-        const std::string ord = wq_.order_status_text(i);
-        const auto id1 = static_cast<std::uint32_t>(i + 1);
-        if (tags.mode == 1) {
-            tags.rows.push_back(nm + " " + ord);
+        const std::string ord = wq_.order_band_text(i);
+        if (tags.mode == 1 || !head) {
+            const std::string nm = wq_.person_ident(e, nick, sur)
+                                       ? leader_initial_name(nick, sur)
+                                       : wq_.person_name(e);
+            tags.rows.push_back(tags.mode == 1 ? nm + " " + ord : nm);
             tags.row_ent.push_back(id1);
-        } else {
-            tags.rows.push_back(nm);
-            tags.row_ent.push_back(id1);
+        }
+        if (tags.mode == 0) {
             tags.rows.push_back(ord);
             tags.row_ent.push_back(id1);
+        }
+        return true;
+    };
+    if (hg >= 0 && static_cast<std::size_t>(hg) < world_.gangs().size()) {
+        const auto& gang = world_.gangs()[static_cast<std::size_t>(hg)];
+        append(gang.accountant_index1, false);
+        append(gang.attorney_index1, false);
+        const auto group = [&](std::uint32_t id1, bool head) {
+            if (append(id1, head) && tags.mode == 1)
+                for (const auto member : core::crew_list(all, id1)) append(member, false);
+        };
+        for (const auto i : core::command_tabs(world_, hg, SIZE_MAX)) {
+            const auto lt = static_cast<std::uint32_t>(i + 1);
+            if (all[i].alive) group(lt, false);
+            // 0x68C450 walks +0x1C0 from the head, in 0x45C970
+            // append order. Old saves without stamps retain the relative
+            // store order of those earlier heads, ahead of new appends.
+            std::vector<std::size_t> heads;
+            for (std::size_t j = 0; j < all.size(); ++j) {
+                const auto& e = all[j];
+                if (j != i && e.kind == core::EntityKind::Person && e.gang == hg &&
+                    e.raw_tag == 28 && e.crew_leader_index1 == lt && !e.detached && !e.delisted)
+                    heads.push_back(j);
+            }
+            std::stable_sort(heads.begin(), heads.end(), [&](std::size_t a, std::size_t b) {
+                return all[a].team_head_seq < all[b].team_head_seq;
+            });
+            for (auto j : heads) group(static_cast<std::uint32_t>(j + 1), true);
         }
     }
     if (tags.rows.empty()) {
@@ -722,6 +757,21 @@ void WatchWindows::layout(WatchWin& w, int S) {
 
 // 0x735F80 over the hit codes (the watch is resizable, this[12] = 1).
 int WatchWindows::hit(const FrameContext& fc, float mx, float my) const {
+    // The tag list answers first (it was asked first before the stack split the entries).
+    {
+        const int c = hit_instance(fc, 0, mx, my);
+        if (c >= 0) return c;
+    }
+    for (const std::size_t wi : front_to_back()) {
+        const int c = hit_instance(fc, wins[wi].key, mx, my);
+        if (c >= 0) return c;
+    }
+    return -1;
+}
+
+// The stack's per-entry cursor ask. A held move / resize answers for its window wherever
+// the pointer is (0x735F80 with the latched code); the other windows then stay silent.
+int WatchWindows::hit_instance(const FrameContext& fc, std::uint32_t key, float mx, float my) const {
     const auto frame = [](int code) {
         switch (code) {
             case 402: return 11;
@@ -734,74 +784,128 @@ int WatchWindows::hit(const FrameContext& fc, float mx, float my) const {
             default: return 8;   // 100..131, 400, 401
         }
     };
-    for (std::size_t ri = wins.size(); ri > 0; --ri) {
-        const WatchWin& w = wins[ri - 1];
-        if (w.dragging || w.resize_code != 0) return frame(w.dragging ? 402 : w.cursor_code);
-    }
-    for (std::size_t ri = wins.size(); ri > 0; --ri) {
-        const int code = hit_code(wins[ri - 1], fc.wnd_scale, mx, my);
-        if (code != 0) return frame(code);
-    }
-    return -1;
+    if (key == 0) return -1;   // the tag list shows no cursor of its own (an arrow below)
+    const std::size_t i = index_of(key);
+    if (i >= wins.size()) return -1;
+    const WatchWin& w = wins[i];
+    if (w.dragging || w.resize_code != 0) return frame(w.dragging ? 402 : w.cursor_code);
+    if (locked()) return -1;
+    const int code = hit_code(w, fc.wnd_scale, mx, my);
+    return code != 0 ? frame(code) : -1;
 }
 
-bool WatchWindows::click(FrameContext& fc, float mx, float my) {
-    if (click_tags(fc, mx, my)) return true;
-    const int S = std::max(1, fc.wnd_scale);
-    for (std::size_t ri = wins.size(); ri > 0; --ri) {
-        const std::size_t i = ri - 1;
-        const int code = hit_code(wins[i], fc.wnd_scale, mx, my);
+// GAPBOOK: vt+0x78 of the watch window (type 6, 0x4A9780: 100 -> 534,
+// 101..104 -> 535..538, the title 402 and the client 9 -> 506). CHOICE (named): the tag list
+// (type 8, 0x68EA30: 9 / 402 -> 518, 408 -> 546, 409 -> 547) has no zone hit here and answers 0.
+int WatchWindows::help_id_at(const FrameContext& fc, float mx, float my) const {
+    for (const std::size_t wi : front_to_back()) {
+        const int code = hit_code(wins[wi], fc.wnd_scale, mx, my);
         if (code == 0) continue;
-        // Raise (0x62E830): move to the front of the z-list.
-        WatchWin w = std::move(wins[i]);
-        wins.erase(wins.begin() + static_cast<std::ptrdiff_t>(i));
-        wins.push_back(std::move(w));
-        WatchWin& fw = wins.back();
-        // The style-4 strip slots 100..104 (0x735820: 100 + (mx - x - 4) / 24): 100 'd' locates
-        // the person; 101 'e' Change View; 102..104 the order verbs (a dead slot answered 11).
-        if (code >= 100 && code <= 104) {
-            const int id = code;
-            if (id == 100 && locate) locate(fw.ent_index1);
-            // 101 'e' Change View: +332 = (+332 == 0) (0x4A97F0),
-            // on the press, in either mode.
-            if (id == 101) fw.mini_map = !fw.mini_map;
-            // 102..104 (0x4A97F0 'f' / 'g' / 'h').
-            if (id >= 102 && id <= 104 && fw.ent_index1 != 0) {
-                const StripStates ss = strip_states(world_, fw.ent_index1 - 1);
-                const std::uint8_t b =
-                    id == 102 ? ss.s102 : id == 103 ? ss.s103 : ss.s104;
-                if (b != 2 && ss.man != SIZE_MAX && strip_cmd)
-                    strip_cmd(id, ss.man);
-            }
-            return true;
-        }
-        // A double click on the client (hit 9 with the latch
-        // dword_7B3B78) centres the main view on the watched man, the call
-        // 100 makes (0x4A97F0).
-        if (code == 9 && dbl_latch_.pulse() && locate) locate(fw.ent_index1);
-        const int mxd = static_cast<int>(mx) / S, myd = static_cast<int>(my) / S;
-        if (code == 400) {
-            close(wins.size() - 1);
-        } else if (code == 402) {
-            // 0x7360C0: this[34] = 1, last := the raw mouse, the input lock.
-            fw.dragging = true;
-            fw.last_x = mxd;
-            fw.last_y = myd;
-            fw.cursor_code = 402;
-        } else if (code >= 1 && code <= 8) {
-            // 0x7361E0 with the edge flags the hit test left (0x735820).
-            fw.resize_code = code;
-            fw.edge_l = mx < fw.x + 4.0f * S;
-            fw.edge_r = mx > fw.x + static_cast<float>(fw.cw * S);
-            fw.edge_t = my < fw.y + 4.0f * S;
-            fw.edge_b = my > fw.y + static_cast<float>((fw.ch + 17) * S);
-            fw.last_x = mxd;
-            fw.last_y = myd;
-            fw.cursor_code = code;
-        }
-        return true;   // 9/11 = inside dead zone: consumed, no action
+        if (code == 100) return 534;
+        if (code >= 101 && code <= 104) return 535 + (code - 101);
+        if (code == 402 || code == 9) return 506;
+        return 0;
+    }
+    return 0;
+}
+
+// The whole-window press (standalone, without the window stack): the tag list, then the
+// windows newest-z first; a consuming window is raised (0x62E830) by taking a fresh stamp.
+bool WatchWindows::click(FrameContext& fc, float mx, float my) {
+    if (click_instance(fc, 0, mx, my)) {
+        tags_z_ = next_open_stamp();
+        return true;
+    }
+    for (const std::size_t wi : front_to_back()) {
+        const std::uint32_t key = wins[wi].key;
+        if (!click_instance(fc, key, mx, my)) continue;
+        const std::size_t i = index_of(key);   // the press may have closed it (400)
+        if (i < wins.size()) wins[i].z = next_open_stamp();
+        return true;
     }
     return false;
+}
+
+// The stack's per-entry press: the window `key` (0 = the tag list) takes it when the point is on it.
+bool WatchWindows::click_instance(FrameContext& fc, std::uint32_t key, float mx, float my) {
+    if (key == 0) return click_tags(fc, mx, my);
+    const int S = std::max(1, fc.wnd_scale);
+    const std::size_t i = index_of(key);
+    if (i >= wins.size()) return false;
+    const int code = hit_code(wins[i], fc.wnd_scale, mx, my);
+    if (code == 0) return false;
+    WatchWin& fw = wins[i];
+    // The style-4 strip slots 100..104 (0x735820: 100 + (mx - x - 4) / 24): 100 'd' locates
+    // the person; 101 'e' Change View; 102..104 the order verbs (a dead slot answered 11).
+    if (code >= 100 && code <= 104) {
+        const int id = code;
+        if (id == 100 && locate) locate(fw.ent_index1);
+        // 101 'e' Change View: +332 = (+332 == 0) (0x4A97F0),
+        // on the press, in either mode.
+        if (id == 101) fw.mini_map = !fw.mini_map;
+        // 102..104 (0x4A97F0 'f' / 'g' / 'h').
+        if (id >= 102 && id <= 104 && fw.ent_index1 != 0) {
+            const StripStates ss = strip_states(world_, fw.ent_index1 - 1);
+            const std::uint8_t b =
+                id == 102 ? ss.s102 : id == 103 ? ss.s103 : ss.s104;
+            if (b != 2 && ss.man != SIZE_MAX && strip_cmd)
+                strip_cmd(id, ss.man);
+        }
+        return true;
+    }
+    // A double click on the client (hit 9 with the latch
+    // dword_7B3B78) centres the main view on the watched man, the call
+    // 100 makes (0x4A97F0).
+    if (code == 9 && dbl_latch_.pulse() && locate) locate(fw.ent_index1);
+    const int mxd = static_cast<int>(mx) / S, myd = static_cast<int>(my) / S;
+    if (code == 400) {
+        close(i);
+    } else if (code == 402) {
+        // 0x7360C0: this[34] = 1, last := the raw mouse, the input lock.
+        fw.dragging = true;
+        fw.last_x = mxd;
+        fw.last_y = myd;
+        fw.cursor_code = 402;
+    } else if (code >= 1 && code <= 8) {
+        // 0x7361E0 with the edge flags the hit test left (0x735820).
+        fw.resize_code = code;
+        fw.edge_l = mx < fw.x + 4.0f * S;
+        fw.edge_r = mx > fw.x + static_cast<float>(fw.cw * S);
+        fw.edge_t = my < fw.y + 4.0f * S;
+        fw.edge_b = my > fw.y + static_cast<float>((fw.ch + 17) * S);
+        fw.last_x = mxd;
+        fw.last_y = myd;
+        fw.cursor_code = code;
+    }
+    return true;   // 9/11 = inside dead zone: consumed, no action
+}
+
+void WatchWindows::on_raised(std::uint32_t key, std::uint64_t stamp) {
+    if (key == 0) {
+        tags_z_ = stamp;
+        return;
+    }
+    const std::size_t i = index_of(key);
+    if (i < wins.size()) wins[i].z = stamp;
+}
+
+std::size_t WatchWindows::index_of(std::uint32_t key) const {
+    for (std::size_t i = 0; i < wins.size(); ++i)
+        if (wins[i].key == key) return i;
+    return wins.size();
+}
+
+std::vector<std::size_t> WatchWindows::front_to_back() const {
+    std::vector<std::size_t> order(wins.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [this](std::size_t a, std::size_t b) { return wins[a].z > wins[b].z; });
+    return order;
+}
+
+void WatchWindows::z_instances(std::vector<ZInstance>& out) const {
+    if (tags.open) out.push_back(ZInstance{0, tags_z_});
+    for (const WatchWin& w : wins) out.push_back(ZInstance{w.key, w.z});
 }
 
 // 0x736110, every frame while this[34]: delta-based, x quantised on the PREVIOUS
@@ -913,149 +1017,165 @@ void WatchWindows::track(const platform::InputFrame& in,
 }
 
 // Chrome + the follow view + the 0x68E120 status line band.
+// No per-frame clamp (retail has none); the drag bounds apply once when the
+// framebuffer size changes (the windowed / resizable OS window), so a shrink cannot
+// strand a window.
+void WatchWindows::clamp_to_framebuffer(const present::Framebuffer& fbr, int S) {
+    if (fbr.w != last_fb_w_ || fbr.h != last_fb_h_) {
+        const int sw = fbr.w / std::max(1, S), sh = fbr.h / std::max(1, S);
+        for (WatchWin& v : wins) {
+            const int xd = std::clamp(static_cast<int>(v.x) / std::max(1, S), -v.cw, sw);
+            const int yd = std::clamp(static_cast<int>(v.y) / std::max(1, S), 0, sh);
+            v.x = static_cast<float>(xd * S);
+            v.y = static_cast<float>(yd * S);
+        }
+        last_fb_w_ = fbr.w;
+        last_fb_h_ = fbr.h;
+    }
+}
+
+// Whole-window paint (standalone): back to front by z, the tag list on top.
 void WatchWindows::draw(FrameContext& fc) {
+    std::vector<std::size_t> order = front_to_back();
+    std::vector<std::uint32_t> keys;
+    for (auto it = order.rbegin(); it != order.rend(); ++it) keys.push_back(wins[*it].key);
+    for (const std::uint32_t key : keys) draw_instance(fc, key);
+    draw_tags(fc);
+}
+
+// The stack's per-entry paint (key 0 = the tag list). A window whose person died closes itself.
+void WatchWindows::draw_instance(FrameContext& fc, std::uint32_t key) {
+    if (key == 0) {
+        draw_tags(fc);
+        return;
+    }
+    const std::size_t i = index_of(key);
+    if (i >= wins.size()) return;
     present::Framebuffer& fbr = fc.fb;
     const int S = fc.wnd_scale;
-    for (std::size_t i = 0; i < wins.size();) {
-        WatchWin& w = wins[i];
-        const auto& all = world_.entities().all();
-        if (w.ent_index1 == 0 || w.ent_index1 > all.size() ||
-            !all[w.ent_index1 - 1].alive) {
-            close(i);
-            continue;
-        }
-        const core::Entity& e = all[w.ent_index1 - 1];
-        // No per-frame clamp (retail has none); the drag bounds apply once when the
-        // framebuffer size changes (the windowed / resizable OS window), so a shrink cannot
-        // strand a window.
-        if (fbr.w != last_fb_w_ || fbr.h != last_fb_h_) {
-            const int sw = fbr.w / std::max(1, S), sh = fbr.h / std::max(1, S);
-            for (WatchWin& v : wins) {
-                const int xd = std::clamp(static_cast<int>(v.x) / std::max(1, S), -v.cw, sw);
-                const int yd = std::clamp(static_cast<int>(v.y) / std::max(1, S), 0, sh);
-                v.x = static_cast<float>(xd * S);
-                v.y = static_cast<float>(yd * S);
-            }
-            last_fb_w_ = fbr.w;
-            last_fb_h_ = fbr.h;
-        }
-        // 0x4A97F0: "%c%c. %s" = the marker char, the forename's initial,
-        // ". ", the surname (U17: the marker, watch_title_mark).
-        std::string nick, sur;
-        const std::string mark = watch_title_mark(world_, e);
-        std::string title = wq_.person_ident(e, nick, sur)
-                                ? mark + leader_initial_name(nick, sur)
-                                : mark + wq_.person_name(e);
-        // The title is centred between the cap and the right border (0x736FA0,
-        // align 0) in palette 255 (0x4A97F0 L78: 0x7389C0(text, 255, 0)).
-        draw_chrome_window(fbr, assets_, S, static_cast<int>(w.x),
-                           static_cast<int>(w.y), w.cw, w.ch, "");
-        if (assets_.pal)
-            draw_chrome_title_centred(fbr, assets_, S, static_cast<int>(w.x),
-                                      static_cast<int>(w.y), w.cw, title, (*assets_.pal)[255]);
-        const int cx0 = static_cast<int>(w.x) + 4 * S;
-        const int cy0 = static_cast<int>(w.y) + 21 * S;
-        // The style-4 strip (WindowIcons fr 3) at the client top, clipped
-        // to the client width.
-        if (assets_.winicons_bank &&
-            assets_.winicons_bank->size() > static_cast<std::size_t>(kStripFrame)) {
-            const assets::Sprite& st =
-                (*assets_.winicons_bank)[static_cast<std::size_t>(kStripFrame)];
-            for (int yy = 0; yy < st.h && yy < kStripH; ++yy)
-                for (int xx = 0; xx < st.w && xx < w.cw; ++xx) {
-                    const Rgba c = st.pixels[static_cast<std::size_t>(yy) * st.w + xx];
-                    if (c.a == 0) continue;
-                    fill_rect(fbr, cx0 + xx * S, cy0 + yy * S, S, S, c);
-                }
-        }
-        // The follow view: an IsoView pass into the client target below
-        // the strip, centred on the person (the type-6 street viewport).
-        const int vw = w.cw * S, vh = (w.ch - kStripH) * S;
-        // The order band (0x4A8D10): blitted at the client
-        // origin below the strip, then this[47] += this[93], so the view
-        // (either mode) starts under it at its own size, clipped at the
-        // client bottom.
-        const int band_h = w.band ? w.band_h : 0;   // this[91] / this[93]
-        draw_band(fbr, S, w, cx0, cy0 + kStripH * S);
-        const int my0 = cy0 + (kStripH + band_h) * S;
-        const int clip_b = cy0 + w.ch * S;
-        if (w.mini_map) {
-            // +332 set: 0x4A8D10 runs the follow step's map
-            // arm and 0x4A9F60 in place of the street compose (no flip step,
-            // no flip badge).
-            draw_mini_map(fbr, S, w, all[follow_target(all, w.ent_index1 - 1)],
-                          e, cx0, my0, clip_b);
-        } else if (view_ && vw > 0 && vh > 0) {
-            if (w.wfb.w != vw || w.wfb.h != vh) {
-                w.wfb.w = vw;
-                w.wfb.h = vh;
-            }
-            w.wfb.px.assign(static_cast<std::size_t>(vw) * vh,
-                            Rgba{12, 10, 8, 255});
-            // The position asked - his, or his (leader's) car
-            // while that man rides in it (0x4A9DA0 / 0x4A9380).
-            const core::Entity& at = all[follow_target(all, w.ent_index1 - 1)];
-            // 0x4A9380's flip step comes before the compose.
-            if (world_.grid())
-                w.flipped = follow_flip(*world_.grid(), at.fine_col, at.fine_row,
-                                        w.flipped);
-            present::Camera wc;
-            wc.set_zoom(static_cast<float>(S));
-            wc.set_flipped(w.flipped);   // This window's +0x13C
-            // The watch window composes with rebuildPick 0 and its
-            // client (less the strip) as viewW / viewH (0x4A8D10 ->
-            // 0x5C5400 via vt+0x6C): one V at the client centre, no band.
-            {
-                present::Camera::ComposeWindow cwin;
-                cwin.view_w = cwin.client_w = w.cw;
-                cwin.view_h = cwin.client_h = w.ch - kStripH;
-                cwin.band = false;
-                wc.set_compose_window(cwin);
-            }
-            follow_camera(at, w.flipped, w.cw, w.ch - kStripH, wc);
-            view_->render(w.wfb, wc);
-            for (int yy = 0; yy < vh; ++yy) {
-                const int dy = my0 + yy;
-                if (dy < 0 || dy >= fbr.h || dy >= clip_b) continue;
-                for (int xx = 0; xx < vw; ++xx) {
-                    const int dx = cx0 + xx;
-                    if (dx < 0 || dx >= fbr.w) continue;
-                    fbr.px[static_cast<std::size_t>(dy) * fbr.w + dx] =
-                        w.wfb.px[static_cast<std::size_t>(yy) * vw + xx];
-                }
-            }
-            // The flip badge after the compose (0x4A8D10)
-            // : the view's top-left below the strip, its client width.
-            if (w.flipped) draw_flip_badge(fbr, assets_, S, cx0, my0, vw);
-        }
-        // The skills panel after the view, in either mode (0x4A8D10).
-        draw_skills(fbr, S, w, cx0, my0, clip_b);
-        // The strip faces 0x4A8D10 draws through 0x737990
-        // (style 4): face c < 105 = fr c-70 at slot c-100, 105..109 = fr
-        // c-72 at slot c-105, from the strip origin plus the frame hotspot,
-        // clipped to the client. 101 while +332 == 0 (the street
-        // mode); 107 / 108 / 109 = 102 / 103 / 104 dead; 103 lit.
-        if (assets_.winicons_bank) {
-            const auto& bank = *assets_.winicons_bank;
-            const auto face = [&](int fr, int slot) {
-                if (static_cast<std::size_t>(fr) >= bank.size()) return;
-                const assets::Sprite& sp = bank[static_cast<std::size_t>(fr)];
-                if (sp.w <= 0 || sp.h <= 0) return;
-                const int px = cx0 + (24 * slot + sp.hotspot_x) * S;
-                if (px >= cx0 + w.cw * S) return;
-                draw_sprite_clipped(fbr, sp, px, cy0 + sp.hotspot_y * S, S,
-                                    cx0 + w.cw * S);
-            };
-            const StripStates ss = strip_states(world_, w.ent_index1 - 1);
-            if (!w.mini_map) face(31, 1);
-            if (ss.s102 == 2) face(35, 2);
-            if (ss.s103 == 2) face(36, 3);
-            else if (ss.s103 == 1) face(33, 3);
-            if (ss.s104 == 2) face(37, 4);
-        }
-        ++i;
+    clamp_to_framebuffer(fbr, S);
+    const core::GangCommands cmds = gang_commands(world_);
+    WatchWin& w = wins[i];
+    const auto& all = world_.entities().all();
+    if (w.ent_index1 == 0 || w.ent_index1 > all.size() || !all[w.ent_index1 - 1].alive) {
+        close(i);
+        return;
     }
-    draw_tags(fc);
+    const core::Entity& e = all[w.ent_index1 - 1];
+    // 0x4A97F0: "%c%c. %s" = the marker char, the forename's initial,
+    // ". ", the surname (U17: the marker, watch_title_mark).
+    std::string nick, sur;
+    const std::string mark = watch_title_mark(world_, e);
+    std::string title = wq_.person_ident(e, nick, sur)
+                            ? mark + leader_initial_name(nick, sur)
+                            : mark + wq_.person_name(e);
+    // The title is centred between the cap and the right border (0x736FA0,
+    // align 0) in palette 255 (0x4A97F0 L78: 0x7389C0(text, 255, 0)).
+    draw_chrome_window(fbr, assets_, S, static_cast<int>(w.x),
+                       static_cast<int>(w.y), w.cw, w.ch, "");
+    if (assets_.pal)
+        draw_chrome_title_centred(fbr, assets_, S, static_cast<int>(w.x),
+                                  static_cast<int>(w.y), w.cw, title, (*assets_.pal)[255]);
+    const int cx0 = static_cast<int>(w.x) + 4 * S;
+    const int cy0 = static_cast<int>(w.y) + 21 * S;
+    // The style-4 strip (WindowIcons fr 3) at the client top, clipped
+    // to the client width.
+    if (assets_.winicons_bank &&
+        assets_.winicons_bank->size() > static_cast<std::size_t>(kStripFrame)) {
+        const assets::Sprite& st =
+            (*assets_.winicons_bank)[static_cast<std::size_t>(kStripFrame)];
+        for (int yy = 0; yy < st.h && yy < kStripH; ++yy)
+            for (int xx = 0; xx < st.w && xx < w.cw; ++xx) {
+                const Rgba c = st.pixels[static_cast<std::size_t>(yy) * st.w + xx];
+                if (c.a == 0) continue;
+                fill_rect(fbr, cx0 + xx * S, cy0 + yy * S, S, S, c);
+            }
+    }
+    // The follow view: an IsoView pass into the client target below
+    // the strip, centred on the person (the type-6 street viewport).
+    const int vw = w.cw * S, vh = (w.ch - kStripH) * S;
+    // The order band (0x4A8D10): blitted at the client
+    // origin below the strip, then this[47] += this[93], so the view
+    // (either mode) starts under it at its own size, clipped at the
+    // client bottom.
+    const int band_h = w.band ? w.band_h : 0;   // this[91] / this[93]
+    draw_band(fbr, S, w, cx0, cy0 + kStripH * S);
+    const int my0 = cy0 + (kStripH + band_h) * S;
+    const int clip_b = cy0 + w.ch * S;
+    if (w.mini_map) {
+        // +332 set: 0x4A8D10 runs the follow step's map
+        // arm and 0x4A9F60 in place of the street compose (no flip step,
+        // no flip badge).
+        draw_mini_map(fbr, S, w, all[follow_target(all, w.ent_index1 - 1, &cmds)],
+                      e, cx0, my0, clip_b);
+    } else if (view_ && vw > 0 && vh > 0) {
+        if (w.wfb.w != vw || w.wfb.h != vh) {
+            w.wfb.w = vw;
+            w.wfb.h = vh;
+        }
+        w.wfb.px.assign(static_cast<std::size_t>(vw) * vh,
+                        Rgba{12, 10, 8, 255});
+        // The position asked - his, or his (leader's) car
+        // while that man rides in it (0x4A9DA0 / 0x4A9380).
+        const core::Entity& at = all[follow_target(all, w.ent_index1 - 1, &cmds)];
+        // 0x4A9380's flip step comes before the compose.
+        if (world_.grid())
+            w.flipped = follow_flip(*world_.grid(), at.fine_col, at.fine_row,
+                                    w.flipped);
+        present::Camera wc;
+        wc.set_zoom(static_cast<float>(S));
+        wc.set_flipped(w.flipped);   // This window's +0x13C
+        // The watch window composes with rebuildPick 0 and its
+        // client (less the strip) as viewW / viewH (0x4A8D10 ->
+        // 0x5C5400 via vt+0x6C): one V at the client centre, no band.
+        {
+            present::Camera::ComposeWindow cwin;
+            cwin.view_w = cwin.client_w = w.cw;
+            cwin.view_h = cwin.client_h = w.ch - kStripH;
+            cwin.band = false;
+            wc.set_compose_window(cwin);
+        }
+        follow_camera(at, w.flipped, w.cw, w.ch - kStripH, wc);
+        view_->render(w.wfb, wc);
+        for (int yy = 0; yy < vh; ++yy) {
+            const int dy = my0 + yy;
+            if (dy < 0 || dy >= fbr.h || dy >= clip_b) continue;
+            for (int xx = 0; xx < vw; ++xx) {
+                const int dx = cx0 + xx;
+                if (dx < 0 || dx >= fbr.w) continue;
+                fbr.px[static_cast<std::size_t>(dy) * fbr.w + dx] =
+                    w.wfb.px[static_cast<std::size_t>(yy) * vw + xx];
+            }
+        }
+        // The flip badge after the compose (0x4A8D10)
+        // : the view's top-left below the strip, its client width.
+        if (w.flipped) draw_flip_badge(fbr, assets_, S, cx0, my0, vw);
+    }
+    // The skills panel after the view, in either mode (0x4A8D10).
+    draw_skills(fbr, S, w, cx0, my0, clip_b);
+    // The strip faces 0x4A8D10 draws through 0x737990
+    // (style 4): face c < 105 = fr c-70 at slot c-100, 105..109 = fr
+    // c-72 at slot c-105, from the strip origin plus the frame hotspot,
+    // clipped to the client. 101 while +332 == 0 (the street
+    // mode); 107 / 108 / 109 = 102 / 103 / 104 dead; 103 lit.
+    if (assets_.winicons_bank) {
+        const auto& bank = *assets_.winicons_bank;
+        const auto face = [&](int fr, int slot) {
+            if (static_cast<std::size_t>(fr) >= bank.size()) return;
+            const assets::Sprite& sp = bank[static_cast<std::size_t>(fr)];
+            if (sp.w <= 0 || sp.h <= 0) return;
+            const int px = cx0 + (24 * slot + sp.hotspot_x) * S;
+            if (px >= cx0 + w.cw * S) return;
+            draw_sprite_clipped(fbr, sp, px, cy0 + sp.hotspot_y * S, S,
+                                cx0 + w.cw * S);
+        };
+        const StripStates ss = strip_states(world_, w.ent_index1 - 1);
+        if (!w.mini_map) face(31, 1);
+        if (ss.s102 == 2) face(35, 2);
+        if (ss.s103 == 2) face(36, 3);
+        else if (ss.s103 == 1) face(33, 3);
+        if (ss.s104 == 2) face(37, 4);
+    }
 }
 
 }  // namespace goc::game::ui

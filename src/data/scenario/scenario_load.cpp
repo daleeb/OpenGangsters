@@ -1,4 +1,5 @@
 #include "data/scenario/scenario_load.h"
+#include "data/scenario/crew_fixups.h"
 
 #include <cstring>
 #include <exception>
@@ -52,8 +53,9 @@ struct LE {
 // cash/name scan is gone. Every GangDef field now reads its true stream
 // position, and the full roster/grids/stats are captured in `detail`.
 bool parse_gangs(const std::vector<Section>& secs, bool save_dialect,
-                 std::vector<goc::core::GangDef>& out, GangSections& detail) {
-    detail = parse_gang_sections(secs, save_dialect);
+                 std::vector<goc::core::GangDef>& out, GangSections& detail,
+                 CrewFixups& fixups) {
+    detail = parse_gang_sections(secs, save_dialect, &fixups);
     if (!detail.ok) return false;
 
     // The per-gang ENABLE bytes city+524..527 (city[131]) are read
@@ -76,6 +78,8 @@ bool parse_gangs(const std::vector<Section>& secs, bool save_dialect,
         g.cash = d.cash;                    // gang+0x514, exact
         g.hq_col = d.hq_col;
         g.hq_row = d.hq_row;
+        g.hq_sub_x = d.hq_sub_x;
+        g.hq_sub_y = d.hq_sub_y;
         g.hideaway_col = d.hideaway_col;   // Gang +0x2D6 / +0x2D8
         g.hideaway_row = d.hideaway_row;
         g.colour_index = detail.colour[i];
@@ -383,8 +387,9 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
                                        std::uint32_t width, std::uint32_t height,
                                        bool save_dialect) {
     ScenarioContent out;
+    CrewFixups fixups;
     out.gangs_ok = parse_gangs(sections, save_dialect, out.gangs,
-                               out.extras.gang_detail);
+                               out.extras.gang_detail, fixups);
     parse_victory(sections, out.victory);
 
     // --- the previously-unread sections, captured into extras ---------------
@@ -416,24 +421,23 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
     if (const Section* s = find(sections, 21))
         out.extras.counts.s21_ok = parse_section21(*s, out.extras.counts);
     if (const Section* s = find(sections, 22))
-        out.extras.doors = parse_section22(s->data, save_dialect);
+        out.extras.doors = parse_section22(s->data, save_dialect, &fixups);
     if (const Section* s = find(sections, 23))
         out.extras.campaign = parse_section23(*s);
     if (const Section* s = find(sections, 10))
         out.extras.force = parse_section10(s->data, save_dialect);
-    // Section 12 step 1 — scenario dialect only (a save's s12 is the
-    // city-final blob): the stock racket bindings.
-    if (!save_dialect) {
-        const Section* s2 = find(sections, 2);
-        const Section* s12 = find(sections, 12);
-        if (s2 && s12)
-            out.extras.cell_links = parse_section12_cells(s12->data, s2->data);
-    }
+    // The first section-12 step is shared. On saves 0x65EBC0
+    // visits 0x54F610, then vt+10 -> 0x524500
+    // (occupier and racket OptIds). The later save steps differ.
+    const Section* s2 = find(sections, 2);
+    const Section* s12 = find(sections, 12);
+    if (s2 && s12)
+        out.extras.cell_links = parse_section12_cells(s12->data, s2->data);
 
     // --- section 5: the 8 static sub-lists (18_scenario_files §5) ---
     Section5 s5;
     if (const Section* s = find(sections, 5)) {
-        s5 = parse_section5(s->data, save_dialect);
+        s5 = parse_section5(s->data, save_dialect, &fixups);
         out.buildings_ok = s5.ok;
         for (const MobileRecord& m : s5.l1) {
             if (m.fine_col == 0xFFFF || m.fine_row == 0xFFFF)
@@ -464,11 +468,42 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
             }
             e.anchor_col = m.anchor_col;
             e.anchor_row = m.anchor_row;
+            // A civilian's class load reads his M base like every person's
+            // (+0x3C / +0x3D names, +0x28 bit 0 and bits 1-4, the +0x24 face word): Scene1's
+            // 1996 carry 1999 authored identities with its officials. The loader dropped them,
+            // so every stock civilian read ethnic 0, names 0 / 0 ("Abel Abart").
+            if (m.tag == 16) goc::data::apply_person_bytes(e, m);
+            // CIVACT: the M base's +0x44 byte (0x44CC60 / 0x5A3140 f.46, stream +13): the
+            // civilian's update count, whose 32-tick phase gates his ambient act (0x5DDDC0 L33).
+            if (m.tag == 16) e.look_tick = m.tick44;
+            if (m.tag == 16) {
+                // The M base read 0x44CC60 takes +0x3E / +0x3F (this+62 /
+                // this+63, stream bytes 32 / 33) for every class, so a stock civilian keeps his
+                // authored home; the weekly 0x5D1EC0 gates it (0x609CF0) and re-picks only on a
+                // failure (0x606FF0(9)). The loader dropped it, so every one re-picked from (0, 0).
+                e.home_col = m.home_col;
+                e.home_row = m.home_row;
+                e.has_home = true;
+            }
+            // (b) (lane simrest round 5): the class-24 load 0x468BE0 opens with
+            // 0x5D20C0 (thunk 0x404327), the civilian load, whose 0x4A44A0 (thunk 0x4054A2) reads the
+            // M base 0x5A3140 (thunk 0x405EA2) like every person's: his ethnic group, names, gender
+            // bit and face word. The loader dropped them, so Scene1's four priests read ethnic 0,
+            // names 0 / 0 on Clipboard lists 18 / 19 (0x503120) and page 7.
+            if (m.tag == 24) goc::data::apply_person_bytes(e, m);
+            if (m.tag == 24) {
+                // The priest's own home +0x3E / +0x3F (0x5D1EC0 gates it
+                // every rollover); the authored files hold the +0x70 / +0x72 cell there.
+                e.home_col = m.home_col;
+                e.home_row = m.home_row;
+                e.has_home = true;
+            }
             out.buildings.push_back(e);
         }
         out.newspaper_orgs = s5.newspaper_orgs;   // L4 newspaper orgs
         out.newspaper_reporters = s5.reporters;   // their walkers
         out.spies = s5.spies;                     // L2 HQ-patrol spies
+        out.birds = s5.birds;                     // L3 bird flocks
         out.free_men = s5.reserve;                // L6, then L5
         out.free_men.insert(out.free_men.end(), s5.dormant_hoods.begin(), s5.dormant_hoods.end());
         out.extras.mayor_org = s5.ok && s5.mayor.has_value();
@@ -478,7 +513,7 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
 
     // --- mobiles (section 15): trains, police, gang units, vehicles ---
     if (const Section* s15 = find(sections, 15)) {
-        Section15 parsed = parse_section15(s15->data, save_dialect);
+        Section15 parsed = parse_section15(s15->data, save_dialect, &fixups);
         out.mobiles_ok = parsed.ok;
         for (const MobileRecord& m : parsed.records) {
             // Occupier markers (tag 15) carry the racket state per business —
@@ -508,6 +543,7 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
             e.detail = m.detail;
             e.anim_id = m.anim_id;
             e.pcore_suppressed = m.suppressed;
+            goc::data::apply_pcore_vehicle_bytes(e, m);
             e.stealth = m.stealth;
             e.intimidation = m.intimidation;
             e.firearms = m.firearms;
@@ -607,6 +643,10 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
             out.mobiles.push_back(e);
         }
     }
+
+    if (s12 && out.extras.cell_links.ok && s5.ok && out.extras.doors.ok &&
+        out.mobiles_ok && out.extras.gang_detail.ok)
+        out.extras.crew_links = fixups.read(s12->data, out.extras.cell_links.cursor);
 
     // Section-5 L8 occupiers LAST: where both lists mark the same master the
     // business-occupier list wins (it is the city's own per-business list).

@@ -33,6 +33,32 @@ struct SoundClip {
     std::int32_t doppler = 0;        // +0x1C doppler factor (0 = none)
     std::int32_t period = 0;         // +0x20 replay/loop period
     std::vector<std::int16_t> pcm;   // s16 mono
+
+    // The +0x0C word read the way 0x6AB330 / 0x6AA760 / 0x6AABD0 read it.
+    std::uint8_t priority() const { return static_cast<std::uint8_t>(flags & 0xFFu); }   // +12
+    int instances() const { return static_cast<int>((flags >> 8) & 0xFFu) + 1; }          // +13 + 1
+    bool loops() const { return ((flags >> 16) & 0xFFu) != 0; }                            // +14
+    std::uint32_t length_bytes() const { return static_cast<std::uint32_t>(pcm.size() * 2); }   // +4
+    std::uint32_t load_order() const { return index; }                                           // +8
+};
+
+// The 13 header words 0x6A57B0 reads (the shipped file, byte read: 20, 20, 2,
+// 30000000, 524288, 62914560, 2097152, 4194304, 75, 5, 4, 3, 2. The window, the jump, +36 and
+// +48 are what the voice layer reads; the RAM tiers are exposed for the budget proof).
+struct SoundHeader {
+    std::uint32_t window_cols = 20;        // +0  owner listing window (0x6A5E10)
+    std::uint32_t window_rows = 20;        // +4
+    std::uint32_t camera_jump = 2;         // +8  (0x6A5E40 L465)
+    std::uint32_t ram_low = 30000000;      // +12 dwTotalPhys tier 1 bound
+    std::uint32_t budget_low = 524288;     // +16
+    std::uint32_t ram_mid = 62914560;      // +20
+    std::uint32_t budget_mid = 2097152;    // +24
+    std::uint32_t budget_high = 4194304;   // +28
+    std::uint32_t def_count = 0;           // +32
+    std::uint32_t voice_cap = 5;           // +36 (0x6A86A0 L38: this[3])
+    std::uint32_t h40 = 4;                 // +40
+    std::uint32_t h44 = 3;                 // +44 (the partial-path node count term)
+    std::uint32_t ambient_count = 2;       // +48
 };
 
 // One 60-byte ambient-emitter definition (the two trailing records). Field
@@ -82,10 +108,12 @@ public:
     const SoundClip& clip(std::size_t i) const { return clips_[i]; }
     bool valid_clip(std::size_t i) const { return i < clips_.size(); }
     const std::vector<AmbientDef>& ambients() const { return ambients_; }
+    const SoundHeader& header() const { return header_; }
 
 private:
     std::vector<SoundClip> clips_;
     std::vector<AmbientDef> ambients_;
+    SoundHeader header_;
     int rate_ = 22050;
 };
 

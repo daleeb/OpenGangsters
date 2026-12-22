@@ -25,6 +25,7 @@ const char* const UpdateNotice::kQuestion =
     "Check GitHub for new versions of OpenGangsters? The game sends one "
     "request to github.com at most once a day and nothing else.";
 const char* const UpdateNotice::kStageEnv = "GOC_UPDATE_CHECK_STAGE";
+const char* const UpdateNotice::kStageHoldEnv = "GOC_UPDATE_CHECK_STAGE_HOLD";
 
 namespace {
 
@@ -67,7 +68,8 @@ std::string env(const char* name) {
 
 // The staged checker: the canned reply GitHub would give for `tag`, through
 // the same parse; run inline (deterministic frames for a QA script).
-UpdateChecker::Deps staged_deps(const std::string& tag) {
+UpdateChecker::Deps staged_deps(const std::string& tag,
+                                const std::shared_ptr<UpdateNotice::StagedHold>& hold) {
     UpdateChecker::Deps d = UpdateChecker::system_deps(update_check::built_in_version());
     d.fetch = [tag] {
         UpdateChecker::Reply r;
@@ -77,12 +79,27 @@ UpdateChecker::Deps staged_deps(const std::string& tag) {
                  "tag/" + tag + "\",\"tag_name\":\"" + tag + "\"}";
         return r;
     };
-    d.run_async = [](std::function<void()> fn) { fn(); };
+    // GOC_UPDATE_CHECK_STAGE_HOLD=N: the canned reply lands N menu frames
+    // after the request starts (a screenshot of "Checking for updates...").
+    d.run_async = [hold](std::function<void()> fn) {
+        if (hold && hold->frames > 0) {
+            hold->fn = std::move(fn);
+            hold->left = hold->frames;
+        }
+        else fn();
+    };
     return d;
 }
 
 std::optional<UpdateChecker> make_checker(Settings& settings, const AppConfig& cfg,
-                                          const std::string& stage) {
+                                          const std::string& stage,
+                                          const std::shared_ptr<UpdateNotice::StagedHold>& hold) {
+    if (stage == "offline") {   // UC2: the canned "no answer", for the failure line
+        std::printf("[update] staged: GitHub unreachable, no network\n");
+        UpdateChecker::Deps d = staged_deps("v0.0", hold);
+        d.fetch = [] { return UpdateChecker::Reply{}; };
+        return UpdateChecker(settings, update_check::built_in_version(), std::move(d));
+    }
     if (!stage.empty()) {
         if (!update_check::parse_version(stage)) {
             std::printf("[update] %s='%s' ignored (want a tag like v1.2)\n",
@@ -92,7 +109,7 @@ std::optional<UpdateChecker> make_checker(Settings& settings, const AppConfig& c
         std::printf("[update] staged: canned latest release %s, no network\n",
                     stage.c_str());
         return UpdateChecker(settings, update_check::built_in_version(),
-                             staged_deps(stage));
+                             staged_deps(stage, hold));
     }
     if (!update_check_allowed(cfg)) return std::nullopt;
     return UpdateChecker(settings, update_check::built_in_version(),
@@ -121,7 +138,10 @@ Line text_line(const AppAssets& a, int fbw, int fbh, int row, const std::string&
     Line l;
     const int lh = f ? f->line_height(ps.s) : ps.W(kLineH);
     l.x = ps.X(10);
-    l.y = ps.Y(10) + row * (lh + ps.W(3));
+    // Row 0 is the version tag; rows 1.. are the lines under the UC2 button.
+    l.y = row == 0 ? ps.Y(10)
+                   : ps.Y(UpdateNotice::kUcY + UpdateNotice::kUcH + 4) +
+                         (row - 1) * (lh + ps.W(3));
     l.w = f ? f->text_width(t, ps.s) : ps.W(7 * static_cast<int>(t.size()));
     l.h = lh;
     return l;
@@ -129,11 +149,32 @@ Line text_line(const AppAssets& a, int fbw, int fbh, int row, const std::string&
 
 }  // namespace
 
+UpdateNotice::Rect UpdateNotice::button_rect(int fbw, int fbh) {
+    const PageSpace ps = canvas_space(fbw, fbh);
+    return Rect{ps.X(kUcX), ps.Y(kUcY), ps.W(kUcW), ps.W(kUcH)};
+}
+
+bool UpdateNotice::over_button(int fbw, int fbh, float x, float y) {
+    const Rect r = button_rect(fbw, fbh);
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+std::vector<std::string> UpdateNotice::feedback_lines() const {
+    if (!checker_) return {};
+    if (manual_) return {"Checking for updates..."};
+    if (result_ == Result::Latest) return {"You have the latest version"};
+    if (result_ == Result::Failed) return {"Could not reach GitHub"};
+    if (const auto n = checker_->notice()) return note_lines(*n);
+    return {};
+}
+
 UpdateNotice::UpdateNotice(Settings& settings, const AppAssets& assets,
                            const AppConfig& cfg)
     : assets_(assets),
-      checker_(make_checker(settings, cfg, env(kStageEnv))),
-      staged_(!env(kStageEnv).empty()) {
+      staged_(!env(kStageEnv).empty()),
+      hold_(std::make_shared<StagedHold>()) {
+    hold_->frames = std::max(0, std::atoi(env(kStageHoldEnv).c_str()));
+    if (auto c = make_checker(settings, cfg, env(kStageEnv), hold_)) checker_.emplace(std::move(*c));
     if (checker_) checker_->maybe_start();
 }
 
@@ -166,8 +207,19 @@ void UpdateNotice::place(int sw, int sh) {
     geo_ = g;
 }
 
-void UpdateNotice::open_prompt(int sw, int sh) {
+void UpdateNotice::begin_manual() {
+    // A request the player asked for: past the once-a-day gate; one already
+    // running (the day's automatic check) is simply waited for.
+    if (!checker_) return;
+    if (checker_->in_flight() || checker_->start_now()) {
+        manual_ = true;
+        result_ = Result::None;
+    }
+}
+
+void UpdateNotice::open_prompt(int sw, int sh, bool from_button) {
     prompt_ = true;
+    from_button_ = from_button;
     asked_ = true;
     held_ = 0;
     pressed_ = false;
@@ -180,7 +232,11 @@ void UpdateNotice::answer(bool yes) {
     prompt_ = false;
     held_ = 0;
     pressed_ = false;
-    if (checker_) checker_->set_consent(yes);
+    if (checker_) {
+        checker_->set_consent(yes);
+        if (yes && from_button_) begin_manual();   // asked by the button: check at once
+    }
+    from_button_ = false;
 }
 
 int UpdateNotice::code_at(int S, float x, float y) const {
@@ -194,9 +250,27 @@ int UpdateNotice::code_at(int S, float x, float y) const {
     return 9;
 }
 
-void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_main) {
+void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_main,
+                           std::optional<bool> tag_live) {
     if (!checker_) return;
+    if (hold_ && hold_->fn && --hold_->left <= 0) {   // a staged reply held back
+        std::function<void()> fn = std::move(hold_->fn);
+        hold_->fn = nullptr;
+        fn();
+    }
     checker_->poll();
+    if (!on_main) result_ = Result::None;   // the result lasts until the page changes
+    if (manual_ && !checker_->in_flight()) {
+        manual_ = false;
+        if (on_main) {
+            const auto o = checker_->last_outcome();
+            result_ = o == UpdateChecker::Outcome::Current  ? Result::Latest
+                      : o == UpdateChecker::Outcome::Failed ? Result::Failed
+                                                            : Result::None;
+        }
+    }
+    hover_ = on_main && !prompt_ && over_button(fc.fb.w, fc.fb.h, in.mouse_x, in.mouse_y);
+    down_ = hover_ && in.lmb_down;
     const int S = std::max(1, fc.wnd_scale);
     const int sw = fc.fb.w / S, sh = fc.fb.h / S;
     if (!prompt_ && on_main && !asked_ &&
@@ -240,9 +314,19 @@ void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_ma
         in.mouse_y = -100000.0f;
         return;
     }
-    if (!on_main || !in.clicked) return;
-    // The note opens the release page; the version tag asks again.
-    if (const auto n = checker_->notice()) {
+    if (!in.clicked) return;
+    const bool tag_page = tag_live.value_or(on_main);
+    if (!on_main && !tag_page) return;
+    // The button checks (or asks first); the note opens the release page;
+    // the version tag asks again.
+    if (on_main && over_button(fc.fb.w, fc.fb.h, in.click_x, in.click_y)) {
+        in.clicked = false;
+        if (checker_->consent() == UpdateConsent::Yes) begin_manual();
+        else open_prompt(sw, sh, true);
+        return;
+    }
+    if (const auto n = (!on_main || manual_ || result_ != Result::None) ? std::nullopt
+                                                           : checker_->notice()) {
         const std::vector<std::string> lines = note_lines(*n);
         if (text_line(assets_, fc.fb.w, fc.fb.h, 1, lines[0]).hit(in.click_x, in.click_y) ||
             text_line(assets_, fc.fb.w, fc.fb.h, 2, lines[1]).hit(in.click_x, in.click_y)) {
@@ -257,26 +341,61 @@ void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_ma
             return;
         }
     }
-    if (text_line(assets_, fc.fb.w, fc.fb.h, 0, version_text())
+    if (tag_page && text_line(assets_, fc.fb.w, fc.fb.h, 0, version_text())
             .hit(in.click_x, in.click_y)) {
         in.clicked = false;
         open_prompt(sw, sh);
     }
 }
 
+// The title page's own button look (menu_screen.cpp's widget loop): the 128x24
+// face from Menu Buttons.spr, black ink; lit (hover) shifts the face and the
+// label by 2*scale and turns the ink gold; held floods the face with the
+// shadow colour and keeps the plain ink. The label shrinks to fit the face
+// like face_label_scale.
+void UpdateNotice::draw_button(present::Framebuffer& out, float ts) {
+    const Rect b = button_rect(out.w, out.h);
+    const PageSpace ps = canvas_space(out.w, out.h);
+    const SprFont& font = *assets_.ui_font;
+    const std::string label = "Check for Updates";
+    const assets::Sprite* face = nullptr;
+    if (assets_.menu_buttons &&
+        static_cast<std::size_t>(kUcFace) < assets_.menu_buttons->size())
+        face = &(*assets_.menu_buttons)[static_cast<std::size_t>(kUcFace)];
+    const int off = hover_ ? static_cast<int>(2 * ps.s) : 0;
+    float bs = ts;
+    const int avail = b.w - std::max(2, ps.W(6));
+    const int need = font.text_width(label, bs);
+    if (need > avail && need > 0) bs *= static_cast<float>(avail) / static_cast<float>(need);
+    if (face && face->w > 0) {
+        draw_sprite_scaled(out, *face, b.x + off, b.y + off, b.w, b.h);
+        if (down_)
+            fill_rect_alpha(out, b.x + off, b.y + off, b.w, b.h, assets::Rgba{62, 48, 30, 255}, 96);
+    } else {
+        fill_rect(out, b.x, b.y, b.w, b.h, hover_ ? assets::Rgba{70, 54, 24, 255}
+                                                  : assets::Rgba{44, 36, 20, 255});
+        outline_rect(out, b.x, b.y, b.w, b.h, 2, hover_ ? kGold : assets::Rgba{120, 100, 60, 255});
+    }
+    const assets::Rgba ink = down_ ? assets::Rgba{10, 10, 10, 255}
+                             : hover_ ? kGold
+                                      : assets::Rgba{10, 10, 10, 255};
+    const assets::Rgba ink2 = face ? ink : (hover_ ? kGold : kWhite);
+    font.draw_centred(out, b.x + b.w / 2 + off, b.y + (b.h - font.line_height(bs)) / 2 + off,
+                      label, ink2, bs);
+}
+
 void UpdateNotice::draw(FrameContext& fc, bool on_main) {
     if (!checker_) return;
     present::Framebuffer& out = fc.fb;
     if (on_main && assets_.ui_font) {
-        if (const auto n = checker_->notice()) {
-            const float ts = canvas_space(out.w, out.h).s;
-            const int sh = std::max(1, static_cast<int>(ts));
-            int row = 1;
-            for (const std::string& t : note_lines(*n)) {
-                const Line l = text_line(assets_, out.w, out.h, row++, t);
-                assets_.ui_font->draw(out, l.x + sh, l.y + sh, t, assets::Rgba{0, 0, 0, 255}, ts);
-                assets_.ui_font->draw(out, l.x, l.y, t, kGold, ts);
-            }
+        const float ts = canvas_space(out.w, out.h).s;
+        const int sh = std::max(1, static_cast<int>(ts));
+        draw_button(out, ts);
+        int row = 1;
+        for (const std::string& t : feedback_lines()) {
+            const Line l = text_line(assets_, out.w, out.h, row++, t);
+            assets_.ui_font->draw(out, l.x + sh, l.y + sh, t, assets::Rgba{0, 0, 0, 255}, ts);
+            assets_.ui_font->draw(out, l.x, l.y, t, kGold, ts);
         }
     }
     if (!prompt_) return;

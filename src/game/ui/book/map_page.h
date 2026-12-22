@@ -81,6 +81,9 @@ public:
     // layer, the viewport rect and the strips (mx,my = the draw-time mouse,
     // the zoom strip's hover faces).
     void draw(const BookPaint& p, float mx, float my) const;
+    // Post the hovered zoom / filter strip item to the book's Tooltip clock, ahead of
+    // the page draws (the clock runs once per frame at the first draw that asks).
+    void post_tips(const PageSpace& ps, float mx, float my) const;
     // (8), per frame: 0x754E30's track / release over the map client
     // while an area page is armed or the Lieutenant's Area layer is on with a
     // lieutenant's card. True on the release of a real drag: the
@@ -108,6 +111,7 @@ private:
     void area_toggle(int c0, int r0, int c1, int r1) const;
     // (person click): an armed person page's press at fine cell (fc, fr).
     void person_click(int fc, int fr, bool on_map) const;
+    void goto_press(int fc, int fr, bool on_map) const;
     // 0x5B7AD0 + 0x5B85F0 after a selection change on a person page.
     void person_pick_refresh() const;
     // The card's lieutenant while the Lieutenant's Area layer is on.

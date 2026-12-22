@@ -23,6 +23,7 @@
 #include "data/xtx/gen_tables.h"
 #include "data/xtx/xtx.h"
 #include "data/xtx/xtx_tables.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -63,7 +64,7 @@ std::size_t w4_ai_lieutenant(World& w) {
         if (e.kind != EntityKind::Person || !e.on_map() || e.raw_tag != 28) continue;
         if (e.gang < 0 || static_cast<std::size_t>(e.gang) >= w.gangs().size()) continue;
         if (w.gangs()[static_cast<std::size_t>(e.gang)].human) continue;
-        if (!w.orders().queue(i)) continue;
+        if (!w.orders().queue(i) || !goctest::link_test_man(w, i)) continue;
         return i;
     }
     return SIZE_MAX;
@@ -596,6 +597,7 @@ GOC_TEST(w4_a_flagged_shop_takes_no_second_site_roll) {
     const int g = all[thug].gang;
     EXPECT(g >= 0 && g < 4);
     if (g < 0 || g > 3) return;
+    EXPECT(goctest::link_test_man(w, thug));
     const auto G = static_cast<std::size_t>(g);
     all[thug].intimidation = 100;   // the roll's bar: resistance >= 220
     const auto run = [&](const goc::core::Order& o) {

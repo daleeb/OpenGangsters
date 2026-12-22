@@ -117,7 +117,6 @@ struct InputFrame {
     // A Ctrl key is held this frame (retail DIK 0x1D / 0x9D, byte_8FCC2D /
     // byte_8FCCAD — the street F5-F8 centre modifier, 0x709380).
     bool ctrl = false;
-    bool screenshot = false;    // F12 pressed this frame (frame dump to %TEMP%)
     std::vector<Key> keys;  // named key events this frame (see enum Key)
     float pan_x = 0.0f;     // world px to move the focus this frame
     float pan_y = 0.0f;
@@ -139,11 +138,27 @@ struct InputFrame {
     std::string text;       // UTF-8 text typed this frame (menu edit fields)
     bool backspace = false; // Backspace pressed this frame
     bool enter = false;     // Return pressed this frame (WITHOUT Alt held)
+    // The HELD key state (0x5A8D40 reads the key table, not an edge: Return held = the Yes face
+    // down, Return released = Yes; Esc held = No). enter_held is DIK 0x1C only (not keypad Enter) and never
+    // true while Alt is held (the user-approved Alt+Enter window toggle must not latch the dialog).
+    bool enter_held = false;
+    // The held state of DIK 0xD0 / 0xC8 / 0xD1 / 0xC9 (the extended Down / Up / PgDn /
+    // PgUp, not the keypad's): 0x5420B0 reads byte_8FCCE0 / D8 / E1 / D9 of the level array
+    // byte_8FCC10[dik] on every update (0x765000 writes the buffered key bytes into it, no edge clear).
+    bool key_down_held = false, key_up_held = false, key_pgdn_held = false, key_pgup_held = false;
+    bool escape_held = false;
     // Alt+Enter pressed this frame (window-mode toggle; the modern standard
     // binding — free in both keymaps: retail used no Alt chords, the recode
     // uses none either). Routed EXCLUSIVELY: an Alt+Enter never also sets
     // `enter`, so edit-field confirms / reel skips can't fire off the mode
     // toggle. Key-repeat is ignored (a held chord must not strobe the mode).
+    // The shell edges retail's window procedure 0x69F1E0 acts on:
+    // WM_SIZE minimize / restore (0x72DD90 / 0x72D4E0), Alt+F4 (
+    // the fade-and-quit), the Alt+Tab / Alt+Esc key-up guard (0x72DE40).
+    bool minimized_edge = false;
+    bool restored_edge = false;
+    bool alt_f4 = false;
+    bool alt_tab_up = false;
     bool fullscreen_toggle = false;
     // Gamepad button PRESSES this frame (repeat-free, press order),
     // routed through the action table. The positional pad inputs fold into
@@ -155,6 +170,12 @@ struct InputFrame {
     // presses (in `pad`) walk the focus ring (game/ui/focus_ring.h).
     int pad_dpad_x = 0;
     int pad_dpad_y = 0;
+    // WASD camera keys (a recode extension, user request 2026-12-11; retail's street reads no
+    // W / A / S / D, and W is the book's Armoury bookmark 741). The held keys' pan this frame,
+    // scaled like pan_x (the arrows' step); the app adds it on the street only (book closed),
+    // so the book's bookmarks and edit fields never move the camera. Ctrl / Alt held = none.
+    float key_pan_x = 0.0f;
+    float key_pan_y = 0.0f;
 };
 
 // Opaque GPU texture handle.
@@ -195,6 +216,16 @@ public:
 
     // Pump events into `in`; returns false when the user requests close.
     bool pump(InputFrame& in);
+
+    // 0x663EF0 polls the buffered keyboard on the sim side, per
+    // tick, while the speed byte is >= 5, and 0x74E2C0 steps the clock on `]` `.`
+    // (up) and `[` `,` (down). Counts the single-character text events of those
+    // keys that arrived since the previous poll (an event is counted once, by its
+    // timestamp). `strip` removes them from the queue so the frame's own input
+    // does not step the clock a second time; left in (book open) the character still
+    // reaches an edit field, as retail's raw DirectInput read leaves it.
+    struct SpeedKeys { int up = 0; int down = 0; };
+    SpeedKeys poll_speed_keys(bool strip);
 
     // Upload an RGBA8888 image (row-major w*h*4). Caller owns lifetime via destroy.
     Texture* upload_rgba(int w, int h, const std::uint8_t* rgba);
@@ -242,6 +273,10 @@ public:
     // the OS cursor behind the slot machine's back (busy watch);
     // the app calls this once on resume so the change-only select repaints.
     void reassert_cursor();
+    // A plain modal box (MessageBoxA, MB_OK, no icon - the ICS
+    // sprite-check error 0x635857..0x635921). The stall watch is suspended
+    // while the box owns the loop. No-op on the headless stub.
+    void show_message_box(const std::string& title, const std::string& text);
     // Show / hide the pointer (change-only). Retail's window manager
     // draws no pointer at 8X / 10X unpaused (0x62D850 @0x62E0F3).
     void set_cursor_visible(bool visible);
@@ -292,6 +327,7 @@ private:
     bool valid_ = false;
     bool headless_ = true;
     void* window_ = nullptr;
+    std::uint64_t speed_poll_mark_ = 0;   // Last counted event timestamp (ns)
     void* renderer_ = nullptr;
     void* frame_tex_ = nullptr;  // cached streaming texture for present_frame
     int frame_w_ = 0;

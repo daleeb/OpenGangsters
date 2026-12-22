@@ -275,12 +275,13 @@ GOC_TEST(rev3_g4_preferred_hood_goes_down_with_the_job_card) {
         r.st.target_staged = false;
         r.st.order_pref = t.hood;
     };
-    // Esc on the armed card (the modal ladder's BookTargeting layer).
+    // The card's own cancel (Esc is inert on every book layer, byte 8FCC11 has no reader
+    // there; the way out of an armed card is its cancel / the right press).
     arm();
-    EXPECT(r.screen->cancel(goc::game::ModalLayer::BookTargeting));
+    ui::book::drop_job_card(r.st);
     EXPECT_EQ(r.st.order_pending, -1);
     EXPECT_EQ(r.st.order_pref, SIZE_MAX);
-    // The right-click tap (the Esc ladder's pointer twin): press, then release.
+    // The right-click tap: press, then release (no longer a back-out).
     arm();
     {
         goc::present::Framebuffer fb = page_fb(640, 480);
@@ -299,8 +300,10 @@ GOC_TEST(rev3_g4_preferred_hood_goes_down_with_the_job_card) {
         up.mouse_y = 300.0f;
         r.screen->input(fc, up, latch, r.drag);
     }
-    EXPECT_EQ(r.st.order_pending, -1);
-    EXPECT_EQ(r.st.order_pref, SIZE_MAX);
+    // Retail has no right-tap back-out (the book reads the right
+    // button only for the MEN spinner, 0x5B1600) - the order stays pending.
+    EXPECT_EQ(r.st.order_pending, static_cast<int>(OrderKind::GoTo));
+    EXPECT_EQ(r.st.order_pref, t.hood);
     // A category tab.
     arm();
     EXPECT(press(r.screen->gang, ps, book::kCatTabId0 + 1));
@@ -314,10 +317,11 @@ GOC_TEST(rev3_g4_preferred_hood_goes_down_with_the_job_card) {
     arm();
     book::set_pages(r.st, r.confirm, ui::BookLeft::Accountant, ui::BookRight::Map);
     EXPECT_EQ(r.st.order_pref, SIZE_MAX);
-    // The fold-corner close.
+    // Re-pin: retail has no fold-corner close (the corner curls are Help and "Hit the
+    // streets!", 0x58F100); the curl id is gone and the armed card is untouched.
     arm();
-    EXPECT(press(r.screen->chrome.tail(), ps, book::kCurlId));
-    EXPECT_EQ(r.st.order_pref, SIZE_MAX);
+    EXPECT(!press(r.screen->chrome.curls(), ps, book::kCurlId));
+    EXPECT(r.st.order_pref != SIZE_MAX);
     r.st.open = true;
 
     // A live preferred hood takes the card; one who left the team does not.

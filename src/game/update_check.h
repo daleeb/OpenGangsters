@@ -131,10 +131,22 @@ public:
     // Starts the background request when consent is Yes, none is running and
     // one is due; stamps UpdateCheckLast first. true = a request started.
     bool maybe_start();
+    // UC2: the title page's "Check for Updates" button. The same request
+    // without the once-a-day gate (a click is the player asking, so it is
+    // not "automatic"); still needs consent Yes and nothing in flight, and
+    // still stamps UpdateCheckLast so the automatic check will not repeat it
+    // the same day. true = a request started.
+    bool start_now();
     // Main thread, every frame: takes a finished reply (stores the tag and
     // the page). Never blocks.
     void poll();
     bool in_flight() const { return pending_ != nullptr; }
+    // UC2: how the last finished request ended (None until one finishes).
+    // Newer = the tag it saw beats this version; Current = it does not;
+    // Failed = no answer, or an answer without a usable release tag.
+    enum class Outcome { None, Newer, Current, Failed };
+    Outcome last_outcome() const { return outcome_; }
+    int requests_finished() const { return finished_; }
     int requests_started() const { return started_; }
 
     // The note: consent is Yes and the newest tag seen beats the built-in
@@ -152,6 +164,9 @@ private:
     Deps deps_;
     std::shared_ptr<Pending> pending_;
     int started_ = 0;
+    int finished_ = 0;
+    Outcome outcome_ = Outcome::None;
+    bool start(bool gated);
 };
 
 }  // namespace goc::game

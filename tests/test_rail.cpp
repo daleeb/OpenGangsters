@@ -114,6 +114,71 @@ int head_v(const goc::core::World& w) {
 
 }  // namespace
 
+// 0x650EE0 L874 + 0x663EF0 /837-839: zero at start and
+// every 256 accepted ticks, with the draw before any small-family update.
+GOC_TEST(world_frame_draw_precedes_vehicles_at_byte_zero) {
+    if (!install_present()) return;
+    auto w = load_world("Scene1");
+    EXPECT(w.has_value());
+    if (!w) return;
+    w->enable_draw_trace(true);
+    for (int n = 0; n <= 256; ++n) {
+        EXPECT_EQ(static_cast<int>(w->movement().city_frame()), n % 256);
+        w->clear_draw_trace();
+        goc::core::DefaultRng expected;
+        expected.restore_state(w->debug_rng_state());
+        w->debug_run_ticks(1);
+        const auto* draws = w->draw_trace();
+        EXPECT(draws != nullptr);
+        if (n % 256 == 0) {
+            EXPECT(draws && !draws->empty());
+            if (draws && !draws->empty())
+                EXPECT_EQ(draws->front().value, expected.next_u32());
+        }
+    }
+}
+
+// 0x663EF0 @663FAC-C4: +218 before the gangs. Each unlatched
+// carriage takes two draws in +180 order, then the moving head.
+GOC_TEST(rail_singleton_flicker_uses_the_first_frame_draws_in_consist_order) {
+    if (!install_present()) return;
+    auto w = load_world("Scene1");
+    EXPECT(w.has_value());
+    if (!w) return;
+    const auto& rail = w->rail();
+    EXPECT_EQ(w->scenario_extras().traffic.train_count, 3);
+    EXPECT_EQ(rail.train_carriages(), 3);
+    w->enable_draw_trace(true);
+    for (int t = 0; t < 5; ++t) {
+        w->clear_draw_trace();
+        goc::core::DefaultRng expected;
+        expected.restore_state(w->debug_rng_state());
+        std::vector<std::uint32_t> prefix;
+        auto next = [&] {
+            prefix.push_back(expected.next_u32());
+            return prefix.back();
+        };
+        if (!t) (void)next();   // +504 == 0, 0x1F
+        int flags[4]{};
+        for (int k = 0; k < 4; ++k) {
+            const int old = k == 3 ? rail.train_flags54() : rail.train_car_flags54(k);
+            if (old & 0x80) flags[k] = old & 1;
+            else {
+                flags[k] = static_cast<int>((next() & 1u) << 7);
+                if ((next() & 7u) == 0) flags[k] |= 1;
+            }
+        }
+        w->debug_run_ticks(1);
+        const auto* trace = w->draw_trace();
+        EXPECT(trace && trace->size() >= prefix.size());
+        if (!trace || trace->size() < prefix.size()) return;
+        for (std::size_t i = 0; i < prefix.size(); ++i)
+            EXPECT_EQ((*trace)[i].value, prefix[i]);
+        for (int k = 0; k < 3; ++k) EXPECT_EQ(rail.train_car_flags54(k), flags[k]);
+        EXPECT_EQ(rail.train_flags54(), flags[3]);
+    }
+}
+
 GOC_TEST(rail_fleet_adopts_with_carriages) {
     if (!install_present()) { std::printf("  [skip] no install\n"); return; }
     auto w = load_world("Scene1");

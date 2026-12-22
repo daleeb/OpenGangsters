@@ -130,6 +130,9 @@ inline void set_gang_host(CityGrid& grid, Cell& m, int gang) {
         set_vacant(m, false);   // 0x525710's install tail vt+0xD8(0) (a Lot stays vacant)
         m.closed_weeks = 0;     // vt+0xBC(0)
     }
+    // 0x525710's command-list move (the old command's unlink @0x525954..,
+    // the new one's append @0x52623F..; a teardown appends nothing).
+    grid.note_occupier_install(m, gang);
 }
 
 // 0x525710 with a null occupier (cell vt+0xAC(0)) on
@@ -148,7 +151,7 @@ inline void vacate_cell(CityGrid& grid, Cell& m) {
     clear_gang_nibbles(m);
     m.gang_tiers = 0;   // 0x525710 L132
     m.runner_entity = 0;
-    m.occupied = 0;
+    m.occupied = 0;  m.occ_phase_set = 0;
     m.known_mask = 0;
     set_racket_owner(grid, m, -1);
     m.racket_level = 0;

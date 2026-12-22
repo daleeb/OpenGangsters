@@ -2,8 +2,10 @@
 // - los_clear = the 0x609200 eighth-cell ray walk (built cells block);
 // - tag-17/19 stat quartet (+0x70..+0x73) parsed and threaded to entities;
 // - per-weapon fire cadence + chase ranges (discharge-gate derivation);
-// - under-fire reactive engagement: the victim and nearby same-side armed
-//   persons host auto Shoot orders (0x6F7360 staged); civilians never do;
+// - under-fire reactive engagement (carry r7): the victim's class answers the shot's
+//   vt+0x5C(shooter, 4) before the roll (World::person_message): a hood only forwards to his
+//   head (0x6F1DD0 -> 0x4C9A60 case 3 -> 0x4CA9D0), a constable shoots back and tells his squad,
+//   civilians never return fire (they flee, 0x5D6B70);
 // - LOS gates the fire paths: shots cannot cross buildings.
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +18,7 @@
 #include <vector>
 
 #include "core/combat/combat.h"
+#include "core/police/police_squad.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
 #include "data/xtx/combat_tables.h"
@@ -219,10 +222,17 @@ GOC_TEST(reactive_return_fire_gang) {
     auto& w = ctx->w;
     auto& all = const_cast<goc::core::EntityStore&>(w.entities()).all_mutable();
 
+    // Re-pin (carry r7): the roster links (+0xBC) exist after the first update, and the
+    // victim is a hood with a head (0x6F1DD0 forwards to him).
+    w.advance(w.scheduler().tick_seconds());
     const std::size_t atk = find_hood(w);
     EXPECT(atk != SIZE_MAX);
     if (atk == SIZE_MAX) return;
-    const std::size_t vic = find_hood(w, atk, all[atk].gang);
+    std::size_t vic = SIZE_MAX;
+    for (std::size_t i = 0; i < all.size() && vic == SIZE_MAX; ++i)
+        if (all[i].kind == goc::core::EntityKind::Person && all[i].alive && all[i].raw_tag == 29 &&
+            all[i].gang >= 0 && all[i].gang != all[atk].gang && all[i].head_index1 != 0)
+            vic = i;
     EXPECT(vic != SIZE_MAX);
     if (vic == SIZE_MAX) return;
     EXPECT(all[atk].gang != all[vic].gang);
@@ -257,6 +267,13 @@ GOC_TEST(reactive_return_fire_gang) {
     all[atk].stealth = 255;
     all[vic].stealth = 255;
     all[mate].stealth = 255;
+    // 4A: only a man with a gun in hand answers fire (0x6F7360, +0xC4 in
+    // {1, 2, 3, 9, 10}); the scenario's men may stand unarmed, so the two reactors carry pistols.
+    all[vic].weapon = 9;
+    all[mate].weapon = 9;
+    // Re-pin (carry r6): the attacker carries a pistol too; a hood with no gun has no goal 3
+    // (0x6F65C0 pops it at the push) and fires nothing for the reactors to answer.
+    all[atk].weapon = 9;
     w.orders().clear(atk);
     w.orders().clear(vic);
     w.orders().clear(mate);
@@ -268,25 +285,20 @@ GOC_TEST(reactive_return_fire_gang) {
     o.target_id = all[vic].id;
     w.orders().assign(atk, o);
 
-    bool vic_reacted = false, mate_reacted = false, civ_reacted = false;
+    const std::size_t head = all[vic].head_index1;
+    const auto before = w.street_look_stats();
+    bool civ_reacted = false;
     for (int t = 0; t < 40; ++t) {
         w.debug_run_ticks(1);
-        const auto check = [&](std::size_t i, bool& flag) {
-            const auto* q = w.orders().queue(i);
-            if (q && q->has_current() &&
-                q->current()->kind == goc::core::OrderKind::Shoot &&
-                q->current()->target_index1 ==
-                    static_cast<std::uint32_t>(atk) + 1)
-                flag = true;
-        };
-        check(vic, vic_reacted);
-        check(mate, mate_reacted);
-        check(civ, civ_reacted);
+        const auto* cq = w.orders().queue(civ);
+        if (cq && cq->has_current() && cq->current()->kind == goc::core::OrderKind::Shoot)
+            civ_reacted = true;
     }
-    std::printf("  reacted: victim=%d mate=%d civilian=%d\n",
-                vic_reacted ? 1 : 0, mate_reacted ? 1 : 0, civ_reacted ? 1 : 0);
-    EXPECT(vic_reacted || !all[vic].alive);   // victim returns fire
-    EXPECT(mate_reacted || !all[mate].alive); // nearby crew joins in
+    const std::uint64_t head_arm_runs = w.street_look_stats().event3 - before.event3;
+    std::printf("  victim head %zu: case-3 arms run %llu, civilian shot back %d\n", head,
+                static_cast<unsigned long long>(head_arm_runs), civ_reacted ? 1 : 0);
+    // the shot's notify reaches the head (0x6F1DD0 LABEL_51: vt+0x5C(shooter, 3)) while the hood lives
+    if (head != 0 && all[vic].alive) EXPECT(head_arm_runs > 0);
     EXPECT(!civ_reacted);                     // civilians never return fire
 }
 
@@ -322,6 +334,9 @@ GOC_TEST(reactive_police_return_fire) {
     // Authored quartets stay; harden the exchange against early kills.
     all[atk].firearms = 8;
     all[atk].stealth = 255;
+    // Re-pin (carry r6): a hood with no gun has no goal 3 (0x6F65C0 pops it at the
+    // push), so the attacker carries a pistol.
+    all[atk].weapon = 9;
     all[cop].police_stats = {150, 8, 250, 2};    // weak shot, hard dodge, shotgun
     all[cop2].police_stats = {150, 8, 250, 9};   // pistol colleague
     w.orders().clear(atk);
@@ -334,13 +349,24 @@ GOC_TEST(reactive_police_return_fire) {
     o.target_id = all[cop].id;
     w.orders().assign(atk, o);
 
+    // Re-pin (carry r7): 0x516450 case 4 sends the constable's vt+0xFC 0x516770 (a kind-3
+    // goal, the recode's police-shoot Kill) at the shooter and tells his squad (+0x88, code 3), whose
+    // head (0x745E70) takes a Kill on him. A colleague outside the squad hears nothing (no ring).
+    auto& ents = const_cast<goc::core::EntityStore&>(w.entities());
+    all[cop].squad_index1 = 0;
+    all[cop2].squad_index1 = 0;
+    EXPECT(goc::core::promote_to_squad_head(ents, w.police_squads(), cop2,
+                                            goc::core::SquadList::Guard));
+    EXPECT(goc::core::squad_add_member(ents, w.police_squads(), cop2, cop));
+    w.orders().clear(cop);
+    w.orders().clear(cop2);
     bool cop_reacted = false, cop2_reacted = false;
     for (int t = 0; t < 40; ++t) {
         w.debug_run_ticks(1);
         const auto check = [&](std::size_t i, bool& flag) {
             const auto* q = w.orders().queue(i);
             if (q && q->has_current() &&
-                q->current()->kind == goc::core::OrderKind::Shoot &&
+                q->current()->kind == goc::core::OrderKind::KillPerson &&
                 q->current()->target_index1 ==
                     static_cast<std::uint32_t>(atk) + 1)
                 flag = true;
@@ -348,10 +374,10 @@ GOC_TEST(reactive_police_return_fire) {
         check(cop, cop_reacted);
         check(cop2, cop2_reacted);
     }
-    std::printf("  constables reacted: victim=%d colleague=%d\n",
+    std::printf("  constables reacted: victim=%d squad head=%d\n",
                 cop_reacted ? 1 : 0, cop2_reacted ? 1 : 0);
     EXPECT(cop_reacted || !all[cop].alive);    // fired-upon constable shoots back
-    EXPECT(cop2_reacted || !all[cop2].alive);  // colleague joins (squad analog)
+    EXPECT(cop2_reacted || !all[cop2].alive);  // his squad head takes a Kill on the shooter
 }
 
 // ---- LOS gates the fire path -------------------------------------------------
@@ -387,12 +413,15 @@ GOC_TEST(reactive_los_blocks_shot) {
 
     // A no-chase Shoot with the wall between: LOS ph0 drops the target and
     // the goal pops without a single release — no kill, no return fire.
+    // (lane gaps1to1 r3): a gang man's goal 3 drops the target on the
+    // failed line (0x6F22D0, +8 := 0) and pops at the next update, when 0x6F76B0(0)
+    // finds nobody (LABEL_76 phase 0): within a few ticks, still with no shot.
     goc::core::Order o;
     o.kind = goc::core::OrderKind::Shoot;
     o.target_index1 = static_cast<std::uint32_t>(vic) + 1;
     o.target_id = all[vic].id;
     w.orders().assign(atk, o);
-    w.debug_run_ticks(2);
+    for (int t = 0; t < 8 && w.orders().queue(atk)->has_current(); ++t) w.debug_run_ticks(1);
     EXPECT(!w.orders().queue(atk)->has_current());   // dropped on LOS fail
     EXPECT(all[vic].alive);
     const auto* vq = w.orders().queue(vic);

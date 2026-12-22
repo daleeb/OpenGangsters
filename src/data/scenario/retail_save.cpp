@@ -12,9 +12,16 @@ RetailSaveInfo peek_retail_save(const std::vector<Section>& sections) {
     RetailSaveInfo out;
     const Section* s24 = nullptr;
     const Section* s2 = nullptr;
+    const Section* s25 = nullptr;
     for (const auto& s : sections) {
         if (s.id == 24) s24 = &s;
         if (s.id == 2) s2 = &s;
+        if (s.id == 25 && !s25) s25 = &s;   // 0x5F1020: the FIRST section tagged 25
+    }
+    if (s25 && s25->data.size() >= 40) {     // 0x5F11C0: only if size >= cursor + 40
+        std::array<std::uint8_t, 40> blob{};
+        std::memcpy(blob.data(), s25->data.data(), 40);
+        out.settings_blob = blob;
     }
     if (!s2 || s2->data.size() < 86) return out;   // header + counter pairs
 

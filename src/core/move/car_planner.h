@@ -13,19 +13,20 @@
 // you reach (x, y)", in travel order). The recode's cars move cell by cell, so
 // the consumers expand the list into cells (expand_cells).
 //
-// Reductions (named):
-// - The hard-coded 200 x 160 bounds and the 40-block row stride of 0x5F6880 /
-//   0x5F46C0 are the grid's own fine width / height (the recode's maps are not
-//   all 40 x 32 blocks); identical on the stock 40 x 32 maps.
+// Bounds: rays and scans stop at retail's fixed 200 x 160 (0x5F6880
+// L205, 0x5F46C0), min'd with the grid for QA-only smaller maps.
+// Guards where retail never returns (no outcome to match):
 // - 0x5F6880's a6 retry stops after the a6 = 1 pass (a second dry queue loops
 //   forever in retail, 005F6880.txt:185-189); a dry second pass adds no nodes.
-//   A seed with no heading (dx = dy = 0) is refused (retail steps in place
-//   forever). The 20,000-entry ring keeps retail's pop wrap; a push past the
-//   last entry (retail overruns the ring into its head / tail words) fails
-//   the search.
-// - The post-passes 0x5F3560 / 0x5F31E0 (sub bytes and corner nodes) are not
-//   run: the recode's car takes cells, and TrafficSystem::turn_lane ports
-//   0x5F3560's turn offset. Their result (ANDed into 0x5F2F60's) is taken as 1.
+//   A zero seed (dx = dy = 0) returns only when its first step arrives (one
+//   node, as retail); otherwise retail steps in place forever.
+//   The 20,000-entry ring keeps retail's pop wrap; a push past the last entry
+//   (retail overruns the ring into its head / tail dwords at 0x8007D8 and
+//   faults) fails the search.
+// - plan_segment does not run the post-passes 0x5F3560 / 0x5F31E0 (sub bytes and
+//   corner nodes); their result is taken as 1 there. The retail
+//   mover runs 0x5F2F60 whole on the car's own list (plan_arms + the post-passes
+//   + terminal_fix, TrafficMoverWorld::plan_on_list, traffic_mover.h).
 #pragma once
 
 #include <cstdint>
@@ -61,6 +62,12 @@ public:
     // writes it back (0x618360 then stores it in +0x12C).
     bool plan_segment(const CarPos& from, CarPos& to, std::uint8_t kind, int dx, int dy,
                       std::vector<CarRouteNode>& list);
+    // 0x5F2F60's pieces for a caller that runs the post-passes 0x5F3560 / 0x5F31E0 on the car's own
+    // list (TrafficMoverWorld): the three arms alone (no same-cell test), and the
+    // terminal lane fix on the tail's Pos6 by its cell's code (dx / dy = the tail's step).
+    bool plan_arms(const CarPos& from, CarPos& to, std::uint8_t kind, int dx, int dy,
+                   std::vector<CarRouteNode>& list);
+    void terminal_fix(CarPos& p, int dx, int dy) const;
 
     // 0x5F6880 (a6 = the relaxed first step). io_dx / io_dy: the seed heading in,
     // the final ray's heading out (when found).
@@ -108,6 +115,10 @@ private:
     const Cell* street(int x, int y) const;   // the cell, or null out of the grid
     int fine_w() const { return static_cast<int>(g_.fine_width()); }
     int fine_h() const { return static_cast<int>(g_.fine_height()); }
+    // Retail's ray / scan map bound is the fixed 200 x 160 of 0x5F6880 / 0x5F46C0; the
+    // min keeps the QA-only smaller maps in range.
+    int ray_w() const { return std::min(200, fine_w()); }
+    int ray_h() const { return std::min(160, fine_h()); }
 
     const CityGrid& g_;
     const RiverCourse& rc_;

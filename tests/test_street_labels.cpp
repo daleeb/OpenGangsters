@@ -64,7 +64,13 @@ struct LabelRig {
                               static_cast<float>(sy + 16));
             }
     }
-    goc::game::FrameContext frame() { return {fb, cam, 1, sel}; }
+    // 0x5C6010 reads the compose's hit-rect list - the rig composes (build_pick) so
+    // the list holds what the view drew for the world and camera as they stand now.
+    goc::game::FrameContext frame() {
+        goc::game::FrameContext fc{fb, cam, 1, sel};
+        street.build_pick(fc);
+        return fc;
+    }
     const std::vector<Entity>& all() const {
         return book.world.entities().all();
     }
@@ -102,8 +108,8 @@ struct LabelRig {
         for (std::size_t i = 0; i < all().size(); ++i) {
             const Entity& e = all()[i];
             if (e.kind == EntityKind::Person && e.alive && e.gang == h &&
-                e.raw_tag == tag && skip-- == 0)
-                return i;
+                e.raw_tag == tag && (tag != 28 || e.type_index == 31) && skip-- == 0)
+                return i;   // A tag-28 member is a class-31 lieutenant (type 28 = a +0x1BC manager)
         }
         return SIZE_MAX;
     }
@@ -592,8 +598,14 @@ GOC_TEST(u1_drag_box_labels_the_people_inside) {
     EXPECT(r.street.labels_left() == goc::game::ui::kLabelSeconds);
     // A box that only cuts through a body labels nobody and, without Ctrl,
     // empties the list.
+    // Re-pin (0x5C6080 L-walk): a man is collected when ANY ONE of his layer rects lies wholly
+    // inside the box, so "cuts through him" means through every layer rect: the right edge goes at
+    // the leftmost layer's right edge (a rect must end strictly inside, x0 + w < box x1).
+    int cut_x = ax1;
+    for (const auto& h : r.street.pick_list())
+        if (h.ent == &r.all()[apart]) cut_x = std::min(cut_x, h.x + h.w);
     drag(static_cast<float>(ax0 - 6), static_cast<float>(ay0 - 6),
-         static_cast<float>(ax1 - 4), static_cast<float>(ay1 + 6), false, false);
+         static_cast<float>(cut_x), static_cast<float>(ay1 + 6), false, false);
     EXPECT(r.street.labels().empty());
     // Round the man apart; then, with Ctrl, round the crowd: his stays.
     drag(static_cast<float>(ax0 - 6), static_cast<float>(ay0 - 6),

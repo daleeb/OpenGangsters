@@ -62,7 +62,7 @@ public:
         state_ = state_ * 214013u + 2531011u;
         return (state_ >> 16) & 0x7FFFu;
     }
-    void seed(std::uint32_t s) override { state_ = s; }
+    void seed(std::uint32_t s) override { state_ = s; }   // srand 0x7124F0 (both seed words)
     bool capture_state(std::uint64_t& out) const override {
         out = state_;
         return true;

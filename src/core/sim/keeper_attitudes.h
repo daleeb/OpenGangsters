@@ -3,6 +3,9 @@
 // the business master as Cell::occ_hostility / occ_fear) that retail runs at the rollover.
 #pragma once
 
+#include <array>
+#include <cstdint>
+
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
 
@@ -28,6 +31,12 @@ std::uint8_t keeper_crime_baseline(const CityGrid& grid, const Cell& c, int g, s
 // 15) takes, for g = 0..3, vt+0x6C(g, (priest +0x18[g] - keeper +0x18[g]) / 10) - C
 // division toward zero (cdq / idiv @0x4693B5), the 0x5A2B10 saturating add (0..255).
 void priest_opinion_spread(const Entity& priest, CityGrid& grid);
+
+// The loop itself, centred on (ax, ay) with the spreader's hostility bytes: shared by the priests
+// (0x4692D0) and the class-35 newspaper orgs (0x6F0320 @0x6F04A6-@0x6F0599, centre +0xCC / +0xCE,
+// the same tests and the same (org - keeper) / 10 add; lane GAPMISC).
+void opinion_spread(int ax, int ay, const std::array<std::uint8_t, 4>& hostility,
+                    CityGrid& grid);
 
 // 0x527640's racket stanza (the business-master weekly 0x6272B0 calls it first on its
 // civilian branch, the 0x557A40 block walk of rollover L433, ahead of the 0x663A00 flag

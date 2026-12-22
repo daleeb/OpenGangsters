@@ -60,6 +60,37 @@ bool CarPlanner::plan_segment(const CarPos& from, CarPos& to, std::uint8_t kind,
         last_arm = Arm::SameCell;
         return true;
     }
+    const bool ok = plan_arms(from, to, kind, dx, dy, list);
+    // 0x5F3560 / 0x5F31E0 not run (header). The terminal lane fix on the tail
+    // node by its cell's code, then `to` := the tail's Pos6.
+    if (!list.empty()) {
+        CarRouteNode& t = list.back();
+        terminal_fix(t.pos, t.dx, t.dy);
+        to = t.pos;
+    }
+    return ok;
+}
+
+// 0x5F2F60: the terminal lane fix on the list's tail by its cell's code.
+void CarPlanner::terminal_fix(CarPos& p, int dx, int dy) const {
+    const Cell* c = street(p.x, p.y);
+    if (!c || c->type != 0) return;
+    switch (c->shape) {
+        case 0: case 8: p.sub_x = 72; p.sub_y = 24; break;
+        case 1: case 9: p.sub_x = 24; p.sub_y = 72; break;
+        case 2: case 0xA: p.sub_x = 72; p.sub_y = 72; break;
+        case 3: case 0xB: p.sub_x = 24; p.sub_y = 24; break;
+        case 0x36: break;
+        default:
+            if (dx != 0) p.sub_x = static_cast<std::int8_t>(dx) <= 0 ? 72 : 24;
+            else p.sub_y = static_cast<std::int8_t>(dy) <= 0 ? 72 : 24;
+            break;
+    }
+}
+
+// 0x5F2F60: the three arms (no same-cell test, no post-passes, no terminal fix).
+bool CarPlanner::plan_arms(const CarPos& from, CarPos& to, std::uint8_t kind, int dx, int dy,
+                           std::vector<CarRouteNode>& list) {
     bool ok = false;
     if (rc_.opposite_banks(from.x, from.y, to.x, to.y)) {
         // 0x606670 (via 0x408A3F): the bridge waypoint 0x5F26D0 (via 0x406C8A),
@@ -88,26 +119,6 @@ bool CarPlanner::plan_segment(const CarPos& from, CarPos& to, std::uint8_t kind,
         last_arm = Arm::Trace;
         last_trace_ok = trace(from, to, kind, dx, dy, list);
         ok = true;
-    }
-    // 0x5F3560 / 0x5F31E0 not run (header). The terminal lane fix on the tail
-    // node by its cell's code, then `to` := the tail's Pos6.
-    if (!list.empty()) {
-        CarRouteNode& t = list.back();
-        const Cell* c = street(t.pos.x, t.pos.y);
-        if (c && c->type == 0) {
-            switch (c->shape) {
-                case 0: case 8: t.pos.sub_x = 72; t.pos.sub_y = 24; break;
-                case 1: case 9: t.pos.sub_x = 24; t.pos.sub_y = 72; break;
-                case 2: case 0xA: t.pos.sub_x = 72; t.pos.sub_y = 72; break;
-                case 3: case 0xB: t.pos.sub_x = 24; t.pos.sub_y = 24; break;
-                case 0x36: break;
-                default:
-                    if (t.dx != 0) t.pos.sub_x = t.dx <= 0 ? 72 : 24;
-                    else t.pos.sub_y = t.dy <= 0 ? 72 : 24;
-                    break;
-            }
-        }
-        to = t.pos;
     }
     return ok;
 }
@@ -151,7 +162,30 @@ bool CarPlanner::flood(const CarPos& from, const CarPos& to, std::int8_t& io_dx,
     last_flood_passes = 0;
     last_flood_found = false;
     last_flood_pops = 0;
-    if (io_dx == 0 && io_dy == 0) return false;   // reduction (header)
+    if (io_dx == 0 && io_dy == 0) {
+        // A zero seed. Entry 0's ray never moves (005F6880.txt),
+        // so its first step is on `from`'s own cell with the Pos6-ctor probe (subs
+        // 48 / 48, 0x606340). Arrival true there is retail's only
+        // returning outcome: one node {0, probe, 0, 0}, *a4 = *a5 = 0 (L393). Every
+        // other zero-seed path never returns in retail (dry queue -> a6 loop;
+        // a road cell pushes until the ring overruns its head / tail dwords), so false
+        // is a hang guard with no retail outcome to match.
+        last_flood_passes = 1;
+        last_flood_pops = 1;
+        if (from.x < 0 || from.x >= ray_w() || from.y < 0 || from.y >= ray_h()) return false;  // L205
+        CarPos probe;
+        probe.x = from.x;
+        probe.y = from.y;
+        if (!arrival(probe, to)) return false;
+        CarRouteNode n;
+        n.kind = 0;
+        n.pos = probe;
+        n.dx = 0;
+        n.dy = 0;
+        list.push_back(n);
+        last_flood_found = true;
+        return true;
+    }
     const int W = fine_w(), H = fine_h();
     const std::size_t cells = static_cast<std::size_t>(W) * static_cast<std::size_t>(H);
     for (;;) {
@@ -224,7 +258,7 @@ bool CarPlanner::flood(const CarPos& from, const CarPos& to, std::int8_t& io_dx,
                 x += e.dx;
                 y += e.dy;
                 // Map bounds (signed 0..199 / 0..159 in retail), then the window.
-                if (x < 0 || x >= W || y < 0 || y >= H) break;
+                if (x < 0 || x >= ray_w() || y < 0 || y >= ray_h()) break;   // L205: 200 x 160
                 if (x < xmin || x >= xmax || y < ymin || y >= ymax) break;
                 // Arrival before the cell test: a ray reaches a target on any cell.
                 probe.x = x;
@@ -418,7 +452,7 @@ bool CarPlanner::scan_for_turn(const CarPos& a1, const CarPos& a2, int a3, int a
         }
         x += a3;
         y += a4;
-        if (x < 0 || x >= fine_w() || y < 0 || y >= fine_h()) more = false;
+        if (x < 0 || x >= ray_w() || y < 0 || y >= ray_h()) more = false;   // 0x5F46C0: 200 x 160
         first = false;
     } while (more);
     // A target reached on a boulevard cell: the lane half must match.

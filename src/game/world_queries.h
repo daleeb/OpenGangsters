@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "assets/pal/palette.h"
@@ -76,13 +77,32 @@ struct BizActionGates {
     bool shut_ok = false, sell_ok = false, sack_ok = false;
     const char* shut_deny = "";   // Retail refuses without text
     const char* sell_deny = "";
-    const char* sack_deny = "No one of yours to sack here.";
+    const char* sack_deny = "";   // Refused without text
     std::size_t manager = SIZE_MAX;
 };
 // One popup body row: text + ink.
 struct BizLine {
     std::string text;
     assets::Rgba col;
+    // A tab-aligned value (the rows' five glyphs, 0x6A3380): drawn after `text`
+    // at the fifth next-16-px column.
+    std::string value;
+    // GAPBOOK: further runs drawn right after `text` on the same row, each in its own ink
+    // ("You're paying ... " + "$wage" in palette 21 / 176 + " a week.", 0x6B1840 @0x6B3010-@0x6B30A0).
+    std::vector<std::pair<std::string, assets::Rgba>> runs;
+};
+
+// The business popup's populate snapshot (0x6B10A0): +0x1A4 the works state,
+// +0x1B4 trading, +0x1D4 setting up, +0x158 / +0x16C the Market ratio and its row flag. 0x6B3DE0
+// refreshes it only on its triggers (works state moved; a trading business closed).
+struct BizSnap {
+    bool valid = false;
+    std::uint32_t col = 0, row = 0;   // the cell it was taken for
+    std::uint8_t works = 0;           // +0x1A4 = vt+0xC8 (works_state)
+    bool trading = false;             // +0x1B4 = (vt+0x88 & 0x40) == 0
+    bool setting_up = false;          // +0x1D4 = (vt+0xC8 == 4)
+    bool market_row = false;          // +0x16C
+    int market_ratio = 0;             // +0x158
 };
 
 // ---- the HoF scorer's inputs ------------------------------------
@@ -144,6 +164,7 @@ public:
     // The venue name when the cell has one, else the retail street-grammar
     // line (0x60C590; never raw cells — /U1).
     std::string place_label(int fc, int fr) const;
+    std::string buy_card_label(int fc, int fr) const;
     // The Buy Premises purchase quote for a staged target (0 when the
     // target is outside the settlement contract).
     std::int32_t buy_quote_at(int fc, int fr) const;
@@ -155,13 +176,17 @@ public:
     // +12612 = the target's vt+0x64(city +0x505, the human gang) quote, value_score_person.
     // 0 = no target / no human gang.
     std::int32_t bribe_quote_for(std::size_t ent_idx) const;
+    // (lane econ2): the same vt+0x64 for a keeper / org row (core::Order's
+    // kTargetKeeper at (fc, fr): the OWNER pair, value_score_keeper; kTargetOrg `org`: 0x702F30,
+    // Constants[116] + Constants[117] * (u8)0x5A4400(g) / 255).
+    std::int32_t bribe_quote_for_place(std::uint8_t place, std::uint8_t org, int fc,
+                                       int fr) const;
 
     // -- orders --
-    // person_order_status_text (0x68E120).
+    // person_order_status_text, the exact 0x68E120 line, leading '\t' on
+    // order lines (the Tagged Characters rows keep it), no queued suffix.
     std::string order_status_text(std::size_t ent_idx) const;
-    // 0x68E120's line as retail builds it, for the
-    // watch window's order band (no leading tab, no queued count; a hood shows
-    // his squad leader's order). world_queries.cpp has the reductions.
+    // The same line without its leading tab (the watch band, 0x4AB250).
     std::string order_band_text(std::size_t ent_idx) const;
     // The popup's order recipient: the book's selected roster unit when it
     // is a free field unit, else the first free one (tags 28/29/31).
@@ -182,14 +207,22 @@ public:
     BizActionGates biz_action_gates(int fc, int fr) const;
     // Body text rows in the original §1.9 order;
     // non-businesses wrap their one-liner at `wrap_width` with `font`.
+    // GAPBOOK: 0x6B1840's type 2 / 4 known pages (biz_body_lines answers them through it).
+    std::vector<BizLine> premises_body_lines(const CellInfo& info, const core::Cell* cell,
+                                             const BizSnap* snap) const;
     std::vector<BizLine> biz_body_lines(const CellInfo& info,
                                         const core::Cell* cell,
                                         const SprFont* font,
-                                        int wrap_width) const;
+                                        int wrap_width,
+                                        const BizSnap* snap = nullptr) const;
+    // 0x6B10A0's snapshot of `cell`, and 0x6B3DE0's re-populate triggers on it.
+    BizSnap biz_populate(const core::Cell* cell) const;
+    bool biz_snap_stale(const BizSnap& s, const core::Cell* cell) const;
 
 private:
-    // The cell's display name for an order line (the gate), "" none.
-    std::string order_cell_name(std::uint16_t col, std::uint16_t row) const;
+    // vt+248 = 0x5268E0 (no knownness gate) and 0x68E6D0 (Set up's type name).
+    std::string cell_vt248_name(std::uint16_t col, std::uint16_t row) const;
+    std::string setup_type_name(int mode, int kind) const;
 
     const core::World& w_;
     const data::NamesDat* names_;

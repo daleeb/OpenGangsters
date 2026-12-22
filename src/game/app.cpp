@@ -56,6 +56,7 @@
 #include "game/command_log.h"
 #include "game/display_modes.h"
 #include "game/frame_context.h"
+#include "game/outcome_flow.h"
 #include "game/hof.h"
 #include "game/input_router.h"
 #include "game/manual.h"
@@ -66,6 +67,7 @@
 #include "game/music_director.h"
 #include "game/news_seam.h"
 #include "game/page_transitions.h"
+#include "game/ui/backdrop.h"
 #include "game/pick_mode.h"
 #include "game/pixel_font.h"
 #include "game/qa_script.h"
@@ -122,6 +124,7 @@
 #include "platform/audio/audio.h"
 #include "platform/sdl/sdl_platform.h"
 #include "platform/double_click.h"
+#include "platform/host_language.h"
 #include "platform/stall_watchdog.h"
 #include "platform/vfs/vfs.h"
 #include "present/camera/camera.h"
@@ -154,49 +157,6 @@ enum class AppState { Menu, Playing };
 // with the extracted dump drivers).
 using ui::draw_sprite_scaled;
 using ui::draw_tile_scaled;
-
-// Outcome byte -> the CUT/*.smk cutscene reel (end cutscenes
-// sub_72C570). Empty = no reel for this outcome.
-const char* outcome_video(core::Outcome o) {
-    switch (o) {
-        case core::Outcome::WinEliminate: return "Video/CUT/eliminate competition.smk";
-        case core::Outcome::WinMayor: return "Video/CUT/become mayor.smk";
-        case core::Outcome::WinStraight: return "Video/CUT/Go straight.smk";
-        case core::Outcome::WinMoney: return "Video/CUT/win money.smk";
-        case core::Outcome::WinTerritory: return "Video/CUT/win territory.smk";
-        case core::Outcome::WinPower: return "Video/CUT/win power.smk";
-        case core::Outcome::LoseKilled: return "Video/CUT/killed.smk";
-        case core::Outcome::LoseBankrupt: return "Video/CUT/Bankrupt.smk";
-        case core::Outcome::LosePrison: return "Video/CUT/prison.smk";
-        case core::Outcome::LoseChair: return "Video/CUT/chair.smk";
-        case core::Outcome::LoseElection: return "Video/CUT/lose election.smk";
-        case core::Outcome::LoseMoney: return "Video/CUT/lose money.smk";
-        case core::Outcome::LoseTerritory: return "Video/CUT/lose territory.smk";
-        case core::Outcome::LosePower: return "Video/CUT/lose power.smk";
-        default: return "";
-    }
-}
-
-// Outcome byte -> banner text (cutscene names).
-const char* outcome_label(core::Outcome o) {
-    switch (o) {
-        case core::Outcome::WinEliminate: return "VICTORY - COMPETITION ELIMINATED";
-        case core::Outcome::WinMayor: return "VICTORY - BECOME MAYOR";
-        case core::Outcome::WinStraight: return "VICTORY - GONE STRAIGHT";
-        case core::Outcome::WinMoney: return "VICTORY - ASSETS TARGET REACHED";
-        case core::Outcome::WinTerritory: return "VICTORY - TERRITORY TARGET REACHED";
-        case core::Outcome::WinPower: return "VICTORY - MOST POWERFUL";
-        case core::Outcome::LoseKilled: return "DEFEAT - YOU WERE KILLED";
-        case core::Outcome::LoseBankrupt: return "DEFEAT - BANKRUPT";
-        case core::Outcome::LosePrison: return "DEFEAT - PRISON";
-        case core::Outcome::LoseChair: return "DEFEAT - THE CHAIR";
-        case core::Outcome::LoseElection: return "DEFEAT - RIVAL BECAME MAYOR";
-        case core::Outcome::LoseMoney: return "DEFEAT - RIVAL REACHED ASSETS TARGET";
-        case core::Outcome::LoseTerritory: return "DEFEAT - RIVAL TOOK THE TERRITORY";
-        case core::Outcome::LosePower: return "DEFEAT - OUT-POWERED";
-        default: return "";
-    }
-}
 
 // Scene stems flow into save FILENAMES ("save:Week 1.011",
 // "tutorial:Tutorial1") — on Windows the ':' turns the path into an NTFS
@@ -269,6 +229,8 @@ int run(const AppConfig& cfg) {
     // sounds); false = the fatal art set is missing. run() keeps its
     // historical names as references into the one AppAssets object.
     AppAssets app_assets;
+    // 0x72BA90 hands 0x5C2780 `dword_902860 == 7` (0x729EF0).
+    app_assets.host_german = platform::host_is_german();
     if (!app_assets.load(vfs))
         return fatal_boot(
             "The original game's art could not be loaded (Graphics\\game.pal "
@@ -285,7 +247,7 @@ int run(const AppConfig& cfg) {
 #endif
             );
     auto& pal = app_assets.pal; auto& names_dat = app_assets.names_dat;
-    auto& ui_font = app_assets.ui_font; auto& menu_font = app_assets.menu_font;
+    auto& ui_font = app_assets.ui_font;
     // (tip_font: read by the StreetScreen's chip sizing.)
     // (The menu page BMPs + Menu Buttons.spr are read by game/ui/
     // menu_screen through the AppContext.)
@@ -471,7 +433,6 @@ int run(const AppConfig& cfg) {
     // Quit Game keeps it warm: Continue then RESUMES it instead of
     // reloading the newest save (the original only loads from disk when no
     // game is running - cold boot).
-    bool session_live = false;
 
     // The book's window-space transform (the presentation ladder) and
     // its hit tests live in ui/page_space.h (PageSpace / page_space /
@@ -494,7 +455,10 @@ int run(const AppConfig& cfg) {
         } else {
             std::fprintf(stderr, "[app] %s\n", f.why().c_str());
         }
-        return {};
+        // / 0x646FA0: retail always holds 11 records - the zero-filled 11 x 104
+        // image when DefaultHST gives none (the pages then draw empty slots with zeros).
+        return game::hof_parse(
+            std::vector<std::uint8_t>(game::kHofRecords * game::kHofRecordSize, 0));
     };
     auto hof_write = [&](const std::vector<game::HofRecord>& rows) -> bool {
         const std::vector<std::uint8_t> img = game::hof_serialize(rows);
@@ -554,7 +518,7 @@ int run(const AppConfig& cfg) {
     // exists below. run() keeps `menu_state` as its page state's name.
     PageTransitions transitions;
     ui::MenuScreen menu(app_ctx, catalog, transitions, display, audio, ui_cues,
-                        hof, hof_highlight, session_live);
+                        hof, hof_highlight);
     auto& menu_state = menu.state;
     // UC1 (OpenGangsters, user-requested): the opt-in update check - the
     // first-launch question and the title page's new-version note
@@ -605,7 +569,7 @@ int run(const AppConfig& cfg) {
     using ui::book::kCfPlX, ui::book::kCfPlY, ui::book::kCfPlW,
         ui::book::kCfPlH, ui::book::kCfYesX, ui::book::kCfYesY,
         ui::book::kCfBtnW, ui::book::kCfBtnH, ui::book::kCfNoX,
-        ui::book::kCfNoY, ui::book::kDragGhostPortrait;
+        ui::book::kCfNoY;
     // Ink colours = game.pal indices (spec §2.2 notes).
     [[maybe_unused]] const Rgba kInk = (*pal)[21], kInkBlue = (*pal)[87], kInkRed = (*pal)[176];
 
@@ -620,6 +584,14 @@ int run(const AppConfig& cfg) {
         if (!r.ok || is_clock_command(id) || is_qa_command(id)) return;
         clip_rebuild_roster();
         clip.map_dirty = true;
+        // GU27: the hire commands set +14084 (0x680980 L162, 0x680E40 L184, 0x681460
+        // L164 / L169, 0x681980 L180 / L184) and run 0x602230, whose rebuild ends in the
+        // card fill 0x405759: the cards follow the tab byte again.
+        if (id == CmdId::HireAsMember || id == CmdId::HireAsLieutenant ||
+            id == CmdId::HireToPool || id == CmdId::HireAllToPool) {
+            clip.pers_card_tab = -1;
+            clip.pers_dirty = true;   // carry r16: +14084 := 1, the next 0x602230 rebuilds the snapshot lists
+        }
     });
 
     // The setMode port (0x414BA0) — game/ui/book/book_state
@@ -696,14 +668,23 @@ int run(const AppConfig& cfg) {
         for (const core::Entity& e : world.entities().all())
             if (e.id != 0 && e.id + 1 == seed)
                 return ui::book::person_portrait(
-                    clip, app_assets, e, ui::book::face_seed_bias(world));
+                    clip, app_assets, e, ui::book::face_seed_bias(world), &world);
         return ui::book::cached_portrait(clip, app_assets, seed);
+    };
+    // The business popup's occupier plate is always the InterfaceƠ bank at 64 px
+    // (0x6B4BC0: dword_7C0018), whatever rung the book last drew at.
+    auto popup_face = [&](std::uint32_t seed) -> const assets::Sprite* {
+        for (const core::Entity& e : world.entities().all())
+            if (e.id != 0 && e.id + 1 == seed)
+                return ui::book::popup_portrait(
+                    clip, app_assets, e, ui::book::face_seed_bias(world), &world);
+        return nullptr;
     };
     auto clip_portrait = [&](std::size_t ent_idx) -> const assets::Sprite* {
         const auto& all = world.entities().all();
         if (ent_idx >= all.size()) return nullptr;   // a stale index: no face
         return ui::book::person_portrait(clip, app_assets, all[ent_idx],
-                                         ui::book::face_seed_bias(world));
+                                         ui::book::face_seed_bias(world), &world);
     };
     using ui::book::name_seed;
 
@@ -717,7 +698,7 @@ int run(const AppConfig& cfg) {
     // state the world click, the Esc ladder and the dump pins still write.
     ui::BizPopupWindow biz_popup{
         app_ctx, wq, ui_cues,
-        [&](std::uint32_t seed) { return cached_portrait(seed); },
+        [&](std::uint32_t seed) { return popup_face(seed); },
         clip.roster, clip.roster_sel};
     auto& biz = biz_popup.state;
     ui::BizCaptionWindow biz_captions{biz_popup};
@@ -773,6 +754,7 @@ int run(const AppConfig& cfg) {
         return ui::book::gang_report_enabled(book_screen.context(), book_screen.gang.inbox(), t);
     });
     book_screen.lawyer.set_portrait([&](std::size_t e) { return clip_portrait(e); });
+    book_screen.court.set_portrait([&](std::size_t e) { return clip_portrait(e); });
     book_screen.diplomacy.set_portrait([&](std::size_t e) { return clip_portrait(e); });
     // The hoods / personnel buttons 157 / 159 reuse the drag verbs'
     // gates and confirms (0x5EDA60 / 0x67ED30 / 0x5EDC40 / 0x5EDE80).
@@ -867,9 +849,18 @@ int run(const AppConfig& cfg) {
         }
         if (cfg.menu_page.rfind("ledger", 0) == 0) {
             // The accountant page shows the finance snapshot: roll six quick
-            // weeks so the last rollover has figures.
+            // weeks so the last rollover has figures. The
+            // sixth rollover halts into the planning window (World::enter_planning,
+            // as a played session halts at every rollover), so the Finances fill
+            // 0x51FA90 reads the closed week's live block. Planning-off, the
+            // rollover tail runs the week planners (WK1, 0x7669D0 -> 0x6D6860) and
+            // 0x6D6860 zeroes that block (@0x6D6AA2) before the dump: every income
+            // and outgoing row read $0 (pin: wk1_planning_purchase_shows_that_week_
+            // and_is_not_levied).
             qa_world.set_ticks_per_week(100);
             qa_world.scheduler().set_speed_level(0);
+            while (world.week() < 5) qa_world.advance(0.001);
+            qa_world.set_planning_enabled(true);
             while (world.week() < 6) qa_world.advance(0.001);
         }
         clip_rebuild_roster();
@@ -914,8 +905,8 @@ int run(const AppConfig& cfg) {
         }
         // views: the accountant page (7,2) — "accountant" (Reports
         // column), "acctorders" (Orders column), "accttax" (Tax Evasion
-        // panel), "acctaudit" (Audit panel over the first lieutenant as the
-        // acct+0xF4 stand-in — nothing in play writes it yet).
+        // panel), "acctaudit" (Audit panel over the first lieutenant, written into the
+        // accountant's acct+0xF4 as the Audit exec 0x4C0780 ph2 would; a QA view).
         if (cfg.menu_page.rfind("acc", 0) == 0) {
             clip.left_mode = BookLeft::Accountant;
             clip.right_mode = BookRight::Map;
@@ -926,11 +917,14 @@ int run(const AppConfig& cfg) {
                 clip.acct_tax = true;
             }
             if (cfg.menu_page == "acctaudit") {
-                const auto& all = world.entities().all();
-                for (std::size_t i = 0; i < all.size(); ++i)
-                    if (all[i].alive && all[i].raw_tag == 28 &&
-                        static_cast<int>(all[i].gang) == human_gang_idx(world)) {
-                        clip.acct_audit_l = i;
+                auto& all = qa_world.entities_mutable().all_mutable();
+                const int hgi = human_gang_idx(world);
+                const std::uint32_t a1 =
+                    hgi >= 0 ? world.gangs()[static_cast<std::size_t>(hgi)].accountant_index1 : 0;
+                for (std::size_t i = 0; i < all.size() && a1 != 0 && a1 <= all.size(); ++i)
+                    if (all[i].alive && all[i].raw_tag == 28 && all[i].type_index == 31 &&
+                        static_cast<int>(all[i].gang) == hgi) {
+                        all[a1 - 1].audit_target1 = static_cast<std::uint32_t>(i) + 1;
                         break;
                     }
                 clip.acct_report = 4;
@@ -1017,6 +1011,8 @@ int run(const AppConfig& cfg) {
             clip.left_mode = BookLeft::Graphs;   // The graphs SPREAD
             clip.right_mode = BookRight::Graphs;
         }
+        if (cfg.menu_page.rfind("diplomacy", 0) == 0)   // The dump runs the tab fill (all three live)
+            ui::book::snitch_fill_tabs(clip, world);
         if (cfg.menu_page.rfind("diplomacy", 0) == 0) clip.right_mode = BookRight::Diplomacy;
         if (cfg.menu_page.rfind("diplomacy", 0) == 0) clip.left_mode = BookLeft::Diplomacy;
         if (cfg.menu_page == "diplomacy_gang") {   // smoke
@@ -1026,7 +1022,9 @@ int run(const AppConfig& cfg) {
         if (cfg.menu_page == "diplomacy_snitch") {
             clip.dip_gang = -1;
             clip.dip_snitch = 0;
-            clip.dip_offer = 1;
+            clip.dip_toggle[1] = true;                 // Two targets toggled, the offer text
+            clip.dip_toggle[4] = true;
+            ui::book::snitch_text(clip, world, app_assets);
         }
         if (cfg.menu_page.rfind("orders", 0) == 0) {
             // "orders" / "orders3" (category tab 0..3) — the gang-page
@@ -1089,7 +1087,7 @@ int run(const AppConfig& cfg) {
             std::size_t mine = clip.roster.empty() ? SIZE_MAX : clip.roster[0];
             for (std::size_t i = 0; i < ents.size() && rival == SIZE_MAX; ++i)
                 if (ents[i].kind == core::EntityKind::Person && ents[i].alive && ents[i].gang >= 0 &&
-                    ents[i].gang != h24 && ents[i].raw_tag == 28)
+                    ents[i].gang != h24 && ents[i].raw_tag == 28 && ents[i].type_index == 31)
                     rival = i;
             if (cfg.menu_page.rfind("b24_prison", 0) == 0 && rival != SIZE_MAX && mine != SIZE_MAX) {
                 core::Abduction ab;
@@ -1416,9 +1414,7 @@ int run(const AppConfig& cfg) {
                                 mut2->runner_entity =
                                     static_cast<std::uint32_t>(mgr + 1);
                                 biz.mode = 4;
-                                const std::uint16_t w0 = all_p[mgr].wage;
-                                biz.wage = std::clamp<int>(
-                                    w0 > 0 ? w0 : 24, 1, 999);
+                                biz.wage = all_p[mgr].paid_wage();
                             }
                         }
                     }
@@ -1585,6 +1581,11 @@ int run(const AppConfig& cfg) {
     window.set_heartbeat(&stall_watchdog);
     int cursor_slot = 8;
     bool pointer_shown = true;   // The fast-forward pointer hide
+    // (spec 3b; 0x738AA0): a ramp that sets dword_7B3B7C = 1
+    // freezes the cursor sprite where it was. The OS pointer is hidden and
+    // the sprite is drawn into the held image at that spot.
+    bool frozen_cur_on = false;
+    float frozen_cur_x = 0.0f, frozen_cur_y = 0.0f;
     const bool cursor_debug = []() {
 #if defined(_MSC_VER)
         std::size_t len = 0;
@@ -1662,7 +1663,6 @@ int run(const AppConfig& cfg) {
     AppState state = AppState::Menu;
     if (cfg.autoplay) {   // QA shortcut: the scene is already loaded
         state = AppState::Playing;
-        session_live = true;
         cmd.set_paused({false});
         if (cfg.speed_level > 0)   // QA: start fast-forwarded (--speed 0..4)
             cmd.set_speed({std::clamp(cfg.speed_level, 0, 4)});
@@ -1744,31 +1744,20 @@ int run(const AppConfig& cfg) {
     // Close the book back to the city with the §1.3 player-HQ scroll.
     auto close_clipboard_home = [&]() {
         clip.open = false;
-        clip.news = false;
+        clock.shown = true;   // 0x738C50 L55 (dword_7C0034 = 1)
+        // 0x5E4500,133-151 normal state 7 calls 0x4168E0:
+        // setMode(9,9) before the clipboard close. This is a hidden state,
+        // not the newspaper fold that requests Restore/Restore.
+        clip_set_pages(BookLeft::Objectives, BookRight::Blank);
         clip.news_auto = false;
-        clip.saveload = false;
-        // A book CLOSE tears the pending map-order down like a page switch
-        // (0x5B1B60(0)) — the Esc/right-click ladder
-        // disarms before it ever closes, but the TAB toggle skipped the
-        // ladder and leaked the armed deny state (job card + deny hover)
-        // into the next book open (the stuck-cursor report's sticky half).
-        ui::book::drop_job_card(clip);   // The preferred person too
         clip.target_victim = SIZE_MAX;
+        clip.target_place = 0;   // econ2: an entity row or none
         clip.order_status.clear();
         clip.map_dirty = true;
         // Leaving the Organizer shuts the Clipboard
         // (0x5E4500 exit state 7 -> 0x50ED00(0)); its search box would
         // otherwise still hold the keyboard at the next week's book.
         ui::book::clipboard_close(book_screen.context());
-        // Reopen lands on a book page, not the paper/vault (mode 11/13
-        // never persists across a close — the +284/+288 stash skips them).
-        if (clip.left_mode == BookLeft::News ||
-            clip.left_mode == BookLeft::SaveLoad)
-            clip.left_mode = clip.prev_left;
-        if (clip.right_mode == BookRight::Blank ||
-            clip.right_mode == BookRight::News ||
-            clip.right_mode == BookRight::SaveLoad)
-            clip.right_mode = clip.prev_right;
         for (const core::GangDef& g : world.gangs())
             if (g.human && g.hq_col >= 0) {
                 // The HQ cell's diamond centre.
@@ -1777,9 +1766,6 @@ int run(const AppConfig& cfg) {
                 cam.set_focus(vx, vy);
                 break;
             }
-        // The retail confirm dialog is owned by the spread that raised it —
-        // a book close tears any pending confirm down with it (as NO).
-        ui::book::confirm_decline(book_confirm);
     };
     // The auto paper's Esc dismisses to the city through it.
     book_screen.set_close_home(close_clipboard_home);
@@ -1828,16 +1814,30 @@ int run(const AppConfig& cfg) {
         raise_autosave_error();
         return false;
     };
+    // 0x5EE440 and 0x5E4500 show 0x704420
+    // before 0x7041E0. Keep the book modal through one presentation.
+    enum class BookExit { None, BeginWeek, Quit };
+    BookExit pending_exit = BookExit::None;
+    auto request_book_exit = [&](BookExit next) {
+        pending_exit = next;
+        book_confirm = BookConfirm{};
+        book_confirm.active = true;
+        book_confirm.buttons = ui::book::kConfirmNoButtons;
+        book_confirm.text = "Saving game.";
+    };
     auto begin_week_commit = [&]() {
-        // 0x5EE440 (the YES): "Saving game." (0x704420), then 0x7041E0 - written with
-        // the planning window's edits in it, ahead of the planners; a failure keeps the screen.
-        // (Reduction: the one-frame "Saving game." box is not drawn.)
-        if (!exit_autosave_ok()) return;
-        cmd.begin_working_week();
-        ui::book::drop_job_card(clip);
-        clip.order_status.clear();
-        close_clipboard_home();
         ui_cues.play(ui::UiCue::Click);
+        // (0x5E4500 case 7): the book fades out (step 10);
+        // at black the Begin phases run (the command, 0x738C50's close) and
+        // the city's own fade-in (step 7 + 2-frame arm, sim locked) is the
+        // driver's default. The Loading / Prison art 0x5E4500 binds
+        // at that black is invisible in either reading (c3): not drawn.
+        transitions.begin(10, FadeSite{true, false, false}, [&] {
+            cmd.begin_working_week();
+            ui::book::drop_job_card(clip);
+            clip.order_status.clear();
+            close_clipboard_home();
+        });
     };
     auto open_begin_week_confirm = [&]() {
         if (!world.planning()) return;
@@ -1864,7 +1864,7 @@ int run(const AppConfig& cfg) {
                           world.week() + 1);
         book_confirm.active = true;
         book_confirm.text = t;
-        book_confirm.on_yes = begin_week_commit;
+        book_confirm.on_yes = [&] { request_book_exit(BookExit::BeginWeek); };
         ui_cues.play(ui::UiCue::Click);
     };
     // The spread chrome's shell services (the drag ghost's face
@@ -2020,8 +2020,8 @@ int run(const AppConfig& cfg) {
                  return;
              }
              if (rooftop.active()) {
-                 rooftop.layers =
-                     ui::WorldStripWindow::toggle_layers(rooftop.layers, mask);
+                 rooftop.layers = ui::WorldStripWindow::toggle_layers_rooftop(
+                     rooftop.layers, mask, ui::strip_grey_face(world, human_gang_idx(world), 109));
                  return;
              }
              // The street arm is gone: 0x709380's press switch has no layer
@@ -2099,11 +2099,10 @@ int run(const AppConfig& cfg) {
                  msg_reader.open_on_category(id - 408);
              ui_cues.play(ui::UiCue::Click);
          },
-         // The close box. The week-ended box holds the modal grab, so
-         // retail's press can't reach it while that's up.
-         [&] {
-             if (!week_end.active) quit_dialog.raise();
-         },
+         // The close box (0x709380 -> 0x407F13). The week-ended box holds
+         // no grab (its init 0x43DDB0 calls 0x4A5830, not 0x4A5800 - the only +0x3C writer), so the
+         // dialog rises over it.
+         [&] { quit_dialog.raise(); },
          // The grey faces (0x7074E0 @0x7077AD, 0x759B90 / 0x4F01D0)
          // : 109 = the gang command's +0xFC list (+0x108) is empty, 106 = that and
          // no accountant (+0x488) and no lawyer (+0x48C).
@@ -2117,6 +2116,8 @@ int run(const AppConfig& cfg) {
     watch_windows.warp_cursor = [&](int x, int y) {
         window.warp_cursor(static_cast<float>(x * kWndScale), static_cast<float>(y * kWndScale));
     };
+    // The map windows' drag edge warp / press-point restore (0x4090CF).
+    city_plan.warp_cursor = rooftop.warp_cursor = watch_windows.warp_cursor;
     watch_windows.locate = [&](std::uint32_t id1) {
         const auto& all = world.entities().all();
         if (id1 == 0 || id1 > all.size() || !world.grid()) return;
@@ -2137,7 +2138,7 @@ int run(const AppConfig& cfg) {
     ui::StreetScreen street{world, wq, app_assets, rooftop, city_plan};
     {
         ui::StreetHooks sh{open_city_plan, leave_city_plan, open_rooftop,
-                           close_rooftop, {}, {}, {}};
+                           close_rooftop, {}};
         // The clock rect the Order Box steps aside from
         // (dword_7C0020 +0..+12: the berth and Clock.spr fr 48's size,
         // 0x74DE10), at the clock's chrome tier.
@@ -2349,6 +2350,9 @@ int run(const AppConfig& cfg) {
         // The book's entity indices and the face cache go with
         // the old store (the Clipboard among them).
         ui::book::reset_session(clip);
+        // 0x5FC8F0 -> 0x74E8D0 then the book build's fill 0x751230 (the world's info counts
+        // were filled at the load, World::snitch_fill_all).
+        ui::book::snitch_fill_tabs(clip, world);
         // The sound observer's snapshots are the old store's.
         snd.reset_session();
         // The window list is rebuilt with the session (0x72BA90).
@@ -2373,6 +2377,7 @@ int run(const AppConfig& cfg) {
         book_confirm = BookConfirm{};
         // R5 obs-1: the Week-Ended interstitial.
         week_end.active = false;
+        clock.shown = true;
         week_end.ok = false;
         // The telegram inbox + reader window (a fresh boot of the
         // same save starts empty; the world-side feed is transient too).
@@ -2427,15 +2432,31 @@ int run(const AppConfig& cfg) {
         cam.set_focus((minx + maxx) * 0.5f, (miny + maxy) * 0.5f);
         for (const core::GangDef& g : world.gangs())
             if (g.human && g.hq_col >= 0) {
-                // 0x706E30 centres (0x737F20) on the map point
-                // 96 * hq + the gang's sub bytes (+0x2D4 / +0x2D5); the
-                // recode keeps no sub bytes, so the HQ cell's diamond centre
-                // (sub 48, 48 - recorded reduction).
+                // 0x706E30: map position = 96 * HQ cell + signed
+                // offsets +0x2D4 and +0x2D5.
                 float vx = 0.0f, vy = 0.0f;
-                present::IsoView::cell_centre_view(g.hq_col, g.hq_row, vx, vy);
+                present::IsoView::cell_to_view(g.hq_col, g.hq_row, g.hq_sub_x, g.hq_sub_y, vx, vy);
                 cam.set_focus(vx, vy);
                 break;
             }
+    };
+    // Each successful GOCS entry point resets the UI, including Continue
+    // and the in-session vault. Restore the book after that reset.
+    auto resume_planning_book = [&]() {
+        if (!world.planning_enabled() || !world.planning()) return;
+        // A save restored INTO the parked phase resumes
+        // on the planning book. While city+0x16E8 is set retail
+        // shows only the interstitial, the paper or the book
+        // Never the street; the book's begin-week
+        // verb is the way out (0x738C50 clears the latch).
+        clip.open = true;
+        week_end.active = false;
+        week_end.ok = false;
+        clip_set_pages(BookLeft::Restore, BookRight::Restore);
+        clip_rebuild_roster();
+        ui::book::team_line_drop(clip);   // A new store, no commit
+        ui::book::pay_clip_drop(clip);    // likewise
+        clip.map_dirty = true;
     };
     // `restart` = an in-session restart / new city (0x7047D0 / 0x7045F0): the session start block
     // is applied as it stands, never re-read from the menu.
@@ -2482,7 +2503,9 @@ int run(const AppConfig& cfg) {
             // 0x669190 -> 0x669210 (Session::start_pick applies it). The colour is never
             // touched by 0x669210, so only a generated city takes the menu colour below.
             if (pick.rfind("new:", 0) == 0) {
-                cmd.set_human_gang_name({leader_name()});
+                // The gang's name is 0x46C010's "F. Surname" of the command's strings,
+                // built by the generator (0x6CC190 f.255); retail has no second writer here.
+                // (SetHumanGangName stays in the command log for old replays.)
                 // R8: the Change Details gang colour reaches the
                 // session too (GangDef::colour_index - the swatch
                 // consumers land with R7's flag pairs; the FACE
@@ -2496,7 +2519,6 @@ int run(const AppConfig& cfg) {
             reset_session_ui();
             session_restart_pick = restart_pick;   // Play-again target
             state = AppState::Playing;
-            session_live = true;
             session_ending = false;
             cmd.set_paused({false});
             // R1 (Level_InitSession 0x72BA90): every fresh retail
@@ -2528,20 +2550,8 @@ int run(const AppConfig& cfg) {
                 clip.news_auto = true;
                 clip.news_week = world.week();
                 clip.news_tab = 0;
-            } else if (world.planning_enabled() && world.planning()) {
-                // A save restored INTO the parked phase resumes
-                // on the planning book. While city+0x16E8 is set retail
-                // shows only the interstitial, the paper or the book
-                // Never the street; the book's begin-week
-                // verb is the way out (0x738C50 clears the latch).
-                clip.open = true;
-                week_end.active = false;
-                week_end.ok = false;
-                clip_set_pages(BookLeft::Restore, BookRight::Restore);
-                clip_rebuild_roster();
-                ui::book::team_line_drop(clip);   // A new store, no commit
-                ui::book::pay_clip_drop(clip);    // likewise
-                clip.map_dirty = true;
+            } else {
+                resume_planning_book();
             }
             std::printf("[menu] PLAY -> %s\n", pick.c_str());
             echo_sim_config("menu");
@@ -2554,25 +2564,20 @@ int run(const AppConfig& cfg) {
             // resumed that scene with the old session's book.
             if (sr.rebuilt) {
                 reset_session_ui();
-                session_live = false;
                 session_restart_pick.clear();
             }
-            // load/generate failures surface on the
-            // page (previously stderr-only, menu pixel-identical).
-            // F2: a diagnosed refusal (map-size mismatch) names itself.
-            menu_state.status =
-                !load_fail_detail.empty()
-                    ? "LOAD REFUSED - " + load_fail_detail
-                    : "LOAD FAILED - " + (pick.rfind("gocsave:", 0) == 0
-                                              ? pick.substr(8)
-                                              : catalog.display_name(pick));
-            // A data table stopped it - the banner names the table
-            // (retail's own spelling, upper-cased like every banner) and, when
-            // log.txt is being written, points there for the reason.
-            if (load_fail_detail.empty() && !sr.data_fail_file.empty())
+            // Retail has no failure message for a load / generate that fails. 0x72BA90 mode 3
+            // (@0x72C014-@0x72C0B6) frees the session and returns 0; state 6 (0x72AC00 -> 0x634B20 case 4
+            // -> 0x635480 with a1 = 0) rebuilds the MAIN page and plays UI sound 10 (the click). So: the
+            // Main page, one Click, no plate; the reason (load_fail_detail) stays in the log (session.cpp
+            // prints it). Kept: DL1's data-table banner (user wording; retail also raises a MessageBox
+            // there, 0x5330C0 0x450F80 not ported, see the hand-back).
+            if (load_fail_detail.empty() && !sr.data_fail_file.empty()) {
                 menu_state.status = data_fail_banner(sr.data_fail_file, run_log_active());
-            menu_state.status_t = 4.0;
-            ui_cues.play(ui::UiCue::Invalid);
+                menu_state.status_t = 4.0;
+            }
+            menu.return_to_main();
+            ui_cues.play(ui::UiCue::Click);
         }
     };
 
@@ -2583,14 +2588,65 @@ int run(const AppConfig& cfg) {
     // — the retail blocking loop froze everything the instant the fade
     // began — and the city keeps rendering under the ramp; the menu swap
     // runs at black, then the page fades in at step 5 (0x63BD00).
-    // Recorded reduction: retail's exit state 4 ends the session; the
-    // recode keeps its warm pause-menu (Main) for every path.
     // The Game Options Test.wav loop (Sound\Test.wav, loaded on
     // first use; the loop-voice handle while live).
     platform::SoundBuffer test_wav;
     bool test_wav_tried = false;
     int test_handle = -1;
     std::optional<MenuPage> session_end_page;   // The page the teardown lands on
+    // Every quit ENDS the session (0x5A8D40 / 0x5E4500 state 7 set the latch city+0x16D0,
+    // the pump goes 10 -> 11 -> 0x72C570 which deletes the clock, the city and the sim thread,
+    // then 6 -> 0x72AC00 -> the shell 0x634B20, whose entry rescans the saves). There is no warm
+    // pause menu: Continue reloads the slot-12 file. At black: pick the landing page, drop the
+    // session's UI and restart pick, rescan Continue.
+    auto enter_menu_at_black = [&] {
+        state = AppState::Menu;
+        menu_state.page = MenuPage::Main;   // keep name/options
+        // A session ended by the retail teardown 0x72C570 (a tutorial's
+        // week-1/2 rollover, outcome 1 / sub-code 6; "Start a new City" inside a described
+        // session, 0x7045F0) re-enters the menu on the Tutorials (0x639D00) or the
+        // Scenarios (0x638550) page, no cutscene, no Hall of Fame write.
+        if (session_end_page) {
+            book_confirm = BookConfirm{};   // the please-wait plate stayed up until the fade
+            menu_state.page = *session_end_page;
+            session_end_page.reset();
+        }
+        // (0x65FA00 @0x660794): a latched outcome sets
+        // the shell page city+0x16D1 from the session's HoF slot -
+        // 2 (Hall Of Fame1) for slots 0..2, 3 (Hall Of Fame2) for
+        // 3+, untouched (0, the main menu) when the player never
+        // ranked; 0x72C570 hands it to 0x634B20, whose pages 2/3
+        // keep the red newest-row highlight.
+        else if (world.outcome() != core::Outcome::None &&
+                 world.outcome() != core::Outcome::Aborted) {
+            const int sub = game::outcome_menu_subcode(session_hof_rank);
+            if (sub == 2 || sub == 3) {
+                menu_state.page = MenuPage::HallOfFame;
+                menu_state.hof_page = sub == 2 ? 0 : 1;
+            }
+        }
+        menu_state.sel = -1;
+        menu_state.scroll = 0;
+        menu_state.focus_id = 0;
+        // The session is gone (0x72C570): its UI state, its restart target, the HoF /
+        // reel latches; the menu entry rescans Continue (0x634B20 @0x634D7C).
+        session_restart_pick.clear();
+        reset_session_ui();   // (also clears hof_scored / outcome_reel_played)
+        catalog.rescan_load_slots();   // 0x634B20 @0x634D7C: the slot scan (Continue's slot 12 too)
+        cmd.set_paused({true});
+        std::printf("[menu] session ended -> menu\n");
+    };
+    // The Loading / Prison backdrop (0x62F890 chooser; 0x62C4D0 bind,
+    // 0x62C960 blit). Evaluated once at the bind, painted over the page frame
+    // at the present tail while up.
+    bool legal_book_was_open = false;   // The book's rising edge
+    const std::optional<assets::Bmp8>* backdrop_art = nullptr;
+    bool backdrop_up = false;
+    auto raise_backdrop = [&]() {
+        backdrop_art = &app_assets.backdrop_bmp[ui::backdrop_slot(
+            ui::backdrop_rung(fb.w, fb.h), ui::backdrop_command_held(world))];
+        backdrop_up = true;
+    };
     auto go_to_menu = [&](int fade_step = 5) {
         // The view's reset runs on the way out (0x703A20 stops the test
         // stream); the menu frame never services the vault.
@@ -2600,39 +2656,19 @@ int run(const AppConfig& cfg) {
         }
         clip.opt.test = false;
         cmd.set_paused({true});
-        transitions.begin(fade_step, [&] {
-            state = AppState::Menu;
-            menu_state.page = MenuPage::Main;   // keep name/options
-            // A session ended by the retail teardown 0x72C570 (a tutorial's
-            // week-1/2 rollover, outcome 1 / sub-code 6; "Start a new City" inside a described
-            // session, 0x7045F0) re-enters the menu on the Tutorials (0x639D00) or the
-            // Scenarios (0x638550) page, no cutscene, no Hall of Fame write.
-            // A mid-session Quit Game keeps the recode's warm menu -> Main.
-            if (session_end_page) {
-                book_confirm = BookConfirm{};   // the please-wait plate stayed up until the fade
-                menu_state.page = *session_end_page;
-                session_end_page.reset();
-            }
-            // (0x65FA00 @0x660794): a latched outcome sets
-            // the shell page city+0x16D1 from the session's HoF slot -
-            // 2 (Hall Of Fame1) for slots 0..2, 3 (Hall Of Fame2) for
-            // 3+, untouched (0, the main menu) when the player never
-            // ranked; 0x72C570 hands it to 0x634B20, whose pages 2/3
-            // keep the red newest-row highlight.
-            else if (world.outcome() != core::Outcome::None &&
-                     world.outcome() != core::Outcome::Aborted) {
-                const int sub =
-                    game::outcome_menu_subcode(session_hof_rank);
-                if (sub == 2 || sub == 3) {
-                    menu_state.page = MenuPage::HallOfFame;
-                    menu_state.hof_page = sub == 2 ? 0 : 1;
-                }
-            }
-            menu_state.sel = -1;
-            menu_state.scroll = 0;
-            menu_state.focus_id = 0;
-            cmd.set_paused({true});
-            std::printf("[menu] paused -> menu\n");
+        // (0x72C570): the exit fade-out (10 from the
+        // quit dialog, 5 from the book's quit), then the backdrop fades up
+        // from black (step 7), then the step-5 fade-out and the menu (the
+        // session teardown at black, enter_menu_at_black).
+        transitions.begin(fade_step, FadeSite{true, false, false}, [&] {
+            raise_backdrop();
+            transitions.begin_in(7, 0, FadeSite{true, false, false});
+            transitions.after_in([&] {
+                transitions.begin(5, FadeSite{true, false, false}, [&] {
+                    backdrop_up = false;
+                    enter_menu_at_black();
+                });
+            });
         });
     };
     // The retail session end (0x72C570 with outcome 1: the step-5 fade, no
@@ -2641,16 +2677,13 @@ int run(const AppConfig& cfg) {
     auto end_session_to_menu = [&](MenuPage page) {
         if (session_ending) return;
         session_ending = true;
-        session_live = false;
-        session_restart_pick.clear();
         session_end_page = page;
         std::printf("[session] ended -> menu page %d (outcome %d, tutorial %d)\n",
                     static_cast<int>(page), static_cast<int>(world.outcome()),
                     world.tutorial() ? 1 : 0);
         go_to_menu(5);
     };
-    // Yes (0x5A8D40: +0x16D0 and a step-10 fade). Continue resumes the
-    // warm session, as every other way back to the menu does.
+    // Yes (0x5A8D40: +0x16D0 and a step-10 fade): the session ends.
     quit_dialog.on_yes = [&] { go_to_menu(10); };
     // ---- the Game Options view's services ------------
     // (game/ui/book/saveload_page.h): the slot write carries the street
@@ -2674,6 +2707,7 @@ int run(const AppConfig& cfg) {
         [&]() {
             reset_session_ui();
             park_camera_at_hq();
+            resume_planning_book();
         },
         // The vault's bottom curl is the same widget 400 while
         // planning (retail: every view's dispatcher requests the week).
@@ -2739,21 +2773,13 @@ int run(const AppConfig& cfg) {
     // ---- the menu's app-level actions (MenuHooks) ------------------
     // Each runs where the inline click chain ran it: inside the menu's
     // fade (at black) for resume / Continue / start / quit / the credits.
-    menu.hooks.resume = [&](bool esc) {
-        state = AppState::Playing;
-        cmd.set_paused({false});
-        if (esc)
-            std::printf("[menu] RESUME (ESC) -> %s\n", scene_name.c_str());
-        else
-            std::printf("[menu] RESUME -> %s\n", scene_name.c_str());
-    };
-    // Cold boot Continue: the NEWEST weekly autosave (the
-    // original cold-loads the slot-12 file); with none, the newest original
-    // save; every source falling through says so on the page.
+    // Continue: the slot-12 file ("Week n.012", the odd-week autosave) only - no
+    // newest-by-mtime, no original-save fallback (0x63C147-0x63C175); a failed load says so
+    // on the page.
     menu.hooks.continue_cold = [&]() {
         bool resumed = false;
         std::string cont_fail_detail;   // F2 diagnosis
-        const std::filesystem::path apath = MenuCatalog::newest_autosave();
+        const std::filesystem::path apath = catalog.continue_target;
         std::string ascene;
         std::uint32_t aweek = 0;
         std::uint32_t agw = 0, agh = 0;
@@ -2776,8 +2802,8 @@ int run(const AppConfig& cfg) {
                 // too (it was only ever set by start_scene).
                 session_restart_pick = restart_pick_for_scene(ascene);
                 state = AppState::Playing;
-                session_live = true;
                 cmd.set_paused({false});
+                resume_planning_book();
                 std::printf("[menu] CONTINUE -> %s week %u (%s)\n",
                             ascene.c_str(), aweek,
                             apath.filename().string().c_str());
@@ -2796,26 +2822,24 @@ int run(const AppConfig& cfg) {
                             cont_fail_detail.c_str());
             }
         }
-        if (!resumed && !catalog.save_entries.empty())
-            start_scene(catalog.save_entries.front());
         if (!resumed && state == AppState::Menu) {
-            // Every Continue source fell through (corrupt autosave /
-            // unloadable slot) - say so on the page instead of no-opping.
-            const bool already = menu_state.status_t > 0.0;
-            menu_state.status = !cont_fail_detail.empty()
-                                    ? "CONTINUE REFUSED - " + cont_fail_detail
-                                    : "CONTINUE FAILED - SAVE UNREADABLE";
-            menu_state.status_t = 4.0;
-            if (!already) ui_cues.play(ui::UiCue::Invalid);
+            // Every Continue source fell through - retail returns to the main page in silence
+            // (0x72BA90 mode 3 Block == 0 -> state 6 -> 0x635480: the click, no message). The reason
+            // goes to the log only. (the install-save fallback this once yielded to is
+            // gone - Continue has no other source - so the return is unconditional.)
+            menu.return_to_main();
+            ui_cues.play(ui::UiCue::Click);
         }
     };
     menu.hooks.start = [&](const std::string& pick) { start_scene(pick); };
-    // The outcome overlay's R / G restarts (StreetScreen).
-    street.set_restart([&] {
-        transitions.begin(10, [&] { start_scene(session_restart_pick, true); });
-    }, [&] { transitions.begin(10, [&] { start_scene("new:", true); }); });
     // The quit-confirm Yes: the loop exits at black (retail 0x5A8D40 Yes).
     menu.hooks.quit = [&]() { running = false; };
+    // The ICS sprite-check MessageBoxA (0x635480 @0x6358D3).
+    menu.hooks.message_box = [&](const std::string& title,
+                                 const std::string& text) {
+        window.show_message_box(title, text);
+    };
+    if (!cfg.autoplay) menu.ics_check();   // boot build of page 1
     menu.hooks.play_video = [&](const std::string& rel) {
         return play_video(rel);
     };
@@ -2919,6 +2943,12 @@ int run(const AppConfig& cfg) {
         focus_mx = fin.mouse_x = focus_ring.cx();
         focus_my = fin.mouse_y = focus_ring.cy();
     };
+    // (0x69F8E0 / 0x72DD90 / 0x72D4E0 / 0x72DE40): the shell's
+    // minimize pause. A session that was live at the minimize resumes its
+    // audio on the restore and re-fades; the front end just redraws.
+    bool shell_minimized = false;
+    bool minimized_with_session = false;
+    bool alt_f4_fading = false;
     while (running) {
         platform::InputFrame in;
         running = window.pump(in);   // pump() stamps the stall watchdog
@@ -2928,6 +2958,44 @@ int run(const AppConfig& cfg) {
         if (in.minimized)
             persist_mixer_keys(settings, MixerKeys{clip.opt.sfx_vol, clip.opt.cd_vol,
                                                    clip.opt.sfx_mute, clip.opt.cd_mute});
+        if (in.minimized_edge && !shell_minimized) {
+            shell_minimized = true;
+            minimized_with_session = state == AppState::Playing;
+            if (minimized_with_session) {
+                audio.set_suspended(true);        // 0x732F50
+                audio.set_music_paused(true);     // 0x5151F0 (the CD pause)
+                window.set_cursor_visible(true);  // 0x72DE90: the OS arrow
+            }
+        }
+        if (in.restored_edge && shell_minimized) {
+            shell_minimized = false;
+            // 0x72D4E0: no ticks catch up for the absence (retail ticks at
+            // most once per 30 ms, 0x729EB0).
+            last = std::chrono::steady_clock::now();
+            if (minimized_with_session) {
+                audio.set_suspended(false);       // 0x7329B0
+                audio.set_music_paused(false);    // 0x515240
+                // 0x5D0030 step 5, then the view's own fade-in.
+                // NOT PORTED: the Video\City<res>.smk x21 frame replay
+                // (the City smk loader is a recorded compromise).
+                transitions.begin(5, [] {});
+            }
+            minimized_with_session = false;
+        }
+        if (shell_minimized) {
+            // No sim tick, no compose, no present while minimized.
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        // Alt+F4 (0x69F1E0 -> 0x72CAB0): fade step 5, then quit.
+        // Input is eaten by the fade (0x5D0030 blocked the pump). No autosave.
+        if (in.alt_f4 && !alt_f4_fading) {
+            alt_f4_fading = true;
+            transitions.begin(5, [&] { running = false; });
+        }
+        // Alt+Tab / Alt+Esc key-up guard (0x72DE40): fullscreen only.
+        if (in.alt_tab_up && win_mode_fs && !transitions.active())
+            transitions.begin(5, [] {});
         // Busy watch: the watchdog swapped the OS cursor during
         // a stall; re-assert the app's slot once frames resume (the platform
         // select is change-only and would never repaint on its own).
@@ -2949,7 +3017,7 @@ int run(const AppConfig& cfg) {
 
         // Alt+Enter window-mode toggle (real key or scripted "key altenter",
         // so it sits after the QA step feed). Handled BEFORE the fade
-        // input-eat: the toggle is window chrome (the F12/M class of key
+        // input-eat: the toggle is window chrome (the window-chrome class of key
         // that stays live through modal presentation states), and applying
         // it mid-fade is safe — the ramp keeps compositing per-frame and
         // the framebuffer re-sizes to the new client right below, so no
@@ -2957,7 +3025,7 @@ int run(const AppConfig& cfg) {
         if (in.fullscreen_toggle) apply_window_mode(!win_mode_fs);
 
         // Lane MAN1: F9 opens the player's own Manual.pdf (game/manual.h).
-        // Window chrome like Alt+Enter / F12: every state (menu pages,
+        // Window chrome like Alt+Enter: every state (menu pages,
         // briefings, street, book, through fades and dialogs), but never while
         // an edit field has the keyboard (the menu name fields, the book's
         // Clipboard search box, team-name line and save-name edit). The key is
@@ -3070,6 +3138,7 @@ int run(const AppConfig& cfg) {
         // flicker at 60 fps.
         {
             int want = -1;                    // menu: system arrow
+            bool rooftop_fp_hide = false;     // 0x756FA0 (below)
             if (state == AppState::Playing) {
                 const float mx3 = in.mouse_x, my3 = in.mouse_y;
                 want = 10;                    // world / client default
@@ -3093,9 +3162,17 @@ int run(const AppConfig& cfg) {
                     // 9), the plaque's begin-week hotspot (8); a window's
                     // client (10) leaves the ladder open for the next.
                     // The dialog's grab: no window but it answers.
-                    want = quit_dialog.active()
-                               ? quit_dialog.hit(frame, mx3, my3)
-                               : overlays.cursor(frame, mx3, my3);
+                    // The clock keeps its cursor under the grab (0x62D850 L368); a
+                    // non-modal dialog (after the book) answers only where it is.
+                    const bool qd_on_clock =
+                        clock_window.mask_hit(9, mx3, my3) || clock_window.mask_hit(0, mx3, my3) ||
+                        clock_window.mask_hit(3, mx3, my3);
+                    const bool qd_cursor =
+                        quit_dialog.active() && !qd_on_clock &&
+                        (quit_dialog.modal() ||
+                         quit_dialog.code_at(std::max(1, frame.wnd_scale), mx3, my3) != 0);
+                    want = qd_cursor ? quit_dialog.hit(frame, mx3, my3)
+                                     : overlays.cursor(frame, mx3, my3);
                 }
                 // (StreetView_CursorForHit 0x707860):
                 // armed modes override the CLIENT crosshair only — fr
@@ -3106,6 +3183,14 @@ int run(const AppConfig& cfg) {
                 // shows over valid AND invalid ground alike — retail's
                 // invalid handling is the deny BEEP at click time
                 // (0x408C01), not a deny cursor.
+                // 0x756FA0, the Rooftop's vt+24 over the base 0x735F80: the
+                // book's pending verb (+0x214, 0x754E30: dword_80C9E0 and the type-13
+                // window's +272) -> deny 9 (the book's own hit gives 9 then, BookScreen::hit);
+                // the street-footprint tool armed (+0x128 = this[74]) over the client (hit 9)
+                // -> -1, no pointer drawn (0x62D850): the footprint box follows the mouse.
+                if (want == 10 && !clip.open && !quit_dialog.active() && rooftop.active() &&
+                    ui::rooftop_cursor_0x756FA0(false, rooftop.footprint_armed(), 9, want) < 0)
+                    rooftop_fp_hide = true;
                 if (want == 10 && !clip.open && !quit_dialog.active()) {
                     const int am = armed_mode_of(pick);
                     if (rotate_armed(pick))
@@ -3127,7 +3212,8 @@ int run(const AppConfig& cfg) {
             // (dword_80C9E0, 0x738AA0 / 0x738C50). Only in a session.
             const bool pointer_on =
                 state != AppState::Playing ||
-                ui::street_pointer_drawn(!gliding(pick), world.scheduler(), clip.open);
+                (ui::street_pointer_drawn(!gliding(pick), world.scheduler(), clip.open) &&
+                 !frozen_cur_on && !rooftop_fp_hide);
             if (pointer_on != pointer_shown) {
                 window.set_cursor_visible(pointer_on);
                 if (cursor_debug)
@@ -3147,12 +3233,12 @@ int run(const AppConfig& cfg) {
         const double dt = cfg.fixed_dt > 0.0 ? cfg.fixed_dt : wall_dt;
         manual_plate_t = std::max(0.0, manual_plate_t - dt);   // lane MAN1
 
-        // The ONE present + capture tail — fade apply, present, F12 /
+        // The ONE present + capture tail — fade apply, present,
         // --shot-after, the QA-script shot (+ the script-done exit) — shared
         // by the book render path and the shared frame tail. `book` keeps
         // the book path's historical differences exactly: it skips the
-        // play_seconds / --shot-after accounting and logs the short F12
-        // line (unifying them is a behaviour change for its own flagged
+        // play_seconds / --shot-after accounting and logs the short
+        // shot line (unifying them is a behaviour change for its own flagged
         // commit). The caller owns ++frames and the --frames exit.
         const auto present_and_capture = [&](bool book) {
             // [pprof] pack term (env-gated; off = one bool check).
@@ -3164,11 +3250,34 @@ int run(const AppConfig& cfg) {
                                    : std::chrono::steady_clock::time_point{};
             // Frame-tail ramp: the retail palette fade as a per-pixel
             // transfer on the composed output (idle = no-op). Applied
-            // BEFORE the F12/QA shot writes so captures show the exact
+            // BEFORE the QA shot writes so captures show the exact
             // presented frame. In place on the fb bytes — every surface
             // (menu page, city+HUD, book) recomposes fb from a clear each
             // frame, so mutating the presented pixels never leaks into the
             // next frame.
+            // A blocking ramp (0x5D0030 / 0x5CFD20) re-presents the
+            // image held at its start; every other frame is remembered.
+            if (backdrop_up) ui::draw_backdrop(fb, backdrop_art);
+            transitions.present_prepare(fb_bytes(), fb.px.size());
+            if (frozen_cur_on && ui_chrome &&
+                ui_chrome->size() > static_cast<std::size_t>(cursor_slot) &&
+                cursor_slot >= 0) {
+                const goc::assets::Sprite& cs_spr =
+                    (*ui_chrome)[static_cast<std::size_t>(cursor_slot)];
+                constexpr int kCs = 2;   // the OS twin is registered at 2x
+                const int hx = std::clamp(-cs_spr.hotspot_x * kCs, 0, cs_spr.w * kCs - 1);
+                const int hy = std::clamp(-cs_spr.hotspot_y * kCs, 0, cs_spr.h * kCs - 1);
+                const int ox = static_cast<int>(frozen_cur_x) - hx;
+                const int oy = static_cast<int>(frozen_cur_y) - hy;
+                for (int y = 0; y < cs_spr.h * kCs; ++y)
+                    for (int x = 0; x < cs_spr.w * kCs; ++x) {
+                        const int dx = ox + x, dy = oy + y;
+                        if (dx < 0 || dy < 0 || dx >= fb.w || dy >= fb.h) continue;
+                        const Rgba c = cs_spr.pixels[static_cast<std::size_t>(y / kCs) * cs_spr.w + x / kCs];
+                        if (c.a == 0) continue;
+                        fb.px[static_cast<std::size_t>(dy) * fb.w + dx] = c;
+                    }
+            }
             transitions.apply(fb_bytes(), fb.px.size());
             if (pp_on)
                 platform::present_prof_add_compose(
@@ -3176,18 +3285,19 @@ int run(const AppConfig& cfg) {
                         std::chrono::steady_clock::now() - pp_t0)
                         .count());
             window.present_frame(fb.w, fb.h, fb_bytes());
-            // F12: dump the exact presented frame (bug reports / parity
-            // captures; it works on the book/newspaper too). --shot-after N
-            // (autoplay QA): auto-F12 once N seconds in-game pass —
-            // unattended soak evidence without fighting for desktop focus.
+            // Retail single player binds nothing to F12 (0x467370
+            // L31/L162 is the MP chat key; the WndProc 0x69F1E0 never sees
+            // VK_F12), so the key is gone. QA-only frame dumps remain:
+            // --shot-after N (autoplay: one auto shot once N seconds in-game
+            // pass) and the --qa-script `shot` op below.
             bool want_auto_shot = false;
             if (!book) {
                 if (state == AppState::Playing) play_seconds += dt;
-                want_auto_shot = cfg.shot_after > 0 && !auto_shot_done &&
-                                 state == AppState::Playing &&
-                                 play_seconds >= cfg.shot_after;
+                want_auto_shot = frame_shot_wanted(
+                    cfg.shot_after, state == AppState::Playing,
+                    play_seconds, auto_shot_done);
             }
-            if (in.screenshot || want_auto_shot) {
+            if (want_auto_shot) {
                 const std::string shot =
                     (std::filesystem::temp_directory_path() /
                      "gangsters_shot.png")
@@ -3219,6 +3329,18 @@ int run(const AppConfig& cfg) {
                     running = false;
                 }
             }
+            // Commit only after presenting the saving plate. The book
+            // returns to the next frame here without running the street tail.
+            if (pending_exit != BookExit::None) {
+                const BookExit next = pending_exit;
+                pending_exit = BookExit::None;
+                book_confirm = BookConfirm{};
+                // Failure raises the error dialog and leaves planning open for a retry.
+                if (exit_autosave_ok()) {
+                    if (next == BookExit::BeginWeek) begin_week_commit();
+                    else go_to_menu();
+                }
+            }
         };
 
         // Manual window resizes persist like a cycler apply
@@ -3235,7 +3357,7 @@ int run(const AppConfig& cfg) {
         // view (retail 0x46FAD0/0x729CB0 -> 0x62CB30), step 5 into frontend
         // pages (retail 0x63BD00). Retail fades BLOCKED the pump, so input
         // is eaten while a fade owns the screen; the debug/chrome surfaces
-        // (F12 frame dump, M music) stay live like every other recode modal
+        // (Alt+Enter, F9) stay live like every other recode modal
         // state (the glide precedent).
         transitions.tick(dt);
         if (transitions.at_black()) {
@@ -3251,12 +3373,24 @@ int run(const AppConfig& cfg) {
                 // complete instantly) or the sim accumulator.
                 last = std::chrono::steady_clock::now();
             }
-            transitions.begin_in(state == AppState::Playing ? 7 : 5,
-                                 state == AppState::Playing ? 2 : 0);
+            // A swap that already began its own fade-in (the backdrop
+            // leg,)
+            // keeps it.
+            if (transitions.at_black())
+                transitions.begin_in(state == AppState::Playing ? 7 : 5,
+                                     state == AppState::Playing ? 2 : 0);
         }
+        // The continuation of a converged fade-in (0x738AA0 / 0x72C570
+        // run their next step after the blocking 0x5CFD20 returns).
+        if (std::function<void()> then = transitions.take_then()) then();
         // Input is eaten while a fade owns the screen (the first
         // click buffered, re-delivered on the first post-fade frame).
-        transitions.filter_input(in);
+        // The fade site (state at this frame) picks the input rule
+        // and whether the sim thread is locked out (R3 / spec 3a).
+        const FadeSite fade_site{state == AppState::Playing,
+                                 state == AppState::Playing,
+                                 state == AppState::Menu};
+        transitions.filter_input(in, fade_site);
 
         // ---- soundtrack tick (menu + game; CD audio ran continuously).
         // SP_CD (Advanced Options "Enable CD") silences the jukebox: the
@@ -3266,6 +3400,49 @@ int run(const AppConfig& cfg) {
         if (soundtrack.enabled() && menu_state.opt_cd)
             soundtrack.tick(audio, dt, false,
                             state == AppState::Playing && clip.open);
+        // (spec 3b): inside a blocking ramp (0x5D0030 / 0x5CFD20) the UI
+        // thread runs no page tick / update / draw: the held image is
+        // re-presented. The sim thread keeps ticking unless the site holds
+        // CriticalSection (0x729CB0 @0x729D36).
+        // The full-screen map's sound listener (0x754E30 0x4EC770
+        // -> 0x6A6D60): the Rooftop's pointer (its view centre at speed byte >= 5 or
+        // while dragged), the City Plan's city centre; the street's camera otherwise.
+        if (state == AppState::Playing && world.grid() &&
+            (city_plan.active() || rooftop.active())) {
+            int lwx = 0, lwy = 0;
+            if (city_plan.active())
+                ui::CityPlanWindow::listener_world(*world.grid(), lwx, lwy);
+            else
+                rooftop.listener_world(in.mouse_x, in.mouse_y, fb.w, fb.h, kWndScale,
+                                       world.scheduler().tick_scale() >= 5, lwx, lwy);
+            float lfx = 0.0f, lfy = 0.0f;
+            ui::RooftopWindow::world_to_focus(lwx, lwy, lfx, lfy);
+            session_tick.set_map_listener(true, lfx, lfy);
+        } else {
+            session_tick.set_map_listener(false);
+        }
+        if (transitions.frozen(fb.px.size())) {
+            if (state == AppState::Playing) {
+                const std::uint32_t wk =
+                    transitions.sim_locked(fade_site)
+                        ? world.week()
+                        : session_tick.step(dt, perf_sim, cfg.fixed_dt <= 0.0);
+                session_tick.rollover(wk);
+                session_tick.sound_feed(cam, fb, dt);
+                session_tick.telegram_feed();
+                const bool lock_cursor = !transitions.site_or(fade_site).cursor_live;
+                if (lock_cursor && !frozen_cur_on) {
+                    frozen_cur_x = in.mouse_x;
+                    frozen_cur_y = in.mouse_y;
+                }
+                frozen_cur_on = lock_cursor;
+            }
+            present_and_capture(false);
+            ++frames;
+            if (cfg.max_frames > 0 && frames >= cfg.max_frames) break;
+            continue;
+        }
+        frozen_cur_on = false;
         if (state == AppState::Menu) {
             // Kill any lingering engine/footstep loop voices from a session.
             snd.stop_loops();
@@ -3280,8 +3457,10 @@ int run(const AppConfig& cfg) {
             menu.tick(dt);
             menu.layout(frame);
             pad_focus(menu.widgets(), in);
-            update_notice.update(frame, in, menu_state.page == MenuPage::Main &&
-                                                !transitions.active());   // UC1
+            update_notice.update(frame, in,
+                                 menu_state.page == MenuPage::Main && !transitions.active(),
+                                 menu_state.page != MenuPage::Briefing &&
+                                     !transitions.active());   // UC1 / UC2
             menu.update(frame, in);
             if (!running) break;
 
@@ -3299,7 +3478,7 @@ int run(const AppConfig& cfg) {
             // game input is eaten while the camera flies; numpad-5 aborts
             // glide AND pending flip (retail DIK 0x4C, 0x707EB0 — the only
             // abort key: dropped the recode's Esc twin). Debug/
-            // chrome surfaces (F12 frame dump) stay live like every other
+            // chrome surfaces (Alt+Enter, F9) stay live like every other
             // recode modal state; the sim keeps running (retail renders + ticks
             // through the glide — it is just a fast scroll).
             // The street + book keymap comes through the
@@ -3314,10 +3493,12 @@ int run(const AppConfig& cfg) {
                 pad_focus(focus_list, in);
             } else {
                 focus_ring.drop();
-                in.pan_x += 24.0f * static_cast<float>(in.pad_dpad_x);
-                in.pan_y += 24.0f * static_cast<float>(in.pad_dpad_y);
+                add_street_held_pan(in);   // the d-pad and WASD (street only)
             }
             ActionFrame act = ActionFrame::route(in);
+            // A focused legend edit box (dword_7B3B80) keeps every hotkey from firing
+            // (0x62D850 L80, 0x709380, 0x754E30 all test it).
+            if (rooftop.active() && rooftop.legends.has_keyboard()) act.clear();
             // The street's title follows the pointer (0x7074E0:
             // every frame, wherever the pointer is, windows and modal dialogs
             // included; a cell with no line leaves the last one up).
@@ -3337,25 +3518,35 @@ int run(const AppConfig& cfg) {
             if (!clip.open && act.fired(Action::StreetQuitChord, kCtxStreet)) {
                 act.consume(Action::StreetQuitChord);
                 act.consume(Action::Cancel);
-                if (!week_end.active) quit_dialog.raise();
+                quit_dialog.raise();   // Also over the week-ended box (no grab there)
             }
-            if (clip.open) quit_dialog.close();
-            // The dialog holds every input while it's up (the modal grab,
-            // 0x4A5800: 0x62D850 hovers no other window; the clock runs on).
+            // / 0x62ECA0: the book layer suspends the dialog (it survives, latches kept, and is
+            // no longer modal when the book closes, 0x738C50).
+            quit_dialog.set_suspended(clip.open);
+            // The dialog's grab gates the pointer only (0x4A5800 +0x3C -> dword_7B3B84, read by the hover
+            // scan 0x62D850 L126): keys, the speed keys, the LMB+RMB slam and the cheat matcher reach
+            // every window, the clock keeps the pointer, the arrow scroll is behind the
+            // street's hover gate (0x709380).
             if (quit_dialog.active()) {
-                if (act.fired(Action::Cancel)) {
-                    ModalFlags qf;
-                    qf.quit_dialog = true;
-                    ModalCancel qc;
-                    qc.quit_no = [&] { quit_dialog.cancel(); };
-                    ModalStack::dispatch_cancel(ModalStack::build(qf).top(), qc);
-                } else if (act.fired(Action::Confirm)) {
-                    quit_dialog.confirm();
-                } else {
-                    quit_dialog.pointer(frame, in);
+                const int qS = std::max(1, frame.wnd_scale);
+                const bool qd_chord = in.lmb_down && in.rmb_down;
+                const bool qd_clock = clock_window.mask_hit(9, in.mouse_x, in.mouse_y) ||
+                                      clock_window.mask_hit(0, in.mouse_x, in.mouse_y) ||
+                                      clock_window.mask_hit(3, in.mouse_x, in.mouse_y);
+                const bool qd_pointer =
+                    quit_dialog.modal() ||
+                    (!qd_clock && quit_dialog.code_at(qS, in.mouse_x, in.mouse_y) != 0);
+                // The pad twins of Return / Esc (East = Esc, Start = Return).
+                for (platform::PadButton b : in.pad) {
+                    if (b == platform::PadButton::East) in.escape_held = true;
+                    if (b == platform::PadButton::Start) in.enter_held = true;
                 }
-                eat_dialog_input(in);   // The pad too
-                act = ActionFrame::route(in);
+                quit_dialog.update(frame, in, false, qd_clock);
+                if (qd_pointer) {
+                    eat_dialog_pointer(in, qd_clock);
+                    act = ActionFrame::route(in);
+                    if (qd_chord) act.inject(Action::SpeedSlam, kCtxAny);
+                }
             }
             if (PickGlide* gl = std::get_if<PickGlide>(&pick)) {
                 if (act.fired(Action::GlideAbort)) {
@@ -3374,14 +3565,16 @@ int run(const AppConfig& cfg) {
             // box has the keyboard).
             // State 4 on the quit chord saves first (0x5E4500 f.106-f.124: the quit latch
             // takes the 0x704420 / 0x7041E0 arm), then leaves; a failed save keeps the screen.
-            if (book_screen.quit_chord(act) && exit_autosave_ok()) go_to_menu();
+            if (book_screen.quit_chord(act)) {
+                if (world.planning()) request_book_exit(BookExit::Quit);
+                else go_to_menu();
+            }
             // Cancel (Esc) closes the TOP of the explicit modal
             // stack (game/modal_stack.h; its layer order is the old ladder's
             // front-to-back order).
             if (act.fired(Action::Cancel)) {
                 ModalFlags mf;
                 mf.pick_armed = pick_armed(pick);
-                mf.week_end = week_end.active;
                 mf.reader_open = inbox.open;
                 mf.book_open = clip.open;
                 mf.book_confirm = book_confirm.active;
@@ -3397,23 +3590,24 @@ int run(const AppConfig& cfg) {
                     street.order_box_close();   // 0x70DA90(0)
                 };
                 mc.reader = [&] { msg_reader.cancel(); };
-                mc.book = [&](ModalLayer l) { return book_screen.cancel(l); };
+                mc.book = [](ModalLayer) { return false; };   // Esc does nothing on the book's layers
                 // The street's Esc block also closes the Order
                 // Box and empties the selection (0x709380 L449).
                 mc.street = [&] {
                     sel.active = false;
                     street.esc_block();
                 };
-                // A finished game still leaves on Esc (the Hall of Fame
-                // hand-off, 0x65FA00); a live one only deselects.
+                // No finished session survives (the outcome ends it at the
+                // latch), so Esc on the street only deselects.
                 mc.session = [&] {
-                    if (world.outcome() != core::Outcome::None &&
-                        world.outcome() != core::Outcome::Aborted) {
-                        go_to_menu();
+                    if (rooftop.active() || city_plan.active()) {
+                        // Only the street window 0x709380 reads Esc; the Rooftop
+                        // 0x754E30 and City Plan 0x4EC770 read none.
                     } else {
                         sel.active = false;
                         street.esc_block();
                     }
+
                 };
                 ModalStack::dispatch_cancel(ModalStack::build(mf).top(), mc);
             }
@@ -3431,6 +3625,9 @@ int run(const AppConfig& cfg) {
                     clip.open = true;
                     week_end.active = false;   // the book serves the beat
                     week_end.ok = false;
+                    // QA-only reopen of the hidden (9,9) spread.
+                    if (clip.left_mode == BookLeft::Objectives && clip.right_mode == BookRight::Blank)
+                        clip_set_pages(BookLeft::Restore, BookRight::Restore);
                     clip_rebuild_roster();
                     clip.map_dirty = true;
                 }
@@ -3445,19 +3642,27 @@ int run(const AppConfig& cfg) {
             // (its skills panel, its raise); the street's right paths - the
             // disarm, the views' drags, the drag pan - do not see it, nor the
             // hold while the pointer stays on the windows (0x62D850's this[3]).
-            if (!clip.open && watch_windows.route_right(frame, in))
-                act.consume(Action::Disarm);
+            // D: any floating window answering the right press is raised first (0x7357E0 L18:
+            // the right OR left button); the watch window's own right action follows.
+            // Retail has no right-press disarm (the right button's
+            // only street readers are the drag 0x736740 and the MEN spinner
+            // 0x5B1600), so the press is only routed to the watch windows.
+            if (!clip.open && in.right_clicked)
+                overlays.press_right(frame, in.mouse_x, in.mouse_y);
+            if (!clip.open)
+                (void)watch_windows.route_right(frame, in);
             if (!clip.open)
                 street.arm_keys(act, pick, cmd, ui_cues);
+            city_plan.mouse_rev = rooftop.mouse_rev = menu_state.opt_mouse_rev;
             if (!clip.open)
                 ui::StreetScreen::camera_input(frame, in, zoom,
                                                menu_state.opt_mouse_rev);
             ui::StreetScreen::glide_step(pick, dt, cam);
             // The street's session keys — clock speed, the LMB+RMB slam, P
-            // pause, the outcome R/G restarts, the cheat matcher, the
+            // pause, the cheat matcher, the
             // B cut-away (StreetScreen::session_keys).
             street.session_keys(act, in, clip.open, cfg.autoplay,
-                                session_restart_pick, view_ptr.get(), cmd);
+                                view_ptr.get(), cmd);
             // No F5/F9 quick save/load (a recode deviation) —
             // save & load ride the book's Game Options vault (F8, Ctrl+S /
             // Ctrl+L, the 707 tab), as in retail.
@@ -3491,7 +3696,6 @@ int run(const AppConfig& cfg) {
                     sel.info = *info;
                     sel.location = world.location_text(bfc, bfr);
                     biz.mode = 1;
-                    biz.status.clear();
                     biz.confirm_text.clear();
                     biz_over_book = true;
                 }
@@ -3508,6 +3712,10 @@ int run(const AppConfig& cfg) {
             // (ClockWindow::follow_drag).
             clock_window.follow_drag(in, fb);
             biz_popup.follow_drag(in);   // The popup's title drag
+            if (clip.close_building_windows) {   // GAPBOOK: setMode case 13 -> 0x753110
+                clip.close_building_windows = false;
+                biz_popup.close_window(sel);
+            }
             // Watch windows: drag/resize follow (front window).
             watch_windows.track(in, frame);
             watch_windows.tick(dt);   // U14: the 0x7368C0 colour cycle
@@ -3549,8 +3757,22 @@ int run(const AppConfig& cfg) {
             // arrival toast, the business popup, the clock. The first window
             // that consumes the press stops the walk; nothing consumed = the
             // press reaches the armed machines / the city below.
+            // GAPBOOK: 0x7368C0 in help mode a press on any
+            // window opens the help window with that window's vt+0x78 topic and clears the mode;
+            // the press does nothing else. The strip / city client keep their own arm
+            // (WorldStripWindow::click); the other windows answer help_id_at here.
+            std::optional<ui::WindowId> help_hit;
+            if (!clip.open && in.clicked && world_strip.help_armed()) {
+                const auto top = overlays.topmost(frame, in.click_x, in.click_y);
+                if (top && *top != ui::WindowId::Strip && !ui::is_tooltip(*top)) {
+                    if (const ui::Window* wnd = overlays.get(*top))
+                        world_strip.open_help(wnd->help_id_at(frame, in.click_x, in.click_y));
+                    help_hit = top;
+                }
+            }
             const std::optional<ui::WindowId> window_hit =
-                (!clip.open && in.clicked)
+                help_hit ? help_hit
+                : (!clip.open && in.clicked)
                     ? overlays.click(frame, in.click_x, in.click_y)
                     : std::nullopt;
             const bool popup_hit = window_hit.has_value() &&
@@ -3610,8 +3832,27 @@ int run(const AppConfig& cfg) {
             // (game/session_tick — same order, same gates).
             // The speed-10 fast path (0x729DD0) reads the wall
             // clock, so --fixed-dt QA keeps the paced step.
+            // The game-view fade-in holds CriticalSection (0x729CB0
+            // @0x729D36): the sim does not tick during that ramp.
             const std::uint32_t week_before =
-                session_tick.step(dt, perf_sim, cfg.fixed_dt <= 0.0);
+                transitions.sim_locked(fade_site)
+                    ? world.week()
+                    : session_tick.step(
+                        dt, perf_sim, cfg.fixed_dt <= 0.0, &cam, &fb,
+                        [&] {
+                            // 0x663EF0 at speed byte >= 5 the sim
+                            // thread reads the keyboard each tick and 0x74E2C0 steps the
+                            // clock (single player, clamped 0..4), before that tick's
+                            // clock credit. The book being open does not stop it.
+                            if (cfg.autoplay || world.scheduler().paused() ||
+                                world.scheduler().speed_level() < 3)
+                                return;
+                            const auto k = window.poll_speed_keys(!clip.open);
+                            const int step = k.up - k.down;
+                            if (step)
+                                cmd.set_speed({std::clamp(
+                                    world.scheduler().speed_level() + step, 0, 4)});
+                        });
             session_tick.rollover(week_before);
             session_tick.sound_feed(cam, fb, dt);
             session_tick.telegram_feed();
@@ -3653,14 +3894,19 @@ int run(const AppConfig& cfg) {
                 week_end.ok = false;
             }
             bool week_end_advance = false;
+            // dword_7C0034 = 0 at the window's init (0x43DDB0 -> 0x738F70); the clock stays
+            // hidden until the book closes (0x738C50 L55).
+            if (week_end.active) clock.shown = false;
             if (week_end.active) {
+                // 0x43DE20: RETURN / the OK button act on their RELEASE; the UI click plays on the press.
+                if (week_end_window.update(frame, in, false)) ui_cues.play(ui::UiCue::Click);
                 week_end.t += dt;
                 // qa_hold_plaque (lane-T hook): the scripted cursor tour
                 // needs the plaque alive to hover its title — see the
                 // holdplaque op. OK/RETURN keep working under the hold.
                 ui::WeekEndInput wi;
                 wi.ok = week_end.ok;
-                wi.return_key = act.fired(Action::Confirm);
+                wi.return_key = week_end.ret_fired;
                 wi.attract_due =
                     cfg.autoplay && !qa.hold_plaque() && week_end.t >= 9.0;
                 week_end_advance = ui::week_end_advances(wi);
@@ -3668,17 +3914,38 @@ int run(const AppConfig& cfg) {
             if (week_end_advance) {
                 week_end.active = false;
                 week_end.ok = false;
-                clip.open = true;
-                clip.saveload = false;
-                clip.news = true;
-                clip.news_tab = 0;
-                clip.news_auto = true;
-                clip.news_auto_t = 0.0;
-                clip.news_week = week_end.week;
-                clip_rebuild_roster();
-                clip.map_dirty = true;
+                week_end.ret_fired = false;
                 ui_cues.play(ui::UiCue::Click);
-                std::printf("[news] week %u paper presented\n", week_end.week);
+                // / (0x738AA0): the city fades out (step 10,
+                // cursor thread off), the Loading / Prison backdrop fades up
+                // (step 7, no arm), then 0x5FD740 fades the backdrop out
+                // again (step 10, only after week 0) and the paper opens at
+                // black; the book window's own fade-in (step 7 + 2-frame
+                // arm, sim locked) is the driver's default at that swap.
+                const std::uint32_t paper_week = week_end.week;
+                const auto open_paper = [&, paper_week] {
+                    backdrop_up = false;
+                    clip.open = true;
+                    clip.saveload = false;
+                    clip.news = true;
+                    clip.news_tab = 0;
+                    clip.news_auto = true;
+                    clip.news_auto_t = 0.0;
+                    clip.news_week = paper_week;
+                    clip_rebuild_roster();
+                    clip.map_dirty = true;
+                    std::printf("[news] week %u paper presented\n", paper_week);
+                };
+                transitions.begin(10, FadeSite{false, false, false}, [&, open_paper] {
+                    raise_backdrop();
+                    transitions.begin_in(7, 0, FadeSite{false, false, false});
+                    transitions.after_in([&, open_paper] {
+                        if (world.week() != 0)
+                            transitions.begin(10, FadeSite{true, false, false}, open_paper);
+                        else
+                            open_paper();
+                    });
+                });
             }
             // Autoplay soaks auto-dismiss the presented paper after a
             // short read beat. The open book otherwise parks every later
@@ -3703,6 +3970,12 @@ int run(const AppConfig& cfg) {
                 }
             }
 
+            // The management screen's entry (0x5FD8A0 -> 0x6C9640) builds the
+            // Legal Proceedings list; the book is up with a fresh snapshot, rewound.
+            if (clip.open != legal_book_was_open) {
+                legal_book_was_open = clip.open;
+                if (clip.open) book_screen.lawyer.snapshot_legal();
+            }
             if (clip.open) {
                 // Fullscreen management book replaces the world view.
                 // In live play the book only opens
@@ -3762,6 +4035,21 @@ int run(const AppConfig& cfg) {
             // raises its window), the week-ended interstitial, the tooltips
             // (the chip + the popup captions, front-most).
             overlays.draw(frame);
+            // The reader's hover caption (0x69BC30 -> 0x42B4C0,
+            // 0x42B600 clock, 0x42B0B0 surface), front-most after every
+            // window like the Tooltip object's draw.
+            {
+                const auto tip_now = static_cast<std::uint32_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+                const auto top = overlays.topmost(frame, in.mouse_x, in.mouse_y);
+                msg_reader.hover_frame(
+                    frame.wnd_scale, in.mouse_x, in.mouse_y,
+                    top.has_value() && *top == ui::WindowId::Reader,
+                    {gliding(pick), in.lmb_down, help_mode}, tip_now);
+                msg_reader.draw_tip(frame);
+            }
             // Game over: freeze the sim, roll the outcome cutscene once
             // (sub_72C570 end reels), then show the banner (spec §2/§4).
             // Outcome 1 (a tutorial's week-1/2 rollover, 0x65FA00) is not a
@@ -3783,53 +4071,44 @@ int run(const AppConfig& cfg) {
                                                      : MenuPage::Scenarios);
             } else if (world.outcome() != core::Outcome::None) {
                 cmd.set_paused({true});
-                if (!hof_scored) {
-                    // observability: prove the game-over block ran
-                    // (soaks previously never reached it — the open paper
-                    // held the frame loop on the clip branch).
-                    std::printf("[outcome] %s (outcome %d) at week %u - "
-                                "running HoF pass\n",
-                                outcome_label(world.outcome()),
-                                static_cast<int>(world.outcome()),
-                                world.week());
-                    // The final scorer pass — same weekly writer,
-                    // now with the outcome latched it folds the humBonus /
-                    // type-0-loss modifier in; the career-stamp dedupe
-                    // replaces the running row with the final one.
-                    hof_scored = true;
-                    hof_score_write();
-                }
-                if (!outcome_reel_played) {
-                    outcome_reel_played = true;
-                    // The retail outcome sequence fades out at step 5
-                    // (GameSession_EndAndPlayOutcome 0x72C570 @0x72C6BE),
-                    // queues the outcome .smk (raw palette swaps — no
-                    // ramp), and the verdict surface fades back in through
-                    // the game.pal step-7 apply (0x405C4A at teardown).
-                    // Mapped: fade-out(5) -> reel at black -> fade-in(7+arm)
-                    // over the frozen city + verdict overlay.
-                    transitions.begin(5, [&] {
-                        const char* reel = outcome_video(world.outcome());
-                        if (reel[0]) play_video(reel);
+                if (!session_ending) {
+                    // Retail ends the session at the outcome: 0x72D4E0 stops all
+                    // sound, 0x72C570 fades at step 5 (L97), tears the session down and plays the
+                    // reel; no verdict banner, no R / G keys, the city is never shown again.
+                    session_ending = true;
+                    snd.stop_all();
+                    // observability: prove the game-over block ran.
+                    std::printf("[outcome] outcome %d at week %u - running HoF pass\n",
+                                static_cast<int>(world.outcome()), world.week());
+                    // The final scorer pass - same weekly writer, now with the outcome
+                    // latched it folds the humBonus / type-0-loss modifier in; the career-stamp
+                    // dedupe replaces the running row with the final one.
+                    if (!hof_scored) {
+                        hof_scored = true;
+                        hof_score_write();
+                    }
+                    const core::Outcome oc = world.outcome();
+                    // (0x72C570 then): no exit fade before the teardown -
+                    // the backdrop fades up from black (step 7, 0x5CFD20 L29), then the step-5
+                    // fade-out, then the reel.
+                    raise_backdrop();
+                    transitions.begin_in(7, 0, FadeSite{true, false, false});
+                    transitions.after_in([&, oc] {
+                        transitions.begin(5, FadeSite{true, false, false}, [&, oc] {
+                            backdrop_up = false;
+                            // 0x72C570 0x72C910: the reel, then the queued "<name>0.smk"
+                            // follow-up (absent from the install: a silent no-op).
+                            const char* reel = outcome_reel(oc);
+                            if (reel[0]) {
+                                outcome_reel_played = true;
+                                play_video(reel);
+                                const std::string follow = outcome_followup_reel(oc);
+                                if (!follow.empty() && vfs.resolve(follow)) play_video(follow);
+                            }
+                            enter_menu_at_black();
+                        });
                     });
                 }
-                const bool won = core::outcome_is_win(world.outcome());
-                const Rgba oc = won ? kGold : Rgba{220, 70, 70, 255};
-                fill_rect_alpha(fb, 0, fb.h / 2 - 46, fb.w, 92, kPanel, 235);
-                if (menu_font) {
-                    menu_font->draw_centred(fb, fb.w / 2, fb.h / 2 - 34,
-                                            outcome_label(world.outcome()), oc, 2);
-                } else {
-                    draw_text_centred(fb, fb.w / 2, fb.h / 2 - 30, 4, oc,
-                                      outcome_label(world.outcome()));
-                }
-                // Restart wrappers under the verdict (§1.32: the
-                // retail post-game "play same city again" /
-                // next-city choices).
-                hud_text(fb, ui_font ? &*ui_font : nullptr, fb.w / 2 - 208,
-                         fb.h / 2 + 18, 2, kGrey,
-                         "R - PLAY THIS CITY AGAIN   G - NEW CITY   "
-                         "ESC FOR MENU");
             }
             if (pp_ui_on)
                 platform::present_prof_add_ui(

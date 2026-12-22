@@ -63,6 +63,11 @@ void SimCommands::erase_telegram(std::uint32_t id) {
     w_.telegram_feed().erase(id);
 }
 
+std::uint32_t SimCommands::telegram_purges() const { return w_.telegram_feed().purges(); }
+std::uint32_t SimCommands::telegram_purge_mark() const {
+    return w_.telegram_feed().purge_mark();
+}
+
 // ---- orders -------------------------------------------------------------------
 
 // The planning-vs-live routing the book tray and the armed click shared:
@@ -76,12 +81,24 @@ void SimCommands::erase_telegram(std::uint32_t id) {
 int SimCommands::route_order(std::size_t gang, std::size_t unit,
                              const core::Order& o, core::Order* trimmed) {
     // (the user's ruling 2026-11-29): a dead lieutenant keeps his
-    // page tab until the rollover. CHOICE (retail's job card on a dead man's tab is not read):
-    // his book takes no order; refused as -2, "not enough people".
+    // page tab until the rollover. No verb on the card tests the holder's life (the
+    // booking 0x5B9C00, the check 0x4917D0 and the submit 0x5B9A00 hold no +0x24 & 0x38000000
+    // test), so a dead, not-yet-delisted tab holder of the human gang books like a live man;
+    // the order never runs (his tick 0x4C3DD0 @0x4C3E2D-@0x4C3E3C takes the live arm only for
+    // life 0 / 0x20000000; the OrderSystem slot tick skips a non-alive unit) and the
+    // rollover's release drops him with his orders. A dead man with no tab (not of the human
+    // gang, or delisted) has no card to book on: refused as before (CHOICE, named).
     {
         const auto& all = w_.entities().all();
-        if (unit < all.size() && all[unit].kind == core::EntityKind::Person && !all[unit].alive)
+        if (unit < all.size() && all[unit].kind == core::EntityKind::Person && !all[unit].alive &&
+            (all[unit].delisted || !w_.human_member_tab(unit)))
             return core::kRefusalNotEnoughPeople;
+    }
+    // 0x5B9C00 the lawyer's card runs 0x760880 over his whole list.
+    if (o.kind == core::OrderKind::EmployPolice && gang < w_.gangs().size() &&
+        w_.gangs()[gang].attorney_index1 == unit + 1) {
+        const int lr = w_.lawyer_list_refusal(gang, o);
+        if (lr != core::kRefusalNone) return lr;
     }
     if (w_.planning()) return w_.plan_assign(gang, unit, o, trimmed);
     w_.book_team_bomb(gang, unit, o);   // 0x5B9C00 @0x5BA03E
@@ -93,6 +110,7 @@ int SimCommands::route_order(std::size_t gang, std::size_t unit,
     }
     w_.orders().clear(unit);
     w_.orders().assign(unit, o);
+    w_.accountant_post(gang, unit, o.kind);
     return core::kRefusalNone;
 }
 
@@ -143,12 +161,78 @@ CmdResult SimCommands::issue_armed_order(const ArmedOrderCmd& c) {
             (all[c.unit].kind == core::EntityKind::Person && !all[c.unit].alive))
             return fire(id, refused({}, core::kRefusalNotEnoughPeople));
         w_.orders().clear(c.unit);
-        w_.orders().assign(c.unit, c.order);
+        // 0x6DA6D0 hands every armed verb's order as a copy with +0x0C |= 0x80
+        // (the one riding head, the group's head; its other order writes
+        // are sub_4036E8(0) clears, L755 / L950).
+        core::Order o = c.order;
+        o.flags |= core::kOrderCopy80;
+        w_.orders().assign(c.unit, o);
         return fire(id, done());
     }
     const int r = route_order(c.gang, c.unit, c.order);
     if (r != core::kRefusalNone) return fire(id, refused({}, r));
     return fire(id, done());
+}
+
+CmdResult SimCommands::street_group_order(const StreetGroupCmd& c) {
+    note(c);
+    CmdId id = CmdId::ArmedMove;
+    for (int m = 0; m < 4; ++m)
+        if (kArmedOrderModes[m].kind == c.order.kind) {
+            id = static_cast<CmdId>(0x0100 | kArmedOrderModes[m].net_cmd);
+            break;
+        }
+    const auto& all = w_.entities().all();
+    if (w_.planning()) {
+        // The recode's planning routing, per listed man (issue_armed_order's planning arm).
+        bool any = false;
+        int last = core::kRefusalNone;
+        for (const std::uint32_t u : c.men) {
+            if (u >= all.size()) continue;
+            if (c.order.kind == core::OrderKind::KillPerson) {
+                std::size_t head = u;
+                if (all[u].raw_tag == 29 && all[u].head_index1 != 0 &&
+                    all[u].head_index1 <= all.size())
+                    head = all[u].head_index1 - 1;
+                if (!core::is_gun_code(all[head].weapon)) {
+                    if (static_cast<int>(c.gang) == human_gang_idx(w_))
+                        w_.push_order_bark(static_cast<std::uint32_t>(head), 9);
+                    continue;
+                }
+            }
+            last = route_order(c.gang, u, c.order);
+            if (last == core::kRefusalNone) any = true;
+        }
+        return fire(id, any ? done() : refused({}, last));
+    }
+    std::vector<std::size_t> sel(c.men.begin(), c.men.end());
+    const int heads = w_.street_group_order(c.gang, sel, c.order);
+    return fire(id, heads > 0 ? done() : refused());
+}
+
+CmdResult SimCommands::street_stop(const StreetStopCmd& c) {
+    note(c);
+    if (w_.planning()) {
+        for (const std::uint32_t u : c.men) {
+            w_.plan_clear_unit(c.gang, u);
+            w_.orders().clear(u);
+        }
+        return fire(CmdId::StopUnit, done());
+    }
+    // 0x70D680 @0x70D8A6-@0x70D903: a fresh 0x566900(0, 1) (kind 0, place (-1, -1) by 0x606340),
+    // +8 |= 2 | 0x10 | 0x100, kind byte := 0, then 0x40277A = 0x6DA370 on the list.
+    core::Order o;
+    o.kind = core::OrderKind::GoTo;
+    // Teamsched r21: flag 0x100 is the GoTo exec's phase-0 back-off arm (0x4CB870): the copy's
+    // place (snapped to the corner spot by 0x6DA6D0) is overwritten by the point 15 cells off, which is
+    // what he walks (kOrderFleeHost keys OrderSystem's arm).
+    o.flags = core::kOrderAggressive | core::kOrderPlanned | core::kOrderNoDistract |
+              core::kOrderFleeHost;
+    o.dest_col = 0xFFFF;
+    o.dest_row = 0xFFFF;
+    std::vector<std::size_t> sel(c.men.begin(), c.men.end());
+    const int heads = w_.street_group_order(c.gang, sel, o);
+    return fire(CmdId::StopUnit, heads > 0 ? done() : refused());
 }
 
 void SimCommands::street_ack(std::uint32_t gang, const std::vector<std::size_t>& men,
@@ -196,6 +280,7 @@ CmdResult SimCommands::stop_unit(const StopUnitCmd& c) {
     // flags 2|0x10|0x100, no target = the order-book STOP verb).
     if (w_.planning()) w_.plan_clear_unit(c.gang, c.unit);
     w_.orders().clear(c.unit);
+    w_.clear_accountant_post(c.unit);   // 0x4C0E00
     return fire(CmdId::StopUnit, done());
 }
 
@@ -431,12 +516,13 @@ CmdResult SimCommands::hire_as_member(const HireAsMemberCmd& c) {
 
 CmdResult SimCommands::dismiss(const DismissCmd& c) {
     note(c);
-    // CHOICE (the card's Sack on a dead man's tab is not read):
-    // a dead man is not sacked; the rollover's release takes him off the lists.
+    // The Sack 0x67C390 tests no life: the dead,
+    // not-yet-delisted tab holder is released now (orders cancelled, off the gang lists, his
+    // tab rebuilt away, 0x5FF5E0). A dead man with no tab stays refused (CHOICE, named).
     {
         const auto& all = w_.entities().all();
         if (c.unit < all.size() && all[c.unit].kind == core::EntityKind::Person &&
-            !all[c.unit].alive)
+            !all[c.unit].alive && (all[c.unit].delisted || !w_.human_member_tab(c.unit)))
             return fire(CmdId::Dismiss, refused());
     }
     w_.dismiss(c.unit);
@@ -462,16 +548,15 @@ CmdResult SimCommands::bribe_official(const BribeOfficialCmd& c) {
     note(c);
     // (lane LAW2): books the lawyer's kind-41 order; the price is paid at his answer.
     const int q = w_.bribe_official_quote(c.gang, c.target, c.official_index1);
-    if (w_.bribe_official(c.gang, c.target, c.official_index1)) {
+    int refusal = core::kRefusalNone;
+    if (w_.bribe_official(c.gang, c.target, c.official_index1, &refusal)) {
         CmdResult r = done();
         r.amount = q;
         return fire(CmdId::BribeOfficial, r);
     }
-    return fire(CmdId::BribeOfficial,
-                w_.gangs()[c.gang].cash < q
-                    // 0x760880 case 0x29 -> -7.
-                    ? refused("Cannot afford the bribe.", core::kRefusalNotEnoughMoney)
-                    : refused("Nobody to take the money."));
+    // Retail prints nothing (0x5BBEE0 is voice only; OrderFailed.xtx is dead): the 0x760880
+    // verdict (-7 cash / -1 time) rides the result, a structural failure books nothing silently.
+    return fire(CmdId::BribeOfficial, refused({}, refusal));
 }
 
 CmdResult SimCommands::employ_police(const GangCmd& c) {
@@ -482,7 +567,7 @@ CmdResult SimCommands::employ_police(const GangCmd& c) {
         r.amount = q;
         return fire(CmdId::EmployPolice, r);
     }
-    return fire(CmdId::EmployPolice, refused("Cannot afford it."));
+    return fire(CmdId::EmployPolice, refused());   // No recode text
 }
 
 CmdResult SimCommands::go_straight(const GangCmd& c) {
@@ -521,26 +606,22 @@ CmdResult SimCommands::set_evade_tax(const SetEvadeTaxCmd& c) {
     return fire(CmdId::SetEvadeTax, done());
 }
 
-CmdResult SimCommands::audit(const GangCmd& c) {
+CmdResult SimCommands::payroll_dismiss(const StopUnitCmd& c) {
     note(c);
-    CmdResult r;
-    r.ok = w_.politics_audit(c.gang);
-    return fire(CmdId::Audit, r);
+    return fire(CmdId::PayrollDismiss,
+                w_.politics_payroll_dismiss(c.gang, c.unit) ? done() : refused());
 }
 
-// Pay the snitch (one per week).
+// The snitch purchase 0x751820. No refusals (the UI gates by the Accept state, as
+// retail's does): the cash is taken without a check and without a ledger post.
 CmdResult SimCommands::snitch_buy(const SnitchBuyCmd& c) {
     note(c);
-    if (!w_.snitch_available(c.gang))
-        return fire(CmdId::SnitchBuy,
-                    refused("The snitch already sang this week."));
-    const int named = w_.snitch_buy(c.gang, c.target);
-    if (named >= 0) {
-        CmdResult r = done();
-        r.amount = named;
-        return fire(CmdId::SnitchBuy, r);
-    }
-    return fire(CmdId::SnitchBuy, refused("Cannot afford the snitch."));
+    const int named = w_.snitch_buy(c.gang, c.spy_entity, c.mask, c.price,
+                                    {c.table[0], c.table[1], c.table[2]});
+    if (named < 0) return fire(CmdId::SnitchBuy, refused("No such buyer."));
+    CmdResult r = done();
+    r.amount = named;
+    return fire(CmdId::SnitchBuy, r);
 }
 
 CmdResult SimCommands::set_prisoner_read_cursor(const SetPrisonerCursorCmd& c) {

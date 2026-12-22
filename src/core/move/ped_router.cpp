@@ -20,6 +20,7 @@ constexpr int kIterCap = 100000;
 }  // namespace
 
 int PedRouter::roll2() {
+    if (rng_) return static_cast<int>(rng_->next_u32() % 2u);
     std::uint32_t h = 2166136261u;
     const auto fnv = [&h](std::uint32_t v) { h = (h ^ v) * 16777619u; };
     fnv(salt_);
@@ -29,6 +30,7 @@ int PedRouter::roll2() {
 }
 
 int PedRouter::roll12() {
+    if (rng_) return static_cast<int>(rng_->next_u32() % 12u);
     std::uint32_t h = 2166136261u;
     const auto fnv = [&h](std::uint32_t v) { h = (h ^ v) * 16777619u; };
     fnv(salt_);
@@ -444,6 +446,8 @@ bool PedRouter::pavement_leg(const PedPos& from, const PedPos& to, int a6) {
     return true;
 }
 
+// gapai: 0x5643A0 calls 0x606640 (thunk 0x40515A, an x-band compare on city[183]) at L10 and
+// L28 and discards the result both times, so it has no port.
 // 0x5643A0: scan block columns from F's outward — first along the travel
 // direction (T - F, 1 when level), then the other way — for a straight
 // column (record bit 0 clear) whose block at the river row holds content
@@ -480,10 +484,9 @@ bool PedRouter::find_bridge(int fx, int tx, int fy, int& mx, int& my) const {
 // 5 hi + 5] → the pavement leg directly. Else the crossing cell: from F's
 // column stepping toward T, the first PAVEMENT cell (0x606700 with a6 = 1)
 // beyond the band edge on the side v20 (0x606540 of F, else of T, else 1),
-// scanning away from the band; legs (cross → T) then (F → cross). Retail
-// returns 1 whatever its legs return; the recode fails the route instead
-// (the caller falls back), and caps the scan (a level column with no
-// pavement beyond the band would loop for ever in retail).
+// scanning away from the band. Keep the bounded scan for an empty column.
+// 0x563DB0 L94/140-143 ignores the crawler status. Report connectivity
+// separately for path queries. Orders consume the goals even on failure.
 bool PedRouter::crossing_leg(const PedPos& f, const PedPos& t, int a6) {
     const int fx = f.x, fy = f.y, tx = t.x;
     const int v30 = sgn(tx - fx);
@@ -527,8 +530,11 @@ bool PedRouter::crossing_leg(const PedPos& f, const PedPos& t, int a6) {
     if (!found) return false;
     PedPos cross{cx, cy, 48, 48};
     quad_align(cross);   // sub_408274 on v27 at the find
-    if (!pavement_leg(cross, t, a6)) return false;
-    return pavement_leg(f, cross, a6);
+    // 0x563DB0: the near leg still runs after a refused far
+    // leg. Its 0x712500 calls and pushed goals belong to this same list.
+    const bool far_ok = pavement_leg(cross, t, a6);
+    const bool near_ok = pavement_leg(f, cross, a6);
+    return far_ok && near_ok;
 }
 
 // 0x5642C0: same cell → PushLeg; not on opposite banks (0x606670) → the
@@ -545,8 +551,10 @@ bool PedRouter::segment(const PedPos& f, const PedPos& t, int a6, int depth) {
     if (!find_bridge(f.x, t.x, f.y, mx, my)) return false;
     PedPos mid{mx, my, 48, 48};
     quad_align(mid);   // sub_408274 on a3 in 0x5643A0 (L140)
-    if (!segment(mid, t, a6, depth + 1)) return false;
-    return segment(f, mid, a6, depth + 1);
+    // 0x5642C0 combines two completed calls with bitwise AND.
+    const bool far_ok = segment(mid, t, a6, depth + 1);
+    const bool near_ok = segment(f, mid, a6, depth + 1);
+    return far_ok && near_ok;
 }
 
 // 0x564060 (056/00564060.txt) between two cells. The same cell -> one 0x565120 (flag 0).
@@ -596,9 +604,10 @@ bool PedRouter::route(const PedPos& from, const PedPos& to, int a6) {
         return a.x != b.x || a.y != b.y || a.sx != b.sx || a.sy != b.sy;
     };
     if (moved(t, to)) push_leg(t, to, true);
-    if (!segment(f, t, a6, 0)) return false;
+    const bool connected = segment(f, t, a6, 0);
+    // 0x564060 still pushes the start connector.
     if (moved(f, from)) push_leg(from, f, true);
-    return true;
+    return connected;
 }
 
 std::vector<std::uint32_t> PedRouter::cells(int fx, int fy) const {

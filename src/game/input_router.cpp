@@ -56,7 +56,6 @@ constexpr std::array kTable = {
     // Street view.
     chr('b', Action::ViewToggle, kCtxStreet),
     chr('B', Action::ViewToggle, kCtxStreet),
-    flag(Flag::RightPress, Action::Disarm, kCtxStreet),
     key(Key::F1, Action::ArmMode0, kCtxStreet),
     key(Key::F2, Action::ArmMode1, kCtxStreet),
     key(Key::F3, Action::ArmMode2, kCtxStreet),
@@ -69,10 +68,6 @@ constexpr std::array kTable = {
     key(Key::F6, Action::ReaderCat1, kCtxStreet),
     key(Key::F7, Action::ReaderCat2, kCtxStreet),
     key(Key::F8, Action::ReaderCat3, kCtxStreet),
-    chr('r', Action::RestartSame, kCtxStreet),
-    chr('R', Action::RestartSame, kCtxStreet),
-    chr('g', Action::RestartNew, kCtxStreet),
-    chr('G', Action::RestartNew, kCtxStreet),
     // Space swaps Street <-> Rooftop (byte_8FCC49, sc 0x39).
     flag(Flag::Space, Action::ViewSwap, kCtxStreet),
     // Insert = 102 (byte_8FCCE2); on the City Plan Home / PgUp arm
@@ -164,7 +159,6 @@ ActionFrame ActionFrame::route(const platform::InputFrame& in) {
     flag_on(in.enter, Flag::Enter);
     flag_on(in.qa_book_toggle, Flag::QaBook);
     flag_on(in.space, Flag::Space);
-    flag_on(in.right_clicked, Flag::RightPress);
     flag_on(in.lmb_down && in.rmb_down, Flag::ChordLR);
     for (Key k : in.keys) emit(ev, SourceKind::Key, K(k));
     for (char c : in.text) emit(ev, SourceKind::Char, C(c));
@@ -172,23 +166,22 @@ ActionFrame ActionFrame::route(const platform::InputFrame& in) {
     return af;
 }
 
-void eat_dialog_input(platform::InputFrame& in) {
-    in.clicked = false;
-    in.right_clicked = false;
-    in.escape = false;
-    in.enter = false;
-    in.qa_book_toggle = false;
-    in.space = false;
-    in.text.clear();
-    in.keys.clear();
-    in.pad.clear();
+void eat_dialog_pointer(platform::InputFrame& in, bool over_clock) {
     in.pan_x = 0.0f;
     in.pan_y = 0.0f;
+    if (over_clock) return;   // the clock keeps the click, its drag follow and its cursor
+    in.clicked = false;
+    in.right_clicked = false;
     in.zoom_mul = 1.0f;
     in.lmb_down = false;
     in.rmb_down = false;
     in.mouse_x = -1.0f;
     in.mouse_y = -1.0f;
+}
+
+void add_street_held_pan(platform::InputFrame& in) {
+    in.pan_x += 24.0f * static_cast<float>(in.pad_dpad_x) + in.key_pan_x;
+    in.pan_y += 24.0f * static_cast<float>(in.pad_dpad_y) + in.key_pan_y;
 }
 
 void eat_glide_input(platform::InputFrame& in) {

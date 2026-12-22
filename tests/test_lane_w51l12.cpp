@@ -395,10 +395,12 @@ GOC_TEST(w51_118_minted_judge_init) {
     EXPECT_EQ(static_cast<int>(e.home_col), static_cast<int>(e.fine_col & 0xFF));
     EXPECT_EQ(static_cast<int>(e.home_row), static_cast<int>(e.fine_row & 0xFF));
     for (std::size_t k = 0; k < 4; ++k) {
-        const int expect = std::clamp(250 + static_cast<int>(e.attitude_hostility[k]) -
-                                          static_cast<int>(e.attitude_fear[k]),
-                                      0, 255);
-        EXPECT_EQ(static_cast<int>(e.attitude_crime[k]), expect);   // Scene1: no Constants -> base 250
+        // 0x4871C0 returns a byte (C[81] + (h - f) in cl / al, @0x4871F3-@0x487202) and the caller
+        // zero-extends AL (@0x48719C-@0x48719E) into 0x5A43B0: the sum wraps, it does not clamp.
+        // Scene1 with no Constants file takes the stock C[81] = 200.
+        const int expect = (200 + static_cast<int>(e.attitude_hostility[k]) -
+                            static_cast<int>(e.attitude_fear[k])) & 0xFF;
+        EXPECT_EQ(static_cast<int>(e.attitude_crime[k]), expect);
     }
     EXPECT(std::find(w->politics().drafted.begin(), w->politics().drafted.end(), m) ==
            w->politics().drafted.end());

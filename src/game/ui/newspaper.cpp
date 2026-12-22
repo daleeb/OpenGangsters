@@ -90,6 +90,47 @@ const char* Newspaper::masthead(int& ear1, int& ear2) const {
 // Its assemblies drop the hat slot; a missing file falls back to the rung's
 // Heads.dat catalog.
 const assets::Sprite* Newspaper::photo(std::uint32_t seed, bool hi) {
+    const core::Entity* who = nullptr;
+    for (const core::Entity& e : app_.world.entities().all())
+        if (e.kind == core::EntityKind::Person && e.id + 1 == seed) {
+            who = &e;
+            break;
+        }
+    return photo_of(who, seed, hi);
+}
+
+// (needsyou, 2026-12-06): retail builds each photo from the person object itself
+// (0x53F4E0 on the lead's subject / the death record's temp person), so a lead names its man by
+// his entity, not by his id: stock ids collide across sections 5 / 15 (orders.h), and the first
+// person with the id may be someone else.
+const assets::Sprite* Newspaper::lead_photo(const Lead& lead, bool hi) {
+    if (lead.photo_index1) return photo_index1(lead.photo_index1, hi);
+    if (!lead.embedded_mayor) return lead.photo_seed ? photo(lead.photo_seed, hi) : nullptr;
+    core::Entity mayor;
+    mayor.kind = core::EntityKind::Person;
+    mayor.raw_tag = 32;
+    const auto& saved = app_.world.scenario_extras().mayor_person;
+    if (saved) {
+        mayor.id = saved->id;
+        mayor.face_bits = saved->face_bits;
+        mayor.sprite_row = saved->sprite_row;
+    } else {
+        const auto official = app_.world.official_person(core::World::kOfficialMayor);
+        mayor.face_bits = official.face_bits;
+        mayor.sprite_row = official.sprite_row;
+    }
+    return photo_of(&mayor, mayor.id + 1, hi);
+}
+
+const assets::Sprite* Newspaper::photo_index1(std::uint32_t index1, bool hi) {
+    const auto& all = app_.world.entities().all();
+    if (index1 == 0 || index1 > all.size()) return nullptr;
+    const core::Entity& e = all[index1 - 1];
+    if (e.kind != core::EntityKind::Person) return nullptr;
+    return photo_of(&e, e.id + 1, hi);
+}
+
+const assets::Sprite* Newspaper::photo_of(const core::Entity* who, std::uint32_t seed, bool hi) {
     const auto& lo_cat =
         app_.assets.hatless_cat ? app_.assets.hatless_cat : app_.assets.heads_cat;
     const auto& hi_cat = app_.assets.hatless_cat_hi ? app_.assets.hatless_cat_hi
@@ -97,21 +138,11 @@ const assets::Sprite* Newspaper::photo(std::uint32_t seed, bool hi) {
     const bool use_hi = hi && hi_cat;
     const auto& heads_cat = use_hi ? hi_cat : lo_cat;
     if (!heads_cat || heads_cat->heads().empty()) return nullptr;
-    const std::uint64_t key =
-        std::uint64_t{seed} | (use_hi ? (std::uint64_t{1} << 32) : 0u);
-    for (auto& [k, s] : photos_)
-        if (k == key) return s.w > 0 ? &s : nullptr;
     const core::World& world = app_.world;
-    const core::Entity* who = nullptr;
-    for (const core::Entity& e : world.entities().all())
-        if (e.kind == core::EntityKind::Person && e.id + 1 == seed) {
-            who = &e;
-            break;
-        }
     assets::Appearance a;
     if (who != nullptr) {
         a = book::person_appearance(*heads_cat, *who,
-                                    book::face_seed_bias(world));
+                                    book::face_seed_bias(world), &world);
     } else {
         const auto& cats = heads_cat->categories();
         const std::uint32_t eth =
@@ -127,6 +158,26 @@ const assets::Sprite* Newspaper::photo(std::uint32_t seed, bool hi) {
         a.outfit_class = 6;
         a.seed = seed;
     }
+    // The cache is keyed by what the photo is composed from (the appearance and
+    // the catalog), not by the seed. Retail composes every photo afresh when it builds the
+    // paper; the old seed key let a new game or a load show the previous city's face for a
+    // reused id (the Newspaper outlives the session, app.cpp).
+    std::uint64_t key = 1469598103934665603ull;
+    const auto mix = [&key](std::uint64_t v) {
+        key ^= v;
+        key *= 1099511628211ull;
+    };
+    mix(a.head);
+    mix(a.hair);
+    mix(a.eyes);
+    mix(a.nose);
+    mix(a.mouth);
+    mix(static_cast<std::uint32_t>(a.outfit_class));
+    mix(a.seed);
+    mix(use_hi ? 1u : 0u);
+    mix(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&*heads_cat)));
+    for (auto& [k, s] : photos_)
+        if (k == key) return s.w > 0 ? &s : nullptr;
     photos_.emplace_back(key, heads_cat->compose(a, use_hi ? 80 : 64,
                                                  /*photo*/ true));
     if (photos_.size() > 24) photos_.erase(photos_.begin());
@@ -154,37 +205,49 @@ int Newspaper::camp_lead_gang(const core::NewsDigest& d) {
 // (the opening paper, a pre-v55 load) composes from the digest, and so does
 // the QA stage, whose digest the rollover never saw.
 static Newspaper::Lead lead_of(const core::World& world,
-                               const core::World::NewsLead& pick) {
+                               const core::World::NewsLead& pick, bool election) {
     // Entity index1 -> the portrait seed formula the clip pages use.
-    const auto seed_of_index1 = [&](std::uint32_t i1) -> std::uint32_t {
-        if (i1 == 0 || i1 > world.entities().all().size()) return 0;
-        return world.entities().all()[i1 - 1].id + 1;
+    const auto person = [&](std::uint32_t i1) -> const core::Entity* {
+        const auto& all = world.entities().all();
+        if (i1 == 0 || i1 > all.size() || all[i1 - 1].kind != core::EntityKind::Person)
+            return nullptr;
+        return &all[i1 - 1];
     };
     Newspaper::Lead lead;
     lead.headline = pick.headline;
     lead.body = pick.subline;
-    lead.photo_seed = seed_of_index1(pick.subject_index1);
+    if (const auto* actor = person(pick.subject_index1)) {
+        lead.photo_index1 = pick.subject_index1;
+        lead.photo_seed = actor->id + 1;
+    } else if (election && world.politics().mayor_org && world.politics().mayor_gang < 0) {
+        // 0x599780 -> 0x53F4E0. The incumbent need not
+        // have a roster record. His person is embedded in City Hall.
+        lead.embedded_mayor = true;
+    }
     // An earlier save's lead may name a rolled recruitment-pool
     // candidate (LUCKY'S IN TOWN!, no entity); its name keys the portrait
     // seed. The sim no longer writes subject_name (World::NewsLead).
-    if (lead.photo_seed == 0 && !pick.subject_name.empty())
+    if (!lead.photo_index1 && !lead.embedded_mayor && !pick.subject_name.empty())
         lead.photo_seed = book::name_seed(pick.subject_name);
     // 0x59D310 writes its eight photos into the grid slots
     // (+15348.. / +0x3C14..) unconditionally.
-    for (std::uint32_t i1 : pick.photos)
-        lead.grid_seeds.push_back(seed_of_index1(i1));
+    for (std::uint32_t i1 : pick.photos) {
+        const auto* actor = person(i1);
+        lead.grid_seeds.push_back(actor ? actor->id + 1 : 0u);
+        lead.grid_index1.push_back(actor ? i1 : 0u);
+    }
     return lead;
 }
 
 Newspaper::Lead Newspaper::front_page_lead(const core::NewsDigest& d) const {
-    return lead_of(app_.world, app_.world.compose_front_page(d));
+    return lead_of(app_.world, app_.world.compose_front_page(d), d.election_result != 0);
 }
 
 Newspaper::Lead Newspaper::printed_lead(const core::NewsDigest& d) const {
     const core::World::NewsLead& frozen = app_.world.news_front_page();
     if (frozen.empty() || &d != &app_.world.news_digest())
         return front_page_lead(d);
-    return lead_of(app_.world, frozen);
+    return lead_of(app_.world, frozen, d.election_result != 0);
 }
 
 // The six section pages print the lists 0x596640
@@ -216,6 +279,9 @@ std::vector<std::string> Newspaper::section_stories(
         char buf[512];
         for (const auto& ev : world.news_closed_events()) {
             if (ev.type != 13 || world.news_press_masked(ev.col, ev.row)) continue;
+            // S5: 0x59A240 builds nothing when city[127+g] is null (f.37-f.61): no
+            // gang-name fallback.
+            if (world.designated_boss_index1(ev.gang) == 0) continue;
             std::string who = world.news_command_display_name(ev.gang);
             std::snprintf(buf, sizeof(buf),
                           "%s, situated %s, was taken over following a "
@@ -223,8 +289,12 @@ std::vector<std::string> Newspaper::section_stories(
                           l2(ev.col, ev.row).c_str(),
                           world.news_location_l1(ev.col, ev.row).c_str(),
                           who.c_str());
-            if (buf[0] >= 'a' && buf[0] <= 'z')
-                buf[0] = static_cast<char>(buf[0] - 32);   // 0x59A240
+            {   // 0x59A240: a-z, 0xE0-0xF6 and 0xF8-0xFE are raised
+                const unsigned char b0 = static_cast<unsigned char>(buf[0]);
+                if ((b0 >= 'a' && b0 <= 'z') || (b0 >= 0xE0 && b0 <= 0xF6) ||
+                    (b0 >= 0xF8 && b0 <= 0xFE))
+                    buf[0] = static_cast<char>(b0 - 32);
+            }
             stories.push_back(buf);
         }
         for (const auto& ev : world.news_closed_events()) {
@@ -240,9 +310,10 @@ std::vector<std::string> Newspaper::section_stories(
                 owner = world.news_command_display_name(
                     static_cast<std::size_t>(c->runner_gang));
             if (owner.empty()) continue;
+            // 0x596640 L1022: row q calls vt+0xFC(1) on the cell directly (no redirect).
             std::snprintf(buf, sizeof(buf),
                           "%s completed construction this week %s %s",
-                          owner.c_str(), l2(ev.col, ev.row).c_str(),
+                          owner.c_str(), world.news_cell_name(ev.col, ev.row, 1).c_str(),
                           world.news_location_l1(ev.col, ev.row).c_str());
             stories.push_back(buf);
         }
@@ -251,64 +322,70 @@ std::vector<std::string> Newspaper::section_stories(
     case 3:   // Crimes (cat 1): k.
         stories = world.news_crime_lines();
         break;
-    case 4: {   // Charitable Acts (cat 4): n, then m below.
+    case 4: {   // Charitable Acts (cat 4): m (priests) then n (donations).
+        // 0x596640 runs the priest loop (@0x596FEF-@0x59724C) and only then
+        // falls to the donations row (LABEL_142 @0x597252): every appeal precedes every
+        // donation line.
+        // m, 0x596640: every class-24 record (type byte +10 == 24) on the
+        // city +0x4 list in list order; the cell is the record's +0x70 / +0x72 words
+        // (@0x59702B / @0x597040: signed 16-bit idiv 5, c0 = x/5 - 5, k = y/5), NOT the
+        // live position; the 11x11 block window rows k-5..k+5, columns c0..c0+10 clipped
+        // to the map; the integer mean of the block land value (+0x68) < 40 posts the
+        // appeal; district = city[1338 + k] recased (0x596490), first a-z raised;
+        // name "%s %s" (type 24 is outside 0x1A..0x1F, @0x597171). A record whose words
+        // stayed -1 / -1 (0x606340) computes c0 = -5, k = 0 (blocks 0..5 x 0..5, row 0).
+        // Only deviation: k outside the street table prints an empty district (retail
+        // reads past the table; it cannot be reproduced deterministically).
+        if (const auto* grid = world.grid()) {
+            const int bw = static_cast<int>(grid->width());
+            const int bh = static_cast<int>(grid->height());
+            const auto& sh = grid->street_names_horizontal();
+            const auto& all = world.entities().all();
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                const core::Entity& e = all[i];
+                if (!core::World::is_class24_record(e)) continue;
+                const int c0 = static_cast<int>(e.anchor_col) / 5 - 5;
+                const int k = static_cast<int>(e.anchor_row) / 5;
+                int sum = 0, n = 0;
+                for (int r = k - 5; r < k + 6; ++r) {
+                    if (r < 0 || r >= bh) continue;
+                    for (int c = c0; c < c0 + 11; ++c) {
+                        if (c < 0 || c >= bw) continue;
+                        const core::Cell* bc = grid->at(
+                            static_cast<std::uint32_t>(c * 5),
+                            static_cast<std::uint32_t>(r * 5));
+                        if (!bc) continue;
+                        sum += bc->land_value;
+                        ++n;
+                    }
+                }
+                if (n == 0 || sum / n >= 40) continue;
+                std::string street =
+                    k >= 0 && static_cast<std::size_t>(k) < sh.size()
+                        ? core::World::news_recase(sh[static_cast<std::size_t>(k)])
+                        : std::string();
+                if (!street.empty() && street[0] >= 'a' && street[0] <= 'z')
+                    street[0] = static_cast<char>(street[0] - 32);
+                stories.push_back(
+                    world.news_person_name_plain(static_cast<std::uint32_t>(i) + 1) +
+                    " appeals for funds to raise the quality of life around "
+                    "the district of " +
+                    street);
+            }
+        }
         // n: the week's type-12 records summed per gang.
         {
             std::array<long long, 4> given{};
             for (const auto& ev : world.news_closed_events())
                 if (ev.type == 12 && ev.gang < 4) given[ev.gang] += ev.amount;
             for (std::size_t g = 0; g < 4; ++g)
-                if (given[g] != 0)
+                // S5: 0x596640 f.652-f.742 `if (i)` - a gang without a command
+                // (city[127+g] null) prints nothing.
+                if (given[g] != 0 && world.designated_boss_index1(g) != 0)
                     stories.push_back(
                         "Civic Leaders rejoice as " +
                         world.news_command_display_name(g) + " donates $" +
                         std::to_string(given[g]) + " to worthy causes");
-        }
-        // m, 0x596640: every priest (type byte +10 == 24) in the
-        // city person list; the 11x11 block window from (x/5 - 5, y/5 - 5)
-        // clipped to the map; the integer mean of the block land value
-        // (+0x68) < 40 posts the appeal, the district = the horizontal
-        // street name city[1338 + y/5] recased (0x596490) with its first
-        // letter upper-cased. Recorded reduction: retail reads the priest's
-        // +0x70 / +0x72 cell words; the recode uses his live fine cell.
-        const auto* grid = world.grid();
-        if (!grid) break;
-        const int bw = static_cast<int>(grid->width());
-        const int bh = static_cast<int>(grid->height());
-        const auto& sh = grid->street_names_horizontal();
-        const auto& all = world.entities().all();
-        for (std::size_t i = 0; i < all.size(); ++i) {
-            const core::Entity& e = all[i];
-            if (e.kind != core::EntityKind::Person || e.raw_tag != 24 ||
-                !e.alive)
-                continue;   // the dead leave the person list
-            const int c0 = e.fine_col / 5 - 5;
-            const int k = e.fine_row / 5;
-            int sum = 0, n = 0;
-            for (int r = k - 5; r < k + 6; ++r) {
-                if (r < 0 || r >= bh) continue;
-                for (int c = c0; c < c0 + 11; ++c) {
-                    if (c < 0 || c >= bw) continue;
-                    const core::Cell* bc = grid->at(
-                        static_cast<std::uint32_t>(c * 5),
-                        static_cast<std::uint32_t>(r * 5));
-                    if (!bc) continue;
-                    sum += bc->land_value;
-                    ++n;
-                }
-            }
-            if (n == 0 || sum / n >= 40) continue;
-            std::string street =
-                k >= 0 && static_cast<std::size_t>(k) < sh.size()
-                    ? core::World::news_recase(sh[static_cast<std::size_t>(k)])
-                    : std::string();
-            if (!street.empty() && street[0] >= 'a' && street[0] <= 'z')
-                street[0] = static_cast<char>(street[0] - 32);
-            stories.push_back(
-                world.news_person_name(static_cast<std::uint32_t>(i) + 1) +
-                " appeals for funds to raise the quality of life around "
-                "the district of " +
-                street);
         }
         break;
     }
@@ -406,6 +483,11 @@ std::vector<std::string> Newspaper::section_stories(
                     world.news_command_display_name(g) +
                     " enters election race, declaring that the \"Time for "
                     "change is now\"");
+        // gapai: the type-16 records (0x596640's class-16 pass, 0x59AFD0), booking order.
+        for (const auto& ev : world.news_closed_events())
+            if (ev.type == 16 && ev.gang < 4)
+                stories.push_back(world.news_command_display_name(ev.gang) +
+                                  " declares \"I've had enough of crime!\"");
         for (std::size_t g = 0; g < 4; ++g)
             if (d.camp_out & (1u << g))
                 stories.push_back(   // 0x59B270
@@ -433,11 +515,23 @@ std::vector<std::string> Newspaper::section_stories(
                 if (ev.type == 10) police = &ev;
                 if (ev.type == 11) fbi = &ev;
             }
+            // The police story names the new chief himself (vt+0x70 / +0x74).
+            std::string chief_first, chief_sur;
+            const std::string chief_name =
+                world.official_name(core::World::kOfficialPoliceChief, chief_first, chief_sur)
+                    ? chief_first + " " + chief_sur
+                    : (police ? world.news_chief_name(police->amount) : std::string());
             if (police)
-                stories.push_back("The new police chief, " + world.news_chief_name(police->amount) +
+                stories.push_back("The new police chief, " + chief_name +
                                   ", was sworn in to office this week, in a ceremony held at the City Hall");
+            // GAPMISC r3: the new head's rolled identity (0x4F3CE0), as the chief's story reads his.
+            std::string head_first, head_sur;
+            const std::string head_name =
+                world.official_name(core::World::kOfficialFbiHead, head_first, head_sur)
+                    ? head_first + " " + head_sur
+                    : (fbi ? world.news_chief_name(fbi->amount) : std::string());
             if (fbi)
-                stories.push_back("The new F.B.I. head, " + world.news_chief_name(fbi->amount) +
+                stories.push_back("The new F.B.I. head, " + head_name +
                                   ", was sworn in to office this week, in a ceremony held at the City Hall");
         }
         break;
@@ -698,13 +792,12 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
         // Photo layout switch (mgmt+0x3BCC semantics): a lead photo
         // shifts headline/body to the v2 records — x 106, width 468 — with
         // the 64x64 hatless portrait at (41,158).
-        const assets::Sprite* lead_photo =
-            lead.photo_seed ? photo(lead.photo_seed, ps.hi) : nullptr;
-        const B& head_b = lead_photo ? kBNewsHeadP : kBNewsHead;
-        const B& body_b = lead_photo ? kBNewsBodyP : kBNewsBody;
-        const int text_w = lead_photo ? rung_w(468, 579) : rung_w(534, 664);
-        if (lead_photo)
-            draw_sprite_scaled(out, *lead_photo, ps.BX(kBNewsPhoto),
+        const assets::Sprite* portrait = lead_photo(lead, ps.hi);
+        const B& head_b = portrait ? kBNewsHeadP : kBNewsHead;
+        const B& body_b = portrait ? kBNewsBodyP : kBNewsBody;
+        const int text_w = portrait ? rung_w(468, 579) : rung_w(534, 664);
+        if (portrait)
+            draw_sprite_scaled(out, *portrait, ps.BX(kBNewsPhoto),
                                ps.BY(kBNewsPhoto), ps.W(64), ps.W(64));
         // (3): the headline and the lead body sit at their OWN records
         // (+0xE6 / +0x10E y 158, +0xFA / +0x122 y 201 — 0x477910 builds both
@@ -766,19 +859,22 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
         }
         // Keep the photo's footprint below a short body (the v1 body block
         // ends above the photo's 222 / 282 bottom when it wraps once).
-        if (lead_photo) body_bottom = std::max(body_bottom, ps.hi ? 282 : 222);
+        if (portrait) body_bottom = std::max(body_bottom, ps.hi ? 282 : 222);
         // Secondary photos (rec +0x146 grid, 4x2 at x 142/229/316/
         // 403, y 258/370). Retail draws the divider rule ONLY when the grid is
         // empty (mgmt+0x3C14[0]==0 - 0x477910 @0x477BFA/0x477C49), and the
         // only writer of the grid is VICTIMS OF HATE! 0x59D310 (its eight
         // death records' photos). The old fill from the week's
-        // casualties (NewsDigest::dead_faces - anyone who died) behind any
-        // other lead was a pre-0x59D310 guess; retail draws the rule there.
+        // casualties behind any other lead was a pre-0x59D310 guess (its
+        // NewsDigest::dead_faces producer is gone); retail draws the rule there.
         const std::vector<std::uint32_t>& grid = lead.grid_seeds;
         if (!grid.empty()) {
             for (std::size_t i = 0; i < grid.size() && i < 8; ++i) {
-                const assets::Sprite* pt =
-                    grid[i] ? photo(grid[i], ps.hi) : nullptr;
+                const std::uint32_t gi1 =
+                    i < lead.grid_index1.size() ? lead.grid_index1[i] : 0u;
+                const assets::Sprite* pt = gi1 ? photo_index1(gi1, ps.hi)
+                                           : grid[i] ? photo(grid[i], ps.hi)
+                                                     : nullptr;
                 if (!pt) continue;
                 draw_sprite_scaled(out, *pt, ps.BX(kBNewsGrid[i]),
                                    ps.BY(kBNewsGrid[i]), ps.W(64), ps.W(64));
@@ -801,8 +897,8 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
         put(news1_bank, 9, kBNewsCol3);     // (+0x218)
         // The columns block (rec +0x21E: (106,177) 402x300) shows
         // page[sub] of the 0x59E8A0 packing; stories join with "\n\n" (one
-        // blank line). Recorded reduction: the rule from template +0x140
-        // is not drawn.
+        // blank line). The rule from template +0x140 is drawn
+        // after the columns (S1, below).
         const auto pages = section_pages(news_tab, d);
         const int sub =
             pages.empty() ? 0
@@ -825,6 +921,24 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
                     dy += lh;
                 }
             }
+        }
+        // S1: the rule from template rec +0x140 (0x477910 f.62-f.66 @0x477DDA-
+        // @0x477E11), the News1 fr 7 frame the front page's divider uses, at
+        // y = columns y + 0x6AF350 (the CText's full laid-out height, unclipped by the
+        // record's 300) - no +3 on section pages (the front page adds it, f.120).
+        if (sp_leader && !pages.empty()) {
+            const int lh = sp_leader->line_height();
+            int text_h = 0;
+            bool first_story = true;
+            for (const std::string& st : pages[static_cast<std::size_t>(sub)]) {
+                if (!first_story) text_h += lh;   // the blank line between stories
+                first_story = false;
+                text_h += static_cast<int>(
+                              wrap_lines(*sp_leader, st, rung_w(402, 501)).size()) * lh;
+            }
+            put(news1_bank, 7,
+                B{kNewsDividerX6, static_cast<short>(kBNewsCols.y6 + text_h),
+                  kNewsDividerX8, static_cast<short>(kBNewsCols.y8 + text_h)});
         }
         // Nav arrows (records +0x238/+0x246; 0x59EB90): 108 =
         // previous, state 0 when sub > 0 else 2; 109 = next, state 0 when

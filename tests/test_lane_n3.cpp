@@ -293,31 +293,48 @@ GOC_TEST(n3_released_guard_stops_his_step) {
     }
     EXPECT(m != SIZE_MAX);
     if (m == SIZE_MAX) return;
-    // A guard order 8 cells off along a walkable row, then the walk until mid-step.
+    // Teamsched r12 re-stage: 0x4CB0C0 (kind 0x1E) sets its target to his own position at phase
+    // 0 and walks only when vt+0xF4 = 0x4E2550 fails (no walkable quadrant or building
+    // under him, @0x4E2550): then to its ring's next spot (0x60BE40 / 0x60BAB0). So the
+    // walk a Continue can cut is that ring walk: he is set down on a walkable cell at a sub
+    // position whose quadrant is shut, and the walk runs until he is moving (was: a GuardPosition
+    // to a post 8 cells off, which 0x4CB0C0 never walks).
     w->orders().clear(m);
+    bool staged = false;
+    for (int d = 0; d <= 12 && !staged; ++d)
+        for (int sgn : {1, -1}) {
+            const int c = all[m].fine_col + sgn * d, r = all[m].fine_row;
+            if (staged || !w->movement().walkable(c, r) || w->movement().building_cell(c, r))
+                continue;
+            for (int sx : {48, 24, 72}) {
+                if (staged) break;
+                for (int sy : {48, 24, 72})
+                    if (!staged && !w->movement().quad_walkable(c, r, sx, sy)) {
+                        all[m].fine_col = static_cast<std::uint16_t>(c);
+                        all[m].sub_x = static_cast<std::int8_t>(sx);
+                        all[m].sub_y = static_cast<std::int8_t>(sy);
+                        staged = true;
+                        break;
+                    }
+            }
+        }
+    if (!staged) {
+        std::printf("  (no shut quadrant near him - skip)\n");
+        return;
+    }
+    w->movement().reset_agent(m);
     Order o;
     o.kind = OrderKind::GuardPosition;
-    int dc = 0;
-    for (int d = 8; d >= 3 && dc == 0; --d)
-        for (int sgn : {1, -1})
-            if (dc == 0 && w->movement().walkable(all[m].fine_col + sgn * d, all[m].fine_row))
-                dc = sgn * d;
-    EXPECT(dc != 0);
-    if (dc == 0) return;
-    o.dest_col = static_cast<std::uint16_t>(all[m].fine_col + dc);
-    o.dest_row = all[m].fine_row;
     w->orders().assign(m, o);
     bool mid = false;
     for (int t = 0; t < 400 && !mid; ++t) {
         w->debug_run_ticks(1);
-        int dx = 0, dy = 0;
-        const Entity& e = all[m];
-        if (w->movement().goto_active(m) && w->movement().walk_dir(m, dx, dy) && dy == 0 &&
-            dx != 0 && (dx > 0 ? e.sub_x > 56 && e.sub_x < 80 : e.sub_x < 40 && e.sub_x > 16))
-            mid = true;
+        mid = w->movement().goto_active(m) && n3_walking(*w, m);
     }
-    EXPECT(mid);
-    if (!mid) return;
+    if (!mid) {
+        std::printf("  (the ring spot is where he stands - no walk to cut, skip)\n");
+        return;
+    }
     // The hold: wait_hold would put a GuardPosition hold over the order; the guard order
     // itself is a GuardPosition, so Continue releases it directly.
     const Entity before = all[m];
@@ -339,6 +356,18 @@ GOC_TEST(n3_released_guard_stops_his_step) {
         EXPECT_EQ(e.fine_col, at.fine_col);
         EXPECT_EQ(e.sub_x, at.sub_x);
     }
+}
+
+// (lane gaps1to1 r3): the vehicle rows read the mover's +0x4F
+// (VehicleMoverState::state); a car on the traffic lists gets `st`. False: no mover.
+static bool gaps1to1_set_mover79(goc::core::World& w, std::size_t ent, std::uint8_t st) {
+    auto& tr = w.traffic_mutable();
+    for (std::size_t k = 0; k < tr.vehicle_count(); ++k)
+        if (tr.car_entity(k) == ent) {
+            tr.car_mover_mutable(k).state = st;
+            return true;
+        }
+    return false;
 }
 
 // 0x6A89D0 case 0xC (the van, class 12 from 0x605EB0): +79 == 1 (moving) asks for def 5,
@@ -388,8 +417,13 @@ GOC_TEST(n3_van_and_car_first_voices_0x6A89D0) {
             if (x == s) return true;
         return false;
     };
+    // The rows read the mover's +0x4F, 4 held / 1 moving (a car with no
+    // mover keeps the moved-within stand-in, the wiggle).
+    (void)gaps1to1_set_mover79(*w, van, 4);
     const std::vector<int> van_held = voices(van, false, 8);
+    (void)gaps1to1_set_mover79(*w, van, 1);
     const std::vector<int> van_moving = voices(van, true, 8);
+    (void)gaps1to1_set_mover79(*w, car, 4);
     const std::vector<int> car_held = voices(car, false, 8);
     std::printf("  van #%zu held %zu wants, moving %zu; car #%zu held %zu\n", van,
                 van_held.size(), van_moving.size(), car, car_held.size());

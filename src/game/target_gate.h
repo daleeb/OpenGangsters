@@ -63,13 +63,19 @@ inline StageTargetClass stage_target_class(core::OrderKind k) {
         case core::OrderKind::KillPerson:
         case core::OrderKind::TailPerson:
         case core::OrderKind::BribeOfficial:
+        // (b) (lane simrest round 5): Deliver Money is job card page 7, a
+        // person page: 0x5B1D70 case 7 hands its 0x5AB500 list / plane (+13172 / +12360) to the
+        // 0x5AB150 row table and sets +12641 / +12648 := 1 with 0x40340E, as the Bribe (0xD),
+        // Kidnap (0x11), Intimidate (0x13), Assault (0x18) and Bribe Officials (0x19) pages; its
+        // order 0x5B8DC0 case 7 packs the picked person (+12644) into +0x18 and his Pos +4 / +6
+        // into +0x10 / +0x12. Was a known-building pick.
+        case core::OrderKind::DeliverMoney:
             return StageTargetClass::Person;
         // Business/building-entity verbs: the known-list gate.
         case core::OrderKind::BuyPremises:
         case core::OrderKind::RunBusiness:
         case core::OrderKind::CollectProtection:
         case core::OrderKind::GuardLocation:
-        case core::OrderKind::DeliverMoney:
         case core::OrderKind::ExportGoods:
         case core::OrderKind::ExtortBusiness:
         case core::OrderKind::Raid:
@@ -201,6 +207,11 @@ inline bool stage_intimidate_site_ok(const core::CityGrid& grid, int fc, int fr,
 //    lists 0x5AB150 also takes only fill its row table for people standing on
 //    lit cells (the accountant / lawyer lists are always empty: their arms of
 //    0x5AB500 add nothing to the +0x564 list they copy); they light nothing.
+//    0x5B0240 (0x5AB500, each rival gang but city+0x210)
+//    adds that gang's class 28 / 29 / 31 men standing on its HQ spot +0x2D0 and tile +0x2D6
+//    to the hood list (copied to this[376] / [377]). Not ported, as nothing reads it: the
+//    list reaches only 0x5AB150's row table for page 11, which 0x5B7AD0's person branch
+//    skips (page != 11), and 0x5AB220's covers do not read its count (+1508).
 //  - The KnownBuilding verbs: stage_cell_ok (unchanged).
 //  - the book reads Adjust Protection
 //    0x05, Patrol 0x0E, Ambush 0x17, Go To 0x00 and Explore 0x0C from their

@@ -42,10 +42,12 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/police/fbi_pool.h"
 #include "core/rng/rng.h"
 #include "data/xtx/combat_tables.h"
 #include "data/xtx/constants.h"
@@ -85,9 +87,18 @@ struct CrimeEvent {
     // officer the former drafts (entity idx+1; 0 = none). Task 34 bribes him and 0x75F940's
     // class-0x12 arm drops this crime (0x406276). GOCS v116 tail.
     std::uint32_t investigator_index1 = 0;
+    // The order the details were formed in (0x576B30 tail-appends each squad to the
+    // police list +0x158, 0x435B60). Task 34 (a) walks that list; the docket's order is not it
+    // when an earlier-filed crime gets its detail in a later pass. 0 = no detail. GOCS v167.
+    std::uint32_t detail_seq = 0;
     std::uint32_t judge_index1 = 0;     // +0x30 assigned judge (entity idx+1)
     std::uint32_t attorney_index1 = 0;  // +0x34 prosecuting attorney
-    std::vector<std::uint32_t> jurors;  // +0x3C {person} pairs, target 12
+    // +0x3C {keeper} pairs, target 12. (lane gapmisc r3, GOCS v281): retail's
+    // jurors are the class-15 keepers of city+0x27C (0x723FC0 case 4, the +0x288 count), not civilians:
+    // an entry is the keeper's CELL, grid cell index + 1 (JusticeSystem::juror_pool), 0 none; a test
+    // rig's pool (rig_juror_pool) has kJurorRigBase + k + 1. A pre-v281 save held tag-16 entity indices
+    // (re-seated at load, save_state.cpp).
+    std::vector<std::uint32_t> jurors;
     // (GOCS v55). +0x14 bits 5-6: the ctor 0x722DF0 sets 2 and the
     // weekly 0x723DA0 steps it down, so a crime prints in exactly the paper
     // of the week that filed it (the 0x598140 / 0x599520 gate `& 0x60`).
@@ -97,6 +108,32 @@ struct CrimeEvent {
     // age 8): 0 = not listed, else age + 1 (0x43B2E0 tests membership).
     std::uint8_t tip_age = 0;
 };
+
+// 0x724D50 (thunk 0x405FE7): the crime has a suspect of faction g (+0x84 & 0x1F; the recode's
+// kept faction of a convict: `convicted && crime.gang == g`).
+inline bool crime_has_suspect_of(const CrimeEvent& c, int g, const std::vector<Entity>& all) {
+    for (const std::uint32_t s1 : c.suspects)
+        if (s1 > 0 && s1 <= all.size() &&
+            (all[s1 - 1].gang == g || (all[s1 - 1].convicted && c.gang == g)))
+            return true;
+    return false;
+}
+
+// 0x723BB0 (thunk 0x402DAB) on crime c: witness w1's slot removed (the later ones shift down;
+// the first match only), the case value cut by a fifth (+0x24 += +0x24 / -5), his +0x64 bit
+// 0x10000 cleared (the recode reads that bit as "listed in some crime") and 0x403139 =
+// 0x5DDD50 on him (@0x723C27): +0x64 &= ~0xE000, the D.A. bribe's witness mark
+// (Entity::case_witness_mark). False when he is not listed. `all` may be null (no store).
+inline bool strike_witness_723BB0(CrimeEvent& c, std::uint32_t w1, std::vector<Entity>* all) {
+    for (std::size_t j = 0; j < c.witnesses.size(); ++j) {
+        if (c.witnesses[j] != w1) continue;
+        c.witnesses.erase(c.witnesses.begin() + static_cast<std::ptrdiff_t>(j));
+        c.suspicion += c.suspicion / -5;
+        if (all && w1 > 0 && w1 <= all->size()) (*all)[w1 - 1].case_witness_mark = 0;
+        return true;
+    }
+    return false;
+}
 
 // Court-case record (0xC, ctor 0x484500; city+0x6F20 list — 04 §1.6).
 struct CourtCase {
@@ -144,6 +181,20 @@ struct FbiState {
     // the next week's pass disarms it and culls the lawyers' lists. GOCS
     // v34 tail (e).
     bool payroll_crackdown = false;
+    // The agent pool +0xD8 (count +0xE4 = pool.size(), list order; draws take one with
+    // rand(0x158) % count, disbands append at the tail) and the live investigation details
+    // +0xB8 in list order. GOCS v196 tail.
+    std::vector<FbiAgent> pool;
+    std::vector<FbiDetailRec> details;
+    std::uint32_t next_detail_id = 0x80000001u;   // FbiDetailRec::id fountain
+    std::uint32_t mint_detail_id() { return next_detail_id++; }
+};
+
+// One investigation squad of the department's +0x158 list as the weekly arm of 0x7425E0
+// sees it (the head is the squad's +0x70 officer; `crime_serial` its +0xC0, 0 = none).
+struct InvestigationSquadRef {
+    std::uint32_t head_index1 = 0;
+    std::uint32_t crime_serial = 0;
 };
 
 struct JusticeWeekly {
@@ -181,6 +232,9 @@ struct JusticeWeekly {
     // his current order); fbi_sent_home: the ones it moved to their +720 (vt+4 = 0x5D1E50,
     // a setPos), which the World re-seats on the map.
     std::vector<std::uint32_t> fbi_walked;
+    // The heads of the investigation squads whose weekly ended (their +0xC0 := 0 or the
+    // crime in state 3): the World disbands them (0x7425E0 LABEL_178).
+    std::vector<std::uint32_t> investigation_disband;
     std::vector<std::uint32_t> fbi_sent_home;
     // The on-map men the walk set down at the F.B.I. station point (a named gang
     // command): the World cancels his walk leg so the executor re-plans his order from there.
@@ -218,16 +272,65 @@ std::size_t pick_detective(const std::vector<std::size_t>& pool, std::size_t fro
 
 class JusticeSystem {
 public:
+    // (3): the court pick of a judge (tag 21, list city+0xE4) or a D.A. (tag 22, list
+    // city+0x104): 0x723FC0 (and), the verdict
+    // roll's 0x7252A0. Returns the entity index + 1 (0: none) and bumps his caseload word for
+    // `gang` (the crime's +0x40).
+    static std::uint32_t pick_official(EntityStore& entities, std::uint8_t tag, int gang);
     // Test hook: the 0x4849C0 delete.
     void debug_case_delete(CourtCase& cc, EntityStore& entities, JusticeWeekly& out) {
         case_delete(cc, entities, out);
     }
     void set_crime_table(const data::CrimeTable* t) { crimes_table_ = t; }
     void set_constants(const data::GameConstants* c) { constants_ = c; }
+    // One agent's weekly 0x5D1EC0 (the 0x609CF0 gate on his home and the 0x606FF0(9)
+    // re-pick), which needs the grid and the movement system: the World installs it. It runs on
+    // each detail at the head of 0x580360 (@0x580380) and on every pool agent (0x4F4340
+    // @0x4F464F-@0x4F46CE). Without one (a bare JusticeSystem) nobody takes a draw.
+    using FbiAgentWeekly = std::function<void(FbiAgent&, IRng&)>;
+    void set_fbi_agent_weekly(FbiAgentWeekly f) { fbi_agent_weekly_ = std::move(f); }
+    // 0x4F5AE0's state-4 arm (a docket crime in state 4 -> 0x4F6ED0, the raid
+    // dispatch, on the crime and nothing else). The World binds it: the pool draw, the occupant
+    // flagging and the visible muster are its.
+    using FbiRaidDispatch = std::function<void(const CrimeEvent&, IRng&)>;
+    void set_fbi_raid_dispatch(FbiRaidDispatch f) { fbi_raid_dispatch_ = std::move(f); }
+    // The World's half of 0x4F4340's details walk (the held captive's delivery,
+    // 0x580360), run between the police weekly's pass (0x56D5E0 incl. its docket) and the details'
+    // own weeklies, where retail has it.
+    using FbiDetailDelivery = std::function<void()>;
+    void set_fbi_detail_delivery(FbiDetailDelivery f) { fbi_detail_delivery_ = std::move(f); }
+    // (a, b): a raid detail disbands at every F.B.I. weekly (0x580360 @L455: its
+    // goal is not the investigation's), and the agents on the street, its visible squad, go with it
+    // (their records go back to the pool). 0x580360 releases the car too.
+    using FbiRaidRelease = std::function<void(const FbiDetailRec&)>;
+    void set_fbi_raid_release(FbiRaidRelease f) { fbi_raid_release_ = std::move(f); }
+    // 0x6071E0 on the witness sweep's centre (a copy of the criminal's
+    // Pos6, 0x4DB700 @0x4DBB25) when he stands in a building (types 1, 3..11), which needs the
+    // movement system's door tables: the World installs it. Without one (a bare JusticeSystem)
+    // the centre stays on the criminal and no draw is taken.
+    using WitnessDoor = std::function<void(int& col, int& row, int& sub_x, int& sub_y, IRng&)>;
+    void set_witness_door(WitnessDoor f) { witness_door_ = std::move(f); }
     // The city grid the FBI docket dispatch reads for the kind >= 44
     // racket branch (0x4F5AE0: the crime cell's GetType and its
     // vt+0xA8 occupier). The World re-binds it before each weekly pass.
     void set_grid(const CityGrid* g) { grid_ = g; }
+    // The jury pool city+0x27C (0x723FC0 LABEL_31-LABEL_51, count +0x288): every
+    // class-15 keeper's cell, as World::keeper_crime_drift walks them (a business master with a keeper
+    // and no gang host, or a soup kitchen), in grid order (REDUCTION: retail's list order is the keepers'
+    // creation order). Entries are `grid cell index + 1`. A rig (tests, no grid keepers) replaces it.
+    static constexpr std::uint32_t kJurorRigBase = 0x40000000u;
+    std::vector<std::uint32_t> juror_pool() const;
+    // 0x5A2AB0(g) on the juror: the keeper's +0x18[g] hostility toward the gang (0 for g >= 4, and for
+    // an entry whose cell no longer holds a keeper).
+    int juror_hostility(std::uint32_t ref, int g) const;
+    // The entry's cell holds a class-15 keeper now (0x724770's per-juror life-state test; a rig entry
+    // always does).
+    bool juror_seated_ok(std::uint32_t ref) const;
+    // Test rigs: a pool of `n` jurors of hostility 128 toward every gang (a live city holds its keepers).
+    void rig_juror_pool(std::size_t n);
+    // Pre-v281 saves: a jury of tag-16 entity indices becomes the same count of keepers (no draw).
+    void reseat_legacy_jurors();
+    void rig_juror_hostility(std::uint32_t ref, int g, std::uint8_t v);
     // (lane LAW2): the World releases convicts itself (JusticeWeekly::
     // convicted_index1); standalone, the verdict applies the release's loyalty toll and
     // clears the gang as before.
@@ -236,8 +339,16 @@ public:
     // boss latches), retail's class 30, which the recode spawns as raw_tag 31.
     void set_gang_commands(const std::array<std::uint32_t, 4>& c) { commands_ = c; }
     const std::array<std::uint32_t, 4>* gang_commands() const { return &commands_; }
+    // Each gang's list snapshot (0x6D93B0's walk order, entity indices;
+    // World::gang_snapshot_6d93b0), set before the weekly. A man it lacks is walked after it in
+    // store order.
+    void set_gang_walk_order(std::array<std::vector<std::uint32_t>, 4> w) { walk_order_ = std::move(w); }
     const std::vector<CrimeEvent>& crimes() const { return crimes_; }
     std::vector<CrimeEvent>& crimes_mutable() { return crimes_; }
+    // The next formation stamp (never 0); the clock is saved (GOCS v167).
+    std::uint32_t next_detail_seq() { return ++detail_clock_; }
+    std::uint32_t detail_clock() const { return detail_clock_; }
+    void set_detail_clock(std::uint32_t v) { detail_clock_ = v; }
     // The Crime.xtx row of a kind (the case price reads its +0x0D).
     data::CrimeRow crime_row(int order_type) const { return row_for(order_type); }
     const std::vector<CourtCase>& court_cases() const { return court_cases_; }
@@ -259,6 +370,13 @@ public:
     // GOCS v100.
     std::vector<std::uint32_t>& fbi_custody() { return fbi_custody_; }
     const std::vector<std::uint32_t>& fbi_custody() const { return fbi_custody_; }
+    // Lane squads r4 (5): the gang commands on the police station list
+    // (the force's +0xF8, 0x434960). The squad weekly 0x7425E0 appends a held command (its goal-32
+    // captive) when a police docket crime names him and sets him down ON THE MAP at the station
+    // (vt+4 = 0x5D1E50: no custody, held_standing stays); the police walk 0x56D5E0 then judges
+    // him with the other prisoners (prisoner_pass). Entity index + 1, list order. GOCS v252.
+    std::vector<std::uint32_t>& police_commands() { return police_commands_; }
+    const std::vector<std::uint32_t>& police_commands() const { return police_commands_; }
     // The 0x407BBC > 200 sites: the victim tips the police off. Files the
     // crime, then +5 case value and the tip list (0x4C64C0, 0x4DD6A0,
     // 0x4CD730, 0x4DD9C0, 0x4DE030: `+0x24 += 5; 0x43AED0(serial)`).
@@ -295,6 +413,12 @@ public:
     //   court-case sync 0x484CF0 + state machine 0x485030 + verdicts.
     // `gangs` supplies HQ positions, human flags, ledgers (accountant
     // evidence) and the retained attorney/accountant member slots.
+    // 0x654C50 L1413. No docket, cases or investigations yet.
+    void begin_generated_city(EntityStore& entities, std::vector<GangDef>& gangs, IRng& rng) {
+        JusticeWeekly out{};
+        fbi_pool_weekly(rng);
+        fbi_weekly_plan(entities, &gangs, out, rng);
+    }
     JusticeWeekly weekly_tick(EntityStore& entities,
                               std::vector<struct GangDef>* gangs, IRng& rng);
 
@@ -374,7 +498,7 @@ public:
     // and the +0x28 countdown): 0, 3-29, 31-37, 41 and 44-60. The others (1 guard business,
     // 2 own business, 30 wait, 38 employ police, 39 go straight, 40 run for office, 42 go back
     // to crime, 43 drop out, and anything above 60) return after the head: the decay step and
-    // the 0x724770 prune.
+    // the 0x724770 prune. Kinds 44-57 run 0x723E50 first (racket_crime_weekly).
     static bool crime_kind_weekly(int order_type);
 
     // Pending alert queue (drained by the World's response pass).
@@ -443,16 +567,32 @@ public:
         if (g >= 0 && g < 4) gang_crimes_week_[static_cast<std::size_t>(g)] = v;
     }
 
+    // The squads the police weekly's goal-33 arm walks (set by the World before the
+    // weekly pass, list order), and the docket sort the investigation former opens with (0x576B30
+    // L38: 0x57E890 over the police docket with 0x57A1E0's priority table).
+    void set_investigation_squads(std::vector<InvestigationSquadRef> v) {
+        inv_squads_ = std::move(v);
+    }
+    void sort_police_docket(IRng& rng);
+    // 0x723FC0 case 2: the state-2 crime whose investigator (+0x2C) is null or dying
+    // goes back to state 1. A police crime's link is the squad head; an F.B.I. crime's the
+    // recode's investigator_skill.
+    bool investigator_lost(const CrimeEvent& c, const EntityStore& entities) const;
+
 private:
     const data::CrimeTable* crimes_table_ = nullptr;
     const data::GameConstants* constants_ = nullptr;
     const CityGrid* grid_ = nullptr;   // Racket branch (set_grid)
+    std::vector<std::array<std::uint8_t, 4>> rig_jurors_;   // rig_juror_pool
+    std::array<std::vector<std::uint32_t>, 4> walk_order_{};   // set_gang_walk_order
     std::array<std::uint32_t, 4> commands_{};   // set_gang_commands (a copy: a moved World keeps it)
     bool defer_release_ = false;                 // set_defer_release
     std::vector<CrimeEvent> crimes_;
+    std::uint32_t detail_clock_ = 0;
     std::vector<CourtCase> court_cases_;
     std::vector<NewsArrest> news_arrests_;   // (GOCS v55)
     std::vector<std::uint32_t> fbi_custody_;   // Stage 3 (GOCS v100)
+    std::vector<std::uint32_t> police_commands_;   // lane squads r4 (GOCS v252)
     std::vector<CrimeAlert> alerts_;
     std::uint32_t next_serial_ = 1;
     // Digest inputs: filings between weekly ticks (consumed + reset
@@ -465,6 +605,7 @@ private:
     FbiState fbi_;                                  // ops + pressure
 
     CrimeEvent* find_by_serial(std::uint32_t serial);
+
     data::CrimeRow row_for(int order_type) const;
     // Weekly sub-passes (04 §4 / §6 / §8).
     void prisoner_pass(EntityStore& entities, std::vector<GangDef>* gangs,
@@ -480,9 +621,24 @@ private:
     // The police investigation squad's weekly 0x7425E0, its
     // goal-33 arm (@0x742FE4-@0x74325F), over the police docket's Investigating crimes.
     void police_investigation_weekly(EntityStore& entities, JusticeWeekly& out, IRng& rng);
+    std::vector<InvestigationSquadRef> inv_squads_;
     // The F.B.I. detail's weekly 0x580360, its crime arm (LABEL_154,
     // @0x580DC4-@0x581002), over the F.B.I. docket's Investigating crimes.
     void fbi_investigation_weekly(EntityStore& entities, JusticeWeekly& out, IRng& rng);
+    FbiAgentWeekly fbi_agent_weekly_;
+    FbiRaidDispatch fbi_raid_dispatch_;
+    FbiDetailDelivery fbi_detail_delivery_;
+    FbiRaidRelease fbi_raid_release_;
+    WitnessDoor witness_door_;
+    void fbi_pool_weekly(IRng& rng);
+    // 0x4DB700's witness sweep (@0x4DBA6B-@0x4DBB67: the 0x60AD60 ring
+    // walk with the visitor 0x4DBD10) over the crime `ev` the criminal `perp` just filed.
+    // False when no cell lies under him (the filer then skips its shed and trim).
+    bool witness_sweep(CrimeEvent& ev, EntityStore& entities, const Entity& perp,
+                       const CityGrid* grid, IRng& rng) const;
+    // 0x723E50, the racket crimes' (kinds 44..57) own weekly arm, run by
+    // 0x723DA0 @0x723DE0 ahead of 0x723FC0.
+    void racket_crime_weekly(CrimeEvent& c, const EntityStore& entities, JusticeWeekly& out) const;
     void court_pipeline(CrimeEvent& c, EntityStore& entities, IRng& rng,
                         JusticeWeekly& out);
     void fbi_weekly_plan(EntityStore& entities, std::vector<GangDef>* gangs,

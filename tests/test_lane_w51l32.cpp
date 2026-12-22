@@ -454,3 +454,17 @@ GOC_TEST(w51l32_order_bark_rows_match_the_call_sites) {
         EXPECT(!(row->issue.base == 8 && row->issue.count == 2));   // the ack is the street's
     }
 }
+
+// A car holds the nodes of its three slots at once (0x6A83D0). Every fill
+// level of the list, so each growth step is crossed: the later touches leave the first in place.
+GOC_TEST(sound_board_make_room_keeps_held_nodes_in_place) {
+    goc::game::SoundBoard b;
+    using Kind = goc::game::SoundNode::Kind;
+    for (std::uint32_t owner = 0; owner < 200; ++owner) {
+        if (owner % 3 == 1) (void)b.touch(Kind::Cell, owner, 0, 0, 0);
+        b.make_room(3);
+        goc::game::SoundNode* nd[3];
+        for (std::uint8_t k = 0; k < 3; ++k) nd[k] = &b.touch(Kind::Owner, owner, k, 0, 0);
+        for (std::uint8_t k = 0; k < 3; ++k) EXPECT(nd[k] == b.find(Kind::Owner, owner, k));
+    }
+}

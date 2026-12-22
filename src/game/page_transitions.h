@@ -22,7 +22,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <string>
+#include <vector>
 
 #include "present/fx/transition_fade.h"
 
@@ -31,6 +34,25 @@ struct InputFrame;
 }
 
 namespace goc::game {
+
+// Where a fade runs decides what the blocked UI thread does with the
+// input that arrives meanwhile and what else it stops (spec 1b-1c;
+// 0x765550 / 0x765760 DI mouse latch, 0x765000 key buffer, Win32 queue in the
+// front end, 0x729CB0 0x46FAD0 sim lock).
+struct FadeSite {
+    // In game with the cursor thread polling (0x62EED0, dword_7B3B7C == 0): a
+    // press inside the ramp is OR-latched and read once by the first
+    // post-fade 0x765760 at the post-fade pointer. False (0x738AA0 book
+    // fades set dword_7B3B7C = 1): no latch, a press + release is lost.
+    bool cursor_live = false;
+    // The game-view fade-in holds CriticalSection (0x729CB0 @0x729D36; the
+    // management window's draw 0x46FAD0 runs wholly inside it): no sim tick
+    // during the In phase.
+    bool sim_lock = false;
+    // The front end is Win32 controls: clicks / keys wait in the thread's
+    // queue and are dispatched after the ramp.
+    bool frontend = false;
+};
 
 class PageTransitions {
 public:
@@ -41,38 +63,116 @@ public:
     // eaten mid-fade, so this cannot normally happen; the action is never
     // lost).
     void begin(int out_step, std::function<void()> swap);
+    // A begin / begin_in that states its own site (0x738AA0 sets
+    // dword_7B3B7C = 1: the cursor thread is off for its fades). The site
+    // lives until the ramp ends.
+    void begin(int out_step, const FadeSite& site, std::function<void()> swap) {
+        const bool was_active = fade_.active();
+        begin(out_step, std::move(swap));
+        if (was_active) return;   // the defensive path ran the swap at once
+        site_ = site;
+        site_set_ = true;
+    }
+    void begin_in(int step, int hold_frames, const FadeSite& site) {
+        begin_in(step, hold_frames);
+        site_ = site;
+        site_set_ = true;
+    }
+    // The site in force: the one the transition stated, else `dflt`.
+    FadeSite site_or(const FadeSite& dflt) const { return site_set_ ? site_ : dflt; }
+    // A continuation run once when the CURRENT fade-in has converged
+    // (retail's synchronous chains inside 0x738AA0 / 0x72C570: the next step
+    // starts after the blocking 0x5CFD20 returns).
+    void after_in(std::function<void()> then) { then_ = std::move(then); }
+    std::function<void()> take_then() {
+        if (!then_ready_) return nullptr;
+        then_ready_ = false;
+        std::function<void()> t = std::move(then_);
+        then_ = nullptr;
+        return t;
+    }
     // A fade-IN alone (from idle or black): the boot's first page, the
     // at-black re-entry, the briefing's hard-cut slide change (retail
     // +0x11CC arm — 0x5CFD20 blanks to black first).
     void begin_in(int step, int hold_frames) {
         fade_.begin_in(step, hold_frames);
+        site_set_ = false;
+        // The page of the first In frame is drawn live (and becomes the
+        // frozen image); the previous frame belongs to the page that left.
+        if (hold_frames <= 0) snap_valid_ = false;
     }
 
-    // A fade owns the screen (input is eaten).
+    // A fade owns the screen.
     bool active() const { return fade_.active(); }
+    // The UI thread is inside a palette ramp (0x5D0030 / 0x5CFD20):
+    // phase Out or In only. Black and HoldIn are ordinary frames drawn at
+    // black (0x729CB0 arm counters), their input is live.
+    bool blocking() const {
+        return fade_.phase() == present::TransitionFade::Phase::Out ||
+               fade_.phase() == present::TransitionFade::Phase::In;
+    }
+    // The sim thread cannot enter CriticalSection: no tick.
+    bool sim_locked(const FadeSite& dflt) const {
+        return site_or(dflt).sim_lock &&
+               fade_.phase() == present::TransitionFade::Phase::In;
+    }
+    // The held image is what this frame shows - the page's tick /
+    // update / draw do not run (the UI thread is inside the ramp, 0x5D0030 /
+    // 0x5CFD20). False on the first In frame of a page drawn live and when a
+    // window resize left no image of this size.
+    bool frozen(std::size_t px_count) const {
+        return blocking() && snap_valid_ && snap_.size() == px_count * 4;
+    }
     // The fade-out completed: the frame driver runs the pending swap now.
     bool at_black() const { return fade_.at_black(); }
 
     // Frame driver, once per frame: advance the ramp.
-    void tick(double dt) { fade_.tick(dt); }
+    void tick(double dt) {
+        const bool was_in = fade_.phase() == present::TransitionFade::Phase::In;
+        fade_.tick(dt);
+        if (!fade_.active()) site_set_ = false;
+        if (was_in && !fade_.active() && then_) then_ready_ = true;
+    }
     // Frame driver, at black: hand over the deferred swap (empty when none
     // is pending); the caller runs it, honours a quit raised inside it,
     // re-stamps its frame clock (the swap may block for seconds), then arms
     // the fade-in with begin_in.
     std::function<void()> take_pending();
-    // Frame driver, after the tick: ★ buffered-click default (ledger2
-    // row 10) — the documented input-buffering deviation AT THE FADE SITE:
-    // retail fades BLOCKED the message pump, so a click landed mid-fade sat
-    // in the OS queue and the ARRIVED page's handler received it when the
-    // pump resumed. The recode ate it instead (~1.3 s of dead clicks per
-    // transition — round-8 P3, round-9 re-verified). Shipped middle path:
-    // the FIRST click landed while a fade owns the screen is buffered here
-    // and re-delivered on the first post-fade frame, so the arrived page's
-    // own hit-test resolves it at the buffered coordinates — one click, one
-    // delivery. Any further click during the same fade is dropped (a
-    // double-click cannot double-fire), and every OTHER input keeps the
-    // eaten semantics (ESC included). The fade look/timing is untouched.
-    void filter_input(platform::InputFrame& in);
+    // Frame driver, after the tick: input layer (replaces the
+    // buffered-click middle path). Retail's ramps BLOCK the UI thread, so
+    // while blocking() the frame's input never reaches the page; what the
+    // devices do meanwhile is delivered afterwards by the site's rule:
+    //  - in game, cursor thread live: presses are OR-latched (left / right
+    //    once each) and raised on the first free frame at the CURRENT pointer
+    //    (0x765760);
+    //  - in game, cursor frozen (0x738AA0): no latch (a press + release
+    //    inside the ramp is lost);
+    //  - front end: every click is queued with its own coordinates and
+    //    delivered one per free frame; clicks queued during a fade-OUT are
+    //    destroyed with the page the swap replaces (take_pending);
+    //  - keys: replayed in order on the first free frame while they fit the
+    //    10-item DI buffer (a tap = 2 events, 0x765000: an overflowed
+    //    read is lost whole), else dropped.
+    // Wheel / pan / pad do nothing during a blocking phase (the street does
+    // not run). Black and HoldIn frames pass input through. `dflt` is the
+    // site by app state; a site stated at begin wins.
+    void filter_input(platform::InputFrame& in, const FadeSite& dflt);
+    void filter_input(platform::InputFrame& in) { filter_input(in, FadeSite{}); }
+    // Present tail, page frame not blocked: remember the composed frame
+    // (pre-fade) - the image a following fade-out / fade-in holds still.
+    void remember(const std::uint8_t* rgba, std::size_t px_count);
+    // Present tail while blocking(): overwrite the composed frame with the
+    // held image. False (and the live frame stays) when none of this size
+    // exists - a window resize mid-fade.
+    bool freeze(std::uint8_t* rgba, std::size_t px_count) const;
+    // Present tail: the decision both ends of the frame tail share.
+    void present_prepare(std::uint8_t* rgba, std::size_t px_count) {
+        if (frozen(px_count)) {
+            freeze(rgba, px_count);
+        } else {
+            remember(rgba, px_count);
+        }
+    }
     // Present tail: the frame-tail ramp on the composed RGBA output (in
     // place; identity while idle).
     void apply(std::uint8_t* rgba, std::size_t px_count) const {
@@ -82,8 +182,24 @@ public:
 private:
     present::TransitionFade fade_;
     std::function<void()> pending_;   // page swap; runs once at black
-    bool click_pending_ = false;
-    float click_x_ = 0.0f, click_y_ = 0.0f;
+    struct ClickAt { float x, y; };
+    struct KeyEvt {
+        enum class Kind : std::uint8_t { Named, Escape, Enter, Space, Backspace, Text };
+        Kind kind;
+        std::uint8_t key = 0;   // platform::Key for Named
+        std::string text;       // Kind::Text
+    };
+    std::deque<ClickAt> fe_clicks_;   // front end: queued clicks, in order
+    bool latch_left_ = false;         // in game: OR-latched presses (0x765550)
+    bool latch_right_ = false;
+    std::vector<KeyEvt> keys_;        // buffered key events, in order
+    int key_events_ = 0;              // DI items so far (tap = 2)
+    std::vector<std::uint8_t> snap_;  // the held image (composed RGBA)
+    bool snap_valid_ = false;
+    FadeSite site_;
+    bool site_set_ = false;
+    std::function<void()> then_;      // after_in continuation
+    bool then_ready_ = false;
 };
 
 }  // namespace goc::game

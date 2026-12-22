@@ -80,10 +80,7 @@ const CrimeEvent* j2_find(const JusticeSystem& js, std::uint32_t serial) {
 // LAW2 re-stage (triage 50): the city's juror pool. 0x723FC0 case 4 seats 12 jurors from the
 // pool list city+0x27C (LABEL_31-LABEL_51) and, short of 12, drops the crime "couldn't arrest
 // anoyone" with the refund (LABEL_54); the recode no longer pads the bench with default
-// jurors. A live city always holds the pool; these set-ups get twelve civilians.
-void j2_jury_pool(EntityStore& ents) {
-    for (int i = 0; i < 12; ++i) j2_person(ents, 16, -1);
-}
+// jurors. A live city always holds the pool (the keepers); these set-ups rig twelve.
 
 }  // namespace
 
@@ -175,10 +172,10 @@ GOC_TEST(j2_police_walk_releases_before_the_crime_loop) {
     const std::size_t crook = j2_person(ents, 29, 0);
     j2_person(ents, 21, -1);   // a judge
     j2_person(ents, 22, -1);   // an attorney
-    j2_jury_pool(ents);
     ents.all_mutable()[crook].custody = true;
     ents.all_mutable()[crook].arrested = true;
     JusticeSystem js;
+    js.rig_juror_pool(12);   // The jury pool is the keepers (a live city holds them)
     CrimeEvent c = j2_crime(js, 26, CrimeState::Solved, 0);
     c.suspicion = 100;
     c.grace = 3;
@@ -209,10 +206,10 @@ GOC_TEST(j2_fbi_custody_walk_runs_before_its_crime_loop) {
     const std::size_t crook = j2_person(ents, 29, 0);
     j2_person(ents, 21, -1);
     j2_person(ents, 22, -1);
-    j2_jury_pool(ents);
     ents.all_mutable()[crook].custody = true;
     ents.all_mutable()[crook].arrested = true;
     JusticeSystem js;
+    js.rig_juror_pool(12);   // The jury pool is the keepers (a live city holds them)
     js.fbi_custody().push_back(j2_i1(crook));
     CrimeEvent c = j2_crime(js, 26, CrimeState::Solved, 1);
     c.suspicion = 100;
@@ -246,8 +243,8 @@ GOC_TEST(j2_fbi_detail_roll_solves_above_255) {
     for (const std::uint32_t v : {27u, 28u}) {
         EntityStore ents;
         const std::size_t crook = j2_person(ents, 29, 0);
-        j2_jury_pool(ents);
         JusticeSystem js;
+        js.rig_juror_pool(12);   // The jury pool is the keepers (a live city holds them)
         CrimeEvent c = j2_crime(js, 18, CrimeState::Pending, 1);
         c.suspicion = 100;
         c.grace = 3;

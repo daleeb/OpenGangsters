@@ -43,6 +43,7 @@ struct Out {
 
 struct In {
     std::span<const std::uint8_t> b;
+    std::uint32_t version = 3;   // the log's version (v1 / v2 order flags are u16)
     std::size_t at = 0;
     bool ok = true;
     template <class T>
@@ -94,7 +95,17 @@ void fb(A& a, bool& v) {
 template <class A>
 void io(A& a, core::Order& o) {
     fe(a, o.kind);
-    f(a, o.flags);
+    if constexpr (std::is_same_v<A, In>) {
+        if (a.version < 3) {   // A v1 / v2 log's flag word is a u16
+            std::uint16_t v16 = 0;
+            a.scalar(v16);
+            o.flags = v16;
+        } else {
+            f(a, o.flags);
+        }
+    } else {
+        f(a, o.flags);
+    }
     f(a, o.dest_col);
     f(a, o.dest_row);
     f(a, o.dest_sub_x);
@@ -135,7 +146,13 @@ template <class A> void io(A& a, KillMemberCmd& c) { f(a, c.unit); }
 template <class A> void io(A& a, GangCmd& c) { f(a, c.gang); }
 template <class A> void io(A& a, BribeOfficialCmd& c) { f(a, c.gang); fe(a, c.target); f(a, c.official_index1); }
 template <class A> void io(A& a, SetEvadeTaxCmd& c) { f(a, c.gang); fb(a, c.on); }
-template <class A> void io(A& a, SnitchBuyCmd& c) { f(a, c.gang); f(a, c.target); }
+template <class A> void io(A& a, SnitchBuyCmd& c) {   // (GOCL v2)
+    f(a, c.gang);
+    f(a, c.spy_entity);
+    f(a, c.mask);
+    f(a, c.price);
+    for (std::uint32_t& t : c.table) f(a, t);
+}
 template <class A> void io(A& a, SetPrisonerCursorCmd& c) { f(a, c.abduction); f(a, c.delta); }
 template <class A> void io(A& a, SetPrisonerActionCmd& c) { f(a, c.abduction); f(a, c.action); f(a, c.gang); }
 template <class A> void io(A& a, SetStanceCmd& c) { f(a, c.gang); f(a, c.rival); f(a, c.stance); }
@@ -154,6 +171,21 @@ template <class A> void io(A& a, SetTeamNameCmd& c) { f(a, c.unit); a.str(c.name
 template <class A> void io(A& a, SetCareerStampCmd& c) { f(a, c.stamp); }
 template <class A> void io(A& a, SetPlanningEnabledCmd& c) { fb(a, c.on); }
 template <class A> void io(A& a, CheatCashCmd& c) { f(a, c.gang); f(a, c.cash); }
+// GOCL v4: the street list, u32 count + u32 entity indices.
+template <class A> void men(A& a, std::vector<std::uint32_t>& v) {
+    std::uint32_t n = static_cast<std::uint32_t>(v.size());
+    a.scalar(n);
+    if constexpr (std::is_same_v<A, In>) {
+        if (!a.ok || (a.b.size() - a.at) / sizeof(std::uint32_t) < n) {
+            a.ok = false;
+            return;
+        }
+        v.assign(n, 0);
+    }
+    for (std::uint32_t& u : v) f(a, u);
+}
+template <class A> void io(A& a, StreetGroupCmd& c) { f(a, c.gang); men(a, c.men); io(a, c.order); }
+template <class A> void io(A& a, StreetStopCmd& c) { f(a, c.gang); men(a, c.men); }
 
 // Default-construct alternative `i` of the variant (the reader's switch).
 template <std::size_t I = 0>
@@ -170,7 +202,12 @@ bool emplace_index(CmdPayload& p, std::size_t i) {
 }
 
 constexpr std::uint32_t kMagic = 0x4C434F47u;   // "GOCL"
-constexpr std::uint32_t kVersion = 1;
+// Version 2: SnitchBuyCmd = {gang, spy_entity, mask, price, table[3]}. A version-1 log
+// still reads, unless it holds a SnitchBuy (its {gang, target} payload cannot be replayed).
+// Version 3: core::Order::flags is a u32 (retail's +0x0C dword); v1 / v2 read a u16.
+// Version 4 (teamsched round 8): the street verbs' group payloads
+// StreetGroupCmd / StreetStopCmd (appended to the variant; earlier indexes unchanged).
+constexpr std::uint32_t kVersion = 4;
 
 }  // namespace
 
@@ -199,13 +236,19 @@ CmdResult apply_record(SimCommands& sc, const CommandRecord& r) {
         case CmdId::ArmedMove:
         case CmdId::ArmedKill:
         case CmdId::ArmedAssault:
-        case CmdId::ArmedTail: GOC_APPLY(ArmedOrderCmd, issue_armed_order);
-        case CmdId::StopUnit: GOC_APPLY(StopUnitCmd, stop_unit);
+        case CmdId::ArmedTail:
+            // The group verb (GOCL v4); a per-man record replays as written.
+            if (const StreetGroupCmd* g = as<StreetGroupCmd>(r)) return sc.street_group_order(*g);
+            GOC_APPLY(ArmedOrderCmd, issue_armed_order);
+        case CmdId::StopUnit:
+            if (const StreetStopCmd* g = as<StreetStopCmd>(r)) return sc.street_stop(*g);
+            GOC_APPLY(StopUnitCmd, stop_unit);
         case CmdId::WatchCancelOrder: GOC_APPLY(StopUnitCmd, watch_cancel_order);
         case CmdId::WatchWaitContinue: GOC_APPLY(StopUnitCmd, watch_wait_continue);
         case CmdId::WatchLeaveVehicle: GOC_APPLY(StopUnitCmd, watch_leave_vehicle);
         case CmdId::WatchScatterMark: GOC_APPLY(StopUnitCmd, watch_scatter_mark);
         case CmdId::WatchScatterClear: GOC_APPLY(StopUnitCmd, watch_scatter_clear);
+        case CmdId::PayrollDismiss: GOC_APPLY(StopUnitCmd, payroll_dismiss);
         case CmdId::PlanRemove: GOC_APPLY(PlanRemoveCmd, plan_remove);
         case CmdId::PlanBookDup: GOC_APPLY(IssueOrderCmd, plan_book_dup);
         case CmdId::PlanGateBooked: GOC_APPLY(PlanRemoveCmd, plan_gate_booked);
@@ -231,7 +274,6 @@ CmdResult apply_record(SimCommands& sc, const CommandRecord& r) {
         case CmdId::RunForOffice: GOC_APPLY(GangCmd, run_for_office);
         case CmdId::WithdrawCampaign: GOC_APPLY(GangCmd, withdraw_campaign);
         case CmdId::SetEvadeTax: GOC_APPLY(SetEvadeTaxCmd, set_evade_tax);
-        case CmdId::Audit: GOC_APPLY(GangCmd, audit);
         case CmdId::SnitchBuy: GOC_APPLY(SnitchBuyCmd, snitch_buy);
         case CmdId::SetPrisonerAction: GOC_APPLY(SetPrisonerActionCmd, set_prisoner_action);
         case CmdId::SetPrisonerCursor: GOC_APPLY(SetPrisonerCursorCmd, set_prisoner_read_cursor);
@@ -343,7 +385,8 @@ bool deserialize(std::span<const std::uint8_t> bytes, CommandLog& out) {
     in.scalar(version);
     in.scalar(hash);
     in.scalar(n);
-    if (!in.ok || magic != kMagic || version != kVersion) return false;
+    if (!in.ok || magic != kMagic || version < 1 || version > kVersion) return false;
+    in.version = version;
     CommandLog log;
     log.start_hash = hash;
     for (std::uint64_t i = 0; i < n; ++i) {
@@ -354,6 +397,7 @@ bool deserialize(std::span<const std::uint8_t> bytes, CommandLog& out) {
         in.scalar(id);
         in.scalar(idx);
         if (!in.ok || !emplace_index(r.payload, idx)) return false;
+        if (version == 1 && std::holds_alternative<SnitchBuyCmd>(r.payload)) return false;   // gate
         r.id = static_cast<CmdId>(id);
         std::visit([&](auto& p) { io(in, p); }, r.payload);
         if (!in.ok) return false;

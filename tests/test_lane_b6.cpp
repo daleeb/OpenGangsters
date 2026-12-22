@@ -377,6 +377,15 @@ GOC_TEST(ai12_event21_boss_looks_on_a_death) {
     place(all[boss], f.col, f.row);
     place(all[f.cand], f.col + 2, f.row);
     all[f.cand].seen_cooldown.fill(0);
+    // Merge 195: 0x4C3DD0's idle arm (class 28 / 31 only) sends an orderless boss off the
+    // cell he is staged on, so the boss is given the order a boss standing there would hold: a Stand.
+    {
+        goc::core::Order st;
+        st.kind = OrderKind::Stand;
+        auto* bq = const_cast<goc::core::OrderQueue*>(w.orders().queue(boss));
+        EXPECT(bq != nullptr);
+        if (bq) bq->replace_current(st);
+    }
     const auto before = w.street_look_stats().event21;
     all[hood].alive = false;
     w.debug_run_ticks(2);

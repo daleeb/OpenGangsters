@@ -113,8 +113,10 @@ std::uint32_t s31_indoor_man(World& w, int g, int tag, bool allow_hq) {
     return 0;
 }
 
-// A class-29 hood of gang `g`, armed, his orders and walk cleared, stood at (c, r).
-std::size_t s31_hunter(World& w, int g, std::uint32_t not1, int c, int r) {
+// A class-29 hood of gang `g`, armed, his orders and walk cleared, stood at (c, r). A:
+// the Kill search runs on a head only (0x5DF4C0), so the hunter is re-made a class-28
+// head unless `head` is false.
+std::size_t s31_hunter(World& w, int g, std::uint32_t not1, int c, int r, bool head = true) {
     auto& all = s31_people(w);
     for (std::size_t i = 0; i < all.size(); ++i) {
         Entity& e = all[i];
@@ -128,6 +130,7 @@ std::size_t s31_hunter(World& w, int g, std::uint32_t not1, int c, int r) {
         e.sub_x = e.sub_y = 48;
         e.weapon = 9;   // a pistol: the Kill stays a Kill (0x4D6E40 ph0)
         e.firearms = 255;
+        if (head) e.raw_tag = 28;
         return i;
     }
     return all.size();
@@ -210,6 +213,43 @@ GOC_TEST(s31_sim10_unseen_far_man_indoors_is_searched_bar_to_bar) {
     std::printf("  after 400 ticks: %.1f cells from the bar (was %.1f), phase %d\n", d1, d0,
                 o ? static_cast<int>(o->phase()) : -1);
     EXPECT(d1 < d0);
+}
+
+// A (0x5DF4C0, default arm L171): the pursuit goal's switch on the holder's class
+// byte has no arm for a hood (29): a raw-29 holder of a Kill never searches (no point, no walk).
+GOC_TEST(w51_474_a_hood_holder_runs_no_kill_search) {
+    if (!s31_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = s31_scene1();
+    EXPECT(w.has_value());
+    if (!w) return;
+    w->scheduler().set_speed_level(0);
+    w->advance(w->scheduler().tick_seconds());
+    std::uint32_t t1 = s31_indoor_man(*w, 1, 26, true);
+    if (t1 == 0) t1 = s31_indoor_man(*w, 1, 29, true);
+    EXPECT(t1 != 0);
+    if (t1 == 0) return;
+    const Entity& tgt = w->entities().all()[t1 - 1];
+    int hc = -1, hr = -1;
+    for (int rad = 20; rad <= 40 && hc < 0; ++rad)
+        for (int dx = -rad; dx <= rad && hc < 0; ++dx) {
+            const int c = tgt.fine_col + dx, r = tgt.fine_row + rad;
+            if (c >= 0 && r >= 0 && w->movement().walkable(c, r)) { hc = c; hr = r; }
+        }
+    EXPECT(hc >= 0);
+    if (hc < 0) return;
+    const std::size_t att = s31_hunter(*w, 0, t1, hc, hr, false);
+    EXPECT(att < w->entities().all().size());
+    if (att >= w->entities().all().size()) return;
+    EXPECT_EQ(static_cast<int>(w->entities().all()[att].raw_tag), 29);
+    s31_kill(*w, att, t1);
+    for (int t = 0; t < 400; ++t) w->advance(w->scheduler().tick_seconds());
+    const Order* o = s31_live_kill(*w, att);
+    EXPECT(o != nullptr);
+    if (!o) return;
+    EXPECT_EQ(o->area.count(), 0);   // no search point was ever marked
+    const Entity& h = w->entities().all()[att];
+    EXPECT_EQ(static_cast<int>(h.fine_col), hc);
+    EXPECT_EQ(static_cast<int>(h.fine_row), hr);
 }
 
 namespace {

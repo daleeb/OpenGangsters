@@ -249,12 +249,16 @@ GOC_TEST(s21_judge_bribe_needs_a_defendant_of_the_gang) {
             if (other1 == 0 && all[i].raw_tag == 29 && all[i].gang >= 0 &&
                 all[i].gang != static_cast<int>(g))
                 other1 = i1;
-            if (jurors.size() < 12 && all[i].raw_tag == 16) jurors.push_back(i1);
         }
+        // The jury is 12 keepers' cells.
+        w->justice().set_grid(w->grid());
+        for (const std::uint32_t ref : w->justice().juror_pool())
+            if (jurors.size() < 12) jurors.push_back(ref);
         const std::uint32_t boss1 = w->designated_boss_index1(g);
         EXPECT(judge1 != 0 && da1 != 0 && other1 != 0 && boss1 != 0 && jurors.size() == 12);
         if (judge1 == 0 || da1 == 0 || other1 == 0 || boss1 == 0 || jurors.size() < 12) return;
-        for (const std::uint32_t j1 : jurors) all[j1 - 1].attitude_hostility[g] = 255;
+        for (const std::uint32_t j1 : jurors)
+            const_cast<goc::core::CityGrid*>(w->grid())->cells_mutable()[j1 - 1].occ_hostility[g] = 255;
         all[da1 - 1].attitude_hostility[g] = 255;
         goc::core::CrimeEvent c;
         c.serial = 999001;

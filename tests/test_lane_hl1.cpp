@@ -708,9 +708,13 @@ bool find_lit(const BookRig& r, int kind, bool with_person, int& fc, int& fr) {
     for (int y = 2; y < static_cast<int>(g.fine_height()) - 2; ++y)
         for (int x = 2; x < static_cast<int>(g.fine_width()) - 2; ++x) {
             if (!plane->test(x, y)) continue;
-            const std::size_t p =
-                goc::game::page_row_person(s, kind, g, r.world.entities().all(), x, y);
-            if ((p != SIZE_MAX) == with_person) {
+            // econ2 re-pin: Bribe's list also holds the tip-marked keepers
+            // and the city+0x44 orgs (0x5AB500's +0x2AC arm), so "no row" means no entry at all.
+            const goc::game::PageRow row =
+                goc::game::page_row_entry(s, kind, g, r.world.entities().all(), x, y);
+            const bool hit = with_person ? row.ent != SIZE_MAX
+                                         : row.ent == SIZE_MAX && row.place.place == 0;
+            if (hit) {
                 fc = x;
                 fr = y;
                 return true;
@@ -912,11 +916,24 @@ GOC_TEST(hl1_intimidate_person_or_territory) {
         std::printf("  no Intimidate row person at the start - skip\n");
         return;
     }
-    const std::size_t want = goc::game::page_row_person(r.st.strip_cover.sites, 0x13, g,
-                                                        r.world.entities().all(), fc, fr);
     click_cell(r, s, ps, ui::kBookMapRoofLevel, fc, fr);
+    // econ2 re-pin (squealers): the row table now also holds the lit shops' keepers (0x5AB500's
+    // 0x407A13(vt+0xA8)); a keeper on his own cell beats a man covering it from a part cell, so
+    // the pick is read against the row table at the cell the card reads (0x411F90: the first
+    // selected cell of the pressed cell and its footprint).
+    std::vector<std::uint8_t> sel;
+    goc::game::footprint_paint(g, r.world.economy() ? &r.world.economy()->state() : nullptr, fc,
+                               fr, true, sel);
+    const int fw = static_cast<int>(g.fine_width());
+    sel[static_cast<std::size_t>(fr) * fw + fc] = 1;
+    int rc = fc, rr = fr;
+    (void)ui::sel_first_0x411f90(sel, fw, rc, rr);
+    const goc::game::PageRow want = goc::game::page_row_entry(
+        r.st.strip_cover.sites, 0x13, g, r.world.entities().all(), rc, rr,
+        r.world.economy() ? &r.world.economy()->state() : nullptr);
     EXPECT(r.st.target_staged);
-    EXPECT(r.st.target_victim == want);
+    EXPECT(r.st.target_victim == want.ent);
+    EXPECT_EQ(static_cast<int>(r.st.target_place), static_cast<int>(want.place.place));
     // A second lit building in another block: a territory.
     const goc::game::SiteMask& plane = r.st.strip_cover.sites.intimidate;
     int sc = -1, sr = -1;

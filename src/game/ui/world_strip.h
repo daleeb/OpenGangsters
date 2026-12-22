@@ -214,6 +214,13 @@ public:
     // bit clears (op 0x800000), a clear bit sets (op 1); mask 0 clears
     // 0xFF8 (every layer bit 8..0x800).
     static unsigned toggle_layers(unsigned word, unsigned mask);
+    // (0x754960): the Rooftop's bit 8 (109, Lieutenant's Area) turns ON only when the local
+    // gang's +0x108 (its lieutenant count) is non-zero: with none, nothing happens (no window, no op, the
+    // bit stays clear); turning it OFF is always allowed.
+    static unsigned toggle_layers_rooftop(unsigned word, unsigned mask, bool no_lieutenants) {
+        if (mask == 8u && (word & 8u) == 0 && no_lieutenants) return word;
+        return toggle_layers(word, mask);
+    }
     // The view's vtable+0x78 Help.dat topic of a widget (1-based record
     // id, 0 = none): street 0x709220, rooftop 0x754800.
     static int help_topic(StripStyle s, int id);
@@ -235,9 +242,11 @@ public:
     // no close box). The tooltips (the window manager's hit walk) stay.
     bool locked = false;
 
-private:
+    // GAPBOOK: public for the frame driver's help-mode press on the other windows (0x7368C0).
     bool help_armed() const { return help_mode_ && *help_mode_; }
     void open_help(int topic);
+
+private:
     void draw_face(present::Framebuffer& out, int S, int id) const;
     void draw_grey(present::Framebuffer& out, int S, int id) const;
     void draw_help(present::Framebuffer& out, int S) const;

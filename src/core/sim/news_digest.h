@@ -26,19 +26,12 @@
 namespace goc::core {
 
 class World;
+struct Entity;
 
 // The week's derived story facts.
 struct NewsDigest {
     // Deaths during the last completed week (the corpse-count delta).
     int deaths = 0;
-    // Secondary photos (rec +0x146 grid): the entity IDS of the
-    // week's NEW dead, diffed from the previous rollover's corpse set (up to
-    // 8 — the retail mgmt+0x3C14 slot count; the retail WRITER of those
-    // slots is un-RE'd, spec B.6#1 — this casualty roundup is the recode's
-    // documented producer). A load's first paper shows the toll count
-    // without photos (the pre-load week's identities are not
-    // reconstructible — the documented one-week face undercount).
-    std::vector<std::uint32_t> dead_faces;
     // A gang mayor took office since the previous rollover. A session build
     // or load takes the seated gang mayor into the snapshot, so
     // he is not reported as new at the first rollover after it.
@@ -61,7 +54,9 @@ struct NewsDigest {
 
 class NewsDigestFeed {
 public:
-    // Dead persons currently in the store.
+    // A man who died: lying dead, or a deleted body's tombstone with the died mark.
+    static bool is_dead(const Entity& e);
+    // Dead persons currently in the store (is_dead).
     static int dead_count(const World& w);
     // The deaths baseline for a just-loaded / just-built world: the corpse
     // count as it stood at the timeline's last completed rollover.
@@ -113,7 +108,6 @@ private:
 
     NewsDigest digest_;
     int prev_dead_ = -1;   // -1 = never based (a feed that was not rebased)
-    std::vector<std::uint32_t> prev_dead_ids_;
     int prev_mayor_ = -1;
     bool prev_race_ = false;
     std::uint8_t prev_camp_ = 0;

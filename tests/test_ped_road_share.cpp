@@ -452,7 +452,13 @@ GOC_TEST(vehicle_census_scene1) {
     // pin: the lanes hold section 14's stock and nothing else. Retail
     // Scene1 keeps 111 of the 150 (sec. 8 names the other 39); the old
     // top-up gave 587.
-    EXPECT_EQ(w->traffic().vehicle_count(), 151u);
+    // 0x450F80's trim (T = 111) leaves 59 vans + 52 cars + the s15 sedan.
+    // r18 re-stage: the gang cars ride the same mover (0x663EF0 -> 0x6D7AD0).
+    // r20 re-stage: so do the police cars since r19 (0x663EF0 L148 the backup squads' cars via
+    // 0x56CD30 -> 0x743CD0, L149 the raid details' cars via 0x4F3C80 -> 0x5815B0); Scene1 holds 18.
+    EXPECT_EQ(w->traffic().vehicle_count() -
+                  (w->traffic().gang_car_count() + w->traffic().police_car_count()),
+              112u);
     EXPECT_EQ(by_src13[goc::core::TrafficSystem::kAmbientSource] - gang13, 0);
     long standing = 0;
     for (const auto& e : w->entities().all())

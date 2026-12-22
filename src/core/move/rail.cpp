@@ -41,27 +41,20 @@ inline std::int8_t tram_dir_for(bool vertical, int rail) {
     return rail == 24 ? -1 : 1;
 }
 
-// The boulevard median lines (0x53A520 line records): fine rows carrying an
-// E-W median (shape 37) and fine columns carrying a N-S median (38),
-// ascending — rank = the authored +388 line byte. A line is a row/column
-// whose median covers at least a quarter of the map (stock ~150/200).
+// The tram lines (0x53A520): E-W line i at fine row 5 * rec + 2 of the avenue
+// row record city+1072+68i (L102, L272), N-S line i at fine column 5 * rec + 2
+// of city+800+68i (L463, L502); the authored +388 line byte is the record index
+// (L119 / L417 / L480 / L530). Records, not inferred median shapes.
+// Index i = record i; an unset record (-1, a generated city's missing avenue)
+// stays -1 so the indices keep the record order.
 void median_lines(const CityGrid& grid, std::vector<int>& rows,
                   std::vector<int>& cols) {
-    const int FW = static_cast<int>(grid.fine_width());
-    const int FH = static_cast<int>(grid.fine_height());
-    std::vector<int> rc(static_cast<std::size_t>(FH), 0);
-    std::vector<int> cc(static_cast<std::size_t>(FW), 0);
-    for (const Cell& c : grid.cells()) {
-        if (c.type != 0) continue;
-        if (c.shape == 37) ++rc[c.fine_row];
-        else if (c.shape == 38) ++cc[c.fine_col];
+    rows.assign(4, -1);
+    cols.assign(4, -1);
+    for (int i = 0; i < 4; ++i) {
+        if (grid.avenue_row(i) >= 0) rows[static_cast<std::size_t>(i)] = 5 * grid.avenue_row(i) + 2;
+        if (grid.avenue_col(i) >= 0) cols[static_cast<std::size_t>(i)] = 5 * grid.avenue_col(i) + 2;
     }
-    rows.clear();
-    cols.clear();
-    for (int r = 0; r < FH; ++r)
-        if (4 * rc[static_cast<std::size_t>(r)] >= FW) rows.push_back(r);
-    for (int c = 0; c < FW; ++c)
-        if (4 * cc[static_cast<std::size_t>(c)] >= FH) cols.push_back(c);
 }
 
 // The tag-7 overlay lane: dominant ground_overlay fine column + its row
@@ -183,12 +176,14 @@ std::size_t RailSystem::spawn_stock(EntityStore& entities,
         const int W = static_cast<int>(grid.width());
         const int H = static_cast<int>(grid.height());
         for (std::size_t L = 0; L < rows.size() && L < 4; ++L) {
+            if (rows[L] < 0) continue;
             for (int k = 0; k < kTramsPerRail; ++k)
                 add_unit(8, W / 2 + k * W, rows[L], 48, 72, 7, tram_facing(false));
             for (int k = 0; k < kTramsPerRail; ++k)
                 add_unit(8, W / 2 + k * W, rows[L], 48, 24, 7, tram_facing(false));
         }
         for (std::size_t L = 0; L < cols.size() && L < 4; ++L) {
+            if (cols[L] < 0) continue;
             for (int k = 0; k < kTramsPerRail; ++k)
                 add_unit(8, cols[L], H / 2 + k * H, 24, 48, 7, tram_facing(true));
             for (int k = 0; k < kTramsPerRail; ++k)
@@ -261,7 +256,7 @@ void RailSystem::resolve_line(const CityGrid& grid) {
 //   southbound: stop = 66*(n-4) + 480*sr; brake = stop - (rand&31) - 616
 //   northbound: stop = -66n + 480*sr + 744; brake = stop + (rand&31) + 616
 // No terminal on the line (degenerate): the run never brakes (arrived set).
-void RailSystem::set_run_words(bool south) {
+void RailSystem::set_run_words(bool south, int jitter) {
     const int n = train_.n_carriages;
     if (train_.station_row < 0) {
         train_.stop_v = 0;
@@ -273,11 +268,11 @@ void RailSystem::set_run_words(bool south) {
     if (south) {
         train_.stop_v = 66 * (n - 4) + base;
         train_.brake_v =
-            train_.stop_v - static_cast<int>(draw() & 0x1Fu) - kBrakeLead;
+            train_.stop_v - jitter - kBrakeLead;
     } else {
         train_.stop_v = -66 * n + base + 744;
         train_.brake_v =
-            train_.stop_v + static_cast<int>(draw() & 0x1Fu) + kBrakeLead;
+            train_.stop_v + jitter + kBrakeLead;
     }
 }
 
@@ -293,16 +288,17 @@ int RailSystem::frame_count(int sprite_row, int detail, int facing) {
 // 0x52B680(a2): state 2 at speed 8, ramps 60, not arrived, rand(0x20)%3+2
 // carriages; a2=1 -> row 0 sub 0 southbound (facing 0), a2=0 -> row 5H-1
 // sub 94 northbound (facing 5); sub_x 48 on the rail column.
-void RailSystem::start_run(EntityStore& entities, bool south) {
+void RailSystem::start_run(EntityStore& entities, bool south, IRng* rng) {
     auto& ents = entities.all_mutable();
     train_.state = kRun;
     train_.speed = kTrainTopSpeed;
     train_.ramp = 60;
     train_.arrived = 0;
     train_.dwell = 0;
-    train_.n_carriages = static_cast<std::uint8_t>(draw() % 3u + 2u);
+    const auto next = [&] { return rng ? rng->next_u32() : draw(); };
+    train_.n_carriages = static_cast<std::uint8_t>(next() % 3u + 2u);
     train_.dir = south ? 1 : -1;
-    set_run_words(south);
+    set_run_words(south, static_cast<int>(next() & 31u));
     ++train_runs_;
     if (train_.entity_index1 == 0 || train_.entity_index1 > ents.size()) return;
     Entity& head = ents[train_.entity_index1 - 1];
@@ -352,10 +348,10 @@ void RailSystem::bind(EntityStore& entities, const CityGrid& grid,
             ++fleet_k;
             resolve_tram_run(t, e, grid);
             if (t.valid && el_lines.empty()) {
-                // Generated fleet: the line byte = the boulevard's rank.
+                // Generated fleet: the line byte = the avenue record index (0x53A520 L119).
                 const auto& ls = t.vertical ? line_cols : line_rows;
                 for (std::size_t r = 0; r < ls.size(); ++r)
-                    if (ls[r] == t.fixed) t.line = static_cast<std::uint8_t>(r);
+                    if (ls[r] >= 0 && ls[r] == t.fixed) t.line = static_cast<std::uint8_t>(r);
             }
             t.dir = t.valid ? tram_dir_for(t.vertical, t.rail) : 0;
             // A: the authored +0x4A byte (stock: 0; 0x60FCA0 L39 for a generated fleet).
@@ -411,8 +407,13 @@ void RailSystem::bind(EntityStore& entities, const CityGrid& grid,
             train_.ramp = 60;
             train_.arrived = 0;
             train_.dir = 1;
-            train_.n_carriages = static_cast<std::uint8_t>(draw() % 3u + 2u);
-            if (train_.valid) set_run_words(true);
+            if (grid.train_count() > 0) {
+                train_.n_carriages = static_cast<std::uint8_t>(grid.train_count());
+                if (train_.valid) set_run_words(true, grid.train_jitter());
+            } else {
+                train_.n_carriages = static_cast<std::uint8_t>(draw() % 3u + 2u);
+                if (train_.valid) set_run_words(true, static_cast<int>(draw() & 31u));
+            }
         }
     }
     if (!rng_seeded_) {
@@ -523,7 +524,7 @@ void RailSystem::tick_tram(Tram& t, std::vector<Entity>& ents) {
 }
 
 // The viaduct train, one tick — 0x52B940 in its own order.
-void RailSystem::tick_train(EntityStore& entities) {
+void RailSystem::tick_train(EntityStore& entities, IRng* rng) {
     auto& ents = entities.all_mutable();
     const std::size_t mi = train_.entity_index1 - 1;
     if (mi >= ents.size()) return;
@@ -632,7 +633,7 @@ void RailSystem::tick_train(EntityStore& entities) {
             const int n = frame_count(c.sprite_row, c.detail, c.facing);
             c.frame = static_cast<std::uint8_t>(
                 static_cast<std::uint8_t>(c.frame + 1) % n);
-            flicker_step(train_.car_flags54[k], [this]() { return flicker_draw(); });
+            flicker_step(train_.car_flags54[k], [&] { return rng ? rng->next_u32() : flicker_draw(); });
         }
         if (k < train_.car_flags54.size())
             c.bob = static_cast<std::uint8_t>(train_.car_flags54[k] & 1u);
@@ -657,7 +658,7 @@ void RailSystem::tick_train(EntityStore& entities) {
     // through-run from a random edge (rand(0x1D) & 1).
     const bool head_on_map = nrow >= 0 && nrow < fine_h_;
     if (row_changed && !head_on_map && train_.arrived && !car_on_map)
-        start_run(entities, (draw() & 1u) != 0);
+        start_run(entities, ((rng ? rng->next_u32() : draw()) & 1u) != 0, rng);
     // The head's frame from its final pose (0x52B940,
     // @0x52BD7E-@0x52BDDA): v = 96*row + sub, n = part count; southbound
     // (v / 6) % n, northbound n - ((v / 6) % n) - 1, the byte stored raw (off
@@ -670,8 +671,37 @@ void RailSystem::tick_train(EntityStore& entities) {
     }
 }
 
-void RailSystem::tick(EntityStore& entities, const CityGrid& grid,
-                      int tick_scale) {
+void RailSystem::scenario_start(int count, IRng& rng) {
+    if (!train_.entity_index1 || count < 1 || count > 4) return;
+    // 0x450F80: the ctor 0x52B230 draws an initial
+    // 20/1C/1C before vt+20 replaces those words. Keep the loaded count
+    // and re-target the actual station via 0x52B820, one more 1C.
+    for (int i = 0; i < 3; ++i) (void)rng.next_u32();
+    train_.n_carriages = static_cast<std::uint8_t>(count);
+    set_run_words(true, static_cast<int>(rng.next_u32() & 31u));
+}
+
+void RailSystem::step_train(EntityStore& entities, const CityGrid& grid, IRng* rng) {
+    // 0x663EF0: one +218 vt+38 per accepted tick if city[183]
+    // is not the off-map width sentinel. 52B940 has no speed multiplier.
+    if (!train_.entity_index1) return;
+    if (!train_.valid) resolve_line(grid);
+    if (!train_.valid) return;
+    tick_train(entities, rng);
+    // 52B8C0: the head tests motion *after* a possible restart.
+    if (train_.state != 0 && train_.speed != 0)
+        flicker_step(train_.flags54, [&] { return rng ? rng->next_u32() : flicker_draw(); });
+    auto& ents = entities.all_mutable();
+    if (train_.entity_index1 - 1 < ents.size())
+        ents[train_.entity_index1 - 1].bob = static_cast<std::uint8_t>(train_.flags54 & 1u);
+}
+
+void RailSystem::tick(EntityStore& entities, const CityGrid& grid, int tick_scale) {
+    step_train(entities, grid, nullptr);
+    step_trams(entities, grid, tick_scale);
+}
+
+void RailSystem::step_trams(EntityStore& entities, const CityGrid& grid, int tick_scale) {
     auto& ents = entities.all_mutable();
     const int scale = std::max(1, tick_scale);
     for (Tram& t : trams_) {
@@ -680,23 +710,9 @@ void RailSystem::tick(EntityStore& entities, const CityGrid& grid,
         resolve_tram_run(t, ents[t.entity_index], grid);
         if (t.valid && t.dir == 0) t.dir = tram_dir_for(t.vertical, t.rail);
     }
-    if (train_.entity_index1 != 0 && !train_.valid) resolve_line(grid);
-    // Small-family cadence: `scale` retail ticks, each a full pass.
-    for (int s = 0; s < scale; ++s) {
+    for (int s = 0; s < scale; ++s)
         for (Tram& t : trams_)
             if (t.valid && t.entity_index < ents.size()) tick_tram(t, ents);
-        if (train_.entity_index1 != 0 && train_.valid) {
-            tick_train(entities);
-            // 0x52B8C0 after the 0x52B940 step - while the train
-            // moves (+0x174 state && +0x172 speed): a set bit 7 clears; else
-            // bit 7 := rand & 1 and bit 0 := (rand & 7) == 0 (the iso bob).
-            if (train_.state != 0 && train_.speed != 0)
-                flicker_step(train_.flags54, [this]() { return flicker_draw(); });
-            if (train_.entity_index1 - 1 < ents.size())
-                ents[train_.entity_index1 - 1].bob =
-                    static_cast<std::uint8_t>(train_.flags54 & 1u);
-        }
-    }
 }
 
 }  // namespace goc::core

@@ -280,3 +280,23 @@ GOC_TEST(regrade41_plan_assign_refuses_and_keeps_plan) {
     EXPECT_EQ(w->lawyer_order_refusal(static_cast<std::size_t>(hg), OrderKind::Raid),
               kRefusalNotEnoughTime);
 }
+
+// 0x412BE0 groups the cells in one block for travel.
+// 0x5679E0 still charges every selected cell, including byte boundaries.
+GOC_TEST(regrade41_extort_sparse_selection_keeps_every_cell) {
+    OrderTimeEnv env;
+    Order o = make(OrderKind::ExtortBusiness);
+    o.area.resize(200, 160);
+    o.area.set(7, 0);
+    o.area.set(8, 0);
+    EXPECT_EQ(order_time_cost(o, 5, 0, false, env), 2 * 260 + 200);
+    o.area.clear_all();
+    o.area.set(199, 159);
+    EXPECT_EQ(order_time_cost(o, 199, 159, false, env), 260 + 200);
+    // A non-byte-aligned record spans two rows within one byte.
+    o.area.resize(7, 2);
+    o.area.set(0, 0);
+    o.area.set(0, 1);
+    o.area.set(1, 1);
+    EXPECT_EQ(order_time_cost(o, 0, 0, false, env), 3 * 260 + 200);
+}

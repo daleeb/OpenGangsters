@@ -11,11 +11,13 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "assets/spr/spr.h"
 #include "game/app_assets.h"
 #include "game/ui/book_layout.h"
 #include "game/ui/page_space.h"
+#include "game/ui/tip_surface.h"
 #include "present/views/iso_view.h"
 
 namespace goc::game::ui::book {
@@ -49,9 +51,10 @@ void draw_digits(present::Framebuffer& out, const assets::SpriteBank& bank,
 // U17: moved here from gang_page for every book tip; a newline is
 // a hard break (the roster tab's two-line text, 0x58EFD0), each paragraph
 // wrapped on its own and counted against the same two lines.
-void draw_tip_surface(present::Framebuffer& out, const SprFont& f,
-                      const assets::Palette& pal, int x, int y,
-                      const std::string& text, float s);
+// The function now lives in game/ui/tip_surface.h (namespace ui);
+// callers inside ui::book find it unqualified. So do the measure and its layout.
+using ui::TipLayout;
+using ui::tip_measure;
 
 class BookPaint {
 public:
@@ -93,6 +96,9 @@ public:
     int text_dy() const;   // the rung's text-widget y bias (0x6298E0)
     void text(int x, int y, const std::string& t, assets::Rgba ink) const;
     void textB(const B& b, const std::string& t, assets::Rgba ink) const;
+    // A record text row (0x6298E0 / 0x6AECD0): greedy wrap at the record's width (w6 on the
+    // 640 rung, w8 on the 800 one), no truncation, lines at the rung's step (15 / 21).
+    void text_box(const B& b, int w6, int w8, const std::string& t, assets::Rgba ink) const;
 };
 
 }  // namespace goc::game::ui::book

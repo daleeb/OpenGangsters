@@ -33,6 +33,21 @@
 
 namespace goc::core {
 
+// Execution state belonging to the order underneath a temporary walk,
+// Stop and return walk. The actor's controls, zone, markers and animation
+// remain live. The old path and its cursor belong to the interrupted goal.
+struct InterruptedWalk {
+    MovementSystem::State walk;
+    std::uint16_t chase_col{}, chase_row{}, wait_ticks{}, hold_ticks{}, copy_col{}, copy_row{}, gather_col{}, gather_row{};
+    std::uint8_t phase{}, gate_state{}, copy_range{};
+    std::int16_t stop12_count{};
+    std::uint32_t stop12_target1{}, copy_target1{};
+    bool leg_active{}, stop12{}, stop12_hold{}, stop12_crew{}, copy_walk{}, gather_stop{};
+    bool squad_started = false;
+    // v296 sub-cell bytes of the copied / gathered walk ends (0x4E2240).
+    std::int8_t copy_sx = 48, copy_sy = 48, gather_sx = 48, gather_sy = 48;
+};
+
 // World-side business operations the executors trigger (SetUpBusiness
 // converts fronts / builds on lots — install lives on the World because it
 // touches EconState NumberPresent bookkeeping and the churn machinery).
@@ -70,7 +85,17 @@ struct PoliticsState {
     std::array<bool, 4> campaigning{};           // RunForOffice active
     std::array<std::int64_t, 4> campaign_spend{};
     std::array<bool, 4> straight{};              // GoStraight mode
-    int mayor_gang = -1;                         // election winner (-1 none)
+    int mayor_gang = -1;   // latest gang winner for news and legacy saves
+    // 0x4BD310 sets only the winning command's +1228.
+    std::uint8_t mayor_flags = 0;
+    bool has_mayor(std::size_t gang) const {
+        return (mayor_gang >= 0 && static_cast<std::size_t>(mayor_gang) == gang) ||
+               (gang < 4 && (mayor_flags & (1u << gang)) != 0);
+    }
+    void elect_gang(int gang) {
+        if (gang >= 0 && gang < 4) mayor_flags |= static_cast<std::uint8_t>(1u << gang);
+        mayor_gang = gang;
+    }
     // The lawyer's employed-police book (gang+0x48C lawyer +0xD8
     // officers count — the FBI corruption-purge story gates on the four
     // gangs' books exceeding 100, 0x59B9C0). One Employ Police purchase
@@ -142,6 +167,15 @@ struct NewspaperOrg {
     std::int16_t office_col = -1, office_row = -1;
     std::array<std::uint8_t, 4> hostility{128, 128, 128, 128};
     std::array<std::uint8_t, 4> fear{128, 128, 128, 128};
+    // (2) (lane econ2): the rest of the org's M base the Bribe roll 0x4DD6A0 reads and
+    // writes. crime = +0x20[g] (0x5A4380; the fail arm files the crime when it is over 200): a
+    // stock org's stream bytes +22..25 or 0x702710 (vt+0x78 =
+    // 0x7029B0) on the generated org before its move to the office. bribed = +0x24 bits
+    // 16..19 (vt+0x34 = 0x5A3B50 @0x4DD72A); tip_marks = +0x24 bits 20..23 (0x5A4780 after the
+    // fail arm's filing). GOCS v226 tail.
+    std::array<std::uint8_t, 4> crime{};
+    std::uint8_t bribed = 0;
+    std::uint8_t tip_marks = 0;
 };
 
 inline constexpr bool is_gun_code(std::uint8_t w) {
@@ -241,10 +275,16 @@ struct OrderWorldContext {
     std::vector<std::int32_t>* armories = nullptr;
     // (1): the city+0x44 newspaper orgs (kind-139 buy bonus); optional.
     std::vector<NewspaperOrg>* newspaper_orgs = nullptr;
+    // (2) (lane econ2): org `oi` still on city+0x44 -> true and its own cell +0x3E /
+    // +0x3F (the 0x4D0060 ph0 dest). Unset or false: the order's target is gone.
+    std::function<bool(std::size_t oi, int& col, int& row)> newspaper_org_home;
     // The current week (Recruit join stamps); optional.
     const std::uint32_t* week = nullptr;
     // Justice pipeline (crime filing + arrests); optional.
     class JusticeSystem* justice = nullptr;
+    // C: the police department's squad objects (A), for 0x4E02E0's class 17 /
+    // 18 arms (the squad's +0xA4 member count); optional.
+    const class PoliceSquads* police_squads = nullptr;
     // Politics state (bribes/tax/elections/go-straight); optional.
     PoliticsState* politics = nullptr;
     // Mayor-org sentiment channels (Donate relief writer); optional.
@@ -266,6 +306,9 @@ struct OrderWorldContext {
     // Driver-based vehicle model (ai_Person_BeginTravel 0x4BFE00): far
     // travel legs stage a garage-car journey instead of walking; optional.
     class DrivingSystem* driving = nullptr;
+    // 0x568CF0 replaces the whole held goal chain, including the movement leg.
+    MovementSystem* boarding_movement = nullptr;
+    IRng* boarding_rng = nullptr;
     // Sim event counters + "[sim]" lines (observability); optional.
     struct SimTelemetry* telemetry = nullptr;
     // Each gang's leader, entity index + 1 (0 = none): retail's class-30 command
@@ -281,10 +324,14 @@ struct OrderWorldContext {
     // S23: each gang's +0x27C people up for recruitment (entity index + 1). An AI
     // gang's Recruit order appends to it (0x4CF0A0); optional.
     std::array<std::vector<std::uint32_t>, 4>* recruit_lists = nullptr;
+    // GAPBOOK: the accepted targeted offers for 0x4D0010 (World::recruit_wage_reports_).
+    std::array<std::vector<std::uint32_t>, 4>* recruit_wage_reports = nullptr;
     // S26: the city's reserve city+0x124; a listed man leaves it (0x4CF0A0).
     std::vector<std::uint32_t>* reserve_list = nullptr;
     // S34: the door points (0x607530, CivilianDirector::gang_door) the Collect walks to.
     const class CivilianDirector* civilians = nullptr;
+    // The musters, for the shared person slot +0x68 (MeetingSystem::leave_522570).
+    class MeetingSystem* meetings = nullptr;
     // 0x4C6A10 (thunk 0x403F44), is an officer watching that point
     // (World::look_police_watch_at); optional.
     std::function<bool(std::size_t, int, int, int, int)> police_watch_at;
@@ -296,12 +343,110 @@ struct OrderWorldContext {
     // holds its CrimeTime[41] wait), kBribeRefused ("%s order failed.", the done bit).
     static constexpr int kBribeEnded = 0, kBribeAccepted = 1, kBribeRefused = 2;
     std::function<int(std::size_t, const Order&)> official_bribe;
+    // D: a policeman's vt+0xA8 (constable 0x51B5C0 / agent 0x429A30 through the +0x88
+    // squad / detail; the squad's 0x74AB40, the detail's 0x5874F0), target then attacker (entity
+    // indices): World::police_answer_assault. 0 no fight, 2 the squad turns on him. Police never
+    // take goal 13. Unset (a bare OrderSystem): 0.
+    std::function<int(std::size_t, std::size_t)> police_answer_assault;
     // The Die's gun destruction (0x6F84B0 0x496FF0), the entity
     // index of the man dying (World::die_weapon); optional.
     std::function<void(std::size_t)> die_weapon;
+    // Lane GAPMISC: the specialists' Die, accountant 0x4C0150 (class 26) / lawyer 0x75EF50
+    // (class 27), before their HoodBase_die (thunk 0x404881); the entity index (World::staff_die).
+    std::function<void(std::size_t)> staff_die;
     // 0x496FF0 makes a class-16 corpse walker of the fallen lieutenant. The store
     // grows at the tick boundary (World drains the requests), the corpse's own Die follows there.
     std::function<void(std::size_t)> spawn_corpse;
+    // (lane police2): the consenting squad head's 0x74A090 investigation drop
+    // (lawyer index, head index; World::employ_police_drop) and the squad's +0x98 men (head index
+    // -> entity index + 1, append order; World's PoliceSquads). Optional.
+    std::function<void(std::size_t, std::size_t)> employ_police_drop;
+    std::function<std::vector<std::uint32_t>(std::size_t)> police_squad_members;
+    // 4A / the person's vt+0x14C (0x6F7360 for a hood, 0x4C8520 for a head;
+    // World::look_engage); optional (fixtures without a World fall back to the 0x6F7360 gun
+    // gate on the man himself).
+    std::function<void(std::size_t, std::uint32_t)> person_engage;
+    // vt+0x5C(sender, code) of a person (World::person_message: victim index, sender
+    // index, code); optional (a fixture without a World falls back to the base arm).
+    std::function<void(std::size_t, std::size_t, std::uint8_t)> person_message;
+    // (lane gaps1to1 r3): a gang man's shoot-goal pick 0x6F76B0(a2) (thunk
+    // 0x404EB2; World::shoot_pick_6F76B0: shooter index, target index + 1 or 0 -> index + 1 or 0)
+    // and his vt+0x44 sight test (0x6F6660 / 0x4DCC10; World::street_look_valid). Optional: a rig
+    // without them keeps the goal's old end on a lost target.
+    std::function<std::uint32_t(std::size_t, std::uint32_t)> shoot_pick;
+    std::function<bool(std::size_t, std::size_t)> shoot_sight;
+    // left187: the gang's +0x1FC premises list in list order (World::ai_premises_view: the
+    // 0x6E0890 column-major scan, then the installs since); optional (a rig without it walks the
+    // owned premises in cell order).
+    std::function<std::vector<const Cell*>(int)> premises_list;
+    // 0x4C3DD0: same live posted managers as the gang list walk.
+    std::function<const std::vector<std::size_t>*()> runner_cells;
+    std::function<void()> runner_installed;
+    // (lane teamsched): 0x495770's rows part (World::team_handback; the man, the ending
+    // order) and the waiting Guard's +0x179 (World::team_poke). Optional.
+    std::function<void(std::size_t, const Order&)> team_handback;
+    std::function<void(std::size_t)> team_poke;
+    // (round 12): the man's +0xB8 bit 0, a row man of a team's schedule
+    // (World::team_row_man). Optional: unset = no man is one.
+    std::function<bool(std::size_t)> team_row_man;
+    // (lane squads r6): the person's vt+0x88 0x5DD630(r, mask, code, now)
+    // from the order executors (the crime execs' code 0xA, immediate, mask 2), sender = entity
+    // index (World::police_broadcast). Optional.
+    std::function<void(std::size_t, int, unsigned, std::uint8_t, bool)> area_broadcast;
+    // (lane gapsp3): 0x5DB940 L350's vt+0x88(5, 2, 21, 0) from the dying man, entity
+    // index (World::die_stimulus_5db940). Optional.
+    std::function<void(std::size_t)> die_stimulus;
+    // Round 8 (FG.17): 0x6F9BA0's re-make of a boss-less kidnapped hood
+    // (World::kidnap_reclass_hood); the new class (28 / 31), or 0 when he is not re-made.
+    std::function<int(std::size_t)> kidnap_reclass_hood;
+    // Round 21: the Export order's phase 2 on gang g's truck (store index + 1):
+    // +0x54 &= ~4, 0x618C50, then 0x41FD70 on the ledger (World::export_unload_41FD70); true while
+    // an item still names it.
+    std::function<bool(int, std::uint32_t)> export_unload;
+    // Lane trucks: the Export order's phase 1 tail on the truck (store index + 1) for the man
+    // (entity index): +0x54 |= 4, then vt+0xE8 = 0x4C5940 to (col, row) (World::export_board_4C5940).
+    std::function<void(std::size_t, std::uint32_t, std::uint16_t, std::uint16_t)> export_board;
+    // Lane squads r10 (0x747080, the investigation squad's kind-33 tick): the squad's case (+0xC0,
+    // the police docket's crime): its Pos (+0, +4) and the homes (+0x3E / +0x3F) of the persons of
+    // its +0x18 / +0x1C list; false = no case (World::police_squad_case). The 0x408C33 = 0x609CF0
+    // gate on a point (its own draw, World::police_site_gate). The squad's vt+0xD0 0x744FE0 over
+    // its +0x98 men (World::police_squad_men_idle; the escort's station test, 0x746950 case 3).
+    // Optional.
+    struct PoliceCase {
+        int col = 0, row = 0;
+        std::vector<std::pair<int, int>> witness_homes;
+    };
+    std::function<bool(std::size_t, PoliceCase&)> police_case;
+    std::function<bool(int, int)> police_site_gate;
+    std::function<bool(std::size_t)> police_men_idle;
+    // Lane squads r12: the squad's move 0x744A70 / 0x40131B on a head with a car (0x576B30's
+    // +0xB8): true when the car goal was started (World::police_squad_ride_start: 0x4BFE00's gate,
+    // the head's ride and each +0x98 man's goal 10). 0x746950 phases 0 / 1's men routing
+    // (World::police_squad_route_men): each man holding the squad's escort copy walks to the
+    // cell. Optional.
+    std::function<bool(std::size_t, int, int)> police_squad_ride;
+    std::function<void(std::size_t, int, int, bool)> police_squad_route_men;
+    // Escort station from the owning force, and the optional goal-10 trip to it.
+    std::function<bool(bool, int&, int&)> escort_station;
+    std::function<bool(std::size_t, std::size_t, bool, int, int)> escort_ride;
+    // Lane squads r15 (the escort car): 0x746950 phase 0's car (@0x7469C7:
+    // the squad's +0xB8, else 0x5737D0 = a new car at the station point, 0x617010 to the captive's
+    // point): true when a car drives to (col, row) for the squad head (World::
+    // police_escort_car_send); false = no car (the squad's walk to the station, case 1's else arm).
+    // The car's arrival is code 6 to the squad (0x745E70 case 6: the goal-32 phase := 2), polled
+    // once per update (World::police_escort_car_arrived). The captive's own car word := the car
+    // (0x746950 case 2 @0x746E6C-@0x746E8E, classes 28 / 31: +0x154; World::police_escort_car_seat).
+    // Optional.
+    std::function<bool(std::size_t, int, int)> police_escort_car_send;
+    std::function<bool(std::size_t)> police_escort_car_arrived;
+    std::function<void(std::size_t, std::size_t)> police_escort_car_seat;
+    // Lane squads r17 (the F.B.I. twin): 0x583DC0 phase 0 @0x583E37-@0x583E4F / case 1 /
+    // case 2 is 0x746950's with the detail's own car (+0xB4, this[45], made with the detail by
+    // 0x4F6ED0 at the F.B.I. station point; the recode's: the raid squad's car, kept per
+    // officer, World::fbi_detail_car1_). Same three calls for a kOrderFbiDetail order. Optional.
+    std::function<bool(std::size_t, int, int)> fbi_escort_car_send;
+    std::function<bool(std::size_t)> fbi_escort_car_arrived;
+    std::function<void(std::size_t, std::size_t)> fbi_escort_car_seat;
 };
 
 // Live abduction record (the city+0x2A8 escort-controller list the kidnap
@@ -398,17 +543,124 @@ public:
     void set_person_update(bool v) { person_update_ = v; }
 
     // Append an order to an entity's queue.
-    void assign(std::size_t entity_index, const Order& o);
+    // `waiting_report` false: no "waiting to do" telegram (the lawyer's week 0x75F2A0 appends
+    // through 0x568FE0, which has no callee).
+    void assign(std::size_t entity_index, const Order& o, bool waiting_report = true);
+    // gapai: 0x49C1A0's per-man step: no current order (+0x54) -> a new kind-4 one (Order_ctor
+    // 0x568670, type byte +0x10 = 4); then the Stop goal 0x565C30(0, ticks) at the head of his
+    // goal list (Slot::lead_stop).
+    void push_lead_stop(std::size_t entity_index, std::uint16_t ticks);
+    // Lane squads r4: 0x7496F0 case 0x1E on a challenged gang command: 0x403BF2, his
+    // current order's kind byte +0x10 := 0 (its position words kept), 0x407FD1 (the goals
+    // rebuilt) and 0x40124E(0, ticks), a Stop at the head of his goal list. No current order:
+    // a kind-4 one (as push_lead_stop).
+    void command_hold(std::size_t entity_index, std::uint16_t ticks);
+    // P6 (teamsched round 9): 0x4C3DD0 case 1's walk on one man to the
+    // ring spot (col, row, sub). The leader (@0x4C4DC6-@0x4C4E37): a new 0x70 order (0x408003)
+    // at +0x54, kind byte 0, +0x0C |= 0x20 | 0x80 | 0x10, then 0x568870's walk (kOrderMeetWalk);
+    // his pending +0x88 is not touched. A +0x114 man (@0x4C4E6E-@0x4C4EF2): his current order
+    // when he has one (else a new 0x70) - goals cleared, Stop(1, 0), the place, kind byte 0,
+    // `|= 0x10`, the walk (kOrderMeetStop | kOrderMeetWalk); the phase bits and the other flags
+    // stay as they were, and his pending +0x88 is kept. The goal scratch resets (0x5631B0).
+    void meeting_walk_4C3DD0(std::size_t entity_index, bool leader, int col, int row, int sub_x,
+                             int sub_y, MovementSystem& movement);
+    // (teamsched round 10): 0x4C3DD0 case 2 (@0x4C4F7D-@0x4C4FE0, after
+    // the check-in) and case 3 (@0x4C4FF2-@0x4C5043), both on a man with no +0x54: a new 0x70
+    // order (0x408003) at +0x54, kind byte 4, 0x401B5E(0) = 0x568870 case 4: Stop(1, 0) (the
+    // wait byte; kOrderMeetStop here); his pending +0x88 and his +0x114 untouched. Then vt+0xC8 =
+    // 0x4D7B90 (classes 28 and 31: .rdata 0x77F028 / 0x77E910): each +0x114 man not dead gets
+    // the order copied over his +0x54 (0x568CF0, the goals too; a new 0x70 when he has none),
+    // his pending kept. `men1` are those men (index + 1), the caller's +0x114 walk.
+    // Round 16: the draws of the vt+0x80 calls - each man's (0x4D7B90 loop, @0x4D7C20) in list
+    // order, then the arrival's (@0x4C4FDA / @0x4C503D): one rand(0x296) each (0x5D7110 L86).
+    void meeting_stand_4C3DD0(std::size_t entity_index, const std::vector<std::uint32_t>& men1,
+                              MovementSystem& movement, IRng& rng);
+    // Teamsched round 10: 0x522EA0's finish on the host (@0x522FCB-@0x522FEE): his +0x54 freed
+    // and +0x54 := 0, then `host+0x88 = meeting+0x6C` (0x407BE4 = 0x569660, the list assignment:
+    // the old +0x88 nodes are freed first). Nothing is reported. The caller hands the
+    // meeting's list over after this (the recode's release_kept).
+    void meeting_finish_522EA0(std::size_t host_index, MovementSystem* movement);
+    // Teamsched round 10: 0x4C3DD0 (@0x4C3EF6-@0x4C3FA2), a man in mode 3 WITH a +0x54
+    // whose +0x68 meeting is done (+0x1C): every +0x88 record moved to +0x140 with |= 0x40 (not
+    // kept: REDUCTION), his current record re-made in place as kind 16 to 0x6E1350's spot (the
+    // goals freed). The caller clears his mode and +0x68.
+    void meeting_exit_4C3DD0(std::size_t entity_index, const Entity& man,
+                             MovementSystem& movement);
+    std::uint16_t lead_stop(std::size_t entity_index) const {
+        const Slot* s = slot_for(entity_index);
+        return s ? s->lead_stop : 0;
+    }
+    void set_lead_stop(std::size_t entity_index, std::uint16_t ticks) {   // GOCS v207 load
+        if (Slot* s = slot_for(entity_index)) s->lead_stop = ticks;
+    }
+    // (lane choices): the order ctor 0x566900's serial (
+    // `*(_WORD *)this = word_79D59C++`, word +2 := the same) for an order that has none yet;
+    // a copy keeps it (0x567220). Called where an order is first queued (assign) or booked.
+    void stamp_serial(Order& o) {
+        if (o.serial == 0) {
+            o.serial = next_serial_;
+            next_serial_ = static_cast<std::uint16_t>(next_serial_ + 1);
+            if (o.serial == 0) {   // retail's u16 wraps through 0 too; 0 is the recode's
+                o.serial = next_serial_;   // "unstamped", so the wrap skips it
+                next_serial_ = static_cast<std::uint16_t>(next_serial_ + 1);
+            }
+        }
+    }
+    std::uint16_t next_serial() const { return next_serial_; }
+    void set_next_serial(std::uint16_t v) { next_serial_ = v; }
     // Drop all of an entity's orders (player "stop" command, the weekly
     // recall). The man also leaves his squad, and a leader's men
-    // are freed and lose their copies of his order. An Export's
-    // loaded cases go back to the depot's fresh pool.
+    // are freed and lose their copies of his order. (retired D11's
+    // refund: an Export carries no cases; its truck's item stays on the ledger, 0x4CB340.)
     void clear(std::size_t entity_index);
+    // The current order deleted outright (0x496310 fL615-fL621 deletes the waiting
+    // Guard; no 0x4C5D70), the next pending one current.
+    void drop_current(std::size_t entity_index);
+    // Lane squads r8: the current tick's fast-forward scale (city+0x16D8), for the look pass.
+    int tick_scale() const { return tick_scale_; }
+    // 0x4C8BB0's write of the order's +8 (see Order::timer) for `k`.
+    std::int16_t hand_timer(OrderKind k) const;
+    // 0x6E1350, the spot a released gangster walks home to (gang_base_spot).
+    bool gang_base_of(const Entity& man, int& col, int& row, Order* point = nullptr) const;
+    // 0x495C00's relink of a group's non-head man (D4's both-way unlink).
+    void leave_squads(std::size_t entity_index, EntityStore& entities) {
+        dissolve_squad_links(entity_index, entities);
+    }
     // The F.B.I. custody walk's goal delete (0x4F4340): the current order
     // only - no pop, no Export refund, no squad dissolve; the executor scratch resets.
     void delete_current(std::size_t entity_index);
+    void inherit_police_orders(std::size_t fallen, std::size_t heir);
     // A set-down mid-order (0x5D1E50 vt+4): the order stays, the walk leg re-plans.
     void reset_leg(std::size_t entity_index);
+    // Lane squads: 0x568F20 (thunk 0x404A5C) under a new current order. The current order (if
+    // any) loses its goals and goes to the FRONT of the pending queue (the queue is kept), with
+    // its +0x0C word first rewritten by `rule`; `o` becomes current. Rules:
+    //   AsIs       0x516770 (the man's shoot goal, vt+0xFC): pushed as it stands;
+    //   PhaseClear 0x7496F0's escort arm (`&= 0xFFFF83FF`, then 0x404A5C);
+    //   Squad      0x74A360 (0x74A4C0's suspend, class 18): kinds 0/3/0xC/0xE/0x10/0x15/0x1A/
+    //              0x1D/0x22/0x23 phase 0; 1/0x1E done bit and phase 0; 0x20 / 0x21 in phase 0 or
+    //              2 as they stand, phase 3 -> 0 (0x20) / 2 (0x21), any other phase 0; others as is;
+    //   Detail     0x5871C0 (0x587310's suspend, class 20): the same, except kind 1 keeps its
+    //              done bit (phase 0 only) and 0x1E is pushed as it stands.
+    // A current order that is a police squad copy (kOrderSquadCopy) is overwritten, not pushed
+    // (0x747F90 copies over the man's +0x54 record). The executor scratch resets.
+    enum class SuspendRule : std::uint8_t { AsIs, PhaseClear, Squad, Detail };
+    void suspend_install(std::size_t entity_index, const Order& o, SuspendRule rule);
+    // Refresh goal 3 when installed, even if the target drops out
+    // before the holder's next update.
+    void refresh_installed_shoot(std::size_t i, MovementSystem& movement,
+                                 EntityStore& entities, IRng& rng);
+    // Lane squads: a police man's squad copy (kOrderSquadCopy) goes and his own order resumes
+    // (the copy was over it). No-op when his current order is not a copy.
+    void drop_police_squad_copy(std::size_t entity_index);
+    // 0x747F90 (squad vt+0xC8): hand off the head's route to his
+    // post or the men of his escort. 0x565F00 rolls the copied goals.
+    void police_post_hand_off(std::size_t head, const Order& o, bool walk,
+                              MovementSystem& movement, EntityStore& entities, IRng& rng,
+                              const std::vector<std::uint32_t>* escort = nullptr);
+    // 0x516A70: install the new target on goal 3 itself.
+    void police_shoot_target(std::size_t index, std::uint32_t target1, bool shift,
+                             MovementSystem& movement, EntityStore& entities);
     // A person's Die (vt+0x30) ran outside the order
     // system - the street bomb 0x722610 (@L53) or a set-on-fire 0x5DC080 with no door
     // (@L91) in the fire tick. For a class-28 / 31 head it runs the team arm of his
@@ -469,6 +721,16 @@ public:
     // hold.
     bool release_hold(std::size_t entity_index);
     const OrderQueue* queue(std::size_t entity_index) const;
+    // At a Walk pop the active order has at most two parents. The first is
+    // the exposed goal, the second the enclosing pursuit (zero = none).
+    std::array<std::uint8_t, 2> walk_parents(std::size_t entity_index) const;
+    // Lane squads r8: the current / first pending order, for the squad tick's own writes.
+    Order* current_mutable(std::size_t entity_index);
+    Order* pending_front_mutable(std::size_t entity_index);
+    // checks14 (GOCS v223, test view): the slot's open generation latches, bit 0 the squad
+    // dispatch (generation != squad_gen), bit 1 the "about to start" report (!= gen_shadow),
+    // bit 2 a gave-up chase still to complete; -1 = no slot.
+    int debug_open_latches(std::size_t entity_index) const;
     // Goal 13 runs whenever the Cart and hit tables are both loaded.
     // set_close_combat(false) is the tests' way back to the one-roll execute_assault
     // and Kidnap grab, which a world with no tables still runs (lists the
@@ -502,10 +764,64 @@ public:
     // which a walk-on-top always prevents in play.
     void debug_stage_bout(std::size_t att, std::size_t def, std::uint32_t def_word,
                           MovementSystem& movement, IRng& rng);
-    // Records the recode's update cap ended (order_bout.cpp); the soak pins it at 0.
-    std::uint32_t bout_cap_hits() const { return bout_cap_hits_; }
+    // Tests only (pins): push a lone goal-13 record on i (phase 7, no opponent) with the
+    // given state word, and run one goal-13 update of i.
+    void debug_stage_lone_bout(std::size_t i, std::uint32_t word, MovementSystem& movement,
+                               IRng& rng);
+    void debug_bout_update(std::size_t i, MovementSystem& movement, IRng& rng) {
+        bout_update(i, movement, rng);
+    }
+    void debug_beaten_react(std::size_t i, MovementSystem& movement, IRng& rng) {
+        bout_beaten_react(i, movement, rng);
+    }
+    // Tests only (carry r14): 0x466240 on i with his opponent's word set to `opp_word` first (a downed
+    // opponent's outcome 2 reaches arm 2), and the goal-13 pop (bout_pop) on i.
+    bool debug_bout_sidestep(std::size_t i, std::uint32_t opp_word, MovementSystem& movement, IRng& rng) {
+        BoutRecord* r = bout_of(i);
+        if (!r || r->opp1 == 0 || !bout_of(r->opp1 - 1) || i >= world_.store->all().size()) return false;
+        bout_of(r->opp1 - 1)->word = opp_word;
+        bout_sidestep(*r, world_.store->all_mutable()[i], movement, rng);
+        return true;
+    }
+    void debug_bout_pop(std::size_t i, MovementSystem& movement, IRng& rng) { bout_pop(i, movement, rng); }
+    void debug_bout_notify19(std::size_t i, MovementSystem& movement, IRng& rng) { bout_notify19(i, movement, rng); }
+    // Tests only (carry r5, 4a): SetPhase(from -> to) on i's slot, with i's own weapon.
+    bool debug_shoot_set_phase(std::size_t i, int from, int to, Entity& e,
+                               const MovementSystem& movement) {
+        Slot* s = slot_for(i);
+        if (!s) return false;
+        goal_phase(*s);
+        shoot_set_phase(*s, e, from, to, shooter_kit(e).weapon, movement);
+        return true;
+    }
+    // Tests only (carry r6, 4f): the goal's phase byte of i's current order.
+    int debug_goal_phase(std::size_t i) {
+        Slot* s = slot_for(i);
+        return s ? goal_phase(*s) : -1;
+    }
+    int debug_shoot_fire_count(std::size_t i) const {
+        const Slot* s = slot_for(i);
+        return s ? s->fire_cooldown : -1;
+    }
     // The executor scratch for the police-standing probe.
     bool leg_active_of(std::size_t entity_index) const;
+    // (teamsched round 11): the slot's live gather state, for the pins.
+    struct GatherView {
+        std::uint8_t gate_state = 0;
+        bool copy_walk = false;
+        std::uint16_t copy_col = 0xFFFF, copy_row = 0xFFFF;
+        std::uint32_t copy_target1 = 0;   // round 12: a copied pursuit goal's target
+        bool gather_stop = false;
+        std::uint16_t gather_col = 0xFFFF, gather_row = 0xFFFF;
+    };
+    GatherView gather_view(std::size_t entity_index) const;
+    // (0x4C3DD0 0x4BF5D0): the walk a driver gets when his ride ends,
+    // from where he was set down to the trip's destination; it becomes the slot's live leg so the
+    // executor's drive decision (0x4BFE00) is not consulted for it. No-op without a live order, with
+    // a leg in flight, or for the Extort exception (see the definition).
+    void adopt_post_ride_walk(std::size_t entity_index, std::uint16_t dest_col,
+                              std::uint16_t dest_row, MovementSystem& movement,
+                              EntityStore& entities, IRng* rng = nullptr);
     int exec_phase_of(std::size_t entity_index) const;
     std::size_t active_orders() const;
 
@@ -514,12 +830,30 @@ public:
     // counters follow the anim cycle, which advances by tickScale per tick.
     void tick(MovementSystem& movement, EntityStore& entities, IRng& rng,
               int tick_scale = 1);
+    // S1: one slot's executor step, the body of tick()'s slot pass (the pass is
+    // `for slot: step_slot`, order unchanged; retail runs it inside the man's own vt+0x4C).
+    void step_slot(std::size_t slot_i, MovementSystem& movement, EntityStore& entities, IRng& rng);
+    // (round 12): the person tick 0x4C3DD0's idle arm for a class 28 / 31 man
+    // with no order (see the body).
+    void idle_home_4c3dd0(std::size_t slot_i, MovementSystem& movement, EntityStore& entities, IRng& rng);
+    // S2: tick() split: the frame work, then (per man, in his own update) his slot.
+    void tick_prelude(MovementSystem& movement, EntityStore& entities, IRng& rng, int tick_scale = 1);
+    void step_person(std::size_t entity_index, MovementSystem& movement, EntityStore& entities, IRng& rng);
 
     // The head of the F.B.I. detail's weekly 0x580360
     //Run by the F.B.I. weekly 0x4F4340 over its details before its custody
     // walk: every live F.B.I.-detail ArrestEscort (kOrderFbiDetail) still holding its captive
     // delivers him. The World calls it at the head of the weekly justice pass.
     void fbi_detail_weekly(MovementSystem& movement, EntityStore& entities);
+    // C5: the police squads' delivery, 0x7425E0 @0x74260B-@0x74278B (see the .cpp).
+    void police_squad_weekly(MovementSystem& movement, EntityStore& entities);
+    // Lane gapmisc r10: the squad's order-book weekly, 0x7425E0 @L267-@L279 / @L338 and the five
+    // 0x74AF90 calls at the end of 0x56D5E0 (see the .cpp). Collapse: a queued order brings back
+    // the oldest one. Restart: the kept squad's phase and goals cleared (the done bit too for the
+    // guard, kind 1). Drop escort: 0x74AF90's second arm.
+    bool police_squad_collapse(std::size_t head, MovementSystem& movement);
+    void police_squad_restart(std::size_t head, MovementSystem& movement);
+    void police_squad_drop_escort(std::size_t head, MovementSystem& movement);
 
     // The second crew loop of the class 28 / 31 submit (0x4D9FB0 /
     // 0x49A530 LABEL_102, @0x4DA727-@0x4DA81E): each man of the captive's +0x114 list the
@@ -528,7 +862,8 @@ public:
     // and walks to the detail's spot (0x564060 to 0x60BAB0 of the detail's group) over a
     // 12000-tick goal 12 on the detail (0x565790). Returns how many men it took.
     int hold_detail_crew(std::size_t officer, std::uint32_t head_index1,
-                         MovementSystem& movement, EntityStore& entities, IRng& rng);
+                         MovementSystem& movement, EntityStore& entities, IRng& rng,
+                         std::uint32_t record1 = 0);
 
     // Order feedback (refusal reasons / Msg_OrderFailed) accumulated since
     // the last drain — the UI/audio layer consumes and clears per frame.
@@ -578,12 +913,10 @@ public:
     // 0x5DBF30 vt+0xF8 — `victim` flees from
     // `threat` (entity indices): not already running, not inside a
     // building, not already on the flee goal. False when it did not start.
+    // Carry r12: the goal is retail's straight run (0x5D2740 case 5), no GoTo
+    // under him; `rng` draws the start's vt+0x80 (0x5D7110 L86) when given.
     bool start_flee(std::size_t victim, std::size_t threat, EntityStore& entities,
-                    MovementSystem& movement);
-    // The flee goal's end point (the GoTo start_flee preempts): 11 cells
-    // straight away from `t` per axis, clamped to the map. The crew
-    // flee (0x4CB790) aims its host order here.
-    void flee_dest(const Entity& e, const Entity& t, int& col, int& row) const;
+                    MovementSystem& movement, IRng* rng = nullptr);
 
     // The Sound_PlayCombatOneShot 0x6ABCA0 feed (thunk 0x40577C)
     // — one cue per retail call: cat 3 at the 0x4DFCB0 grab, cat 6 at the
@@ -598,7 +931,12 @@ public:
         static constexpr std::uint8_t kAnimCamera = 0x13;   // 0x19's row 62, ++ +123
         // goal 13's rows of 0x6A89D0: action 0xC kick, action 0xE coup.
         static constexpr std::uint8_t kAnimKick = 0x14, kAnimCoup = 0x15;
+        // d.6: one 0x6AC6D0 pass of the hood arm (0x6F22D0 f.4002-f.4003,
+        // @0x6F602D-@0x6F604E: ++person +0xC5), every update it passes; the row is
+        // picked by 0x6A89D0 when the slot asks (game/sound_events.cpp).
+        static constexpr std::uint8_t kAnimEvent = 0x16;
         std::uint8_t anim_set = 0;        // the actor's +0x58 at the event
+        std::uint8_t action = 0;          // the actor's +0x11 at the event
         bool bark = false;                // 0x4E0220: + rand%3+45 (local gang)
         std::int8_t gang = -1;            // the actor's gang (bark gate)
         std::uint32_t actor_index1 = 0;   // 0 = an emitter (no actor)
@@ -615,6 +953,8 @@ public:
     // accepted 13, refused 13 with 66 in the second slot (0x75E0E0), the enlist 49 + rand() % 3
     // (0x75FFF0 ph1; the CRT rand, which the consumer rolls). Same transient consumer-drained
     // contract as take_combat_cues() (bounded at 64 rows, never serialized).
+    // The Audit's 0x401F32(x, y, 14, +0x28 & 1) at the accountant (0x4C0780
+    // ph2) rides the same row (first 14, kind 0).
     struct EmployPoliceBark {
         std::uint32_t entity_index = 0;   // the lawyer
         std::uint8_t first = 0;           // 13, or 49 (the enlist base)
@@ -625,6 +965,8 @@ public:
         // rolled by the consumer. `target1` is the official's entity index + 1 (0 = the mayor /
         // chief, whose voice is `target_female`).
         // 3: the throw hold's bark, 2 + (CRT rand() & 1), rolled by the consumer.
+        // 4 (teamsched r15): the Donate exec's 0x401F32(x, y, 19, man +0x28 & 1, 63, target +0x28
+        // & 1) (0x4CE040 ph3); `target1` = the order's target entity index + 1 (0 = none: male).
         std::uint8_t kind = 0;            // 0 employ police, 1 bribe accepted, 2 bribe refused
         std::uint32_t target1 = 0;
         bool target_female = false;
@@ -649,6 +991,11 @@ public:
                               const EntityStore& entities) const {
         return kill_search_ask(e, col, row, man, entities);
     }
+    // Lane gapsquad test hook: the gangster's vt+0xC4 0x4E1D30 against `target`.
+    bool debug_squad_strong_c4(std::size_t leader, std::size_t target,
+                               const EntityStore& entities) const {
+        return squad_strong_c4(entities.all()[leader], entities.all()[target], entities.all());
+    }
     void add_fight_emitter(int count, std::uint16_t col, std::uint16_t row,
                            std::int8_t sub_x, std::int8_t sub_y);
 
@@ -669,7 +1016,7 @@ public:
     void log_dead(const Entity& e, std::uint32_t index1, bool masked);
     // 0x4386E0 with its a4: the sighting that carries what he was doing.
     void book_seen_rival(const SeenRival& r) {
-        if (seen_rival_log_.size() < 4096) seen_rival_log_.push_back(r);
+        seen_rival_log_.push_back(r);   // 3.T: retail's list is unbounded (0x437D70 empties it)
     }
     std::vector<EndedOrder> take_ended_orders() {
         std::vector<EndedOrder> out;
@@ -678,14 +1025,12 @@ public:
     }
     void book_seen_rival(std::uint32_t looker1, std::uint32_t seen1, std::uint16_t col,
                          std::uint16_t row) {
-        if (seen_rival_log_.size() < 4096) {
-            SeenRival r;
-            r.looker_index1 = looker1;
-            r.seen_index1 = seen1;
-            r.col = col;
-            r.row = row;
-            seen_rival_log_.push_back(r);
-        }
+        SeenRival r;
+        r.looker_index1 = looker1;
+        r.seen_index1 = seen1;
+        r.col = col;
+        r.row = row;
+        seen_rival_log_.push_back(r);
     }
     // An AI Buy settles at the rollover, from the head
     // weeklies' report walk (0x48E140 vt+0x160 = 0x49B700): first each member's report on
@@ -700,7 +1045,7 @@ public:
         Order order;
     };
     const std::vector<BuyBookEntry>& buy_book() const { return buy_book_; }
-    void settle_week_buys(EntityStore& entities);
+    void settle_week_buys(EntityStore& entities, const std::vector<std::size_t>& visit);
     // Lane ORD7 (the suspected Adjust Protection timing, confirmed): the weekly team commit
     // 0x48FF60 applies a booked kind-5 order at once (0x401834 = 0x4C8BB0, whose
     // case 5 is 0x4015B9(order +0x24 area, +0x1C level) = 0x4C9820) and never schedules it
@@ -715,6 +1060,11 @@ public:
     // The 0x495770 OrderTarget handback at an order's end
     // (kinds 7 / 18 / 21 money moves; no-op for others). Public for tests.
     void order_target_handback(std::size_t person, OrderKind kind);
+    // The order end's handback behind 0x4C5D70's flag gate (handback_at_order_end).
+    void order_end_handback(std::size_t person, OrderKind kind, std::uint32_t flags);
+    void order_end_handback(std::size_t person, const Order& o) {
+        order_end_handback(person, o.kind, o.flags);
+    }
     // The week's press event book (the dword_7C0038 list's types 8
     // raid closure / 12 donation / 13 bid / 14 set-up). The
     // paper 0x596640 reads the closed week's records; retail's 0x437D70
@@ -746,7 +1096,8 @@ public:
     // 0x6DE6D0's +0x40 nibble arms for one report (order_system.cpp).
     void gang_report_nibbles(int g, OrderKind kind, std::uint16_t dest_col,
                              std::uint16_t dest_row, std::uint8_t code,
-                             const std::vector<std::uint32_t>& names_index1);
+                             const std::vector<std::uint32_t>& names_index1,
+                             std::uint32_t target_index1 = 0);
     // 0x4D0F90 the area walk and 0x6DE6D0's Extort step for a reporter's
     // Extort order at the rollover (order_system.cpp).
     void report_extort_area_nibbles(std::size_t reporter_index, const Order& o);
@@ -754,9 +1105,22 @@ public:
                           OrderKind kind, std::uint16_t dest_col,
                           std::uint16_t dest_row, std::uint8_t code,
                           const std::vector<std::uint32_t>& names_index1 = {},
-                          std::uint32_t target_index1 = 0);
+                          std::uint32_t target_index1 = 0,
+                          const OrderArea* area = nullptr, std::uint16_t serial = 0);
+    // 0x4CDDA0 the sweep over a Collect order's blocks, the cells of
+    // the report's person list (order_system.cpp).
+    std::vector<std::pair<std::uint16_t, std::uint16_t>> collect_report_cells(
+        int gang, const OrderArea& area) const;
+    // 0x4D2060, the report of an Intimidate order with no target (the
+    // area's keepers left over); fills the list and its +0x28 bit 7 per entry, returns the
+    // code (order_system.cpp).
+    std::uint8_t intimidate_report_cells(
+        const OrderArea& area, std::vector<std::pair<std::uint16_t, std::uint16_t>>& cells,
+        std::vector<std::uint8_t>& late) const;
     // 0x4A6C60: what a prisoner could tell, drawn when custody registers. Public for tests.
-    void draw_prisoner_told(Abduction& ab, EntityStore& entities);
+    // `crew_record`: a record 0x4D45B0's LABEL_281 loop makes for a man of a class-28 / 31
+    // victim's +0x114 (the same ctor, whatever the man's class).
+    void draw_prisoner_told(Abduction& ab, EntityStore& entities, bool crew_record = false);
 
     // Active abductions (the city+0x2A8 escort-controller list analog).
     const std::vector<Abduction>& abductions() const { return abductions_; }
@@ -764,15 +1128,20 @@ public:
     // action picks) mutate the records in place.
     std::vector<Abduction>& abductions_mutable() { return abductions_; }
 
-    // Reactive-combat channel (staged): a released
-    // shot queues an under-fire event (T->vtbl+0x5C(A,4)); the end-of-tick
-    // reaction pass hosts auto Shoot orders on the victim and nearby
-    // same-side armed persons (ai_EngageTarget 0x6F7360 gates). Exposed so
-    // the fire system / tests can inject attack events.
-    void queue_under_fire(std::uint32_t attacker_index,
-                          std::uint32_t victim_index) {
-        if (under_fire_.size() < 256)
-            under_fire_.push_back({attacker_index, victim_index});
+    // The person message vt+0x5C(sender, code) a gunshot sends its victim (0x6F7490 /
+    // 0x516860 / 0x425880 L22, code 4), before the roll. World::person_message dispatches by the
+    // victim's class; this is the base person arm 0x5D6B70 (civilians 16, the officials, the
+    // command 30, the accountant 26 / lawyer 27 forwarding 0 and 4) and the arm of a fixture with
+    // no World. Codes 0 / 4 / 10: the victim alive, not the sender, not running
+    // (+0x64 & 0x20000, `flee_from1`), not in goal 13 (vt+0xB0 = in_close_combat) -> vt+0xF8 =
+    // 0x5DBF30, the flee from the sender. The flee walk starts at the tick tail
+    // (tick_choreography), as before (named reduction: retail runs it inside the call).
+    void base_person_message(const EntityStore& entities, std::size_t victim, std::size_t sender,
+                             std::uint8_t code);
+    // Msg_UnderAttack (0x401F3C = 0x480360) for a hood / head arm (0x6F1DD0,
+    // 0x4C9A60 case 4); the telegram builder's own inbox gate stays.
+    void telegram_under_attack(std::uint32_t reporter_index1) {
+        telegram_event(TelegramKind::UnderAttack, reporter_index1);
     }
 
     // The defender classes of the two opposed rolls (public for the
@@ -795,9 +1164,20 @@ public:
     void form_squad(std::size_t leader_index,
                     const std::vector<std::uint32_t>& members1,
                     EntityStore& entities);
-    // Gangster vt+0xD0 0x4C5F70: every member parked (no order, or order
-    // kind 4 — the parking Stop of).
+    // Gangster vt+0xD0 0x4C5F70: every member parked - no order, an order of kind 4 (the
+    // parking Stop of), or a wait-byte Stop on top (step 1: the meeting
+    // walker's, the posted Buy / Run / Set Up stands).
     bool squad_gathered(const Entity& leader) const;
+    // Steps 2-4 (teamsched round 11): the kinds whose exec reads the gate
+    // 0x4C5F70 itself at retail's sites (the walk-family arm: 0x4CB870 GoTo, 0x4CC070 Run,
+    // 0x4CC470 Buy, 0x4CE040 Deliver, 0x4CCEF0 Set Up, 0x4CEB50 Work, 0x4CED60 Return): their men
+    // run 0x6F22D0's goals (copy_walk, then the park), and hold_for_squad does not hold them.
+    static bool exec_gate_kind(OrderKind k);
+    // 0x4E2240 (the gather, the street dispatch's L1244): Stop(1, 0) on the leader (a walk to a
+    // ring spot over it when he stands off a walkable quadrant); each +0x114 man within 96 px
+    // of him stops (parks), the rest walk to the ring's next spots.
+    void gather_4E2240(std::size_t leader_index, EntityStore& entities,
+                       MovementSystem& movement, IRng& rng);
     // 0x4DE030 v24: the actor's intimidation +0xB2 plus each live member's.
     static int squad_intimidation(const Entity& actor,
                                   const EntityStore& entities);
@@ -825,9 +1205,9 @@ public:
     bool nearest_area_cell(const Entity& e, Order& o, std::uint16_t& oc,
                            std::uint16_t& orow, const MovementSystem* probe = nullptr,
                            IRng* rng = nullptr);
-    // 0x4D9280: a random walkable cell inside a set block of the area.
+    // 0x4D9280 and 0x748830: retain the sub bytes of the accepted cell.
     bool random_area_point(const Order& o, MovementSystem& movement, IRng& rng,
-                           int& oc, int& orow);
+                           int& oc, int& orow, MovementSystem::SpotRing* result = nullptr);
 
 private:
     // GOCS v13 serialization entry points (core/sim/save_state.cpp): the
@@ -852,6 +1232,23 @@ private:
         // at its next update after a load, and a loaded put-away re-runs the executor.
         bool shoot_pinned = false;
         bool holster_complete = false;
+        // 3.A row 8 (carry r11): the Throw goal (0x5659F0) is the top goal from its push
+        // (throw_start) to its pop (run_throw_goal's end); throw_gen is the queue generation it
+        // belongs to (a new current order ends it). Transient, derived: not saved.
+        bool throw_on = false;
+        std::uint32_t throw_gen = 0;
+        // 4f (GOCS v278): the shoot goal's phase byte (goal +12, 0..5). Phases 0 and 4 share
+        // action 1, so it cannot be read off the man; it is the goal's own word. goal_gen is the
+        // queue generation it belongs to (a new current order starts a fresh goal at 0); transient,
+        // the loader sets it to the loaded queue's.
+        std::uint8_t goal_phase = 0;
+        std::uint32_t goal_gen = 0;
+        // 0x5658B0: goal 3's +8 target (0 = pick again).
+        // The host Kill's target remains on the order. No goal = ~0.
+        std::uint32_t kill_shot1 = ~std::uint32_t{0};
+        // 4g (carry r6b): a new goal's vt+0x80 has not run yet (transient, set when goal_phase() sees
+        // a new current order; the executor's refresh clears it).
+        bool goal_fresh = false;
         std::uint16_t chase_col = 0xFFFF, chase_row = 0xFFFF;   // last pursue goal
         // chase_target's leg gave up on this order (the queue generation it was
         // set under): the pump fails the order on its next visit. One tick of
@@ -866,11 +1263,19 @@ private:
         // Transient (not saved): the flee that preempted a parked Stand has just
         // ended; the goal stack is empty for one update (see stand_hand_gap).
         bool restop_gap = false;
+        // Carry r12 (transient): the order-queue generation the flee goal started under; a changed
+        // generation (a new order replaced the record the goal lived on) ends the straight run.
+        std::uint32_t flee_gen = 0;
+        bool flee_gen_set = false;
         std::uint8_t phase = 0;    // multi-stage executors (arrest: 0 chase, 1 escort)
         // Phase-machine scratch: Stop-goal waits (fuse arm/safety/serve
         // pauses), the collect-sweep
         // served bitmask (25 block cells), and a re-scan counter.
         std::uint16_t wait_ticks = 0;
+        // gapai: a Stop goal at the HEAD of his goal list (0x565C30(0, n), pushed by the turn's
+        // meeting call 0x49C1A0): every goal under it, his order's included, waits until it has
+        // counted down (the goal's +8 less the speed per person update). GOCS v207.
+        std::uint16_t lead_stop = 0;
         // Transient (not saved): the last Kill exec ended on a null target, retail's
         // silent done (0x4D6E40); 0x4C5D70's completion message needs a target (0x568380
         // case 0x1A), so the in-tick end watch sends no OrderCompleted for it.
@@ -878,12 +1283,59 @@ private:
         std::uint16_t hold_ticks = 0;
         std::uint32_t served_mask = 0;
         std::uint8_t scan_count = 0;
+        // Round 9 (goal 12): the Stop goal of type 12 on his goal stack (ctor 0x565790,
+        // thunk 0x402DB0(mode 0, count, target)): +8 the count (less the speed every person
+        // update), +12 the man he faces. stop12_update is 0x5D2740 case 0xC. The goals live on
+        // the order (+0x54), so reset_slot takes it with the order. GOCS v257 tail.
+        bool stop12 = false;
+        std::int16_t stop12_count = 0;
+        std::uint32_t stop12_target1 = 0;
+        // The queue generation at the push (transient; bind and the GOCS loader re-anchor it).
+        std::uint32_t stop12_gen = 0;
+        // Round 10: the Stop is a holder's (hold_stop12: 0x4616D0 / 0x462DB0 /
+        // 0x4E13F0 / 0x4D9FB0 / 0x49A530), the only goal of the held man's emptied order; the
+        // slot pass runs it while he is held. GOCS v274 saves it (older saves: the loader derives it
+        // from the man's hold, arrested and not held standing).
+        bool stop12_hold = false;
+        // Lane squads r16 (0x4E13F0): the Stop of a victim's +0x114
+        // man, pushed at the answer BEFORE the contest 0x4E1790 (kind byte 0, goals flushed,
+        // Stop(0, 12000, holder), spot walk, vt+0x80). It is no hold of the recode's: retail
+        // flushes it only with the goal list (a new order, the 0x4DCC30 release of a submitted
+        // man) or when its count is spent, so a contest the captor loses leaves it standing and
+        // the submit arm turns it into the hold (stop12_hold, his `arrested`). Saved (GOCS v274
+        // tail, with stop12_hold).
+        bool stop12_crew = false;
         // The leader's queue generation the squad was last cloned
         // for (a new current order re-clones + re-gathers). Transient —
         // bind() re-anchors it, and the GOCS loader anchors it again on the
         // queues it commits, so a loaded squad keeps its loaded
         // latch.
         std::uint32_t squad_gen = 0;
+        // Steps 2-4 (teamsched round 11; GOCS v268 tail, placeholder).
+        // The leader's walk-family exec phase as the gate reads it: 1 = past the phase-0 gate
+        // (the walk / ride pushed: retail's phase 1), 2 / 3 = the walk spent (arrived / short)
+        // and the phase-1 gate not passed yet (LABEL_39's Stop(1, 0)). Live for the queue
+        // generation gate_gen only.
+        std::uint8_t gate_state = 0;
+        std::uint32_t gate_gen = 0;
+        // A man's copied walk goal (0x4C5810 / 0x4E2240: the walk end the copy holds); his
+        // goals spent, 0x6F22D0 parks him. Live for his queue generation copy_gen only.
+        bool copy_walk = false;
+        std::uint16_t copy_col = 0xFFFF, copy_row = 0xFFFF;
+        std::int8_t copy_sx = 48, copy_sy = 48;   // 0x4E2240
+        std::uint32_t copy_gen = 0;
+        // Round 12 (GOCS v270 tail, placeholder): the copied goal is the pursuit goal 6
+        // (0x401B77 -> 0x565B00, re-rooted at the man by 0x565F00) on this entity (index + 1):
+        // the man pursues him to copy_range cells, then his goals are spent and he parks.
+        // Live with copy_walk (copy_gen).
+        std::uint32_t copy_target1 = 0;
+        std::uint8_t copy_range = 0;
+        // 0x4E2240's Stop(1, 0) on the leader (gather_col != 0xFFFF: the walk to his ring spot
+        // over it). 0x4C3DD0's goal-1 arm ends it once his vt+0xD0 holds. Live for gather_gen.
+        bool gather_stop = false;
+        std::uint16_t gather_col = 0xFFFF, gather_row = 0xFFFF;
+        std::int8_t gather_sx = 48, gather_sy = 48;   // 0x4E2240
+        std::uint32_t gather_gen = 0;
         // (The cc_wounds melee kill accumulator is retired —
         // Retail assault 0x4D6060 and close combat 0x465C20 never
         // kill, and the field was never reset across orders.)
@@ -894,10 +1346,14 @@ private:
     // clear() did before it took the squad links too; the squad's own code
     // empties a member's queue without taking him out of the squad).
     void reset_slot(Slot& s);
+    static void interrupt_walk(Slot& s, MovementSystem& movement);
+    static void resume_walk(Slot& s, MovementSystem& movement);
     // (lane DSP1): a squad member's scratch reset that keeps his own booked
     // orders: the current order goes only when it is a squad copy (kOrderAutoIssued, the
     // 0x4D7B90 clone or the parking Stop) and the next pending one becomes current.
     void drop_squad_copy(Slot& s);
+    void park_squad_copy(Slot& s);   // lane squads r8: 0x516A70 (Stop(1, 0), kind 4)
+    void police_squad_slot_reset(Slot& s, MovementSystem& movement);   // gapmisc r10
     // The entity store for the calls that get none (clear()). The
     // context's pointers are World's members: they are good while this
     // object stands where set_world() last saw it, and dangle after a World
@@ -906,19 +1362,73 @@ private:
     EntityStore* live_store() const { return world_owner_ == this ? world_.store : nullptr; }
     // Take the man out of whatever squad he is in or leads.
     void dissolve_squad_links(std::size_t entity_index, EntityStore& entities);
-    // An Export between its load and its unload carries cases
-    // that exist nowhere else; give them back to the gang's depot.
-    void refund_export_load(Slot& s);
     // Internals (order_system.cpp): the 0x4D7B90 clone, a member's
     // goals-only walk, the member tick (0x6F22D0) and the leader's
     // wait-forever Stop gate (0x4C3DD0 + the exec ph0/ph1 gate).
     void clone_to_squad(std::size_t leader_index, EntityStore& entities);
+    // 0x4C5810's vt+0xC8 after the walk (0x568CF0 copies the goals, 0x565F00 re-roots the
+    // route at each man): the copy, and each man's walk to the leader's walk end.
+    void clone_walk_to_squad(std::size_t leader_index, int col, int row, EntityStore& entities,
+                             std::uint32_t target1 = 0, int range = 0);
+    // A man's park: 0x6F22D0 @0x6F6236-@0x6F624A (his goals spent: Stop(1, 0), kind byte 4).
+    void squad_park(Slot& s, MovementSystem& movement);
+    // The exec's gate (0x4C5F70 at the phase-0 / phase-1 sites). 0x4C5F70 reads the +0x114 list
+    // whatever the crew byte (an empty list passes) and 0x4C8A70 L57 copies every order set; the
+    // recode's goal-orders (auto-issued with no schedule bit 0x20: a flee walk, a look's shoot)
+    // are goals in retail, which neither copy nor gate, so they keep the crew > 1 test.
+    static bool retail_order(const Order& o) {
+        return (o.flags & kOrderAutoIssued) == 0 || (o.flags & kOrderReport) != 0;
+    }
+    bool exec_gate_applies(const Entity& e, const Order& o) const {
+        return !e.squad.empty() && exec_gate_kind(o.kind) && (o.crew > 1 || retail_order(o));
+    }
+    // Round 12: the shared arm for the other execs (Guard 0x4CBD00, Collect 0x4CD730,
+    // Explore 0x4CE760, Patrol 0x4CEF70, Recruit 0x4CF0A0, Extort 0x4D0B10, Raid 0x4D2250,
+    // Ambush 0x4D2840, Assault 0x4D6060, Bomb 0x4D2950, Kill 0x4D6E40, Smash 0x4D3290, Torch
+    // 0x4D3AB0, Tail 0x4D4460). Slot::gate_state on the leader: 1 = the walk pushed and copied
+    // (0x4C5810's vt+0xC8), 2 = the walk spent with the phase-1 gate closed, 4 = a ride started
+    // (0x4C3DD0 copies after the ride). gate_ph0 / gate_ph1: true = the gate
+    // holds (or does not apply); false = LABEL's Stop(1, 0), the order kept in its phase.
+    std::uint8_t rest_gate(const Slot& s) const {
+        return s.gate_state != 0 && s.gate_gen == s.q.generation() ? s.gate_state : 0;
+    }
+    bool gate_ph0(Slot& s, const Entity& e, const Order& o) const;
+    bool gate_ph1(Slot& s, const Entity& e, const Order& o);
+    void gate_copy(Slot& s, const Entity& e, const Order& o, int col, int row, bool ride = false,
+                   std::uint32_t target1 = 0, int range = 0);
+    // 0x4CB0C0 phase 0 (GuardPos, kind 0x1E): target := his position; unless vt+0xF4 0x4E2550
+    // holds (he and every +0x114 man on a walkable quadrant or in a building), a ring at it, his
+    // walk and each man's to its next spots; phase 1.
+    void guard_pos_phase0(Slot& s, Entity& e, Order& o, EntityStore& entities,
+                          MovementSystem& movement, IRng& rng);
     bool squad_walk(Slot& s, const Entity& me, int tc, int tr,
                     MovementSystem& movement, int range);
     bool run_squad_member(Slot& s, Entity& e, MovementSystem& movement,
+                          EntityStore& entities, IRng& rng);
+    // Lane squads r13 (goal 12, the squad follows): 0x4D45B0 L618 / 0x4D0060 L552 / 0x4D1200 L739,
+    // Stop(0, count, the order's victim) on each +0x114 man's own order (the leader's squad
+    // here); run_squad_member runs it (0x5D2740 case 0xC). `cancel_walk`: the Stop sits on top
+    // of whatever the man was walking (Bribe / Intimidate), so he halts; the Kidnap men's Stop
+    // is pushed under their spot walk.
+    void squad_men_stop12(const Entity& head, std::uint32_t head1, int count,
+                          std::uint32_t target1, bool cancel_walk, MovementSystem& movement,
                           EntityStore& entities);
     bool hold_for_squad(Slot& s, Entity& e, const Order& o,
                         MovementSystem& movement, EntityStore& entities);
+    // Lane gapsquad: the gangster's vt+0xC0 0x6F97A0 (can he shoot at a point) and his vt+0xC4
+    // 0x4E1D30 (he can, and of his +0x114 men holding a gun more can than cannot), which the
+    // tail goal 0x5DF4C0 / 0x5DE990 case 4 (bits & 7 == 3) reads before it pops.
+    bool gang_can_shoot(const Entity& m, std::uint32_t m1, int col, int row, int sx,
+                        int sy) const;
+    bool squad_strong_c4(const Entity& e, const Entity& target,
+                         const std::vector<Entity>& all) const;
+    // Lane gapsquad: the release of a held gangster (0x4DA9D0's arrested arm, holder
+    // +0xA4 gone or not alive; 0x4DCC30 the same release from his vt+0xA0): bit 0x80 off for
+    // him and his +0x114 men, and for class 28 / 31 his order becomes a Return to base to
+    // 0x6E1350's spot (vt+0xC8 copies it to his squad). `men_68`: 0x4DCC30's loops also zero
+    // each +0x114 man's +0x68 (L64 / L149); 0x4DA9D0's do not.
+    void release_held_gangster(std::size_t i, MovementSystem& movement, EntityStore& entities,
+                               bool men_68 = false);
     // CrimeTime[kind] (Crime.xtx column 0, the order time the 0x4C8BB0
     // compiler loads into order+8); `stock` when no table is bound.
     int crime_time(OrderKind k, int stock) const {
@@ -949,7 +1459,10 @@ private:
     void push_employ_police_bark(std::size_t lawyer, const Entity& e, std::uint8_t first,
                                  std::uint8_t second);
     void push_throw_hold_bark(std::size_t man, const Entity& e);
+    // r15: 0x4CE040 phase 3's bark 19 (+ 63 in the second slot, the target's voice).
+    void push_donate_bark(std::size_t man, const Entity& e, std::uint32_t target1);
     std::vector<OrderResult> result_log_;         // (GOCS v45)
+    std::uint16_t next_serial_ = 1;   // word_79D59C (GOCS v213)
     std::vector<SeenRival> seen_rival_log_;       // B24 (GOCS v58)
     std::vector<DeadLogNode> dead_log_;           // (GOCS v151)
     std::vector<BuyBookEntry> buy_book_;          // (GOCS v95)
@@ -964,6 +1477,8 @@ private:
     std::vector<CombatSoundCue> combat_cues_;     // transient feed
     // Streams 0x181..0x183 of the emitter rolls: a dedicated generator so
     // the audio-only machine never draws on the sim stream.
+    MovementSystem* copy_movement_ = nullptr;   // same lifetime as draw_rng_
+    IRng* draw_rng_ = nullptr;   // gaps1to1 r14: the shared stream while step_person runs (clone_to_squad's vt+0x80 draws)
     Msvc1998Rng emitter_rng_{0x181u};
     std::vector<EndedOrder> ended_orders_;
     void push_combat_cue(std::uint8_t category, const Entity& actor,
@@ -972,6 +1487,7 @@ private:
         CombatSoundCue c;
         c.category = category;
         c.anim_set = actor.anim_set;
+        c.action = actor.action;
         c.bark = bark;
         c.gang = static_cast<std::int8_t>(actor.gang);
         c.actor_index1 = static_cast<std::uint32_t>(actor_index) + 1;
@@ -989,7 +1505,6 @@ private:
     bool bout_ready() const { return close_combat_ && world_.cart && world_.combat; }
     std::vector<BoutRecord> bouts_;              // sorted by self; GOCS v60
     std::vector<std::uint32_t> bout_order_scratch_;
-    std::uint32_t bout_cap_hits_ = 0;   // transient
     BoutRecord* bout_of(std::size_t i);
     const BoutRecord* bout_of(std::size_t i) const;
     BoutTables bout_tables(const MovementSystem& m) const;
@@ -998,25 +1513,122 @@ private:
                    IRng& rng);
     void bout_erase(std::size_t i, MovementSystem& movement);
     void bout_pop(std::size_t i, MovementSystem& movement, IRng& rng);
-    void bout_beaten_react(std::size_t i, MovementSystem& movement, IRng& rng);
+    // vt+0xB8: 0x4E1C90 for a class 28 / 31 (0x5DE580 on him, then each +0x114 man's vt+0xB8),
+    // 0x5DE580 for everyone else (a.4).
+    void bout_beaten_react(std::size_t i, MovementSystem& movement, IRng& rng, int depth = 0);
+    void bout_react_5de580(std::size_t i, MovementSystem& movement, IRng& rng);
+    // a: one update of the Stop goal on top (0x5D2740 case 1); true when it ended.
+    bool bout_stop_step(std::size_t i, MovementSystem& movement, IRng& rng);
     void bout_notify13(std::size_t rx, std::size_t tx);
     void bout_notify19(std::size_t rx, MovementSystem& movement, IRng& rng);
     void bout_self_end(std::size_t i, MovementSystem& movement, IRng& rng);
-    void bout_sidestep(BoutRecord& r, IRng& rng);
+    void bout_sidestep(BoutRecord& r, Entity& e, MovementSystem& movement, IRng& rng);
     std::uint32_t bout_retarget(std::uint32_t leader1) const;
-    bool bout_side_matches(std::size_t self, std::size_t other) const;
-    std::uint32_t bout_head_of(std::uint32_t index1) const;
     void bout_brawl(std::size_t self, std::uint32_t head1, MovementSystem& movement, IRng& rng);
 public:   // (also the pins' door)
+    // Round 18 (the pins' door, 0x4C56E0 / vt+0x8C): the head's walk-in then his +0x114 men (a2
+    // = how many only turn and draw, Donate passes 10), and the code-11 stimulus on the dest.
+    bool walk_in_crew_for_pin(std::size_t entity_index, const Order& o, MovementSystem& movement,
+                              EntityStore& entities, IRng& rng, int a2) {
+        Slot* s = slot_for(entity_index);
+        if (!s) return false;
+        walk_in_crew_4C56E0(*s, o, movement, entities, rng, a2);
+        return true;
+    }
+    bool stimulus_11_for_pin(std::size_t entity_index, const Order& o) {
+        const Slot* s = slot_for(entity_index);
+        if (!s) return false;
+        stimulus_11_at_dest(*s, o);
+        return true;
+    }
+    // Round 10: the live Stop is a holder's (hold_stop12).
+    bool stop12_hold_of(std::size_t i) const {
+        const Slot* s = slot_for(i);
+        return s && s->stop12 && s->stop12_hold;
+    }
+    // Lane squads r16: the live Stop is a victim's +0x114 man's (0x4E13F0 L117, before the contest).
+    bool stop12_crew_of(std::size_t i) const {
+        const Slot* s = slot_for(i);
+        return s && s->stop12 && s->stop12_crew;
+    }
+    // Round 10 (goal 12): the held man's Stop(0, 12000, holder) (see the .cpp).
+    void hold_stop12(std::size_t entity_index, std::uint32_t holder1);
+    // 3.A row 8: the Throw goal (type 8) is the top of `i`'s goal stack (see Slot::throw_on).
+    bool throw_goal_of(std::size_t i) const {
+        const Slot* s = slot_for(i);
+        return s && s->throw_on && s->throw_gen == s->q.generation();
+    }
+    bool kill_shoot_goal(std::size_t i, std::uint32_t* target1 = nullptr) const {
+        const Slot* s = slot_for(i);
+        if (!s || s->goal_gen != s->q.generation() || s->kill_shot1 == ~std::uint32_t{0})
+            return false;
+        if (target1) *target1 = s->kill_shot1;
+        return true;
+    }
+    // Round 9: the goal-12 Stop of `i`'s slot (count, target), false when none.
+    bool stop12_of(std::size_t i, int& count, std::uint32_t& target1) const {
+        const Slot* s = slot_for(i);
+        if (!s || !s->stop12) return false;
+        count = s->stop12_count;
+        target1 = s->stop12_target1;
+        return true;
+    }
+    // 0x4DCC30's no-holder arm, the release itself: run by World::run_street_looks on
+    // a class 28 / 31's every 16th person update (4DCC30-UPKEEP, round 9) once the
+    // arm's tests pass (bit 0x80, no +0xA4, no +0x68, on neither police list).
+    void release_no_holder_4DCC30(std::size_t i, MovementSystem& movement, EntityStore& entities) {
+        release_held_gangster(i, movement, entities, true);
+    }
+    // 0x4DCC30's held-object arm (+0x68 set; round 12, FG.22), run by
+    // World::run_street_looks on a class 28 / 31's every 16th person update: not held and the
+    // record done -> his order's goals flushed (+0x150 bits 2-3 clear) or the order deleted
+    // (set); held with the record done, or not done and his holder (+0xA4) not on its lists
+    // (vt+0x14 0x521F30) -> the release of release_no_holder_4DCC30 after the record's vt+4 (and
+    // 0x521E00 on the not-done arm).
+    void held_object_4DCC30(std::size_t i, MovementSystem& movement, EntityStore& entities);
+    bool bout_side_matches(std::size_t self, std::size_t other) const;   // 0x4E02E0 (C)
+    std::uint32_t bout_head_of(std::uint32_t index1) const;   // 0x4D6060
+    // The man's own team link, retail +0xC0 (himself for a class-31
+    // lieutenant, else the lieutenant whose team he is on, crew_leader_index1; 0 for a man on no
+    // team, the command included). The order done path 0x4C5D70 books on it.
+    std::uint32_t own_team_link(std::uint32_t index1) const;
+    // 0x4C5D70 @0x4C5E74-@0x4C5E83: the done order's record goes to +0xC0's +0x258 book through
+    // 0x402040 -> 0x495770 when he has one, else nowhere. Returns whether it was booked.
+    bool book_on_team(std::uint32_t self1, const Order& o, const char* what);
+    // book_on_team behind 0x4C5D70 the flag gate.
+    bool book_at_order_end(std::uint32_t self1, const Order& o, const char* what);
     int bout_target_reacts(std::size_t target, std::size_t attacker, MovementSystem& movement,
                            IRng& rng);
     void hurry(std::size_t i, MovementSystem& movement);                       // 0x5DE4B0
     void hurry_team(std::size_t head, MovementSystem& movement, int depth = 0);   // 0x4E08B0
     bool team_shooting(std::size_t i, int depth = 0) const;                    // 0x4E0A20 != -1
     bool team_in_bout(std::size_t i, int depth = 0) const;                     // 0x4E0A60
+    // 0x4E0AB0 (thunk 0x4010D7), the return to base of a class-28 / 31 head: his
+    // current order ends in place (done bit; with retail bit 7 clear, Msg_OrderCompleted for a
+    // gang man whose order carries bit 1, then the 0x495770 team handback when +0xC0 is set; no
+    // 0x4C5D70 done path, the pending queue untouched); a new kind-16 order to the gang HQ
+    // becomes current; the beaten crew (0x4E1AC0) gets vt+0xB8; SetWeapon(0) on him and on
+    // every man of his +0x114 list, no life test.
+    void return_to_base(std::size_t i, MovementSystem& movement, EntityStore& entities,
+                        IRng& rng);
+    // 0x4E1AC0, "the crew is down": he is in goal 13 with stamina <= 2 and his action
+    // in {13, 18, 22..26, 28..31}, and every man of +0x114 is in goal 13 with stamina <= 2.
+    bool crew_down(std::size_t i, const EntityStore& entities) const;
+    // 4A / 0x4D6060 and 0x4D45B0, the shot-at answer of
+    // an Assault / Kidnap executor: vt+0x148 (person_arms.h vt148_armed) ? (vt+0xB4 == -1 ->
+    // vt+0x14C(target)) : 0x4010D7 = 0x4E0AB0 (return_to_base). True when he went home (the
+    // current order is the new kind-16 one: the caller must not touch its old order).
+    bool shoot_back_or_go_home(std::size_t i, std::uint32_t target_index1,
+                               std::uint32_t target_id, MovementSystem& movement,
+                               EntityStore& entities, IRng& rng);
 private:
     void bout_update(std::size_t i, MovementSystem& movement, IRng& rng);
     void tick_bouts(MovementSystem& movement, IRng& rng);
+    // Round 9 (goal 12): 0x402DB0 = 0x565790(mode 0, count, target) on the slot.
+    void stop12_push(Slot& s, int count, std::uint32_t target1);
+    // One person update of the goal-12 Stop (0x5D2740 case 0xC). True while the goal held the
+    // update (its pop included); false when he has none.
+    bool stop12_update(Slot& s, Entity& e, MovementSystem& movement, IRng& rng);
     bool execute_assault_bout(Slot& s, Entity& e, Order& o, MovementSystem& movement,
                               EntityStore& entities, IRng& rng);
     std::vector<ImpactPuff> impact_puffs_;        // (transient)
@@ -1029,9 +1641,6 @@ private:
     // burning (case 9) goals + the puff ageing.
     void tick_choreography(EntityStore& entities, MovementSystem& movement, IRng& rng);
     std::vector<Abduction> abductions_;
-    // Under-fire events queued during the tick (attacker, victim entity
-    // indices); drained by apply_reactions at the end of the tick.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> under_fire_;
     int tick_scale_ = 1;   // current tick's fast-forward scale (cadence step)
     // Saturating cadence decrement: returns true while still cooling down.
     bool cooling(std::uint8_t& cd) const {
@@ -1075,6 +1684,22 @@ private:
     void kill_search_point(const Entity& e, int col, int row, int sub_x, int sub_y,
                            const Entity* man, Order& o, const MovementSystem& movement,
                            int& pc, int& pr) const;
+    // 0x4E0AB0's trip point, 0x60B2D0(his Pos6, the HQ, 15) + 0x608B00.
+    void rtb_trip_point_60B2D0(const Entity& e, const GangDef& hq,
+                               const MovementSystem& movement, IRng& rng, int& pc, int& pr,
+                               std::int8_t& sx, std::int8_t& sy) const;
+    // 3.E: 0x4CB870's 0x100 phase-0 arm, the point the flee host walks to: his own
+    // Pos6, moved 15 cells toward the gang's HQ (0x60B2D0) when it is 1440+ units off, else along the
+    // heading byte rand(0x279) (0x60B470), then snapped (0x608B00).
+    void flee_host_point_4CB870(const Entity& e, const MovementSystem& movement, IRng& rng,
+                                int& pc, int& pr, std::int8_t& sx, std::int8_t& sy) const;
+    // Carry r12: goal 5's straight run, 0x5D2740 case 5.
+    enum class FleeRun { Moved, Blocked, Done };
+    FleeRun flee_run_update(Entity& e, const Entity& threat, int tick_scale,
+                            MovementSystem& movement) const;
+    // 0x5D6EF0: the point a blocked run walks to (the scan along the sign bytes, 0x60B470(7)).
+    void flee_point_5D6EF0(const Entity& e, const Entity& threat, const MovementSystem& movement,
+                           IRng& rng, int& pc, int& pr, std::int8_t& sx, std::int8_t& sy) const;
     // 0x4E1F00: the ask at a bar (0, 1 a closer point, 2 his cell).
     int kill_search_ask(const Entity& e, int col, int row, const Entity& man,
                         const EntityStore& entities) const;
@@ -1117,13 +1742,26 @@ private:
     // `arm`: kLegRaid (no police test), kLegWalkIn (!0x4C6A10 at the dest), kLegThrow (the
     // throw arms: 0x60B5C0's street point; phase 1 waits Stop(0, 166) while 0x4C6A10 holds
     // at his own position, and tests nothing else).
-    enum : int { kLegRaid = 0, kLegWalkIn = 1, kLegThrow = 2 };
+    // kLegAudit: the Audit's phase 1 (0x4C0780) tests 0x4046A6 =
+    // 0x609F40 alone: no 0x40764E danger check, no police test, no Wait arm.
+    enum : int { kLegRaid = 0, kLegWalkIn = 1, kLegThrow = 2, kLegAudit = 3 };
     int business_door_leg(Slot& s, Entity& e, Order& o, MovementSystem& movement,
                           EntityStore& entities, IRng& rng, int arm);
+    // 0x4C56E0 for the head (the walk onto the order's dest cell, vt+0x80).
+    void walk_in_4C56E0(Slot& s, const Order& o, MovementSystem& movement, IRng& rng);
+    // Round 18: 0x4C56E0's +0x114 men loop (a2 = the faced / drawn count), after the head's walk.
+    void walk_in_crew_4C56E0(Slot& s, const Order& o, MovementSystem& movement,
+                             EntityStore& entities, IRng& rng, int a2);
+    void stimulus_11_at_dest(const Slot& s, const Order& o);
     // pursuit: the goal-6 person pursuit of Tail / Kidnap / Assault / Recruit
     // (0x5DF4C0) never gives up on a walk that ends short — it is ordered again.
+    void reset_pursuit_walk(Slot& s, const Entity& me, MovementSystem& movement);
     bool chase_target(Slot& s, const Entity& me, const Entity& target,
-                      MovementSystem& movement, int stop_range, bool pursuit = false);
+                      MovementSystem& movement, int stop_range, bool pursuit = false,
+                      bool assault_px = false);
+    // 0x6F97A0 for an Assault (order kind 24): the line and 0x60ACF0 under 48 px, the pursuit
+    // goal's pop (0x5DF4C0 case 4 via 0x4E1D30), measured to the target's point.
+    bool assault_in_range(const Entity& me, const Entity& target) const;
     // Resolve an order's person target (index handle first, then id).
     Entity* find_target(const Order& o, EntityStore& entities,
                         std::uint32_t* index1 = nullptr);
@@ -1146,9 +1784,10 @@ private:
     // Grid LOS between two entities (los_ClearLine 0x609200); clear when no
     // grid is bound (pure-logic tests).
     bool los_between(const Entity& a, const Entity& b) const;
-    // The armed gate of ai_EngageTarget 0x6F7360 (weapon class 1/2/3/9/10):
-    // returns the weapon a reactor would return fire with, 0 = unarmed.
-    int armed_weapon(const Entity& e) const;
+    // 4A: the reactor gate of the staged 0x4C8520 ring (keeps the ring). Police
+    // fire with their stat gun; a gang field rank (class 28 / 29 / 31) only with a gun in hand
+    // (0x6F7360, +0xC4 in {1, 2, 3, 9, 10}: every gang engage, the hood's own vt+0x14C
+    // and each man 0x4C8520 hands a candidate to, ends in it); every other class has no vt+0x14C.
     // One released shot through the ported fire formula: queues the
     // under-fire notify (spec §3.2 line 1), rolls defender class + shot,
     // books the kill (death action + murder crime). True when target dies.
@@ -1161,10 +1800,27 @@ private:
     // away (5); any other action is the approach (phases 0 / 4). Busy: he stands in a
     // phase this update; Run: the approach (the caller walks or waits); Killed: the
     // cycle's roll killed the target.
-    enum class ShootStep : std::uint8_t { Busy, Run, Killed };
-    static int shoot_phase_of(const Entity& e);
+    enum class ShootStep : std::uint8_t { Busy, Run, Killed, Popped };
+    // The pre-v278 derivation (the save loader's migration only): the phase off the man's action.
+    static int shoot_phase_from_action(const Entity& e);
+    // The goal's phase byte of the slot's current order (a new current order starts at 0).
+    int goal_phase(Slot& s);
+    // 4b: vt+0xC0 (0x6F97A0 hood / 0x51B220 constable / 0x429930 F.B.I.): the line and
+    // the weapon's hit-table band at the distance above 0; for a goal pushed over an Assault
+    // (order kind 24) the line and under 48 px.
+    bool shoot_reach(Slot& s, const Entity& e, const Entity& target);
+    // `walks`: the goal steps the man itself in phases 0 / 4 (a Shoot order, 0x6F22D0 case 0 / 4);
+    // false: the Kill order's tail walks him (the shoot goal under a Kill; reduction, named).
     ShootStep shoot_goal(Slot& s, Entity& e, Entity& target, std::uint32_t target_index1,
-                         MovementSystem& movement, EntityStore& entities, IRng& rng);
+                         MovementSystem& movement, EntityStore& entities, IRng& rng,
+                         bool kill_host = false);
+    // 4g: the holder's vt+0x80 at a goal-3 entry (0x6F65C0 / 0x519470 / 0x4279C0 -> 0x5D7110):
+    // the rng(0x296) draw, the action of the goal's phase, the row, frame 0, one aim step at the target.
+    void shoot_refresh(Slot& s, Entity& e, const Entity* target, MovementSystem& movement,
+                       IRng& rng);
+    // The same vt+0x80 after a goal-3 pop with the host order's goals left (0x6F65C0: a hood
+    // whose set holds his weapon goes back to 0; then 0x5D7110's draw).
+    void shoot_goal_end(Slot& s, Entity& e, IRng& rng);
     void shoot_set_phase(Slot& s, Entity& e, int from, int to, int weapon,
                          const MovementSystem& movement);
     void shoot_pin(Slot& s, MovementSystem& movement, bool on);
@@ -1172,13 +1828,27 @@ private:
     // order waits for it). The step plays it; true once he stands.
     bool shoot_holster_begin(Slot& s, Entity& e, MovementSystem& movement);
     bool shoot_holster_step(Slot& s, Entity& e, MovementSystem& movement);
-    // End-of-tick reaction pass (0x4C8520 staged): victim + nearby same-side
-    // armed persons host auto Shoot orders against the attacker.
-    void apply_reactions(EntityStore& entities);
+    // A class-28 / 29 / 31 man's Shoot order runs 0x6F22D0 goal 3's target
+    // handling (the hooks above wired); the goal's target word +8 is the order's target.
+    bool hood_shoot_goal(const Slot& s, const Entity& e, const Order& o) const;
+    // The goal's target word := t1 (0 = none); the position words follow the man.
+    void shoot_goal_target(Slot& s, Order& o, std::uint32_t t1, const EntityStore& entities) const;
+    // 0x6F22D0: a new target's phase arms (3 / 4 -> 2, 5 -> 1, 0..2 keep).
+    void shoot_new_target_phase(Slot& s, Entity& e, MovementSystem& movement);
+public:
+    // (lane gaps1to1 r3): 0x6F22D0 goal 3, the target test of the
+    // update whose ++(+0x44) is a multiple of 8, for a gang man's Shoot goal (the look pass calls
+    // it, World::street_shoot_retarget).
+    void hood_shoot_retarget(std::size_t entity_index, MovementSystem& movement,
+                             EntityStore& entities);
+private:
     // Violence family (A3): person-directed.
     bool execute_shoot(Slot& s, Entity& e, const Order& o,
                        MovementSystem& movement, EntityStore& entities,
                        IRng& rng, bool chase);
+    // Goal 3 for a gang man's Shoot or an officer's kOrderPoliceShoot.
+    bool execute_person_shoot(Slot& s, Entity& e, MovementSystem& movement,
+                              EntityStore& entities, IRng& rng);
     // Assault (0x18, non-lethal — 0x4D6060) — close-combat pursuit +
     // swing exchange; a landed beating cows the victim, never kills.
     bool execute_assault(Slot& s, Entity& e, const Order& o,
@@ -1213,6 +1883,9 @@ private:
     // between). Gate: a police person (tags 17..20) whose order names a head.
     // Every other GuardPosition keeps execute_guard.
     static bool police_post_order(const Entity& e, const Order& o);
+    // Lane squads r10: the investigation squad's kind-33 tick 0x747080.
+    void execute_police_investigation(Slot& s, Entity& e, Order& o, MovementSystem& movement,
+                                      IRng& rng);
     // The head runs the squad's guard tick 0x747290; a man runs the goals he
     // was handed (the walk), then stands (kind 4, C13 s3).
     void execute_police_post(Slot& s, Entity& e, Order& o, MovementSystem& movement,
@@ -1223,13 +1896,11 @@ private:
                          std::vector<std::uint32_t>& out);
     // 0x744FE0 (squad vt+0xD0) for a post: every man has no order or a Stand.
     bool police_post_idle(std::size_t head, const EntityStore& entities);
-    // 0x747F90 (squad vt+0xC8): each man takes the head's order. With a walk
-    // (0x744A70 built a route) his copy's leg ends are rolled through 0x562990
-    // (0x565F00); with none he stands.
-    void police_post_hand_off(std::size_t head, const Order& o, bool walk,
-                              MovementSystem& movement, EntityStore& entities, IRng& rng);
     std::vector<std::pair<std::uint32_t, std::uint32_t>> post_men_;   // (head, man)
     bool post_men_built_ = false;
+    // The posted managers (+0x150 bit 0), built on first use each tick.
+    std::vector<char> posted_men_;
+    bool posted_men_built_ = false;
     // Business sabotage (raid/smash-up) at the destination cell.
     bool execute_sabotage(Slot& s, Entity& e, Order& o,
                           MovementSystem& movement, EntityStore& entities,
@@ -1266,9 +1937,37 @@ private:
                      EntityStore& entities);
     void strike_file_crime(std::size_t perp_index, const Order& o, EntityStore& entities,
                            IRng& rng);
+    // (lane squads r6): the crime execs' vt+0x88(r, 2, 0xA, 1) (0x5DD630:
+    // the street cells around the perp, at once): the raid 0x4D2250 L192 (r 3), the bomb
+    // 0x4D2950 L174 / L343 (r 15), the smash 0x4D3290 L320 (r 3), the torch 0x4D3AB0 L251 /
+    // L392 (r 10).
+    void crime_broadcast(std::size_t perp_index, int r) const {
+        if (world_.area_broadcast) world_.area_broadcast(perp_index, r, 2u, 0xA, true);
+    }
     // Bribe person (0x11) phase machine with the resolved favour-sum roll.
     bool execute_bribe(Slot& s, Entity& e, Order& o, MovementSystem& movement,
                        EntityStore& entities, IRng& rng);
+    // Stage 2: the class-16 target arm of Bribe / Intimidate (the 0x68 record; see
+    // order_system.cpp). `roll` is the order's roll; `report_fail` its Msg_OrderFailed on a
+    // record that failed. 0 = go on, 1 = the order ends.
+    // Round 2: Kidnap's answer 1 on the grab record (order_system.cpp).
+    void kidnap_surround(Slot& s, Entity& e, Entity& target, std::uint32_t ti1, bool hood_victim,
+                         MovementSystem& movement, EntityStore& entities, IRng& rng);
+    int street_record_arm(Slot& s, Entity& e, Order& o, Entity& target, std::uint32_t ti1,
+                          bool report_fail, MovementSystem& movement, EntityStore& entities,
+                          IRng& rng, const std::function<bool()>& roll);
+    // (2) / 0x4D0060's class 0x0F / 0x23 arms and 0x4DD6A0's roll
+    // on a keeper or newspaper-org target (Order::target_place); lane econ2's squealer rows:
+    // the class-0x0F arms of Intimidate 0x4D1200, Assault 0x4D6060 and Kill 0x4D6E40.
+    bool execute_place_target(Slot& s, Entity& e, Order& o, MovementSystem& movement,
+                              EntityStore& entities, IRng& rng);
+    // The accountant's Audit order 0x24, exec 0x4C0780 (thunk 0x40425F, the
+    // class-26 executor 0x4BF5D0). True = the order is over.
+    bool execute_audit(Slot& s, Entity& e, Order& o, MovementSystem& movement,
+                       EntityStore& entities, IRng& rng);
+    // 0x4DFCB0 on a class-15 keeper (the Assault roll's keeper arm); true = accepted.
+    bool assault_keeper_roll(Slot& s, Entity& e, const Order& o, Cell& keeper,
+                             EntityStore& entities, IRng& rng);
     // The lawyer's Employ Police order on a block area
     // (0x75FFF0 with 0x75E0E0's officer search, 0x7607C0 / 0x760690, and the
     // squad's consent 0x74A090). Never completes by itself (retail sets no
@@ -1279,6 +1978,26 @@ private:
     // 0x760560: a random block of the area, then a random cell of it that
     // passes 0x606700(1) (the pavement). false = no such cell.
     bool employ_police_point(const Order& o, IRng& rng, int& oc, int& orow) const;
+    // (lane police2, round 2): 0x74A090's goals for one enlisted man: the walk
+    // from his Pos to the spiral point, the 12000 wait (0x565790(0, 12000, lawyer), goal 12 mode 0)
+    // and the walk back, on top of whatever he was doing (the goal stack runs its tail first).
+    // (round 11): `goal12` makes the wait a goal 12 of the Slot
+    // (kOrderStop12Stand, case 0xC: faces the target and draws) with `count` as its +8: 0x462B10's
+    // Stop(0, 300, a4). The default is the lawyer's plain 12000 timer.
+    void push_employ_stand(std::size_t man, int col, int row, int sx, int sy,
+                           std::uint32_t lawyer1, EntityStore& entities, MovementSystem& movement,
+                           int count = 12000, bool goal12 = false);
+    // 0x4CF0A0 (the accepted Recruit offer): 0x4DD3A0 / 0x462B10 on the recruiter, each
+    // of his +0x114 men (class 28 / 31 heads), then the recruit and his: a spiral spot beside the
+    // recruit each, the walk there, Stop(0, 300, the recruit) and the walk back.
+    void recruit_offer_stands(Slot& s, const Entity& e, std::uint32_t ti1, MovementSystem& movement,
+                              EntityStore& entities, IRng& rng);
+    // The recruiter's own stand: pushed after his done order completes (the dispatcher).
+    struct RecruitSelfStand {
+        bool on = false;
+        int col = 0, row = 0, sx = 0, sy = 0;
+        std::uint32_t target1 = 0;
+    } recruit_self_stand_;
     // 0x7607C0 over 0x760690: the officer the lawyer `e` of gang g asks, the
     // ring search from his cell out to radius 9. SIZE_MAX = none.
     std::size_t employ_police_search(const Entity& e, int g,
@@ -1331,19 +2050,15 @@ private:
     bool execute_recruit(Slot& s, Entity& e, Order& o,
                          MovementSystem& movement, EntityStore& entities,
                          IRng& rng);
-    // Export goods (0x1F, exec 0x4CB340): truck a load of contraband from
-    // the staged source building to the gang depot's sale pool.
+    // Export goods (0x1F, exec 0x4CB340): drive the goods ledger's truck waiting at the
+    // warehouse tile to its station / docks and unload it there (0x41FBD0 / 0x41FD70).
     bool execute_export(Slot& s, Entity& e, Order& o,
                         MovementSystem& movement, EntityStore& entities,
                         IRng& rng);
     // Shared executor travel leg toward a (possibly sealed) building cell:
     // step-out + driving hook + walk. True = standing within 1 cell.
-    // `truck` (KIT1): the export depot leg. Retail's ExportGoods 0x4CB340 phase 1
-    // builds the run's truck at the source (0x403A94 on the cell, +84 |= 4), sets the man's
-    // own car slot this[85] := it and drives it (vt+0xE8); no gang list is read. The recode
-    // builds no truck: the leg takes any free car of the gang (the old garage stand-in).
     bool travel_leg(Slot& s, Entity& e, std::uint16_t dc, std::uint16_t dr,
-                    MovementSystem& movement, EntityStore& entities, bool truck = false);
+                    MovementSystem& movement, EntityStore& entities, IRng& rng);
     // `fc`/`fr` (optional) = the exchange counter cell for the audio lane's
     // counterpart-voiced refusal barks (OrderFeedback doc). The audio copy
     // rides every push so the frame consumer misses no row.

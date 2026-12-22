@@ -48,7 +48,7 @@ void LedgerPage::layout(const PageSpace& ps, WidgetList& wl) const {
                        bx_.cues.play(UiCue::Click);
                        if (st.acct_report == 0) {
                            st.acct_fin = false;
-                           set_pages(st, bx_.confirm, st.left_mode,
+                           set_pages(st, bx_.confirm, BookLeft::Keep,
                                      BookRight::Map);
                        } else if (st.acct_report == 3) {
                            st.acct_tax = false;

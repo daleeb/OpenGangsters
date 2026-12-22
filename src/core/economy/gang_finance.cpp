@@ -93,11 +93,14 @@ void works_tick_cell(Cell& c, std::vector<GangDef>& gangs, std::vector<long>* ga
 // (0x4049B2 from 0x48E140 and 0x6CFB30's +0x1BC walk), so the bank runs at the rollover.
 // Reductions (as the meeting-side rule had them): the runner test reads the master cell's
 // runner_entity binding (vt+0xA8); the home re-anchor (pos := home, +0xC0 := 0, the posted
-// bit's clear at L67) is the movement system's; a man with no home set banks with
+// bit's clear at L67) are World::posted_weekly's, which runs this rule inside the +0x1BC walk; a man with no home set banks with
 // no gate and no lane, as retail's home (0, 0) would.
-std::int64_t bank_posted_till(Entity& e, std::uint32_t index1, GangDef& gang,
-                              const CityGrid* grid) {
-    int home_type = -1;
+// The gate of 0x4C3AA0 on its own. `home_type` receives the home cell's type
+// (-1: no home or no grid). False = the home is a type 2 / 3 / 9 cell whose master he does not
+// run: the caller clears his posted bit and nothing banks (@0x4C3C2A).
+bool posted_home_gate(const Entity& e, std::uint32_t index1, const CityGrid* grid,
+                      int& home_type) {
+    home_type = -1;
     if (grid && e.has_home) {
         const Cell* c = grid->at(e.home_col, e.home_row);
         if (c) {
@@ -107,10 +110,35 @@ std::int64_t bank_posted_till(Entity& e, std::uint32_t index1, GangDef& gang,
                 if (c->master_col != 0xFFFF || c->master_row != 0xFFFF)
                     m = grid->at(c->master_col, c->master_row);
                 if (!m || m->runner_entity != index1)
-                    return 0;   // a premises he does not run: till kept
+                    return false;   // a premises he does not run: till kept
             }
         }
     }
+    return true;
+}
+
+std::int64_t bank_posted_till(Entity& e, std::uint32_t index1, GangDef& gang,
+                              const CityGrid* grid) {
+    int home_type = -1;
+    if (!posted_home_gate(e, index1, grid, home_type)) return 0;
+    return bank_posted_take(e, gang, home_type);
+}
+
+void unpost_displaced(std::vector<Entity>& ents, std::uint32_t old1, std::uint32_t new1,
+                      const std::vector<GangDef>* gangs) {
+    if (old1 == 0 || old1 == new1 || old1 > ents.size()) return;
+    Entity& o = ents[old1 - 1];
+    o.post_cleared = true;   // 0x525710 L162
+    if (o.gang < 0 || !gangs || static_cast<std::size_t>(o.gang) >= gangs->size()) return;
+    const GangDef& g = (*gangs)[static_cast<std::size_t>(o.gang)];
+    if (g.hq_col < 0 || g.hq_row < 0) return;
+    o.home_col = static_cast<std::uint8_t>(g.hq_col);   // +0x3E / +0x3F := +0x2D0 / +0x2D2
+    o.home_row = static_cast<std::uint8_t>(g.hq_row);
+    o.has_home = true;
+}
+
+// 0x4C3AA0, the money after the gate.
+std::int64_t bank_posted_take(Entity& e, GangDef& gang, int home_type) {
     const int g = e.gang;
     const int disgruntle =
         g >= 0 && g < 4
@@ -283,7 +311,8 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                          CityGrid* grid, PoliticsState* politics,
                          std::vector<long>* gang_net,
                          std::vector<GangLedger>* report_ledgers,
-                         int opponents_ai, std::int32_t election_cost_divisor) {
+                         int opponents_ai, std::int32_t election_cost_divisor,
+                         const std::array<bool, 4>* hq_returned) {
     if (report_ledgers) report_ledgers->assign(gangs.size(), GangLedger{});
     auto& ents = entities.all_mutable();
 
@@ -292,7 +321,8 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
     std::vector<char> posted(ents.size(), 0);
     if (grid)
         for (const Cell& c : grid->cells())
-            if (c.runner_entity > 0 && c.runner_entity <= ents.size())
+            if (c.runner_entity > 0 && c.runner_entity <= ents.size() &&
+                !ents[c.runner_entity - 1].post_cleared)   // Named and not cleared
                 posted[c.runner_entity - 1] = 1;
 
     for (std::size_t g = 0; g < gangs.size(); ++g) {
@@ -301,6 +331,13 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
         if (!gang.active) {
             if (report_ledgers) (*report_ledgers)[g] = led;
             continue;   // The block resets at the rollover's end
+        }
+        // B: this gang's 0x6CFB30 returned at its HQ check (the command died there,
+        // -> the epilogue @0x6D0694), so none of the finance core below
+        // runs for it this week.
+        if (hq_returned && g < 4 && (*hq_returned)[g]) {
+            if (report_ledgers) (*report_ledgers)[g] = led;
+            continue;
         }
 
         // 0. The GangCommand weekly's notoriety decay (0x6CFB30:
@@ -333,7 +370,7 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
         for (std::size_t i = 0; i < ents.size(); ++i) {
             Entity& e = ents[i];
             if (!is_gang_member(e, g)) continue;
-            const bool listed = on_gang_lists(e, static_cast<int>(g));
+            const bool listed = on_gang_lists(e, static_cast<int>(g), ents);
             if (!e.alive) {
                 if (e.till != 0 && listed) e.till = 0;
                 continue;
@@ -366,9 +403,8 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                 // his record goes (till := 0, L1334); not held: +0x514 += +0x138 - +0x13C with
                 // +0x13C = 0 on a till, then 0x4C3AA0 on the emptied till.
                 if (held) {
-                    if (posted_here)
-                        track(gang_net, g, bank_posted_till(e, static_cast<std::uint32_t>(i + 1),
-                                                            gang, grid));
+                    // A posted lieutenant's 0x4C3AA0 ran in the +0x1BC walk
+                    // (World::posted_weekly, ahead of this pass), so only the till's drop is left.
                     e.till = 0;
                 } else if (e.till != 0) {
                     gang.cash += e.till;
@@ -377,12 +413,13 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                 }
             } else if (posted_here) {
                 // 0x6CFB30: a posted, living member runs his own vt+0x50 = 0x4C3AA0
-                // (no arrest test: a held posted man banks). The recode's posted manager is the
-                // runner a cell names; (lane DSP1) stands any posted man for class 28.
-                track(gang_net, g, bank_posted_till(e, static_cast<std::uint32_t>(i + 1), gang,
-                                                    grid));
+                // (no arrest test: a held posted man banks). That call is
+                // World::posted_weekly's, run in the +0x1BC walk (run_weekly_crew_morale) ahead of
+                // this pass, so the till is banked and zero here; nothing to do.
             } else if (listed && (e.raw_tag == 28 || e.raw_tag == 29) && e.till != 0) {
-                sim_log("remit: g%zu drops %d on unposted %zu", g, static_cast<int>(e.till), i);
+                sim_log("remit: g%zu drops %d on unposted %zu (tag %d class %d)", g,
+                        static_cast<int>(e.till), i, static_cast<int>(e.raw_tag),
+                        static_cast<int>(e.type_index));
                 e.till = 0;
             }
         }
@@ -433,7 +470,7 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
         // wage over 0; a man paid $0 adds 0 to the bill and stays on the lists.
         long long bill = 0;
         for (const Entity& e : ents)
-            if (on_gang_lists(e, static_cast<int>(g)) && e.alive)
+            if (on_gang_lists(e, static_cast<int>(g), ents) && e.alive)
                 bill += e.wage;
         // 0x6D3D20 has no `bill > 0` test: a $0 bill with the treasury
         // below 0 fails both tries (0 / 1, 0 / 2) and takes the none arm (+32 / -48, level 0).
@@ -470,7 +507,7 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                 // bill above and the hits take the same people (on_gang_lists;
                 // A man paid $0 is hit too).
                 for (Entity& e : ents) {
-                    if (!on_gang_lists(e, static_cast<int>(g)) || !e.alive) continue;
+                    if (!on_gang_lists(e, static_cast<int>(g), ents) || !e.alive) continue;
                     person_add_hostility(e, static_cast<int>(g), hostility_hit);
                     e.loyalty = static_cast<std::uint8_t>(
                         e.loyalty > loyalty_hit ? e.loyalty - loyalty_hit : 0);
@@ -792,74 +829,131 @@ void spill_commodity(GangDepot& d, int row, std::vector<DistTarget>& tg) {
 // 100·cases through the commodity's lane adder — premises fronts (liquor
 // 0x6EDBC0 / stolen 0x6EDEB0 / cfeit 0x6EE140), legal fronts (0x628650
 // family / 0x628990 / 0x628C10), warehouses (0x52CC40/0x52CDC0/0x52CF20).
-// The sale flag (bit2) or a kind-8 target routes 100·cases straight to the
-// for-sale pool. `delivered` (+0x58) counts real deliveries. An ineligible
-// target refunds the cases into the depot pool (fresh; carry when the sale
-// flag rides — the 0x10 return branch), and every node dies at the tail.
+// `delivered` (+0x58) counts real deliveries. An ineligible target refuses
+// the load (the update's 0 return: the item takes 0x10 and its next count
+// books the cases back into the depot pool), and every node dies at the tail.
+// The flag-0 arms below are the (owner-gated, and a tile of another kind
+// refuses the load where retail's switch default keeps it).
+bool update_plain(GangDepot& d, std::size_t g, const SupplyContract& sc, CityGrid* grid,
+                  const data::EconState* econ) {
+    const int k = sc.commodity > 2 ? 0 : sc.commodity;
+    const std::int32_t units = 100 * static_cast<std::int32_t>(sc.cases);
+    Cell* c = grid ? grid->at_mutable(sc.col, sc.row) : nullptr;
+    if (c && (c->master_col != 0xFFFF || c->master_row != 0xFFFF))
+        c = grid->at_mutable(c->master_col, c->master_row);
+    if (!c || !econ) return false;
+    if (c->premises && c->premises->ill_type <= 14) {
+        // Premises front: operational, no works count, hosted by a
+        // stationed runner (the tag-30 HQ host is excluded).
+        CellPremises& pr = *c->premises;
+        if (pr.status == 0 && pr.count == 0 && pr.owner_gang == static_cast<int>(g) &&
+            c->runner_entity > 0 &&
+            econ->illegal_records.size() > static_cast<std::size_t>(pr.ill_type)) {
+            const auto& rec = econ->illegal_records[static_cast<std::size_t>(pr.ill_type)];
+            d.delivered += units;   // bumps BEFORE the gated adder
+            if (k == 0 && rec.liquor)
+                credit_crates(&pr.liquor, sc.cases);
+            else if (k == 1 && rec.stolen)
+                credit_crates(&pr.stolen, sc.cases);   // 0x6EDEB0 intake
+            else if (k == 2 && rec.counterfeit)
+                credit_crates(&pr.cfeit, sc.cases);
+            return true;
+        }
+    } else if (c->is_business() && c->runner_gang == static_cast<int>(g) &&
+               c->runner_entity > 0 && c->closed_weeks == 0 && c->works_weeks == 0 &&
+               static_cast<std::size_t>(c->biz_kind) < econ->records.size()) {
+        const auto& rec = econ->records[static_cast<std::size_t>(c->biz_kind)];
+        d.delivered += units;
+        if (k == 0 && rec.liquor)
+            credit_crates(&c->biz_stock_liquor, sc.cases);
+        else if (k == 1 && rec.stolen)
+            credit_crates(&c->biz_stock_stolen, sc.cases);
+        else if (k == 2 && rec.cfeit)
+            credit_crates(&c->biz_stock_cfeit, sc.cases);
+        return true;
+    } else if (c->type == 6 && c->runner_gang == static_cast<int>(g)) {
+        // Warehouse subcell: the ungated 0x52CC40-family adders.
+        d.delivered += units;
+        if (k == 0) credit_crates(&c->biz_stock_liquor, sc.cases);
+        else if (k == 1) credit_crates(&c->biz_stock_stolen, sc.cases);
+        else credit_crates(&c->biz_stock_cfeit, sc.cases);
+        return true;
+    }
+    return false;
+}
+
+// A flag-4 (sale) item in the per-good update 0x41F3D0 (liquor; 0x41F5D0 /
+// 0x41F7D0 the same code), the switch on the `to` tile's vt+0x20 (0x664D50(+0xB, +0xC);
+// a part answers with its master's):
+//   1        -> 0 (refused: the truck turns back);
+//   2 / 3 / 6 -> open (vt+0x88 & 0x100), works state vt+0xC8 == 0 and a controller vt+0xA8
+//               that is not tag 30 -> LABEL_25: ledger +0x7C + 4k += 100 x crates, 1; else 0;
+//   8        -> LABEL_25 (the station), 1;
+//   other    -> 1, nothing booked (the goods are gone).
+// No owner test anywhere. The gates read as the eligibility does (premises: status 0,
+// no count, a stationed runner, not the HQ; a business: a runner, not closed, no works; a
+// warehouse: a runner, not closed, no works). Off the map retail reads NULL; here 1, nothing.
+bool update_sale(GangDepot& d, const SupplyContract& sc, CityGrid* grid) {
+    const int k = sc.commodity > 2 ? 0 : sc.commodity;
+    const std::int32_t units = 100 * static_cast<std::int32_t>(sc.cases);
+    Cell* c = grid ? grid->at_mutable(sc.col, sc.row) : nullptr;
+    if (c && (c->master_col != 0xFFFF || c->master_row != 0xFFFF))
+        c = grid->at_mutable(c->master_col, c->master_row);
+    if (!c) return true;
+    bool open = false;
+    switch (c->type) {
+        case 1:
+            return false;
+        case 2:
+            open = c->premises && c->premises->status == 0 && c->premises->count == 0 &&
+                   c->premises->ill_type <= 14 && c->runner_entity > 0;
+            break;
+        case 3:
+        case 6:
+            open = c->runner_entity > 0 && c->closed_weeks == 0 && c->works_weeks == 0;
+            break;
+        case 8:
+            open = true;
+            break;
+        default:
+            return true;
+    }
+    if (!open) return false;
+    d.for_sale[static_cast<std::size_t>(k)] += units;   // LABEL_25: this[31 + k]
+    return true;
+}
+
+}  // namespace
+
+bool goods_count(GangDef& gang, std::size_t g, SupplyContract& sc, CityGrid* grid,
+                 const data::EconState* econ) {
+    GangDepot& d = gang.depot;
+    if (sc.released) return true;          // no vehicle: 1
+    if (sc.commodity > 2) return true;     // good 3: 1
+    const auto k = static_cast<std::size_t>(sc.commodity);
+    const std::int32_t units = 100 * static_cast<std::int32_t>(sc.cases);
+    if (sc.turned) {
+        // 0x10: flag 4 -> +0x64 + 4k (the carry pool), else +0x40 + 4k (fresh). Retail adds
+        // the crate count; the recode's pools hold units (the conserving reading above).
+        if (sc.to_sale) d.carry[k] += units;
+        else d.fresh[k] += units;
+        return true;
+    }
+    if (units <= 0) return true;
+    const bool ok = sc.to_sale ? update_sale(d, sc, grid) : update_plain(d, g, sc, grid, econ);
+    if (!ok) sc.turned = true;
+    return ok;
+}
+
+namespace {
+
+// 0x41E260 head: every item is counted, and counted again when the first count
+// refused it (so a refused load is booked back at once); LABEL_311 frees every item.
 void deliver_contracts(GangDef& gang, std::size_t g, CityGrid* grid,
                        const data::EconState* econ) {
     GangDepot& d = gang.depot;
-    for (const SupplyContract& sc : d.contracts) {
-        const int k = sc.commodity > 2 ? 0 : sc.commodity;
-        const std::int32_t units = 100 * static_cast<std::int32_t>(sc.cases);
-        if (units <= 0) continue;
-        bool delivered = false;
-        if (sc.to_sale) {
-            // Sale-flagged loads go straight to the liquidation pool.
-            d.for_sale[k] += units;
-            continue;
-        }
-        Cell* c = grid ? grid->at_mutable(sc.col, sc.row) : nullptr;
-        if (c && (c->master_col != 0xFFFF || c->master_row != 0xFFFF))
-            c = grid->at_mutable(c->master_col, c->master_row);
-        if (c && econ) {
-            if (c->premises && c->premises->ill_type <= 14) {
-                // Premises front: operational, no works count, hosted by a
-                // stationed runner (the tag-30 HQ host is excluded).
-                CellPremises& pr = *c->premises;
-                if (pr.status == 0 && pr.count == 0 &&
-                    pr.owner_gang == static_cast<int>(g) &&
-                    c->runner_entity > 0 &&
-                    econ->illegal_records.size() >
-                        static_cast<std::size_t>(pr.ill_type)) {
-                    const auto& rec = econ->illegal_records[static_cast<
-                        std::size_t>(pr.ill_type)];
-                    d.delivered += units;   // bumps BEFORE the gated adder
-                    delivered = true;
-                    if (k == 0 && rec.liquor)
-                        credit_crates(&pr.liquor, sc.cases);
-                    else if (k == 1 && rec.stolen)
-                        credit_crates(&pr.stolen, sc.cases);   // 0x6EDEB0 intake
-                    else if (k == 2 && rec.counterfeit)
-                        credit_crates(&pr.cfeit, sc.cases);
-                }
-            } else if (c->is_business() &&
-                       c->runner_gang == static_cast<int>(g) &&
-                       c->runner_entity > 0 && c->closed_weeks == 0 &&
-                       c->works_weeks == 0 &&
-                       static_cast<std::size_t>(c->biz_kind) <
-                           econ->records.size()) {
-                const auto& rec =
-                    econ->records[static_cast<std::size_t>(c->biz_kind)];
-                d.delivered += units;
-                delivered = true;
-                if (k == 0 && rec.liquor)
-                    credit_crates(&c->biz_stock_liquor, sc.cases);
-                else if (k == 1 && rec.stolen)
-                    credit_crates(&c->biz_stock_stolen, sc.cases);
-                else if (k == 2 && rec.cfeit)
-                    credit_crates(&c->biz_stock_cfeit, sc.cases);
-            } else if (c->type == 6 && c->runner_gang == static_cast<int>(g)) {
-                // Warehouse subcell: the ungated 0x52CC40-family adders.
-                d.delivered += units;
-                delivered = true;
-                if (k == 0) credit_crates(&c->biz_stock_liquor, sc.cases);
-                else if (k == 1) credit_crates(&c->biz_stock_stolen, sc.cases);
-                else credit_crates(&c->biz_stock_cfeit, sc.cases);
-            }
-        }
-        if (!delivered) d.fresh[k] += units;   // refund (0x10 return branch)
-    }
+    for (SupplyContract& sc : d.contracts)
+        if (!goods_count(gang, g, sc, grid, econ)) goods_count(gang, g, sc, grid, econ);
     d.contracts.clear();   // nodes die at the pass tail (0x41E260 LABEL_311)
 }
 

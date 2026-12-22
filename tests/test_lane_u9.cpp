@@ -488,6 +488,15 @@ GOC_TEST(u9_setup_card_books_the_picked_type_legal_and_illegal) {
     r.st.target_fc = fc;
     r.st.target_fr = fr;
     r.st.target_staged = true;
+    // 0x69DAB0: with just one legal master the centre
+    // click confirms the first held direction without a modal.
+    book::setup_row_staged(r.st, r.world);
+    EXPECT(!r.st.setup.front.open);
+    const auto* front = r.st.setup.front.picked();
+    EXPECT(front != nullptr);
+    if (!front) return;
+    const int fx = front->x, fy = front->y;
+    EXPECT(fx == fc && fy == fr - 1);   // north is held
     const std::int32_t iq = book::setup_quote(r.world, r.st.setup, fc, fr);
     EXPECT_EQ(iq, r.world.economy()->quote_order_money(2, itype, centre->land_value));
     EXPECT(press(r.screen->gang, ps, book::kTrayIssueId));
@@ -499,6 +508,8 @@ GOC_TEST(u9_setup_card_books_the_picked_type_legal_and_illegal) {
     EXPECT_EQ(static_cast<int>(b.back().setup_mode), 2);
     EXPECT_EQ(static_cast<int>(b.back().bkind), itype);
     EXPECT_EQ(b.back().money, iq);
+    EXPECT_EQ(b.back().front_col, fx);
+    EXPECT_EQ(b.back().front_row, fy);
     EXPECT(park_by(r, lead, fc, fr));
     run_booked(r, lead, b.back());
     EXPECT(centre->premises.has_value());

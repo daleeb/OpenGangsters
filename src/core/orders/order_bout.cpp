@@ -10,11 +10,14 @@
 #include <algorithm>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 
 #include "core/entity/person_arms.h"
 #include "core/entity/person_class.h"
 #include "core/fire/fire_system.h"
+#include "core/move/civilian_route.h"
 #include "core/orders/order_system.h"
+#include "core/police/police_squad.h"
 
 namespace goc::core {
 namespace {
@@ -39,23 +42,167 @@ bool hood_class(const Entity& e, std::uint32_t index1, const GangCommands* cmd) 
     return field_class(person_class(e, index1, cmd));
 }
 
-// NOT DONE: retail has no cap (0x5D2740 case 0xD keeps no per-record counter; the only
-// increment is ++person+0x44, f.2711). Two fighters whose hit chance rounds to 0 would trade misses
-// for ever, so the recode's own bound stays: with it removed, violence_assault_never_kills_ord3
-// (a repeat-victim civilian beating) never completed within 6,000 ticks - the cap was ending a loop
-// that 460 b / c (the Walk goals and the raw step) are meant to remove. The longest captured fight
-// is 89 updates (t2305000..178); at this cap the goal pops as if re-target failed.
-constexpr std::uint16_t kBoutUpdateCap = 2048;
+// (carry r5): retail has NO cap on a record (0x5D2740 case 0xD keeps no per-record counter;
+// the only increment is ++person+0x44, the update counter at f.2711 @0x5D542C-@0x5D5438). The recode's
+// own 2048-update bound is gone; `age` stays as a saturating diagnostic nothing in the sim reads.
 
-// A: a policeman (17-20) is never in goal 13 in retail (his vt+0xA8 never takes it:
-// 0x51B5C0 / 0x429A30 answer through the squad object, part D), so no retail path leaves him in
-// phase 7 with nobody. CHOICE kept until the squad objects land: the recode still starts a
-// bout on a policeman it assaults, and he pops at phase 7 with no opponent instead of standing
-// in a state retail never reaches.
+// A / D: a policeman (17-20) is never in goal 13 in retail (his vt+0xA8 never takes it:
+// 0x51B5C0 / 0x429A30 answer through the squad object, part D, bout_target_reacts), so no
+// retail path leaves him in phase 7 with nobody. The pop at phase 7 below stays only as a guard
+// for a record no recode path makes any more.
 bool police_class(int cls) { return cls >= 17 && cls <= 20; }
+
+// B: 0x6F65C0 (vt+0x80 of classes 28 / 29 / 31) f.22-f.25: with a top goal other than
+// Shoot, `if (+0xC4 == +0x58) +0x58 := (+0x64 & 0x40000) ? 7 : 0`. +0x64 bit 18 has no writer
+// in the corpus (spec B), so the 7 arm is never taken. Every goal-13 exit ends in a
+// vt+0x80 (notify 19 0x5D6B70 f.100-f.102, LABEL_706 f.3647-f.3651, the hood-arm pop 0x6F22D0
+// f.4016-f.4019, 0x5DE580's own after its Stop push), so a hood whose weapon equals the set is
+// put back there; any other set stays on him.
+void hood_vt80_putback(Entity& e, int cls) {
+    if (field_class(cls) && e.weapon == e.anim_set) e.anim_set = 0;
+}
+
+// B: 0x5E0670, the Stop goal's end (0x5D2740 case 1 @0x5D29B3) f.24-f.45: action 20 / 19 or any set but 8 ->
+// `+0x58 := (+0x64 & 0x40000) ? 7 : 0` (bit 18: no writer, so 0), frame 0, then vt+0x80. Set 8 (the paper idle
+// 0x5E0560) with an action other than 10 does NOT pop (f.47-f.63: action := 10, frame 0, the Stop stays and the
+// update goes on); with action 10 (f.35-f.46) it pops like the rest.
+bool stop_end_pops(const Entity& e) {
+    return e.action == 20 || e.action == 19 || e.anim_set != 8 || e.action == 10;
+}
+void stop_end_reset_set(Entity& e) {
+    if (stop_end_pops(e)) e.anim_set = 0;
+}
+
+// Carry r16: 0x5E0560, the Stop goal's idle pick (0x405998; 05E/005E0560.txt, called by 0x5D2740 case 1 at frame 0
+// when the stop is not over), for every action but 20 / 19: set 8 (the paper idle): action 6 -> 7; else rand(0x2CA) & 7
+// non-zero -> 8, and 7 when it was not 7; zero keeps it. Else by the sprite variant +0x60 (the row's low two bits):
+// 0: rand(0x2CB) & 0x3F, 0 -> 4 when id +0x40 & 3 == 0 else 5, 1..9 -> 5, 10+ -> 2; 3: +0x64 bit 0 (the kerb wait) -> 2, else
+// action 6 and set 8; 1 / 2: rand(0x2CC) & 0x3F, 0 -> 5, else 2. Then +0x59 := 0x4084C2(set, action) and the frame is
+// zeroed when the new row is not longer than it. The draws are the stream's next_u32.
+void bout_idle_pick(Entity& e, IRng& rng, const BoutTables& t) {
+    if (e.action == 20 || e.action == 19) return;
+    const std::uint8_t orig = e.action;
+    const int variant = e.sprite_row & 3;
+    if (e.anim_set == 8) {
+        if (orig == 6) {
+            e.action = 7;
+        } else if ((rng.next_u32() & 7u) != 0) {
+            e.action = 8;
+            if (orig != 7) e.action = 7;
+        }
+    } else if (variant == 0) {
+        const std::uint32_t r = rng.next_u32() & 0x3Fu;
+        if (r == 0) e.action = (e.id & 3u) != 0 ? 5 : 4;
+        else e.action = r >= 10 ? 2 : 5;
+    } else if (variant == 3) {
+        if (e.walk_bits & Entity::kWalkKerb) {
+            e.action = 2;
+        } else {
+            e.action = 6;
+            e.anim_set = 8;
+        }
+    } else {
+        e.action = (rng.next_u32() & 0x3Fu) != 0 ? 2 : 5;
+    }
+    if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, e.action);
+    const int n = bout_anim_frames(t, e.anim_id, e.facing);
+    if (n <= e.frame) e.frame = 0;
+}
 
 // Recode-only phase: the Stop goal 0x5DE580 pushes while the loser gets up.
 constexpr std::uint8_t kBoutRecover = 9;
+// Recode-only phase (carry r14): the walk 0x466240 arm 2 pushed UNDER goal 13 (0x405461 after 0x4030D5
+// popped the 13), left on top when the 13 pops: a record with no goal 13 whose top is a walk goal.
+constexpr std::uint8_t kBoutWalkBack = 10;
+
+// The vt+0x80 a walk goal gets when it becomes the top goal (pushed, or exposed by the pop of the goal
+// over it): 0x5D7110 case 2 with +0x64 bit 0 clear, which nothing in the recode sets: action :=
+// the goal's +16 (0), the row 0x4084C2(set, 0), the facing = 0x5D7A50 case 2's table at the goal's
+// direction (+8, +9), then the frame wraps to the new row's count (`n <= frame` -> frame % n), NOT reset.
+// 0x565120,188-190 writes the goal's own +8/+9 once.
+void bout_walk_vt80(Entity& e, BoutRecord& r, const MovementSystem& movement, const BoutTables& t, int dx,
+                    int dy) {
+    // (carry r16): the zone byte +0x6C picks the speed byte. A boulevard / median cell (54 / 37 / 38)
+    // forces the goal to Run (+16 := 1) and sets the person's +0x64 bit 1 when it is not 1 already; any other zone
+    // with bit 1 set returns it to Walk (+16 := 0) and clears the bit.
+    const int zone = movement.zone_at(e.fine_col, e.fine_row);
+    if (zone == 54 || zone == 37 || zone == 38) {
+        if (!r.goal_run) {
+            r.goal_run = true;
+            e.walk_bits |= Entity::kWalkRun;
+        }
+    } else if (e.walk_bits & Entity::kWalkRun) {
+        r.goal_run = false;
+        e.walk_bits = static_cast<std::uint8_t>(e.walk_bits & ~Entity::kWalkRun);
+    }
+    // L127: with the kerb bit (+0x64 bit 0) clear the goal's row and facing are applied here; with it set (a walk
+    // exposed by a kerb Stop's pop) the walk's own head applies them on its next update (L573).
+    if (!(e.walk_bits & Entity::kWalkKerb)) {
+        e.action = r.goal_run ? 1 : 0;   // the goal's +16 (0x5D7110 case 2 L126)
+        if (movement.actions()) e.anim_id = movement.actions()->anim_for(e.anim_set, e.action);
+        e.facing = MovementSystem::facing_from_delta(dx, dy);
+        r.flip = MovementSystem::flip_from_delta(dx, dy);
+    }
+    const int n = bout_anim_frames(t, e.anim_id, e.facing);
+    if (n > 0 && n <= e.frame) e.frame = static_cast<std::uint8_t>(e.frame % n);
+}
+void bout_walk_vt80(Entity& e, BoutRecord& r, const MovementSystem& movement, const BoutTables& t) {
+    bout_walk_vt80(e, r, movement, t, r.gx, r.gy);
+}
+
+// Loads `g` (absolute world px) as the current walk goal: the px left from where he stands.
+void bout_load_leg(const Entity& e, BoutRecord& r, const BoutRecord::WalkLeg& g) {
+    r.goal_run = false;   // a router goal is pushed with the walk speed byte 0 (0x407068 a3 = 0)
+    const int px = 96 * static_cast<int>(e.fine_col) + e.sub_x;
+    const int py = 96 * static_cast<int>(e.fine_row) + e.sub_y;
+    r.step_x = static_cast<std::int16_t>(g.x - px);
+    r.step_y = static_cast<std::int16_t>(g.y - py);
+    r.gx = g.gx;
+    r.gy = g.gy;
+    if (!r.gx && !r.gy) r.set_step_direction();   // pre-v298 pending leg
+}
+
+// 0x407068 -> 0x564060 from (ax, ay) to (bx, by) in world px: the goals in walk order. Street positions:
+// MovementSystem::route_goals is the 0x5642C0 route (a same-cell pair is 0x565120's L: the smaller axis
+// first, an axis with no distance pushes none); with no grid the 0x565120 rule alone (leg_goals).
+// Carry r15: the building arms (0x4080C6 / 0x4065F0 door scan) run in route_goals through CivilianRouteArms.
+// REDUCTION (named): the router's own salted crawler rolls are hashes (MovementSystem::route_goals).
+std::vector<BoutRecord::WalkLeg> bout_router(const MovementSystem& movement, const CivilianDirector* civ,
+                                             IRng& rng, std::size_t who, int ax, int ay, int bx, int by) {
+    std::vector<BoutRecord::WalkLeg> out;
+    if (ax == bx && ay == by) return out;   // 0x564060: equal points -> 0x4041E7 pushes no goal
+    std::vector<MovementSystem::WorldGoal> g;
+    std::unique_ptr<CivilianRouteArms> arms;
+    if (civ) arms = std::make_unique<CivilianRouteArms>(*civ, movement);
+    if (!movement.route_goals(who, ax / 96, ay / 96, ax % 96, ay % 96, bx / 96, by / 96, bx % 96,
+                              by % 96, 0, g, arms.get(), &rng))
+        g = movement.leg_goals(ax / 96, ay / 96, ax % 96, ay % 96, bx / 96, by / 96, bx % 96, by % 96);
+    for (const MovementSystem::WorldGoal& w : g)
+        out.push_back({w.x, w.y, static_cast<std::int8_t>(w.gx), static_cast<std::int8_t>(w.gy)});
+    return out;
+}
+// The walk back 0x466240 arm 2 pushed UNDER goal 13 (0x405461 after 0x4030D5) becomes the top goal: the
+// record turns into a goal-13-less walk (kBoutWalkBack) in place, and vt+0x80 (0x296, the put-back slot,
+// 0x5D7110 case 2) runs on it. Used when the 13 pops (bout_pop) and when the beaten Stop over it ends
+// (bout_stop_step: 0x5E0670's vt+0x80 exposes the walk).
+void bout_start_walk_back(BoutRecord& live, Entity& e, int cls, IRng& rng, const MovementSystem& movement,
+                          const BoutTables& t) {
+    std::vector<BoutRecord::WalkLeg> legs = std::move(live.back);
+    BoutRecord r;
+    r.self = live.self;
+    r.phase = kBoutWalkBack;
+    r.word = live.word;
+    r.walk_live = true;
+    r.age = live.age;
+    r.flip = live.flip;
+    r.legs.assign(legs.begin() + 1, legs.end());
+    bout_load_leg(e, r, legs.front());
+    live = r;
+    (void)rng.next_u32();   // 0x296
+    hood_vt80_putback(e, cls);
+    bout_walk_vt80(e, live, movement, t);
+}
+
 // Phase 7's approach (0x5D2740): 4 px a person update, stopping 10 px
 // out. The same stride is used for 0x466240's walk goal, whose real stride is
 // the walk row's (the mover's), which a pinned fighter does not run: reduction.
@@ -103,7 +250,7 @@ bool OrderSystem::in_close_combat(std::size_t i) const {
 // No hand while goal 13 / its walk is on top; the get-up Stop shows it again.
 bool OrderSystem::bout_covers_stop(std::size_t i) const {
     const BoutRecord* r = bout_of(i);
-    return r && r->phase != kBoutRecover;
+    return r && r->phase != kBoutRecover && !r->stop_over;
 }
 
 bool OrderSystem::bout_holds_orders(std::size_t i) const {
@@ -172,15 +319,13 @@ void OrderSystem::bout_push(std::size_t i, std::uint32_t opp1, int word_facing,
                             MovementSystem& movement, IRng& rng) {
     auto& all = world_.store->all_mutable();
     if (i >= all.size() || bout_of(i)) return;
-    Entity& e = all[i];
     BoutRecord r;
     r.self = static_cast<std::uint32_t>(i);
     r.opp1 = opp1;
     r.phase = 7;
     r.word = with_facing(kStaminaMask, word_facing);
-    // Retail leaves the fighting set on him until a later writer (not read); the
-    // recode puts back the one he had when the goal pops.
-    r.prior_anim_set = e.anim_set;
+    // B: no goal-13 exit writes +0x58 (0x5D7110 case 0xD is the bout's only writer):
+    // the fighting set stays on him until 0x6F65C0's put-back or his next Stop end 0x5E0670.
     movement.cancel_goto(i);   // 0x407FD1: the stack clears under the new goal
     if (Slot* s = slot_for(i)) s->leg_active = false;
     movement.set_pinned(i, true);
@@ -192,11 +337,16 @@ void OrderSystem::bout_push(std::size_t i, std::uint32_t opp1, int word_facing,
 }
 
 // The goal's pop: the mover has him back, the order underneath resumes.
+// (lane choices, PT7.1): the pop writes no +0x58 (0x5D2740 case 0xD and
+// the notify-19 handler 0x5D6B70 store no byte at +0x58), so the set
+// the bout's refresh picked (0x5D7110: 11 / 5 / 4 for a hood, the weapon byte for
+// a policeman) stays on him: a hood who fought in set 4 / 5 walks on with the bat / club
+// anims (3 / 4, 10 / 11, 19 / 20) until a later writer clears it - his next bout refresh
+// or throw (0x6F65C0's `+0xC4 == +0x58 -> 0 / 7`, bout_refresh / throw_start) or a shoot
+// goal's end (0x6F22D0 L1017 / L1030). The recode used to put the prior set back here.
 void OrderSystem::bout_erase(std::size_t i, MovementSystem& movement) {
     BoutRecord* r = bout_of(i);
     if (!r) return;
-    auto& all = world_.store->all_mutable();
-    if (i < all.size()) all[i].anim_set = r->prior_anim_set;
     movement.set_pinned(i, false);
     bouts_.erase(bouts_.begin() + (r - bouts_.data()));
 }
@@ -221,22 +371,50 @@ bool OrderSystem::end_bout_at_reset(std::size_t i, MovementSystem& movement) {
 // does not explain. The recode has no later goal refresh, so he stands
 // here on every path.
 void OrderSystem::bout_pop(std::size_t i, MovementSystem& movement, IRng& rng) {
-    if (!bout_of(i)) return;
+    BoutRecord* live = bout_of(i);
+    if (!live) return;
     auto& all = world_.store->all_mutable();
+    if (live->phase != kBoutWalkBack && !live->back.empty() && i < all.size()) {
+        // 0x466240 arm 2 pushed the walk back UNDER goal 13 (0x405461): the 13 pops and the walk back is
+        // the top goal; vt+0x80 (0x296, the put-back slot, 0x5D7110 case 2) runs on it. The record
+        // stays as a goal-13-less walk (kBoutWalkBack, pinned) until the walk is over.
+        bout_start_walk_back(*live, all[i], person_class(all[i], static_cast<std::uint32_t>(i) + 1, world_.gang_command),
+                             rng, movement, bout_tables(movement));
+        return;
+    }
     bout_erase(i, movement);
     (void)rng.next_u32();   // 0x296, the refresh after the pop
     if (i >= all.size()) return;
     Entity& e = all[i];
+    hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command));
     e.action = 2;
     e.frame = 0;
     if (movement.actions()) e.anim_id = movement.actions()->anim_for(e.anim_set, 2);
 }
 
-// vt+0xB8 0x5DE580: the beaten person's reaction to the goal's end. Bits 0 read
-// the action; 1 = knees (action 20, Stop for frames + 32 + rng(0x2C8)&0x1F), 2 =
-// down (action 19, frames + 64 + rng(0x2C9)&0x3F); then both bits set, so a
-// second call does nothing.
-void OrderSystem::bout_beaten_react(std::size_t i, MovementSystem& movement, IRng& rng) {
+// vt+0xB8. A class 28 / 31 runs 0x4E1C90 (04E/004E1C90.txt): 0x40187F = 0x5DE580 on himself, then
+// vt+0xB8 on each man of his +0x114 list (guard +0x130, iterator +0x11C); everyone else 0x5DE580.
+// a.4. The +0x114 list is the roster link (roster_staff, G).
+void OrderSystem::bout_beaten_react(std::size_t i, MovementSystem& movement, IRng& rng, int depth) {
+    auto& all = world_.store->all_mutable();
+    if (i >= all.size()) return;
+    bout_react_5de580(i, movement, rng);
+    const std::uint32_t i1 = static_cast<std::uint32_t>(i) + 1;
+    const int cls = person_class(all[i], i1, world_.gang_command);
+    if ((cls != 28 && cls != 31) || depth > 2) return;
+    for (const std::uint32_t m1 : roster_staff(all, i1))
+        if (m1 != i1) bout_beaten_react(m1 - 1, movement, rng, depth + 1);
+}
+
+// 0x5DE580: the beaten person's reaction. Bits +0x64 20-21 (Entity::beaten) 0 read the action
+// (20 / 17 / 21 -> 1; 19 / 22 / 23 / 28 / 18 -> 2, f.32-f.46); 1 = knees: action 20, the Stop
+// 0x565C30(0, frames + 32 + (rng(0x2C8) & 0x1F)), vt+0x80, action 20 again (f.49-f.69); 2 = down:
+// action 19, 0x565C30(0, frames + 64 + (rng(0x2C9) & 0x3F)), vt+0x80, action 19 again (f.71-f.90);
+// then frame 0, bits := 3 (f.92-f.95), so a second call does nothing. A: the Stop's count
+// is retail's signed 16-bit +8 (no clamp); pushed onto a live goal 13 it sits ON TOP of it
+// (stop_over: the 0x4E1C90 cascade onto a man still fighting), else it is the man's only goal
+// record (phase kBoutRecover: every other caller pops goal 13 first).
+void OrderSystem::bout_react_5de580(std::size_t i, MovementSystem& movement, IRng& rng) {
     auto& all = world_.store->all_mutable();
     if (i >= all.size()) return;
     Entity& e = all[i];
@@ -254,28 +432,131 @@ void OrderSystem::bout_beaten_react(std::size_t i, MovementSystem& movement, IRn
     const int wait = knees ? static_cast<int>(rng.next_u32() & 0x1Fu) + frames + 32
                            : static_cast<int>(rng.next_u32() & 0x3Fu) + frames + 64;
     (void)rng.next_u32();   // 0x296: its own vt+0x80, after the Stop is pushed
+    hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command));
+    if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, e.action);
     e.frame = 0;
     e.beaten = 3;
+    if (BoutRecord* live = bout_of(i); live && live->phase != kBoutRecover) {
+        // 0x5DE580 L65/87 pushes, 0x565C30 links to the
+        // previous top. Preserve its exact count, including zero.
+        if (live->park && live->park_left < 0) live->park_left = live->stop_count;
+        live->stop_over = true;
+        live->stop_count = static_cast<std::int16_t>(wait);
+        movement.set_pinned(i, true);
+        return;
+    }
     BoutRecord r;
     r.self = static_cast<std::uint32_t>(i);
     r.phase = kBoutRecover;
-    // The record keeps the wait in goal 13's trigger byte. Retail's Stop goal
-    // holds a wider count (a guard's is 12000), so a long get-up row would not
-    // wrap there; the stock bank's longest asks for 143 (set 0's action 19, 16
-    // frames + 64 + 63), and anything past the byte is held at 255.
-    r.trigger = static_cast<std::uint8_t>(std::min(wait, 255));
+    r.stop_count = static_cast<std::int16_t>(wait);
     r.cart_row = 1;   // the Stop goal holds the order
     if (const BoutRecord* old = bout_of(i)) {
-        r.prior_anim_set = old->prior_anim_set;
+        r.back = old->back;   // the walk back under a Stop stays under the new Stop (carry r15)
         bouts_.erase(bouts_.begin() + (old - bouts_.data()));
-    } else {
-        r.prior_anim_set = e.anim_set;
     }
     movement.set_pinned(i, true);
     auto it = std::lower_bound(
         bouts_.begin(), bouts_.end(), r.self,
         [](const BoutRecord& a, std::uint32_t k) { return a.self < k; });
     bouts_.insert(it, r);
+}
+
+// a: the Stop goal's update, 0x5D2740 case 1 (05D/005D2740.txt, @0x5D2990-
+// @0x5D2A92), in its order: at frame 0 (+0x0F), mode 0 with count <= 0 -> the end 0x5E0670
+// (0x4023C9) and nothing more this update; at frame 0 otherwise 0x5E0560 (0x405998, the idle pick:
+// PORTED r16: bout_idle_pick); count -= tickSpeed (city+0x16D8), floor 0; then unless his action is 20
+// or 19 with the row (+0x59, facing +0x0E) shorter than the count left, frame += tickSpeed, and at
+// the row's end 20 / 19 become action 2 with row (set, 2), frame 0. So the get-up row is held on
+// its first frame and plays over the last `frames` counts.
+// The end 0x5E0670 (05E/005E0670.txt): action 20 / 19 or any set but 8 -> the goal popped, frame
+// 0, +0x58 := (+0x64 bit 18 ? 7 : 0) (stop_end_reset_set), vt+0x80 (one 0x296 draw), the row for
+// (set, action) with the frame clamped. Under a pure Stop the order resumes: the recode stands him
+// (action 2). Under a stop_over Stop goal 13 is on top again: its vt+0x80 is 0x5D7110 case 0xD
+// (bout_refresh).
+// Carry r16: the idle pick 0x5E0560 is ported (bout_idle_pick: set 8 rng(0x2CA), +0x60 variant 3 on +0x64 bit 0
+// (Entity::walk_bits), variants 1 / 2 rng(0x2CC), variant 0 rng(0x2CB) with id & 3), and the Stop over a walk
+// (BoutRecord::park, the kerb park LABEL_121) ends in the walk's vt+0x80.
+bool OrderSystem::bout_stop_step(std::size_t i, MovementSystem& movement, IRng& rng) {
+    auto& all = world_.store->all_mutable();
+    BoutRecord* r = bout_of(i);
+    if (!r || i >= all.size()) return false;
+    Entity& e = all[i];
+    const BoutTables t = bout_tables(movement);
+    const int speed = tick_scale_;
+    bool end_pops = false;
+    if (e.frame == 0 && r->stop_count <= 0 && !stop_end_pops(e)) {
+        // 0x5E0670 f.47-f.63 (set 8, action other than 10): action := 10, frame 0, the Stop stays and this update
+        // goes on (0x5D2740 case 1: the top goal is the same, so no return).
+        e.action = 10;
+        e.frame = 0;
+        if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, 10);
+    } else if (e.frame == 0 && r->stop_count > 0) {
+        bout_idle_pick(e, rng, t);   // 0x5D2740 case 1 L522 = 0x405998 = 0x5E0560 (carry r16)
+    } else if (e.frame == 0) {
+        end_pops = true;
+    }
+    if (end_pops) {
+        stop_end_reset_set(e);
+        e.frame = 0;
+        if (r->park_left >= 0) {
+            // 0x5E0670 pops one Stop. The exposed goal is
+            // still a Stop (0x5D7110 case 1), not the walk under it.
+            r->stop_count = r->park_left;
+            r->park_left = -1;
+            (void)rng.next_u32();   // 0x296
+            hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command));
+            e.action = 2;
+            if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, e.action);
+            return true;
+        }
+        if (r->park) {
+            // Carry r16: the kerb Stop over the walk (LABEL_121) is spent: 0x5E0670's pop exposes the walk, whose
+            // vt+0x80 (0x5D7110 case 2) draws 0x296 and, with +0x64 bit 0 still set, leaves the action and facing to
+            // the walk's own head (L573); L15 re-reads the row for (set, action 2).
+            r->park = false;
+            r->stop_over = false;
+            r->stop_count = 0;
+            (void)rng.next_u32();   // 0x296
+            hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command));
+            bout_walk_vt80(e, *r, movement, t);
+            if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, e.action);
+            return true;
+        }
+        if (r->stop_over) {
+            r->stop_over = false;
+            r->stop_count = 0;
+            bout_refresh(i, movement, rng);   // vt+0x80 = 0x5D7110 case 0xD, its 0x296
+            return true;
+        }
+        if (!r->back.empty()) {
+            // 0x5E0670's pop exposes the walk back 0x466240 arm 2 left under the beaten Stop (carry r15,
+            // 0x5D6B70 case 19 pops only the goals above the 13 and the 13): vt+0x80 is the walk's.
+            bout_start_walk_back(*r, e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command),
+                                 rng, movement, t);
+            return true;
+        }
+        bout_erase(i, movement);
+        (void)rng.next_u32();   // 0x296: vt+0x80 with the order under
+        hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command));
+        e.action = 2;
+        if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, 2);
+        return true;
+    }
+    const int left = r->stop_count - speed;
+    r->stop_count = static_cast<std::int16_t>(left < 0 ? 0 : left);
+    const int frames = bout_anim_frames(t, e.anim_id, e.facing);
+    const bool getting_up = e.action == 20 || e.action == 19;
+    if (!getting_up || frames >= r->stop_count) {
+        e.frame = static_cast<std::uint8_t>(e.frame + speed);
+        if (frames <= e.frame) {
+            if (getting_up) {
+                e.action = 2;
+                if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, 2);
+            }
+            e.frame = 0;
+        }
+    }
+    return false;
 }
 
 // Notify 13 (0x5D6B70): the attacker tells the defender what is coming.
@@ -300,13 +581,50 @@ void OrderSystem::bout_notify19(std::size_t rx, MovementSystem& movement, IRng& 
     BoutRecord* r = bout_of(rx);
     if (!r || r->phase == kBoutRecover) return;
     Entity& e = all[rx];
+    const int cls = person_class(e, static_cast<std::uint32_t>(rx) + 1, world_.gang_command);
+    if (r->phase == kBoutWalkBack) {
+        // 0x5D6B70 case 19: `while (top && top.type != 13) pop`: a man whose only goal is the
+        // walk back (no 13 under it: the 13 popped before him) loses every goal; there is no 13 to
+        // read (skipped: no bits copied, no vt+0xB8), then `vt+0x80` (L118).
+        bout_erase(rx, movement);
+        (void)rng.next_u32();   // 0x296
+        hood_vt80_putback(e, cls);
+        e.action = 2;
+        e.frame = 0;
+        if (movement.actions()) e.anim_id = movement.actions()->anim_for(e.anim_set, 2);
+        return;
+    }
+    // Carry r15: 0x5D6B70 case 19 pops the walk goals ABOVE his 13 and the 13, nothing
+    // under it: the walk back 0x466240 arm 2 pushed under the 13 (0x405461) stays on the stack, under
+    // the beaten reaction's Stop (vt+0xB8 pushes the Stop on top of it), and walks when the Stop ends
+    // (bout_stop_step), the loser of an arm-2 pair walking back to where he stood.
+    std::vector<BoutRecord::WalkLeg> keep = std::move(r->back);
     e.beaten = static_cast<std::uint8_t>(outcome(r->word));
     bout_erase(rx, movement);
     bout_beaten_react(rx, movement, rng);
+    if (!keep.empty()) {
+        BoutRecord* nr = bout_of(rx);
+        if (!nr) {
+            // No reaction Stop was pushed (bits 20-21 read nothing): the walk back is the top goal
+            // when the handler's own vt+0x80 runs (L118).
+            BoutRecord t;
+            t.self = static_cast<std::uint32_t>(rx);
+            t.phase = kBoutRecover;
+            auto it = std::lower_bound(bouts_.begin(), bouts_.end(), t.self,
+                                       [](const BoutRecord& a, std::uint32_t k) { return a.self < k; });
+            nr = &*bouts_.insert(it, t);
+            movement.set_pinned(rx, true);
+            nr->back = std::move(keep);
+            bout_start_walk_back(*nr, e, cls, rng, movement, bout_tables(movement));
+            return;
+        }
+        nr->back = std::move(keep);
+    }
     // The handler's own vt+0x80 comes last (05D/005D6B70.txt L101), with the Stop on
     // top: 0x5D7110 case 1 stands him. So the get-up row 0x5DE580 wrote is never
     // shown on this path: he is on his feet at once and holds still for the Stop.
     (void)rng.next_u32();   // 0x296
+    hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(rx) + 1, world_.gang_command));
     e.action = 2;
     e.frame = 0;
     if (movement.actions()) e.anim_id = movement.actions()->anim_for(e.anim_set, 2);
@@ -326,8 +644,9 @@ void OrderSystem::bout_self_end(std::size_t i, MovementSystem& movement, IRng& r
 // against a downed one the walk to where his body lies. (The retail L-shaped walk
 // and the walk back when the goal later pops are reduced to the outward offset:
 // the ending this produces reads the same)
-void OrderSystem::bout_sidestep(BoutRecord& r, IRng& rng) {
+void OrderSystem::bout_sidestep(BoutRecord& r, Entity& e, MovementSystem& movement, IRng& rng) {
     r.word &= ~kSidestep;
+    r.goal_run = false;   // a fresh walk goal: speed byte 0 (0x40515F / 0x407068)
     const BoutRecord* o = r.opp1 ? bout_of(r.opp1 - 1) : nullptr;
     if (!o || o->phase == kBoutRecover || !o->top_is_13()) return;
     const int out = outcome(o->word);
@@ -355,21 +674,60 @@ void OrderSystem::bout_sidestep(BoutRecord& r, IRng& rng) {
             case 7: vy = 1; break;
             default: break;
         }
+        int offx = 0, offy = 0;
         if (vx != 0 && vy != 0) {
-            r.step_x = static_cast<std::int16_t>(19 * vx);
-            r.step_y = static_cast<std::int16_t>(19 * vy);
+            offx = 19 * vx;
+            offy = 19 * vy;
         } else if (vx != 0) {
             (void)rng.next_u32();   // 0x16F (the value is unused)
-            r.step_x = static_cast<std::int16_t>(27 * vx);
+            offx = 27 * vx;
         } else {
             (void)rng.next_u32();   // 0x170
-            r.step_y = static_cast<std::int16_t>(27 * vy);
+            offy = 27 * vy;
+        }
+        // 0x466240: B = his Pos6, A = B + the offset (0x401613 carries). The walk out is
+        // 0x407068(B -> A) pushed last (on top), the 13 re-pushed (0x4030D5 / 0x405461), the walk back
+        // 0x407068(A -> B) under it: the router's L pair both ways (smaller axis first).
+        const int bx = 96 * static_cast<int>(e.fine_col) + e.sub_x;
+        const int by = 96 * static_cast<int>(e.fine_row) + e.sub_y;
+        const int ax = std::max(0, bx + offx);
+        const int ay = std::max(0, by + offy);
+        // The first 0x407068 call is A -> B (v17 -> v15: the walk back, pushed under the re-pushed 13), the
+        // last B -> A (the walk out): the door scans of the two calls draw in that order (each).
+        r.back = bout_router(movement, world_.civilians, rng, r.self, ax, ay, bx, by);
+        const std::vector<BoutRecord::WalkLeg> go =
+            bout_router(movement, world_.civilians, rng, r.self, bx, by, ax, ay);
+        r.legs.clear();
+        if (!go.empty()) {
+            bout_load_leg(e, r, go.front());
+            r.legs.assign(go.begin() + 1, go.end());
         }
     } else {
         return;
     }
+    // (round 11): 0x466240 pushes Stop(0, 1, *a2) (goal
+    // 12, count 1, the opponent) and then the walk goal over it (0x405461): the Stop runs when
+    // the walk is over. Only this standing-opponent arm; the downed-opponent arm pushes two
+    // walks and no Stop.
+    if (out <= 1) {
+        r.set_step_direction();   // 0x466240: one straight ten-pixel walk
+        r.stop12 = true;
+        r.stop12_count = 1;
+        r.stop12_target1 = r.opp1;
+    }
+    r.walk_live = r.step_x != 0 || r.step_y != 0;   // equal points push no goal (0x565120)
     (void)rng.next_u32();   // 0x296: the walk's vt+0x80 (@0x46652D)
     r.phase = 0;
+    // B (carry r13, r14): that vt+0x80 on the walk goal on top (bout_walk_vt80: 0x5D7110 case 2
+    // the capture's `a0 f10, f11, f0`). The standing arm's one-axis goal 0x40515F(2) and, since
+    // r14, the downed arm's first router goal (0x407068, the L's first leg) both take it.
+    // carry r14: vt+0x80 is the hood slot 0x6F65C0 first (006F65C0.txt: a top goal whose type is not 3
+    // (Shoot) runs `+0xC4 == +0x58 -> +0x58 := 0`, the walk is type 2), then 0x5D7110: the push-time put-back
+    // (hood_vt80_putback, rng-free) the r13 push lacked.
+    if (r.walk_live) {
+        hood_vt80_putback(e, person_class(e, r.self + 1, world_.gang_command));
+        bout_walk_vt80(e, r, movement, bout_tables(movement));
+    }
 }
 
 // 0x4E1260, called on the fighter's LEADER (+0xBC, `mov ecx, [edi+0BCh]` @0x6F6080):
@@ -404,16 +762,31 @@ std::uint32_t OrderSystem::bout_retarget(std::uint32_t leader1) const {
 // 0x4E02E0 (thunk 0x40255E): is `self`'s side a match for `other`'s? Mine is my
 // followers (+0x120) + 1; his by the OTHER's class byte (jump table @0x4E0302): a head
 // (28 / 31) his followers + 1, a 29 his leader's followers + 1 (1 with no leader), police
-// and F.B.I. their squad object's count + 1 (the objects are not modelled: 1), every
-// other class, the command (30) included, passes (f.66-f.67, "default case, cases 21-27,30").
-// With my order's flag bit 1 clear his must not exceed mine; set, 2 * mine >= his when I
-// hold a gun (vt+0x148), else 3 * mine >= 2 * his. C / G.
+// and F.B.I. their squad object's count + 1, every other class, the command (30) included,
+// passes (f.66-f.67, "default case, cases 21-27,30"). With my order's flag bit 1 clear his must
+// not exceed mine; set, 2 * mine >= his when I hold a gun (vt+0x148), else 3 * mine >= 2 * his.
+// C / G. Police (C, A squads): 17 -> his +0x88 squad ? its +0xA4 + 1 :
+// 1 (f.22-f.30, @0x4E0313-@0x4E032A); 18 -> his own +0xA4 + 1 (f.31-f.33). The +0xA4 count is
+// the squad's +0x98 member list (PoliceSquad::members). F.B.I. 19 / 20 read the detail's +0xA0
+// (f.34-f.45, f.52-f.54): the recode's details are records with no street members (fbi_pool.h),
+// so a street agent has no +0x88 detail and counts 1, and a detail head's +0xA0 is 0 (+1 = 1).
 bool OrderSystem::bout_side_matches(std::size_t self, std::size_t other) const {
     const auto& all = world_.store->all();
     const int v2 = static_cast<int>(roster_staff(all, static_cast<std::uint32_t>(self) + 1).size()) + 1;
     int v5 = 1;
     switch (person_class(all[other], static_cast<std::uint32_t>(other) + 1, world_.gang_command)) {
-        case 17: case 18: case 19: case 20:
+        case 17:
+            if (world_.police_squads)
+                if (const PoliceSquad* q = world_.police_squads->find(all[other].squad_index1))
+                    v5 = static_cast<int>(q->members.size()) + 1;
+            break;
+        case 18:
+            if (world_.police_squads)
+                if (const PoliceSquad* q =
+                        world_.police_squads->find(static_cast<std::uint32_t>(other) + 1))
+                    v5 = static_cast<int>(q->members.size()) + 1;
+            break;
+        case 19: case 20:
             break;
         case 28: case 31:
             v5 = static_cast<int>(roster_staff(all, static_cast<std::uint32_t>(other) + 1).size()) + 1;
@@ -434,16 +807,23 @@ bool OrderSystem::bout_side_matches(std::size_t self, std::size_t other) const {
     return gun ? 2 * v2 >= v5 : 3 * v2 >= 2 * v5;
 }
 
-// Who answers for this person in a brawl (Assault): a boss (28) himself,
-// a 29 his +0xBC, a 31 himself when he is his own +0xC0 head, else his +0xBC.
+// Who answers for this person in a brawl (0x4D6060, @0x4D693F-@0x4D695C: the
+// switch on the target's class byte +0xA): a 28 himself, a 29 his +0xBC, a 31 himself when
+// his +0xC0 is himself, else his +0xBC; every other class, the command (30) included, none.
+// The switch is on the CLASS byte (person_class), not the raw tag: the
+// recode's boss (raw 31, the class-30 command) answers for nobody, and a lieutenant (raw 28,
+// class 31) takes the 31 arm. His +0xC0 is crew_leader_index1, which the recode keeps 0 for a
+// lieutenant (his own +0xC0 names himself, entity.h).
 std::uint32_t OrderSystem::bout_head_of(std::uint32_t index1) const {
     const auto& all = world_.store->all();
     if (index1 == 0 || index1 > all.size()) return 0;
     const Entity& t = all[index1 - 1];
-    switch (t.raw_tag) {
+    switch (person_class(t, index1, world_.gang_command)) {
         case 28: return index1;
         case 29: return t.head_index1;   // G: +0xBC, the roster link
-        case 31: return crew_head_of(all, index1) == index1 ? index1 : t.head_index1;
+        case 31:
+            return t.crew_leader_index1 == 0 || t.crew_leader_index1 == index1 ? index1
+                                                                               : t.head_index1;
         default: return 0;
     }
 }
@@ -586,8 +966,11 @@ int OrderSystem::bout_target_reacts(std::size_t target_in, std::size_t attacker,
     // `leader.vt+0xA8(attacker)`, with no leader 0x5DE3B0 on himself. So the 0x4E0620 arm below
     // runs on the leader (his order, his INT, his staff count, his gun, his stance, the 48 px
     // test against the LEADER, his brawl over him and his men), and a command leader takes
-    // 0x5DE3B0. (Police take no goal 13 in retail, 0x51B5C0 / 0x429A30 answer through the squad
-    // object, not modelled; see police_class above.)
+    // 0x5DE3B0. Police take no goal 13 (D): 0x51B5C0 / 0x429A30 answer through the
+    // squad / detail object (World::police_answer_assault): 0, or 2 with the squad on him.
+    if (police_class(person_class(all[target_in], static_cast<std::uint32_t>(target_in) + 1,
+                                  world_.gang_command)))
+        return world_.police_answer_assault ? world_.police_answer_assault(target_in, attacker) : 0;
     std::size_t target = target_in;
     bool own_goal = false;   // 0x5DE3B0 on the person himself
     if (person_class(all[target_in], static_cast<std::uint32_t>(target_in) + 1,
@@ -648,13 +1031,15 @@ int OrderSystem::bout_target_reacts(std::size_t target_in, std::size_t attacker,
         return stance >= 3 || t.intelligence < 0x10;
     };
     if (odds < 3) {
-        // 0x4E0620 refuses at 48 px on either axis (0x60AC90 / 0x60ACC0: 96 * cells + sub),
-        // the attacker's walk goal ended by a target who has since moved on. D.4 is
-        // NOT DONE (a named reduction kept): the recode's Assault chase arrives within one
-        // CELL (chase_target, stop_range 1) and phase 7's approach closes the rest, so the px
-        // test would refuse every ordinary contact; it needs the retail walk to the target's
-        // point first. The test stays the chase's one cell, now measured to the leader (D).
-        if (std::abs(a.fine_col - t.fine_col) > 1 || std::abs(a.fine_row - t.fine_row) > 1) {
+        // 0x4E0620: refuses at 48 px on either axis (0x60AC90 / 0x60ACC0: 96 * cells +
+        // sub, |.| > 0x2F), measured from the attacker to this reactor (the leader, D).
+        // d.4: the one-cell stand-in is gone. The Assault's pursuit now pops on retail's
+        // own in-range (0x6F97A0: the line and < 48 px, chase_target's assault_px), so a contact
+        // passes this test; a target who has since moved on (or a leader away from the man the
+        // attacker walked to) refuses.
+        const int dpx = 96 * (static_cast<int>(a.fine_col) - t.fine_col) + (a.sub_x - t.sub_x);
+        const int dpy = 96 * (static_cast<int>(a.fine_row) - t.fine_row) + (a.sub_y - t.sub_y);
+        if (std::abs(dpx) > 0x2F || std::abs(dpy) > 0x2F) {
             // vt+0xAC (@0x4E0778) = 0x4E08B0 / 0x5DE4B0: the team HURRIES, it does not
             // stand: run bit on every current order, walks made runs, walking men to Run.
             hurry_team(target, movement);
@@ -709,59 +1094,251 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
         return false;
     };
 
-    if (rp->phase == kBoutRecover) {
-        // The Stop goal: hold the get-up row, frame clamped, then stand.
-        advance_clamped();
-        if (rp->trigger > speed) {
-            rp->trigger = static_cast<std::uint8_t>(rp->trigger - speed);
-            return;
-        }
-        bout_erase(i, movement);
-        e.action = 2;
-        e.frame = 0;
-        if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, 2);
+    if (rp->phase == kBoutRecover || rp->stop_over) {
+        // a: the Stop goal on top (0x5D2740 case 1); its end is 0x5E0670 (B).
+        (void)bout_stop_step(i, movement, rng);
         return;
     }
     if (!rp->top_is_13()) {
-        // The walk goal 0x466240 pushed. Action 0 as captured (a0 f10, f11, f0).
-        const int sx = std::clamp<int>(rp->step_x, -kBoutStride, kBoutStride);
-        const int sy = std::clamp<int>(rp->step_y, -kBoutStride, kBoutStride);
-        // A step the street does not allow ends the walk where he stands.
-        const bool went = bout_step(e, sx, sy, movement);
-        rp->step_x = went ? static_cast<std::int16_t>(rp->step_x - sx) : std::int16_t{0};
-        rp->step_y = went ? static_cast<std::int16_t>(rp->step_y - sy) : std::int16_t{0};
-        if (rp->top_is_13()) {
-            e.action = 2;
-            e.frame = 0;
-            if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, 2);
-        } else {
-            e.action = 0;
-            if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, 0);
-            e.frame = static_cast<std::uint8_t>((e.frame + speed) % frames_now());
+        if (rp->walk_live) {
+            // The walk goal 0x466240 / 0x4653B0 pushed: 0x5D2740 case 2.
+            if (rp->step_x == 0 && rp->step_y == 0) {
+                // L575 `0x408896` false: he stands on the goal's Pos.: the goal pops and
+                // vt+0x80 runs (LABEL_646): 0x296 and the new top goal's row. A Stop 12 on top is
+                // 0x5D7110 case 0xC: action 2, the row, facing him, the frame wrapped to
+                // the row's count (not reset); a goal 13 on top is case 0xD with phase != 7:
+                // frame 0, action 2, facing him (bout_refresh).
+                if (!rp->legs.empty()) {
+                    // The router's L (0x565120 pushed two walk goals): this one pops and vt+0x80 runs
+                    // on the goal under it, the next walk goal (0x296, the put-back slot, case 2).
+                    const BoutRecord::WalkLeg g = rp->legs.front();
+                    rp->legs.erase(rp->legs.begin());
+                    (void)rng.next_u32();   // 0x296
+                    hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command));
+                    bout_load_leg(e, *rp, g);
+                    bout_walk_vt80(e, *rp, movement, t);
+                    return;
+                }
+                if (rp->phase == kBoutWalkBack) {
+                    // The walk back (0x466240 arm 2's, under the 13) is over: it pops, the order under it
+                    // resumes (bout_pop: the record goes, 0x296, he stands).
+                    bout_pop(i, movement, rng);
+                    return;
+                }
+                rp->walk_live = false;
+                const int f0 = e.frame;
+                bout_refresh(i, movement, rng);
+                if (rp->stop12) {
+                    const int n = frames_now();
+                    e.frame = static_cast<std::uint8_t>(n > 0 && n <= f0 ? f0 % n : f0);
+                }
+                return;
+            }
+            // The walk row (the goal's +16 = action 0; vt+0x80 at the push wraps the frame to the
+            // row's count, L152): set here for the router walks, whose push is not modelled.
+            e.action = rp->goal_run ? 1 : 0;
+            if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, e.action);
+            if (e.walk_bits & Entity::kWalkKerb) {
+                // +0x64 bit 0 (the kerb wait, set by the park below and still set on the first update
+                // after the Stop popped): the goal's row and facing are applied again (0x401938 -> 0x5D7A50 case 2:
+                // the goal's direction bytes +8 / +9), the frame wrapped to the row's count. The bit is cleared by
+                // the committed step (L827).
+                const int hx = rp->gx, hy = rp->gy;
+                e.facing = MovementSystem::facing_from_delta(hx, hy);
+                rp->flip = MovementSystem::flip_from_delta(hx, hy);
+            }
+            {
+                const int n = frames_now();
+                if (n > 0 && n <= e.frame) e.frame = static_cast<std::uint8_t>(e.frame % n);
+            }
+            // (@0x5D2B5F): the stride = tickSpeed x the stride byte of the walk row's frame
+            // (row +0xC table at the frame, signed), then the 1-in-32 jitter: rand(0x287) & 0x1F == 0
+            // -> rand(0) % 3 - 1 added. kBoutStride is the headless fallback (no animation bank).
+            int stride = kBoutStride;
+            if (const AnimFacingShape* sh = movement.anim_shape(e); sh && e.frame < sh->strides.size())
+                stride = sh->strides[e.frame];
+            int v = speed * stride;
+            if ((rng.next_u32() & 0x1Fu) == 0) v += static_cast<int>(rng.next_u32() % 3u) - 1;
+            // the step along the goal's direction, clamped onto the goal when the sign to it
+            // no longer matches (rem is the px left, signed along that axis).
+            // 0x5D2740: step on the stored direction bytes.
+            // Clamp each axis when its residual sign differs from that byte.
+            const auto along = [v](std::int16_t& rem, int dir) {
+                const int left = rem - v * dir;
+                if ((left > 0) - (left < 0) != dir) {
+                    const int mv = rem;
+                    rem = 0;
+                    return mv;
+                }
+                rem = static_cast<std::int16_t>(left);
+                return dir * v;
+            };
+            std::int16_t rx = rp->step_x, ry = rp->step_y;
+            const int odx = rp->gx, ody = rp->gy;
+            const int sx = along(rx, odx);
+            const int sy = along(ry, ody);
+            const int oc = e.fine_col, orow = e.fine_row;
+            // The cell-crossing tests (0x5D2740). PORTED: the same-cell arm's kerb park (carry r16,
+            // below), LABEL_105 = 0x409615 = 0x5DDB80 (a class-16 civilian's paper idle: a no-op for every other
+            // class, and a civilian never walks a bout record: bout_phase 6), the other-cell arm's zone toggle
+            // (carry r15), +0x64 bits 0 / 1 on the person (Entity::walk_bits, r16), the cell hooks vt+52 / vt+48
+            // (CLOSED r16: every cell class's slot 0x34 / 0x30 is 0x4090F2 / 0x403C29 = 0x61EEF0 / 0x61EEA0, the
+            // occupant chain's detach / attach: EntityStore::sync_chains' placement stamp).
+            // NOT ported: the class-16 street-entry body hook (raw tag 16 never walks a bout) and
+            // the goal gate L611 (`+17 && ((+0x44 + 12) & 0x3F) == 0 && 0x404372()`: the router's a5 = 0, so +17
+            // is 0 on every goal this record pushes and the gate never holds).
+            // A step the street does not allow ends the walk where he stands (bout_step).
+            if (world_.grid) {
+                // (@0x5D2B8E-@0x5D3170), the same-cell arm: the step stays inside his cell and crosses a
+                // 48 px quadrant line. Order gate (L631): not a GoTo with +0x0C bit 0x100 (the flee host / the card's
+                // Wait: kOrderFleeHost). The cell's zone byte (+0x6C) then picks the scan: shapes 0 / 8 and 1 / 9 by
+                // the goal's x direction (+8), 2 / 0xA and 3 / 0xB by its y (+9), the corner shapes 4-7 / 0xC-0xF by
+                // the quadrant crossed while the old quadrant is walkable and the new one is not. A hit of the
+                // approach scan 0x405083 = 0x5DC8C0 is LABEL_121.
+                const int bx = std::max(0, 96 * static_cast<int>(e.fine_col) + e.sub_x + sx);
+                const int by = std::max(0, 96 * static_cast<int>(e.fine_row) + e.sub_y + sy);
+                const OrderQueue* oq = queue(i);
+                const Order* ord = oq ? oq->current() : nullptr;
+                const bool gate = !(ord && ord->kind == OrderKind::GoTo && (ord->flags & kOrderFleeHost) != 0);
+                if (gate && movement.goal_kerb_blocked(e, bx, by, odx, ody,
+                    (96 * static_cast<int>(e.fine_col) + e.sub_x + rp->step_x) / 96,
+                    (96 * static_cast<int>(e.fine_row) + e.sub_y + rp->step_y) / 96)) {
+                    // LABEL_121: sub_40124E(0, 16) = Stop(0, 16) over the walk, +0x64 bit 0, vt+0x80
+                    // (0x5D7110 case 1: 0x296, action 2 and its row, the frame wrapped), v406 = 1: no commit,
+                    // no frame advance, the update ends.
+                    rp->park = true;
+                    rp->stop_over = true;
+                    rp->stop_count = 16;
+                    e.walk_bits |= Entity::kWalkKerb;
+                    (void)rng.next_u32();   // 0x296
+                    hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command));
+                    e.action = 2;
+                    if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, 2);
+                    const int n = frames_now();
+                    if (n > 0 && n <= e.frame) e.frame = static_cast<std::uint8_t>(e.frame % n);
+                    return;
+                }
+            }
+            const bool went = bout_step(e, sx, sy, movement);
+            if (went && (e.fine_col != oc || e.fine_row != orow) && world_.grid) {
+                // the walker entered another cell. A cell that is not a street tile (0x402851
+                // none, or vt+0x20 != 0) sets the zone byte 41 and nothing else. A street tile: shape 54 / 37 /
+                // 38 (boulevard, median) forces the goal's speed byte to Run (+16 = 1, +0x64 bit 1) when it is
+                // not 1 already, with vt+0x80; any other shape with bit 1 set returns it to Walk (bit cleared),
+                // vt+0x80; then the +0x64 bits 8-10 counter ticks down (0x5D7110's body_cool).
+                const CityGrid& gr = *world_.grid;
+                const Cell* nc = e.fine_col < gr.fine_width() && e.fine_row < gr.fine_height()
+                                     ? gr.at(e.fine_col, e.fine_row)
+                                     : nullptr;
+                if (nc && nc->type == 0) {
+                    const bool fast = nc->shape == 54 || nc->shape == 37 || nc->shape == 38;
+                    bool vt80 = false;
+                    if (fast) {
+                        if (!rp->goal_run) {
+                            rp->goal_run = true;
+                            e.walk_bits |= Entity::kWalkRun;
+                            vt80 = true;
+                        }
+                    } else {
+                        if (e.walk_bits & Entity::kWalkRun) {
+                            rp->goal_run = false;
+                            e.walk_bits = static_cast<std::uint8_t>(e.walk_bits & ~Entity::kWalkRun);
+                            vt80 = true;
+                        }
+                        if (e.body_cool != 0) --e.body_cool;
+                    }
+                    if (vt80) {
+                        (void)rng.next_u32();   // 0x296 (vt+0x80, 0x5D7110 case 2: the goal's row, its direction)
+                        hood_vt80_putback(e, person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command));
+                        bout_walk_vt80(e, *rp, movement, t, odx, ody);
+                    }
+                }
+            }
+            rp->step_x = went ? rx : std::int16_t{0};
+            rp->step_y = went ? ry : std::int16_t{0};
+            e.walk_bits = static_cast<std::uint8_t>(e.walk_bits & ~Entity::kWalkKerb);   // L827 `+0x64 &= ~1`
+            const int f = e.frame + speed;
+            const int n = frames_now();
+            e.frame = static_cast<std::uint8_t>(n > 0 && n <= f ? f % n : f);
+            return;
+        }
+        // (round 11): the walk is over and 0x466240's Stop(0, 1,
+        // opponent) is the top goal: 0x5D2740 case 0xC (a hood's 0x6F22D0 case 0xC sends mode 0
+        // to the same base, LABEL_964). count <= 0: the pop (frame 0, a body marker leaves,
+        // vt+0x80 = 0x5D7110 case 0xD) and the update ends; else the loop step (face the
+        // opponent and draw at frame 0, the frame, the count). Goal 13 is on top again after it.
+        if (rp->stop12 && rp->step_x == 0 && rp->step_y == 0) {
+            if (rp->stop12_count <= 0) {
+                rp->stop12 = false;
+                rp->stop12_count = 0;
+                rp->stop12_target1 = 0;
+                e.frame = 0;
+                if (e.marker1 != 0 && e.marker1 <= movement.records().size() &&
+                    movement.records()[e.marker1 - 1].mode == MovementSystem::kRecordBody) {
+                    movement.record_remove(e.marker1, static_cast<std::uint32_t>(i) + 1);
+                    e.marker1 = 0;
+                }
+                bout_refresh(i, movement, rng);
+                return;
+            }
+            const Entity* tg = rp->stop12_target1 != 0 && rp->stop12_target1 <= all.size()
+                                   ? &all[rp->stop12_target1 - 1]
+                                   : nullptr;
+            rp->stop12_count = static_cast<std::int16_t>(
+                movement.stop12_loop(e, rp->stop12_count, tg, rng, speed));
+            return;
         }
         return;
     }
-    if (++rp->age >= kBoutUpdateCap) {
-        ++bout_cap_hits_;
-        bout_pop(i, movement, rng);
-        return;
-    }
+    if (rp->age != 0xFFFF) ++rp->age;   // telemetry only
 
     // The hood arm: the event frame (+0xC5), and phase 7 with nobody re-targets.
     const bool hood = hood_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command);
-    const std::uint16_t cue_key = static_cast<std::uint16_t>((e.action << 8) | e.frame);
-    if (bout_event_frame(e.anim_set, e.action, e.frame) && rp->cued != cue_key) {
-        rp->cued = cue_key;
-        if (e.raw_tag >= 28 && e.raw_tag <= 31) {
-            // 0x6A89D0's rows for classes 0x1C..0x1F. Other actions at an event
-            // frame count +0xC5 but no row plays for them.
-            if (e.action == 12) push_combat_cue(CombatSoundCue::kAnimKick, e, i, false);
-            else if (e.action == 14) push_combat_cue(CombatSoundCue::kAnimCoup, e, i, false);
-            else if (e.action == 15 || e.action == 16)
-                push_combat_cue(CombatSoundCue::kAnimStrike, e, i, false);
+    // d.6: 0x6F22D0 f.4002-f.4003 (@0x6F602D-@0x6F604E) `if (0x6AC6D0(set, action,
+    // frame)) ++person +0xC5` on EVERY update the test passes, whatever the action: a frame
+    // held for two updates counts two. The counter lives in the audio layer (Snap::evq, the
+    // person slot), which 0x6A89D0 drains one play at a time by the action / set row.
+    // (BoutRecord::cued, the old per-frame dedupe, is no longer read; it stays in the v60 tail.)
+    if (bout_event_frame(e.anim_set, e.action, e.frame) && e.raw_tag >= 28 && e.raw_tag <= 31)
+        push_combat_cue(CombatSoundCue::kAnimEvent, e, i, false);
+    const int self_cls = person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command);
+    if (rp->phase == 7 && rp->opp1 == 0 && (self_cls == 28 || self_cls == 31)) {
+        // A head's phase-7 arm is the class-28 update 0x4C3DD0 case 13 (
+        // @0x4C4966-@0x4C4A0C), not the hood arm 0x6F22D0: class 28 reaches it as vt+0x4C, a
+        // class 31 through 0x496DF0 when +0xC0 is himself (`this == [this+0C0h]` -> 0x405FB5 =
+        // 0x4C3DD0; own_team_link: always, for 31), so the 0x40510F re-target below is asked of
+        // HIMSELF (@0x4C4994-@0x4C49B3: class 1Ch, or 1Fh with +0xC0 == this -> ecx = esi).
+        // The crew is down (0x404A84 = 0x4E1AC0) -> 0x4010D7 = 0x4E0AB0, then the base update
+        // (LABEL_197): the old order and the goal 13 on its stack are destroyed (0x4E0AB0;
+        // a get-up Stop 0x5DE580 pushes onto the NEW order when his action names one).
+        if (crew_down(i, *world_.store)) {
+            return_to_base(i, movement, *world_.store, rng);   // erases his record
+            return;
         }
-    }
-    if (rp->phase == 7 && rp->opp1 == 0) {
+        // Else opp := 0x4E1260(this); nobody, and (vt+0xD0 = 0x4C5F70 his crew gathered, or
+        // 0x4011AE = 0x4E2630 "nobody of the crew still has an opponent") -> pop the goal
+        // (0x407FD1) and vt+0x80, no base update; else vt+0x80 then the base update.
+        // 0x4E2630: 0 when he (an order, top goal 13, +8 set) or any +0x114 man (the same) still
+        // fights someone, else 1.
+        const std::uint32_t found = bout_retarget(static_cast<std::uint32_t>(i) + 1);
+        rp->opp1 = found;
+        if (found == 0) {
+            bool crew_free = true;
+            for (const std::uint32_t m1 : roster_staff(all, static_cast<std::uint32_t>(i) + 1))
+                if (m1 != static_cast<std::uint32_t>(i) + 1 && in_close_combat(m1 - 1) &&
+                    bout_of(m1 - 1)->opp1 != 0) {
+                    crew_free = false;
+                    break;
+                }
+            if (squad_gathered(e) || crew_free) {
+                bout_pop(i, movement, rng);   // the pop, then its one vt+0x80 (0x296)
+                return;
+            }
+        }
+        bout_refresh(i, movement, rng);
+        rp = bout_of(i);
+        if (!rp) return;
+    } else if (rp->phase == 7 && rp->opp1 == 0) {
         if (hood && e.gang >= 0) {
             // 0x6F6074-0x6F60C9: the re-target is asked of his LEADER (+0xBC), then
             // vt+0x80; with nobody found and the leader not in goal 13 himself the
@@ -790,7 +1367,7 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
             return;
         } else if (police_class(person_class(e, static_cast<std::uint32_t>(i) + 1,
                                               world_.gang_command))) {
-            // CHOICE kept (see police_class): retail's police never hold goal 13.
+            // Guard (see police_class): retail's police never hold goal 13.
             bout_pop(i, movement, rng);
             return;
         }
@@ -885,7 +1462,7 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
                     return;
                 }
                 rp->phase = 0;
-                if ((w & kSidestep) != 0) bout_sidestep(*rp, rng);
+                if ((w & kSidestep) != 0) bout_sidestep(*rp, e, movement, rng);
                 return;
             }
             if (oclass != 16 && oclass != 15) {
@@ -902,7 +1479,7 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
                 return;
             }
             rp->phase = 0;
-            if ((w & kSidestep) != 0) bout_sidestep(*rp, rng);
+            if ((w & kSidestep) != 0) bout_sidestep(*rp, e, movement, rng);
             return;
         }
         case 4: {
@@ -956,13 +1533,9 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
                     sx = vx <= 0 ? kBoutReach - ax : ax - kBoutReach;
                     sy = vy <= 0 ? kBoutReach - ay : ay - kBoutReach;
                 }
-                // Refused by the street: the longer axis alone, then the other.
-                if (!bout_step(e, sx, sy, movement)) {
-                    const bool x_first = ax >= ay;
-                    if (!bout_step(e, x_first ? sx : 0, x_first ? 0 : sy, movement) ||
-                        (x_first ? sx : sy) == 0)
-                        (void)bout_step(e, x_first ? 0 : sx, x_first ? sy : 0, movement);
-                }
+                // C (carry r5): the step is added raw (0x5D2740: the add, 0x609A00's
+                // carry, the two cells' vt+0x34 / vt+0x30 hooks); no walkability test, no axis retry.
+                bout_add_px(e, sx, sy);
                 return;
             }
             // Arrived. A civilian (16) waits and the other picks first.
@@ -1012,9 +1585,15 @@ void OrderSystem::debug_stage_bout(std::size_t att, std::size_t def, std::uint32
     BoutRecord* rd = bout_of(def);
     bout_face_point(a, *ra, 96 * d.fine_col + d.sub_x, 96 * d.fine_row + d.sub_y);
     bout_face_point(d, *rd, 96 * a.fine_col + a.sub_x, 96 * a.fine_row + a.sub_y);
-    ra->phase = 0;
+    // (round 11): def_word bit 31 stages the attacker at the end of
+    // a missed swing that asked for the sidestep (phase 2, kMissTurns | kSidestep): his next
+    // update is 0x466240. The bit is not part of the defender's word.
+    const bool stage_sidestep = (def_word & 0x80000000u) != 0;
+    def_word &= 0x7FFFFFFFu;
+    ra->phase = stage_sidestep ? 2 : 0;
     rd->phase = 6;
     ra->word = with_facing(kStaminaMask, a.facing);
+    if (stage_sidestep) ra->word |= kMissTurns | kSidestep;
     rd->word = with_facing(def_word, d.facing);
     const BoutTables t = bout_tables(movement);
     a.action = 2;
@@ -1025,6 +1604,14 @@ void OrderSystem::debug_stage_bout(std::size_t att, std::size_t def, std::uint32
         d.anim_id = t.actions->anim_for(d.anim_set, d.action);
     }
     d.frame = static_cast<std::uint8_t>(bout_anim_frames(t, d.anim_id, d.facing) - 1);
+    if (stage_sidestep) a.frame = static_cast<std::uint8_t>(bout_anim_frames(t, a.anim_id, a.facing) - 1);
+}
+void OrderSystem::debug_stage_lone_bout(std::size_t i, std::uint32_t word, MovementSystem& movement,
+                                        IRng& rng) {
+    if (!world_.store || i >= world_.store->all().size()) return;
+    bout_erase(i, movement);
+    bout_push(i, 0, world_.store->all()[i].facing, movement, rng);
+    if (BoutRecord* r = bout_of(i)) r->word = with_facing(word, world_.store->all()[i].facing);
 }
 void OrderSystem::tick_bouts(MovementSystem& movement, IRng& rng) {
     if (bouts_.empty() || !world_.store) return;

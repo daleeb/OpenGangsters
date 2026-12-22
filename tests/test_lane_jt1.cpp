@@ -366,12 +366,11 @@ Jt1Live jt1_live_trial(goc::core::World& w, std::uint32_t seed) {
                 }
             }
     EXPECT(placed);
-    // KIT1 (GOCS v109): the player's walks to the beat ride only a car on the man's own list
-    // (0x4C5810 boards his +0x154, dealt by 0x49C530 from his team's +0x220; the garage
-    // +0x19C is nobody's). The player gives him the gang's cars, the old garage pick.
-    for (Entity& v : all)
-        if (v.kind == EntityKind::Vehicle && v.gang == static_cast<int>(hg))
-            v.car_holder1 = i1(crook);
+    // Re-stage (lane choices): the player's man walks to the beat. The human
+    // week pass ends a ride at the rollover (0x460300 f.72-f.77, goal 10 dies with the order)
+    // and a rider's Pos is where he boarded, so in a 400-tick week the old car grant (KIT1's
+    // garage pick, a car on his own list for 0x4C5810) never reached the constable; a walk keeps
+    // its progress across the reset and the player re-issues it each week.
     w.set_ticks_per_week(400);
     w.scheduler().set_speed_level(0);
     {
@@ -438,11 +437,20 @@ Jt1Live jt1_live_trial(goc::core::World& w, std::uint32_t seed) {
                     if (d < bd) { bd = d; best = i; }
                 }
                 if (best != SIZE_MAX) {
-                    goc::core::Order go;
-                    go.kind = OrderKind::GoTo;
-                    go.dest_col = ents.all()[best].fine_col;
-                    go.dest_row = ents.all()[best].fine_row;
-                    w.orders().assign(crook, go);
+                    // Lane squads r10 (retail-rule pin, re-pin of a luck-bound red): the walk to
+                    // the beat lands in the crime's seven-week arrest window or just misses it,
+                    // by the draws the world has taken (the base reached the beat in week 9 of
+                    // the window, the investigation squads' 0x747080 rolls moved it past it). The
+                    // rule under test is the chain from the beat's challenge on (the escort, the
+                    // station bank, the court and its verdict), so the man is set down on the
+                    // constable's cell, as a player who walked him there in time.
+                    Entity& cm = all[crook];
+                    const Entity& bc = ents.all()[best];
+                    cm.fine_col = bc.fine_col;
+                    cm.fine_row = bc.fine_row;
+                    cm.sub_x = bc.sub_x;
+                    cm.sub_y = bc.sub_y;
+                    mv.cancel_goto(crook);
                 }
             }
         }

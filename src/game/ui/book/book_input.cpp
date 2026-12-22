@@ -4,6 +4,7 @@
 // pass's per-frame mirrors. The locals alias the book context under run()'s
 // historical names.
 #include "game/ui/book/clipboard_panel.h"
+#include "game/ui/book/lawyer_page.h"
 #include "game/ui/book/book_screen.h"
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include "game/ui/biz_popup.h"
 #include "game/ui/book/book_faces.h"
 #include "game/ui/book/gang_page.h"
+#include "game/ui/book/piece_hit.h"
 #include "game/ui/book_layout.h"
 #include "game/ui/book_map.h"
 #include "game/ui/book_tables.h"
@@ -55,79 +57,16 @@ bool BookScreen::quit_chord(ActionFrame& act) {
     act.consume(Action::Cancel);
     return !ui::book::clipboard_has_keyboard(bx_.st) &&
            !ui::book::team_line_has_keyboard(bx_.st) &&
-           !ui::book::save_name_has_keyboard(bx_.st);
-}
-
-// The Esc ladder's book layers, moved verbatim (the dispatch lives
-// in ModalStack::dispatch_cancel).
-bool BookScreen::cancel(ModalLayer top) {
-    const core::World& world = bx_.app.world;
-    BookState& clip = bx_.st;
-    BookConfirm& book_confirm = bx_.confirm;
-    UiCues& ui_cues = bx_.cues;
-    auto clip_set_pages = [&](BookLeft l, BookRight r) {
-        ui::book::set_pages(clip, book_confirm, l, r);
-    };
-    [[maybe_unused]] auto clip_rebuild_roster = [&]() { ui::book::rebuild_roster(clip, world); };
-    if (top == ModalLayer::BookConfirm) {
-        // The pending confirm (begin-week / drag verbs) is the
-        // front-most modal: ESC = the NO option (tear down,
-        // stay on the spread — retail dialog option != 1).
-        confirm_decline(book_confirm);   // Esc is the NO option (on_no runs)
-        ui_cues.play(ui::UiCue::Click);
-    } else if (top == ModalLayer::BookAutoPaper) {
-        // During planning Esc does nothing to the auto-presented paper (seen
-        // live); its own buttons fold it into the book.
-        if (!world.planning()) {
-            // Auto-presented week-end paper: dismiss straight
-            // back to the city (it re-fires at the next
-            // rollover only).
-            hooks_.close_home();
-        }
-    } else if (top == ModalLayer::BookSubPage) {
-        // ESC: sub-page -> book -> city.
-        clip_set_pages(BookLeft::Restore, BookRight::Restore);
-    } else if (top == ModalLayer::BookTargeting) {
-        // Esc backs the targeting out ONE STAGE
-        // before it closes anything — staged pick -> re-pick,
-        // armed order -> cancel (the job card's cancel-737
-        // verb on the key, mirroring the street view's
-        // disarm-first Esc above). The audit's
-        // Esc mid-flow closed the WHOLE book and threw away
-        // the page + category context. A further Esc closes
-        // the book as before. Right-click TAP walks the same
-        // ladder (the book input block below).
-        if (ui::book_backout_step(true, clip.target_staged) ==
-            2) {
-            clip.target_staged = false;
-            clip.target_victim = SIZE_MAX;
-            clip.map_dirty = true;
-            clip.order_status = "Pick a target on the map.";
-        } else {
-            ui::book::drop_job_card(clip);
-            clip.target_victim = SIZE_MAX;
-            clip.map_dirty = true;
-            clip.order_status = "Order cancelled.";
-        }
-        ui_cues.play(ui::UiCue::Click);
-    } else if (top == ModalLayer::Book && !world.planning()) {
-        clip.open = false;
-        // Leaving the Organizer shuts the Clipboard
-        // (0x5E4500 exit state 7 -> 0x50ED00(0)).
-        ui::book::clipboard_close(bx_);
-    } else {
-        return false;   // ModalLayer::Session (and the planning book)
-    }
-    return true;
+           !ui::book::save_name_has_keyboard(bx_.st) &&
+           !ui::book::setup_has_keyboard(bx_.st.setup);
 }
 
 // The retail Organizer SECTION KEYS while
 // the book is open (0x593080 -> 700-707) — F1 Lieutenants / F2
-// Accountant / F3 Lawyer / F4 Diplomacy / F5 Newspaper (no
-// longer ceded to a quick slot) / F6 Graphs / F7 City Maps /
+// Accountant / F3 Lawyer / F4 Diplomacy / F5 Newspaper (no longer ceded to a
+// quick slot) / F6 Graphs / F7 City Maps /
 // F8 Game Options (the save vault), Ctrl+L / Ctrl+S (418 / 419:
-// the save & load spread; recorded reduction — the recode vault
-// has no load-vs-save column pre-select), and the retail 1-8
+// the save & load spread with the matching list selected), and the retail 1-8
 // team keys as roster-row selection (the recode's per-member
 // pages ride the roster strip, C3). The handler runs
 // in every view, the Game Options vault included (F1-F8 leave /
@@ -139,11 +78,14 @@ void BookScreen::key_input(FrameContext& frame, ActionFrame& act,
                            platform::InputFrame& in, bool mouse_rev) {
     const core::World& world = bx_.app.world;
     BookState& clip = bx_.st;
+    if (clip.open && clip.setup.front.open) return;
     BookConfirm& book_confirm = bx_.confirm;
     UiCues& ui_cues = bx_.cues;
     const present::Framebuffer& fb = frame.fb;
     auto clip_set_pages = [&](BookLeft l, BookRight r) {
-        ui::book::set_pages(clip, book_confirm, l, r);
+        // GU22: the 0x414BA0 guard reads the literal page's specialist.
+        ui::book::set_pages(clip, book_confirm, l, r,
+                            ui::book::page_specialist_retained(world, l));
     };
     if (clip.open && !clip.news && !book_confirm.active) {
         // The Clipboard's search box has the keyboard: none of the hotkeys of
@@ -157,7 +99,22 @@ void BookScreen::key_input(FrameContext& frame, ActionFrame& act,
         // U13: the vault's save-name edit too.
         const bool typing = ui::book::clipboard_has_keyboard(clip) ||
                             ui::book::team_line_has_keyboard(clip) ||
-                            ui::book::save_name_has_keyboard(clip);
+                            ui::book::save_name_has_keyboard(clip) ||
+                            ui::book::setup_has_keyboard(clip.setup);   // GAPUI: the picker's box
+        // 0x4A6060: even when a long briefing puts OK off
+        // screen, Return lights the first button and fires on release.
+        if (clip.saveload && clip.opt.objectives && !typing) {
+            auto& o = clip.opt;
+            if (in.enter_held) {
+                if (!o.objectives_enter) ui_cues.play(ui::UiCue::Click);
+                o.objectives_enter = true;
+                act.consume(Action::Confirm);
+            } else if (o.objectives_enter) {
+                o.objectives_enter = false;
+                o.objectives = false;
+                if (o.latch == 408) o.latch = 0;
+            }
+        }
         for (const ActionEvent& e : act.events()) {
             if (!(e.ctx & kCtxBookPage) || typing) continue;
             bool hitk = true;
@@ -301,7 +258,52 @@ void BookScreen::key_input(FrameContext& frame, ActionFrame& act,
             }
         }
         ui::book::clipboard_track(bx_);
-        if (typing && ui::book::save_name_has_keyboard(clip)) {
+        if (clip.cb.search_held) {
+            // 0x5FAAF0 runs on every tick while the button stays down
+            // after a press on the box (+148 latched at 9): a drag moves the caret.
+            const PageSpace sps = page_space(fb.w, fb.h);
+            if (!in.lmb_down || !clip.cb.open) {
+                clip.cb.search_held = false;
+            } else {
+                const float bx0 = static_cast<float>(ui::book::clipboard_search_x(sps));
+                ui::book::clipboard_search_press(
+                    bx_, bx_.app.assets.ui_font ? &*bx_.app.assets.ui_font : nullptr,
+                    std::max(0.0f, in.mouse_x - bx0), sps.ts, sps.hi);
+            }
+        }
+        if (clip.setup.box.held) {
+            // GAPUI: 0x5FAAF0 for the picker's box: a drag moves the caret.
+            if (!in.lmb_down || !clip.setup.open) {
+                clip.setup.box.held = false;
+            } else {
+                const PageSpace sps = page_space(fb.w, fb.h);
+                const float bx0 = static_cast<float>(ui::book::clipboard_search_x(sps));
+                ui::book::setup_box_press(
+                    bx_, bx_.app.assets.ui_font ? &*bx_.app.assets.ui_font : nullptr,
+                    std::max(0.0f, in.mouse_x - bx0), sps.ts, sps.hi);
+            }
+        }
+        // (0x5420B0): the held Down / PgDn / Up / PgUp act on every update
+        // while the organiser is hovered (this+12; the open book is the container). CHOICE (named): the
+        // book's frame is the update.
+        if (clip.setup.open)
+            ui::book::setup_keys(clip.setup, in.key_down_held, in.key_pgdn_held, in.key_up_held,
+                                 in.key_pgup_held);
+        if (typing && ui::book::setup_has_keyboard(clip.setup)) {
+            // GAPUI: the Set Up picker's type-ahead box (0x5FAAF0 -> message 9 -> 0x5FF120 case 9 ->
+            // 0x541B90; a found row runs 0x541FA0 and 0x542540).
+            const std::size_t cap = ui::book::clipboard_search_max(page_space(fb.w, fb.h).hi);
+            bool found = ui::book::setup_box_type(clip.setup, in.text, cap, clip.clock_ms);
+            if (in.backspace)
+                found = ui::book::setup_box_backspace(clip.setup, clip.clock_ms) || found;
+            for (const platform::Key k : in.keys) {
+                ui::book::EditKey ek{};
+                if (ui::book::edit_key_from(k, ek))
+                    found = ui::book::setup_box_key(clip.setup, ek, cap, clip.clock_ms) || found;
+            }
+            if (found) ui::book::setup_row_staged(clip, bx_.app.world);
+            if (in.enter) clip.setup.box.focus = false;   // 0x5FAAF0
+        } else if (typing && ui::book::save_name_has_keyboard(clip)) {
             // U13: the save-name edit's keys (the same 0x5FAAF0 edit).
             ui::book::save_name_type(clip, in.text);
             if (in.backspace) ui::book::save_name_backspace(clip);
@@ -327,6 +329,12 @@ void BookScreen::key_input(FrameContext& frame, ActionFrame& act,
             ui::book::clipboard_type(bx_, in.text, page_space(fb.w, fb.h).hi);
             // The edit box's Backspace (0x5FAAF0 case 8).
             if (in.backspace) ui::book::clipboard_backspace(bx_);
+            // The caret keys 0x83 / 0x84 / 0x80 / 0x85 and 0x89 Delete.
+            for (const platform::Key k : in.keys) {
+                ui::book::EditKey ek{};
+                if (ui::book::edit_key_from(k, ek))
+                    ui::book::clipboard_key(bx_, ek, page_space(fb.w, fb.h).hi);
+            }
             // Return gives the keyboard back (0x5FAAF0).
             if (in.enter) ui::book::clipboard_return(bx_);
         }
@@ -420,9 +428,16 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
     const core::World& world = bx_.app.world;
     BookState& clip = bx_.st;
     BookConfirm& book_confirm = bx_.confirm;
-    UiCues& ui_cues = bx_.cues;
     const present::Framebuffer& fb = frame.fb;
     drag_latch.step(in.lmb_down, in.mouse_x, in.mouse_y);
+    if (clip.open && clip.setup.front.open) {
+        const PageSpace ps = page_space(fb.w, fb.h);
+        if (in.clicked) click(frame, in.click_x, in.click_y);
+        setup_front_track(clip, ps, in.mouse_x, in.mouse_y, in.lmb_down);
+        in.clicked = in.right_clicked = false;
+        if (!in.lmb_down) drag.clear();
+        return;
+    }
     // The one-frame double-click pulse (0x765550 / 0x765760), ticked once per frame before
     // any consumer.
     clip.dbl.step(in.lmb_down || in.clicked, static_cast<double>(clip.clock_ms) / 1000.0);
@@ -431,6 +446,17 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
     ui::book::team_line_sync(bx_, page_space(fb.w, fb.h).hi);
     ui::book::pay_clip_sync(bx_);    // (U11.3): likewise
     ui::book::book_spin_tick(bx_, in.lmb_down);   // The held money-clip spinner
+    // The gang page track on a frame without a person (0x5E6C20): 0x5B1B60(0)
+    // closes the orders book and the job card, no report is selected (+5324 = -1), the reports
+    // column is up (+5217 = 1). (Recode trigger: the roster is empty.)
+    if (clip.open && !clip.news && !clip.saveload && clip.left_mode == BookLeft::Gang &&
+        clip.roster.empty() && (clip.book_open || clip.order_pending >= 0 || clip.report_tab >= 0)) {
+        clip.book_open = false;
+        ui::book::drop_job_card(clip);
+        clip.report_tab = -1;
+        clip.map_dirty = true;
+        clip.order_status.clear();
+    }
     // (8): the armed area pick's band (0x754E30).
     if (clip.open && !clip.news && !clip.saveload && !book_confirm.active &&
         map.band_step(page_space(fb.w, fb.h), drag_latch.press_x(),
@@ -516,6 +542,19 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
                                 "(entity %zu)\n", drag.code, sel_e);
                 }
             }
+            // GU24: zone 219, the team row's portrait (rec +1428, 0x58F810): with the
+            // list or the row's sheet up it drags the record's row L[+40] with payload 3
+            // (0x5E6C20), whether or not his portrait is drawn there.
+            if (!drag.active() && dpress.berth(ui::kBHoodPort, ui::kCardPortS, ui::kCardPortS)) {
+                const std::size_t hp = hood_port_person(clip, world);
+                if (hp != SIZE_MAX) {
+                    drag.code = ui::kDragMember;
+                    drag.person = hp;
+                    drag.ghost_frame = 0;
+                    drag.ghost_seed = all_d[hp].id + 1;
+                    std::printf("[drag] payload %d armed (entity %zu)\n", drag.code, hp);
+                }
+            }
             if (!drag.active() &&
                 (clip.right_mode == BookRight::Hoods ||
                  clip.right_mode == BookRight::Personnel)) {
@@ -593,7 +632,13 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
             const bool left_gang = clip.left_mode == BookLeft::Gang;
             const bool on_tabs =
                 left_gang && dover(16, 47, 33, 52 * 8);
-            const bool on_spine = dover(255, 285, 38, 150);
+            // Retail tests the Pool clip's own box (0x404B3D -> 0x62A940 == 739: the
+            // stateless walk, plate mask then the inclusive item 0), not the whole spine.
+            const StripHit bmh = bookmark_strip(bx_.app.assets, dps);
+            const bool on_spine =
+                bmh.plate != nullptr && bmh.lit != nullptr
+                    ? (bmh.on_plate(dmx, dmy) && bmh.over_item(ui::kBBmItem[0], dmx, dmy))
+                    : dover(255, 285, 38, 150);
             // §1.3's extra zone is the HOODS page (0x5E7990
             // @0x5E7A43/0x5E7A78): mouse x past the common
             // record +238 (640 x 324 / 800 x 410) — no y bound
@@ -689,6 +734,9 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
                                in.mouse_y, in.lmb_down);
     // The hire pages' latched ids (0x5E7990 / 0x5E8140 run before the press handlers).
     hire.track(page_space(fb.w, fb.h), in.mouse_x, in.mouse_y, in.lmb_down);
+    chrome.confirm_track(page_space(fb.w, fb.h), in.mouse_x, in.mouse_y, in.lmb_down);
+    // The diplomacy clip's latched Accept (0x5E4500 case 0xE).
+    diplomacy.track(page_space(fb.w, fb.h), in.mouse_x, in.mouse_y, in.lmb_down);
     // The gang page's right-click verbs (game/ui/book/
     // gang_page): the card's PAY slot -$5, then the
     // MEN spinner's decrement ("right click to decrease").
@@ -697,51 +745,8 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
         if (gang.right_click(cps, in.click_x, in.click_y))
             in.right_clicked = false;
     }
-    // Right-click TAP backs the targeting out one stage
-    // (staged pick -> re-pick, armed order -> cancel) — the Esc
-    // ladder's pointer twin, so back-out is consistent at every
-    // stage of the two-stage pick. TAP only: the press latches,
-    // motion past 6 px marks a DRAG (the RMB drag-pan while armed
-    // is the wave's headline fix — it must never disarm), a still
-    // release fires. The PAY/MEN spinners above consumed their
-    // right-clicks already; sub-page/confirm states stay inert.
-    if (clip.open && in.right_clicked && !clip.saveload &&
-        !clip.news && !book_confirm.active &&
-        clip.order_pending >= 0) {
-        book_rmb_latch = true;
-        book_rmb_moved = false;
-        book_rmb_x = in.mouse_x;
-        book_rmb_y = in.mouse_y;
-    }
-    if (book_rmb_latch) {
-        if (std::abs(in.mouse_x - book_rmb_x) +
-                std::abs(in.mouse_y - book_rmb_y) >
-            6.0f)
-            book_rmb_moved = true;
-        if (!in.rmb_down && !in.right_clicked) {
-            const bool fire = !book_rmb_moved && clip.open &&
-                              !clip.saveload && !clip.news &&
-                              !book_confirm.active &&
-                              clip.order_pending >= 0;
-            book_rmb_latch = false;
-            if (fire) {
-                if (ui::book_backout_step(
-                        true, clip.target_staged) == 2) {
-                    clip.target_staged = false;
-                    clip.target_victim = SIZE_MAX;
-                    clip.map_dirty = true;
-                    clip.order_status =
-                        "Pick a target on the map.";
-                } else {
-                    ui::book::drop_job_card(clip);
-                    clip.target_victim = SIZE_MAX;
-                    clip.map_dirty = true;
-                    clip.order_status = "Order cancelled.";
-                }
-                ui_cues.play(ui::UiCue::Click);
-            }
-        }
-    }
+    // No right-tap back-out - retail's book reads the right button only
+    // for the MEN spinner (0x5B1600); a right press never touches a pending order.
 }
 
 void BookScreen::spine_hover_step(const FrameContext& frame,
@@ -752,19 +757,16 @@ void BookScreen::spine_hover_step(const FrameContext& frame,
     // U13: the book's clock for the tooltip (0x42B600 reads GetTickCount).
     if (dt > 0.0) bx_.st.clock_ms += static_cast<std::uint32_t>(dt * 1000.0 + 0.5);
     int shov = 0;
+    // The roster strip's own hit (0x62A940 / 0x62ACA0): every tab, occupied or not,
+    // on the gang page and on Resources while +15184 == 0 (the tip is written before the
+    // state test, 0x62ACA0).
     if (clip.open && !clip.news && !clip.saveload &&
-        clip.left_mode == BookLeft::Gang) {
+        (clip.left_mode == BookLeft::Gang ||
+         (clip.left_mode == BookLeft::Resources && clip.res_target == 0))) {
         const PageSpace sps = page_space(fb.w, fb.h);
-        for (int i = 0;
-             i < static_cast<int>(clip.roster.size()); ++i) {
-            if (in.mouse_x >= sps.X(16) &&
-                in.mouse_x < sps.X(16 + 33) &&
-                in.mouse_y >= sps.Y(47 + 52 * i) &&
-                in.mouse_y < sps.Y(47 + 52 * i + 52)) {
-                shov = 1 + i;
-                break;
-            }
-        }
+        const RosterHit rh{bx_.app.assets, sps};
+        const int hit_tab = rh.over(in.mouse_x, in.mouse_y, rh.art ? 8 : clip.roster.size());
+        if (hit_tab >= 0) shov = 1 + hit_tab;
     }
     if (shov == spine_hover.id) {
         if (shov != 0) spine_hover.t += dt;

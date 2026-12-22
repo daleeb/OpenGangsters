@@ -84,6 +84,12 @@ const char* prot_level_caption(int level);
 inline constexpr int kRecruitTypeId0 = 754;
 // U9.1: the Set Up type picker's plate (retail hit 9: it eats the click).
 inline constexpr int kSetupBackId = 0x2460;
+inline constexpr int kSetupBoxId = 0x2461;   // GAPUI: the picker's type-ahead edit box
+// GAPUI: the picker just opened (its box takes the keyboard if no other edit has it); a row found by
+// the type-ahead was staged (0x542540's site gate).
+void setup_opened(BookState& st);
+void setup_row_staged(BookState& c, const core::World& w);
+void setup_front_track(BookState& st, const PageSpace& ps, float x, float y, bool down);
 inline constexpr int kRecruitClassOf[3] = {26, 27, 29};
 const char* recruit_class_caption(int cls);
 
@@ -94,8 +100,7 @@ inline constexpr const char* kDuplicateOrderText =
 // 0x5671B0 (0x48F860's walk of the team's list +0x200): the same order = kind
 // +12, place +16 (col, row and the sub offsets, 0x6090F0), target +24, amount
 // +28 and area +36 (0x412280). The options (+8) and crew (+13) are not
-// compared. Reduction: the recode's Order has no +32 byte (the Recruit class),
-// so it is not compared.
+// compared. The Recruit class (+32) is compared (0x5671B0 L15).
 bool same_booked_order(const core::Order& a, const core::Order& b);
 // Is `o` the same as an order already booked this week on `leader`'s team (the
 // planning book's list, 0x5B9C00 book mode 1)?
@@ -108,6 +113,11 @@ std::string booked_card_order_line(const core::World& w, const core::Order& o);
 // The Deaths report's node indices into OrderSystem::dead_log for a colour tab (0x4AD030
 // through the 0x43A8F0 filter).
 std::vector<std::size_t> deaths_report_nodes(const core::World& w, int gang_tab);
+// GU12: the This Week's Orders card's entry for cursor `idx` of the human gang's plan
+// (0x4AD920): an accountant entry (unit `accountant1`) shows his FIRST entry (orderlist_Begin
+// 0x5691E0 on the accountant's list, @0x4ADA4C-@0x4ADA5D; the cursor is not read). Returns
+// `idx` otherwise (or when out of range).
+std::size_t this_week_card_entry(const core::World& w, std::size_t gang, std::size_t idx);
 // A booked card's third line: the person it is on (0x5B8920), else an area
 // kind's 0x5B7AD0 area arm ("Territory selected" / "Select territory"), else
 // the place. Empty when it names nothing.
@@ -194,6 +204,12 @@ void pay_clip_toggle(const BookContext& bx, std::size_t ent);
 // U13: the hood sheet's hood (the selected team row while its sheet is up), else
 // SIZE_MAX.
 std::size_t hood_clip_subject(const BookState& st, const core::World& w);
+// GU24: the man the zone-219 portrait (rec +1428) drags with payload 3, else SIZE_MAX.
+// 0x58F810 hit-tests it while the selected tab's list (rec +62) or its row's sheet
+// (row +32) is up - in the recode, the gang page with no skills sheet - and 0x5E6C20
+// registers it unless a map order is armed (+11828: the job card); the man is the
+// record's row L[+40] (row +28), drawn or not.
+std::size_t hood_port_person(const BookState& st, const core::World& w);
 // U13, 'p' (112, 0x5E5E70): the hood clip open closes (0x416B20(1)); else
 // the card clip closes (0x416A70(1)) and the hood clip opens on `ent` (0x417EB0(1)).
 void hood_clip_toggle(const BookContext& bx, std::size_t ent);
@@ -256,6 +272,7 @@ public:
 
     // The left page; the right-page verb strip (the map page hosts it).
     void draw(const BookPaint& p, float mx, float my) const;
+    void draw_front(const BookPaint& p) const;
     void draw_verbs(const BookPaint& p, float mx, float my) const;
 
 private:

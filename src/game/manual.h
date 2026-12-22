@@ -9,7 +9,7 @@
 //    The app evaluates it at one site before the fade input-eat, in every
 //    state (menu pages, briefings, street, book), except while an edit field
 //    has the keyboard (the menu name fields, the book's Clipboard search box,
-//    team-name line and save-name edit). It is window chrome like F12: it
+//    team-name line and save-name edit). It is window chrome like Alt+Enter: it
 //    never reaches the sim, the book state or the pause.
 //  - Lookup: Manual.pdf in the game root through Vfs::resolve (case-
 //    insensitive, so manual.pdf / Manual.PDF / MANUAL.PDF on Linux too).

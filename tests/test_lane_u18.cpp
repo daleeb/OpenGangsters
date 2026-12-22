@@ -347,8 +347,10 @@ GOC_TEST(u18_watch_right_press_raises_the_window) {
     const std::uint32_t back = t.ww->wins[0].ent_index1;
     const float x = t.ww->wins[0].x + 10.0f, y = t.ww->wins[0].y + 5.0f;   // its title
     EXPECT(t.ww->right_press(t.fc, x, y));
-    EXPECT_EQ(t.ww->wins.back().ent_index1, back);
-    EXPECT(t.ww->wins.front().ent_index1 != back);
+    // Re-pin: `wins` is the tracked array (creation order, 0x752820), no longer
+    // the z order; the raise (0x62E830) is the window's newest z stamp.
+    EXPECT_EQ(t.ww->wins.front().ent_index1, back);
+    EXPECT(t.ww->wins[0].z > t.ww->wins[1].z);
 }
 
 // The frame's right button (new API route_right): a press on a window is taken

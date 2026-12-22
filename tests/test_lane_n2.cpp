@@ -86,11 +86,14 @@ bool n2_park_near(World& w, std::size_t ent, int tc, int tr) {
     return false;
 }
 
-// The gang's free cars taken, so the buyer walks the one cell (the 0x4BFE00 gate).
+// The gang's men left with no car, so the buyer walks the one cell: retail's travel 0x4C5810
+// boards only his own car slot +0x154 and walks with it empty. (Round 26:
+// the old staging faked a driver on the cars, a state retail has not: a held car is boarded as
+// a second rider since r24.)
 void n2_no_cars(World& w, int g) {
     for (auto& v : n2_store(w))
-        if (v.kind == EntityKind::Vehicle && v.raw_tag == 13 && v.gang == g && v.driver_index1 == 0)
-            v.driver_index1 = 1;
+        if (v.kind == EntityKind::Person && v.gang == g && (v.raw_tag == 28 || v.raw_tag == 31))
+            v.car_slot1 = 0;
 }
 
 // The human's Buy card: a booked order with no auto-issued bit and the quote's price.
@@ -100,7 +103,9 @@ Order n2_human_buy(const Cell& c) {
     buy.dest_col = c.fine_col;
     buy.dest_row = c.fine_row;
     buy.money = 0;   // settle_buy quotes the price (0x5271C0 / the 500 floor)
-    return buy;
+    // (lane teamsched): the book's Buy is the 0x48F860 schedule record (+0x0C 0x20, L83);
+    // 0x4C5D70 books it on +0xC0 only with that bit.
+    return goc::core::booked_order(buy);
 }
 
 // One rollover at a short week (the settle sits in the head weeklies' report walk).
@@ -208,7 +213,15 @@ GOC_TEST(n2_human_lot_buy_waits_on_the_book_until_the_rollover) {
     auto* grid = const_cast<goc::core::CityGrid*>(w.grid());
     if (!grid) return;
     const int g = n2_human(w);
-    const std::size_t man = n2_human_man(w, 29, true);
+    std::size_t man = SIZE_MAX;
+    // merge 63 re-stage: 0x4C5D70 books Buy / Donate on the buyer's team link
+    for (std::size_t i = 0; i < w.entities().all().size() && man == SIZE_MAX; ++i) {
+        const auto& m = w.entities().all()[i];
+        if (m.kind == goc::core::EntityKind::Person && m.alive && m.on_map() && m.gang == g &&
+            m.raw_tag == 29 && m.wage > 0 && !m.aboard && !m.arrested && !m.custody &&
+            w.orders().own_team_link(static_cast<std::uint32_t>(i) + 1) != 0)
+            man = i;
+    }
     EXPECT(g >= 0 && man != SIZE_MAX);
     if (g < 0 || man == SIZE_MAX) return;
     Cell* lot = nullptr;

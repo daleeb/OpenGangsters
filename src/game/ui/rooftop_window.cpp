@@ -1,5 +1,6 @@
 // The Rooftop view window — see rooftop_window.h.
 #include "game/ui/rooftop_window.h"
+#include "game/ui/map_drag.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,6 +35,8 @@ void RooftopWindow::open(const core::CityGrid& grid, int world_x, int world_y,
                          int fbw, int fbh, int S, bool flash) {
     const int s = std::max(1, S);
     const int cw = fbw / s - kFrameW, ch = fbh / s - kFrameH;
+    last_cw_ = cw;   // the client the armed press tests (hit 9) before the first tick
+    last_ch_ = ch;
     // A new window (ctor 0x7534F0 -> base 0x736DA0): this[54] = 0,
     // this[58] = 0. A re-centre of the open window (vt+0x74
     // 0x754180: 105, the watch strip's 100) keeps its cycle.
@@ -45,6 +48,7 @@ void RooftopWindow::open(const core::CityGrid& grid, int world_x, int world_y,
     fp_armed_ = false;   // 0x754180: this[74] = 0, this[75] = -1
     fp_x0_ = -1;
     dragging_ = false;
+    drag_ = MapDrag{};
     RooftopView::centre_camera(world_x, world_y, cw, ch - kStripH, cam_x_,
                                cam_y_);
     clamp(grid, cw, ch);
@@ -70,6 +74,25 @@ void RooftopWindow::centre_world(int fbw, int fbh, int S, int& wx,
     wy = ((ch - kStripH) / 2 + cam_y_) * 96 / RooftopView::kCell;
 }
 
+void RooftopWindow::listener_world(float mx, float my, int fbw, int fbh, int S, bool fast,
+                                   int& wx, int& wy) const {
+    const int s = std::max(1, S);
+    const int cw = fbw / s - kFrameW, ch = fbh / s - kFrameH;
+    int px = 0, py = 0;
+    if (fast || drag_.active) {
+        // vt+108 (the view: the client less the strip), each half.
+        px = cw >> 1;
+        py = (ch - kStripH) >> 1;
+    } else {
+        // L84: 0x738280 - the pointer less the window origin, the frame and the strip.
+        px = static_cast<int>(std::floor(mx / static_cast<float>(s))) - kOriginX;
+        py = static_cast<int>(std::floor(my / static_cast<float>(s))) - kOriginY - kStripH;
+    }
+    // 96 * (this[70] + x) / 20, 96 * (this[71] + y) / 20.
+    wx = 96 * (cam_x_ + px) / RooftopView::kCell;
+    wy = 96 * (cam_y_ + py) / RooftopView::kCell;
+}
+
 void RooftopWindow::tick(const core::CityGrid& grid, double dt, float mx,
                          float my, bool rmb, int fbw, int fbh, int S) {
     if (!active_) return;
@@ -85,22 +108,27 @@ void RooftopWindow::tick(const core::CityGrid& grid, double dt, float mx,
     last_ch_ = ch;
     const float dmx = mx / static_cast<float>(s) - kOriginX;
     const float dmy = my / static_cast<float>(s) - kOriginY;
-    // 0x753C80: while the drag latch holds, cam += mouse - anchor.
-    if (rmb) {
-        if (dragging_) {
-            cam_x_ += static_cast<int>(dmx) - static_cast<int>(drag_x_);
-            cam_y_ += static_cast<int>(dmy) - static_cast<int>(drag_y_);
-        }
-        dragging_ = true;
-        drag_x_ = dmx;
-        drag_y_ = dmy;
-    } else {
-        dragging_ = false;
+    // 0x753C80 + 0x736740 / 0x7367A0 / 0x736850: the drag starts on the RMB press edge over
+    // the client, follows with Mouse Reversal on the vertical axis only, warps the cursor past the
+    // fixed edges and returns it to the press point on release.
+    {
+        int dcx = 0, dcy = 0;
+        const bool on_client = dmx >= 0.0f && dmx < static_cast<float>(cw) &&
+                               dmy >= static_cast<float>(kStripH) &&
+                               dmy < static_cast<float>(ch);
+        drag_.step(rmb, static_cast<int>(mx / static_cast<float>(s)),
+                   static_cast<int>(my / static_cast<float>(s)), on_client, mouse_rev,
+                   warp_cursor, dcx, dcy);
+        cam_x_ += dcx;
+        cam_y_ += dcy;
+        dragging_ = drag_.active;
     }
     clamp(grid, cw, ch);
     // The footprint follows the pointer over the client, hidden on the
-    // strip or while dragging (0x754E30).
-    if (fp_armed_ && !dragging_ && dmy >= static_cast<float>(kStripH)) {
+    // strip or while dragging (0x754E30). Hit 9 is the client
+    // only (L104), so it hides past the client's right / bottom edge too.
+    if (fp_armed_ && !dragging_ && dmx >= 0.0f && dmx < static_cast<float>(cw) &&
+        dmy >= static_cast<float>(kStripH) && dmy < static_cast<float>(ch)) {
         fp_x0_ = static_cast<int>(dmx);
         fp_y0_ = static_cast<int>(dmy) - kStripH;
     } else {
@@ -124,9 +152,11 @@ bool RooftopWindow::click(float x, float y, int S, int& wx, int& wy) {
     const int s = std::max(1, S);
     const int dx = static_cast<int>(x / static_cast<float>(s)) - kOriginX;
     const int dy = static_cast<int>(y / static_cast<float>(s)) - kOriginY - kStripH;
-    if (dy < 0) return false;
     const int cw = last_cw_ > 0 ? last_cw_ : 0;
     const int ch = last_ch_ > 0 ? last_ch_ : 0;
+    // 0x754E30 L104 - the press reaches 0x753FD0 only with the pointer on
+    // the client (this[37] == 9) and no drag (this[35]).
+    if (dx < 0 || dy < 0 || dx >= cw || dy >= ch - kStripH || drag_.active) return false;
     const int fpw = RooftopView::footprint_w(cw);
     const int fph = RooftopView::footprint_h(ch);
     // 0x753FD0: the footprint centre's world point.

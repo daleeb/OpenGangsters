@@ -32,6 +32,7 @@ struct ClockState {
     float x = -1.0f, y = -1.0f;   // top-left (screen px); -1 = unplaced
     bool dragging = false;
     bool user_moved = false;      // dragged at least once -> keep position
+    bool shown = true;            // dword_7C0034 (0x729CB0): hidden while the week-ended window is up
     int anchored_w = 0, anchored_h = 0;  // fb size the berth was placed for
     int scale = 1;                // the chrome tier of the last draw
     float drag_dx = 0.0f, drag_dy = 0.0f;
@@ -59,7 +60,8 @@ public:
     bool click(FrameContext& fc, float x, float y) override;
     // The drag follow (the held mouse, clamped to the client; the
     // original latches the offset — wnd_drag 0x735F80) and the lug
-    // press latch's release.
+    // press latch's release. GAPBOOK: the clock's own drag 0x74E4D0 (a press on zone 9, the
+    // offset kept, clamped to the screen) is this follow.
     void follow_drag(const platform::InputFrame& in,
                      const present::Framebuffer& fb);
 

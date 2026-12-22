@@ -3,6 +3,7 @@
 // rects the click chain and the cursor pick share â€” on the page space of a
 // given client size; the actions write the world through SimCommands and
 // ring the UI cues. Pixels stay the golden clip_* / qa_* shots' job.
+#include "core/police/payroll.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -92,6 +93,9 @@ struct BookRig {
             world, assets.names_dat ? &*assets.names_dat : nullptr,
             assets.econ ? &*assets.econ : nullptr);
         session = std::make_unique<goc::game::Session>(*ctx);
+        // The Session attaches Names.dat to the world on load (session.cpp:100); this rig loads
+        // the scene by hand, so it attaches them here (the officials' rows read official_name).
+        if (assets.names_dat) world.set_names(&*assets.names_dat);
         if (assets_ok)
             screen = std::make_unique<book::BookScreen>(
                 book::BookContext{
@@ -396,6 +400,10 @@ GOC_TEST(book_graphs_page_icons) {
         std::printf("  (skipped: install or Scene1 absent)\n");
         return;
     }
+    // (0x440390 L250): the Line icon is dead below two samples - two weeks roll first.
+    r.world.set_ticks_per_week(100);
+    r.world.scheduler().set_speed_level(0);
+    while (r.world.week() < 3) r.world.advance(0.001);
     const PageSpace ps = goc::game::ui::page_space(640, 480);
     WidgetList wl;
     r.screen->graphs.layout(ps, wl);
@@ -548,15 +556,18 @@ GOC_TEST(book_diplomacy_page_settings_and_snitch) {
     EXPECT(press(book::kDiploStanceId0 + 4));
     EXPECT_EQ(static_cast<int>(r.world.gangs()[hg].stance[g0]), 4);
     EXPECT(r.cues.rows.back().first == UiCue::Message);
-    // The Snitch tab, an offer, Accept: the old chip's purchase.
+    // The Snitch tab (tab k = the k-th unspent city snitch, filled at the book build), the
+    // five toggles (ids 100-104 in snitch mode), the card hides and the gang tab is kept.
+    book::snitch_fill_tabs(r.st, r.world);
     EXPECT(press(book::kDiploSnitchTabId0));
     EXPECT_EQ(r.st.dip_snitch, 0);
-    EXPECT(press(book::kDiploOfferId0 + static_cast<int>(g0)));
-    EXPECT_EQ(r.st.dip_offer, static_cast<int>(g0));
-    EXPECT(press(book::kDiploAcceptId));
-    EXPECT(!r.st.diplo_status.empty());
+    EXPECT(!r.st.dip_card_shown);
+    EXPECT_EQ(r.st.dip_gang, static_cast<int>(g0));
+    EXPECT(press(book::kDiploStanceId0 + 4));
+    EXPECT(r.st.dip_toggle[4]);
     r.st.dip_snitch = -1;
-    r.st.dip_offer = -1;
+    r.st.dip_card_shown = true;
+    r.st.dip_toggle = {};
     r.st.dip_gang = static_cast<int>(g0);
     // Map / Gangsters toggles the name list.
     EXPECT(press(book::kDiploListId));
@@ -646,7 +657,8 @@ GOC_TEST(book_hire_page_rows_scroll_and_actions) {
         r.world.debug_list_recruit(goc::game::human_gang_slot(r.world),
                                    static_cast<std::uint32_t>(r.world.entities().size()));
     }
-    const std::vector<std::size_t> prow = book::personnel_rows(r.world, 2);
+    r.st.pers_dirty = true;   // carry r16: the snapshot lists rebuild when +14084 is set
+    const std::vector<std::size_t> prow = book::personnel_rows(r.st, r.world, 2);
     EXPECT_EQ(prow.size(), std::size_t{5});
     for (std::size_t i : prow) EXPECT_EQ(static_cast<int>(r.world.entities().all()[i].raw_tag), 29);
     {
@@ -670,7 +682,8 @@ GOC_TEST(book_hire_page_rows_scroll_and_actions) {
         r.screen->hire.layout(ps, wl);
         EXPECT(find(wl, book::kHpPayId) != nullptr);
         const auto* pool = find(wl, book::kHpSackId);
-        EXPECT(pool && rect_is(*pool, ps, 568, 400, 24, 24));
+        // The record's fr22 face at record + hotspot, 26x25 at 640 (0x590FD0 -> 0x62A6C0 -> 0x6A1420).
+        EXPECT(pool && rect_is(*pool, ps, 568, 400, 26, 25));
         // Cmd 26 (0x6813A0 / 0x681460) has no cash gate: a broke gang hires.
         r.world.debug_set_gang_cash(goc::game::human_gang_slot(r.world), 0);
         const std::size_t refusals = r.refusals.size();
@@ -809,10 +822,11 @@ GOC_TEST(book_bottom_curl_hits_the_streets_ui14) {
     const PageSpace ps = goc::game::ui::page_space(640, 480);
     r.st.saveload = true;
     r.st.left_mode = goc::game::ui::BookLeft::SaveLoad;
-    // Mid-week: the bottom curl (599,427) returns to the book page.
+    // Mid-week (re-pin): retail's bottom curl is only "Hit the streets!" - no widget
+    // outside planning, so it neither returns to the book page nor begins the week.
     EXPECT(!r.world.planning());
-    EXPECT(book::BookScreen::page_click(v, ps, 610.0f, 440.0f));
-    EXPECT(begins == 0 && !r.st.saveload);
+    EXPECT(!book::BookScreen::page_click(v, ps, 610.0f, 440.0f));
+    EXPECT(begins == 0 && r.st.saveload);
     // Planning: the same curl requests the week; the page stays.
     r.world.set_planning_enabled(true);
     r.world.enter_planning();
@@ -821,9 +835,9 @@ GOC_TEST(book_bottom_curl_hits_the_streets_ui14) {
     r.st.left_mode = goc::game::ui::BookLeft::SaveLoad;
     EXPECT(book::BookScreen::page_click(v, ps, 610.0f, 440.0f));
     EXPECT(begins == 1 && r.st.saveload);
-    // The top curl stays the return either way.
-    EXPECT(book::BookScreen::page_click(v, ps, 620.0f, 30.0f));
-    EXPECT(begins == 1 && !r.st.saveload);
+    // The top curl is the Help button (widget 438: help_click), never a return.
+    EXPECT(!book::BookScreen::page_click(v, ps, 620.0f, 30.0f));
+    EXPECT(begins == 1 && r.st.saveload);
 }
 
 // The newspaper's input (mode 11): the seven section tabs (strip order:
@@ -849,9 +863,13 @@ GOC_TEST(book_news_page_tabs_fold_and_dismiss) {
     EXPECT(wl.widgets()[7].id == 700 && wl.widgets()[7].live);
     EXPECT(wl.widgets()[14].id == book::kNewsFoldId && wl.widgets()[14].live);
     // Strip slot 0 = section 1; the last slot = the front page.
-    EXPECT(book::BookScreen::page_click(r.screen->news, ps, 60.0f, 100.0f));
+    // Re-pin (merge 55 reds): a tab is hit by its fr0 frame's box AND 1-bit mask (0x6A1420
+    // via 0x62A6C0); the tab art is a tilted shape, so the bounding box's top-left corner
+    // (60,100) is transparent and misses. The clicks land on the tabs' opaque bodies.
+    EXPECT(!book::BookScreen::page_click(r.screen->news, ps, 60.0f, 100.0f));
+    EXPECT(book::BookScreen::page_click(r.screen->news, ps, 90.0f, 130.0f));
     EXPECT_EQ(r.st.news_tab, 1);
-    EXPECT(book::BookScreen::page_click(r.screen->news, ps, 500.0f, 100.0f));
+    EXPECT(book::BookScreen::page_click(r.screen->news, ps, 530.0f, 130.0f));
     EXPECT_EQ(r.st.news_tab, 0);
     // A plain page point is dead paper on a reader-opened paper.
     EXPECT(!book::BookScreen::page_live(r.screen->news, ps, 320.0f, 300.0f));
@@ -871,7 +889,7 @@ GOC_TEST(book_news_page_tabs_fold_and_dismiss) {
 
 // The setMode port (0x414BA0): the lawyer page insists on its court half,
 // the graphs own the spread, the Restore token resolves from the stash
-// (map modes never stash), leaving the gang page closes the orders book,
+// (+288 takes every previous right page, @0x416219), leaving the gang page closes the orders book,
 // and every switch drops the pending order target and the confirm.
 GOC_TEST(book_set_pages_setmode_port) {
     book::BookState st;
@@ -894,6 +912,29 @@ GOC_TEST(book_set_pages_setmode_port) {
            st.right_mode == BookRight::Court);
     book::set_pages(st, cf, BookLeft::SaveLoad, BookRight::SaveLoad);
     EXPECT(st.saveload && !st.news);
+}
+
+// 0x414BA0, 0x4168E0 L12, 0x5E4500.
+GOC_TEST(book_left_stash_on_changes_close_and_paper_fold) {
+    book::BookState st;
+    book::BookConfirm cf;
+    using goc::game::ui::BookLeft;
+    using goc::game::ui::BookRight;
+    book::set_pages(st, cf, BookLeft::News, BookRight::Blank);
+    EXPECT(st.prev_left == BookLeft::Gang);
+    book::set_pages(st, cf, BookLeft::Keep, BookRight::Map);
+    EXPECT(st.prev_left == BookLeft::Gang);
+    book::set_pages(st, cf, BookLeft::Restore, BookRight::Restore);
+    EXPECT(st.left_mode == BookLeft::Gang && st.prev_left == BookLeft::News);
+    book::set_pages(st, cf, BookLeft::Map, BookRight::Map);
+    book::set_pages(st, cf, BookLeft::TargetMap, BookRight::Map);
+    book::set_pages(st, cf, BookLeft::SaveLoad, BookRight::SaveLoad);
+    EXPECT(st.prev_left == BookLeft::Gang);
+    book::set_pages(st, cf, BookLeft::Objectives, BookRight::Blank);
+    EXPECT(!st.saveload && st.prev_left == BookLeft::SaveLoad);
+    EXPECT(st.prev_right == BookRight::SaveLoad);
+    book::set_pages(st, cf, BookLeft::Restore, BookRight::Restore);
+    EXPECT(st.saveload && st.left_mode == BookLeft::SaveLoad);
 }
 
 // Save & Load (the 13,13 vault): the tab strip (live to the click, dead to
@@ -925,9 +966,13 @@ GOC_TEST(book_saveload_page_slots_and_plates) {
     // Re-pin (was 23: the always-on slot rows + plates): the
     // closed view = 7 tabs + the button row (100, 101, 105, 124, 127, 140)
     // + the two curls; the slot list is a sub-panel now.
-    EXPECT_EQ(wl.size(), static_cast<std::size_t>(15));
+    // Re-pin (was 15): the top curl is the Help button (widget 438, no vault widget) and
+    // the bottom curl is "Hit the streets!", live only while planning (0x58F100).
+    EXPECT_EQ(wl.size(), static_cast<std::size_t>(13));
     // Re-pin: the vault's tab strip is live (0x5FF080, ids
     // 700-818 -> arrow 8; it was dead to the cursor).
+    // The vault's curls lead its list (0x58F100: tested before every page); out of
+    // planning there are none, so the tabs are [0..6] and the plates [7] / [8].
     for (int t = 0; t < 7; ++t)
         EXPECT(wl.widgets()[static_cast<std::size_t>(t)].live);
     EXPECT(wl.widgets()[7].id == book::kVaultSaveId);
@@ -958,6 +1003,8 @@ GOC_TEST(book_saveload_page_slots_and_plates) {
         EXPECT(saved.empty() && r.st.slot_sel == 3);
         book::save_name_type(r.st, "Mine");
         EXPECT(click_id(v, ps, book::kVaultAcceptId));
+        v.track(ps, 0.0f, 0.0f, false);   // Two vault updates under the busy plate
+        v.track(ps, 0.0f, 0.0f, false);
         EXPECT(saved == book::SaveLoadPage::named_slot_path("Mine", 3) &&
                r.st.slot_sel == -1);
         EXPECT(!r.confirm.active);
@@ -1343,7 +1390,10 @@ GOC_TEST(book_spread_chrome_slots) {
         WidgetList none;
         r.st.left_mode = ui::BookLeft::Gang;
         r.screen->chrome.tail().layout(ps, none);
-        for (const auto& w : none.widgets()) EXPECT(w.id != book::kBmPoolId);
+        // A state-2 clip is laid out dead (0x62ACA0 answers 11: swallowed, cursor 9), no longer
+        // skipped; with no world 739 carries no action and is not live.
+        for (const auto& w : none.widgets())
+            if (w.id == book::kBmPoolId) EXPECT(!w.live && !w.on_click);
     }
     EXPECT(load_scene1(r.world));
     r.st.left_mode = ui::BookLeft::Gang;
@@ -1352,20 +1402,27 @@ GOC_TEST(book_spread_chrome_slots) {
     r.screen->chrome.tail().layout(ps, tail);
     // Three bookmarks 739-741 (Pool / Vehicles / Weapons). The
     // Clipboard's spine plate 230 is the tail's last widget on the left 3 / 7 / 8.
-    EXPECT_EQ(tail.size(), static_cast<std::size_t>(3 + 2 + 3 + 1));
-    EXPECT_EQ(tail.widgets()[8].id, book::kClipOpenId);
+    // / 308 / 313: the curls moved to chrome.curls(); the strip lays all eight roster tabs
+    // and its plate, and the bookmark strip its plate: 3 + 1 + 8 + 1 + 1.
+    EXPECT_EQ(tail.size(), static_cast<std::size_t>(3 + 1 + 8 + 1 + 1));
+    EXPECT_EQ(tail.widgets()[13].id, book::kClipOpenId);
     EXPECT_EQ(tail.widgets()[0].id, book::kBmPoolId);
     EXPECT_EQ(tail.widgets()[1].id, book::kBmVehId);
     EXPECT_EQ(tail.widgets()[2].id, book::kBmWpnId);
-    EXPECT_EQ(tail.widgets()[3].id, book::kCurlId);
-    EXPECT(rect_is(tail.widgets()[5], ps, 16, 47, 33, 52));
-    EXPECT(rect_is(tail.widgets()[7], ps, 16, 47 + 104, 33, 52));
-    tail.widgets()[7].on_click();
+    EXPECT_EQ(tail.widgets()[3].id, book::kBmPlateId);
+    EXPECT_EQ(tail.widgets()[4].id, book::kRosterId0);
+    EXPECT(rect_is(tail.widgets()[4], ps, 16, 47, 29, 53));
+    EXPECT(rect_is(tail.widgets()[6], ps, 16, 47 + 104, 29, 53));
+    tail.widgets()[6].on_click();
     EXPECT_EQ(r.st.roster_sel, 2);
-    // The curl from a sub-page returns to the gang/map spread.
-    tail.widgets()[3].on_click();
-    EXPECT(r.st.left_mode == ui::BookLeft::Gang);
-    EXPECT(r.st.right_mode == ui::BookRight::Map);
+    // Re-pin (L50; was the curl's return to the gang/map spread): the corner curls are
+    // not a way back - the top one is the Help button (help_click, widget 438) and the bottom one
+    // "Hit the streets!" is laid out only while planning (0x58F100).
+    {
+        WidgetList curls;
+        r.screen->chrome.curls().layout(ps, curls);
+        for (const auto& w : curls.widgets()) EXPECT(w.id != book::kCurlId);
+    }
     // Confirm: YES fires the stored commit, NO only tears down.
     int fired = 0;
     r.confirm.active = true;
@@ -1383,9 +1440,10 @@ GOC_TEST(book_spread_chrome_slots) {
     cf.widgets()[0].on_click();
     EXPECT(!r.confirm.active);
     EXPECT_EQ(fired, 1);
-    // Help: the "?" pad toggles, an open popup dismisses first.
-    const float hx = static_cast<float>(ps.X(ui::kHelpPadHit.x + 2));
-    const float hy = static_cast<float>(ps.Y(ui::kHelpPadHit.y + 2));
+    // Help: the top curl (widget 438: the whole curl record, not the old 30x30 pad)
+    // toggles, an open popup dismisses first.
+    const float hx = static_cast<float>(ps.X(ui::kCurlTopHit.x + 2));
+    const float hy = static_cast<float>(ps.Y(ui::kCurlTopHit.y + 2));
     EXPECT(r.screen->chrome.help_live(ps, hx, hy));
     EXPECT(r.screen->chrome.help_click(ps, hx, hy) ==
            book::HelpClick::Toggled);
@@ -1411,11 +1469,12 @@ GOC_TEST(book_gang_page_orders_book_list) {
     {
         WidgetList wl;
         r.screen->gang.layout(ps, wl);
-        EXPECT_EQ(wl.size(), static_cast<std::size_t>(2));
-        EXPECT_EQ(wl.widgets()[0].id, book::kTogOrdersId);
-        EXPECT_EQ(wl.widgets()[1].id, book::kTogReportsId);
-        // The toggles are live whenever they take the click.
-        EXPECT(wl.widgets()[0].live && wl.widgets()[1].live);
+        // / 314: with no lieutenant ORDERS is state 2 (0x5E6C20: the track writes
+        // +5218 = 2 while +312 == 0; 0x62A6C0 answers 0), so only REPORTS is laid out.
+        EXPECT_EQ(wl.size(), static_cast<std::size_t>(1));
+        EXPECT_EQ(wl.widgets()[0].id, book::kTogReportsId);
+        // The toggle is live whenever it takes the click.
+        EXPECT(wl.widgets()[0].live);
     }
     r.st.roster = {1, 2};
     r.st.book_open = true;
@@ -1434,7 +1493,7 @@ GOC_TEST(book_gang_page_orders_book_list) {
     for (int cb = 0; cb < 5; ++cb) {
         const auto& w = wl.widgets()[static_cast<std::size_t>(cb)];
         EXPECT_EQ(w.id, book::kCardBtnId0 + cb);
-        EXPECT(rect_is(w, ps, 54 + 31 * cb, 132, 26, 25));
+        EXPECT(rect_is(w, ps, 54 + 31 * cb, 132, cb == 0 ? 28 : 26, 25));   // fr6 is 28x25 at 640
         // G2: Sack / Kill / Demote are greyed under a job
         // card and read as dead paper to the cursor (0x62A6C0 state 2 ->
         // hit 0 -> 0x5FF080 cursor 9).
@@ -1537,6 +1596,12 @@ GOC_TEST(book_load_message_box_ui16) {
                    30));
     EXPECT(s.click(fc, static_cast<float>(ps.X(book::kCfPlX + 140)),
                    static_cast<float>(ps.Y(book::kCfYesY + 10))));
+    // Re-pin: the press only latches the +1 face (0x4A6060); the box answers
+    // and closes on the release over the button.
+    EXPECT(r.confirm.active);
+    EXPECT(r.confirm.held);
+    r.screen->chrome.confirm_track(ps, static_cast<float>(ps.X(book::kCfPlX + 140)),
+                                   static_cast<float>(ps.Y(book::kCfYesY + 10)), false);
     EXPECT(!r.confirm.active);
     EXPECT_EQ(r.confirm.buttons, 4);
 }
@@ -1560,7 +1625,8 @@ GOC_TEST(book_gang_card_buttons_drawn_berths_fnd16c) {
         const goc::game::ui::B& bb = goc::game::ui::kBCardBtn[cb];
         EXPECT_EQ(w.rect.x, hi.BX(bb));
         EXPECT_EQ(w.rect.y, hi.BY(bb));
-        EXPECT_EQ(w.rect.w, hi.W(26));
+        // The record's fr0 face at 800: fr6 38x34, the rest 37x34 (0x62A6C0 -> 0x6A1420).
+        EXPECT_EQ(w.rect.w, cb == 0 ? 38 : 37);
     }
     // The 640 rung keeps (54+31i, 132).
     const PageSpace lo = goc::game::ui::page_space(640, 480);
@@ -1671,7 +1737,8 @@ GOC_TEST(book_spine_bookmarks_sweep4) {
         r.screen->chrome.tail().layout(ps, tail);
         for (const auto& w : tail.widgets())
             if (w.id == book::kBmPoolId + i) {
-                w.on_click();
+                // A state-2 clip is laid out inert (0x62ACA0: 11), with no action.
+                if (w.on_click) w.on_click();
                 return;
             }
     };
@@ -1679,6 +1746,9 @@ GOC_TEST(book_spine_bookmarks_sweep4) {
     press(0);
     EXPECT(r.st.right_mode != ui::BookRight::Hoods);
     EXPECT(load_scene1(r.world));
+    // Vehicles / Weapons are state 2 on the gang page with no lieutenant (0x5E6C20 L64 / L68), so
+    // the clips this test presses need one (the rig's roster is not rebuilt by load_scene1).
+    r.st.roster = {1};
     press(0);   // Pool
     EXPECT(r.st.right_mode == ui::BookRight::Hoods &&
            r.st.left_mode == ui::BookLeft::Gang);
@@ -1694,8 +1764,10 @@ GOC_TEST(book_spine_bookmarks_sweep4) {
     EXPECT(r.st.right_mode != ui::BookRight::Resources &&
            r.st.res_section == book::BookState::kResSectionNone);
     // The accountant page: 739 / 741 inert, 740 targets the accountant.
+    // GU22: tab 701 = setMode(7, 2) with the accountant retained (0x414BA0 forces
+    // right 7 only without one).
     book::set_pages(r.st, r.confirm, ui::BookLeft::Accountant,
-                    ui::BookRight::Map);
+                    ui::BookRight::Map, /*keep_right=*/true);
     press(0);
     press(2);
     EXPECT(r.st.right_mode == ui::BookRight::Map);
@@ -1729,8 +1801,8 @@ GOC_TEST(book_person_portrait_inputs_0x53D690) {
     EXPECT_EQ(person_outfit_class(0x1A, 4), 3);
     EXPECT_EQ(person_outfit_class(0x18, 4), 8);
     EXPECT_EQ(person_outfit_class(0x23, 4), 10);
-    EXPECT_EQ(person_outfit_class(0x1C, 7), 1);   // odd id
-    EXPECT_EQ(person_outfit_class(0x1D, 8), 2);   // even id
+    EXPECT_EQ(person_outfit_class(0x1C, 7), 2);   // odd id (@0x53D7B5-@0x53D7BD, id odd -> 2)
+    EXPECT_EQ(person_outfit_class(0x1D, 8), 1);   // even id -> 1
     EXPECT_EQ(person_outfit_class(0x1F, 8), 0);
     BookRig r;
     if (!r.assets_ok || !r.assets.heads_cat) {
@@ -1981,8 +2053,23 @@ GOC_TEST(clipboard_accountant_reports_open_modes) {
             cop = i;
     EXPECT(cop != SIZE_MAX);
     if (cop == SIZE_MAX) return;
-    r.world.entities_mutable().all_mutable()[cop].payroll_flags =
-        static_cast<std::uint8_t>(1u << static_cast<unsigned>(h));
+    // Re-pin: list 8 (Police > On Payroll) is the local command's lawyer's
+    // payroll list +0xCC (0x502830), not a scan of the officers' flag bits, so the
+    // cop goes on the payroll the retail way: the human lawyer's enlist (0x51B320's bit and the
+    // tail node, payroll_enlist).
+    auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(r.world.gangs());
+    auto& mut = r.world.entities_mutable().all_mutable();
+    std::uint32_t l1 = gangs[static_cast<std::size_t>(h)].attorney_index1;
+    if (l1 == 0 || l1 > mut.size()) {
+        for (std::size_t i = 0; i < mut.size() && l1 == 0; ++i)
+            if (mut[i].kind == goc::core::EntityKind::Person && mut[i].alive && mut[i].gang == h)
+                l1 = static_cast<std::uint32_t>(i) + 1;
+        gangs[static_cast<std::size_t>(h)].attorney_index1 = l1;
+    }
+    EXPECT(l1 != 0);
+    if (l1 == 0) return;
+    mut[l1 - 1].payroll.clear();
+    EXPECT(goc::core::payroll_enlist(mut[l1 - 1], cop, r.world.entities_mutable()));
     EXPECT(clipboard_bribed_any(bx));
     EXPECT(clipboard_payroll_any(bx));
     EXPECT(clipboard_open_bribed(bx));
@@ -2239,7 +2326,8 @@ GOC_TEST(book_personnel_recruit_sort_by_skill) {
         r.world.debug_list_recruit(goc::game::human_gang_slot(r.world),
                                    static_cast<std::uint32_t>(r.world.entities().size()));
     }
-    const std::vector<std::size_t> listed = book::personnel_rows(r.world, 2);
+    r.st.pers_dirty = true;   // carry r16: the snapshot lists rebuild when the flag +14084 is set
+    const std::vector<std::size_t> listed = book::personnel_rows(r.st, r.world, 2);
     EXPECT_EQ(listed.size(), std::size_t{6});
     // Default: retail's list order, no sort widgets before a man is selected.
     EXPECT_EQ(r.st.pers_sort_key, -1);
@@ -2304,7 +2392,7 @@ GOC_TEST(book_personnel_tab_resyncs_and_jailed_hood_no_drag) {
     const PageSpace ps = goc::game::ui::page_space(640, 480);
     r.st.roster = goc::game::gang_roster(r.world);
     for (int t = 0; t < 3; ++t)
-        EXPECT(book::personnel_rows(r.world, t).empty());   // Scene1 boots with nobody listed
+        EXPECT(book::personnel_rows(r.st, r.world, t).empty());   // Scene1 boots with nobody listed
     goc::core::Entity acc;
     acc.id = 0xFB300000u;
     acc.kind = goc::core::EntityKind::Person;
@@ -2315,7 +2403,9 @@ GOC_TEST(book_personnel_tab_resyncs_and_jailed_hood_no_drag) {
     r.world.entities_mutable().add(acc);
     r.world.debug_list_recruit(goc::game::human_gang_slot(r.world),
                                static_cast<std::uint32_t>(r.world.entities().size()));
-    EXPECT_EQ(book::personnel_rows(r.world, 0).size(), std::size_t{1});
+    EXPECT(book::personnel_rows(r.st, r.world, 0).empty());   // carry r16: the snapshot was built before him
+    r.st.pers_dirty = true;   // the panel rebuild / a hire command (+14084)
+    EXPECT_EQ(book::personnel_rows(r.st, r.world, 0).size(), std::size_t{1});
     r.st.right_mode = goc::game::ui::BookRight::Personnel;
     r.st.pers_tab = 2;   // the hood tab is empty
     {
@@ -2325,8 +2415,17 @@ GOC_TEST(book_personnel_tab_resyncs_and_jailed_hood_no_drag) {
     EXPECT_EQ(r.st.pers_tab, 0);
     EXPECT(r.st.right_mode == goc::game::ui::BookRight::Personnel);
     // Every tab empty: the page closes.
-    r.world.entities_mutable().all_mutable().back().alive = false;   // off the list (live men only)
-    EXPECT(book::personnel_rows(r.world, 0).empty());
+    // 0x602230 L77/138 splits by type only. A rebuild still sees the dead
+    // accountant until 0x681460 takes him off +0x27C..
+    r.world.entities_mutable().all_mutable().back().alive = false;
+    EXPECT_EQ(book::personnel_rows(r.st, r.world, 0).size(), std::size_t{1});
+    r.st.pers_dirty = true;
+    EXPECT_EQ(book::personnel_rows(r.st, r.world, 0).size(), std::size_t{1});
+    const auto acc_i = r.world.entities().size() - 1;
+    EXPECT(r.world.hire_listed(acc_i, goc::core::World::ListedHire::Pool));
+    EXPECT(!r.world.entities().all()[acc_i].alive);
+    r.st.pers_dirty = true;
+    EXPECT(book::personnel_rows(r.st, r.world, 0).empty());
     {
         WidgetList wl;
         r.screen->hire.layout(ps, wl);

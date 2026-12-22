@@ -224,7 +224,7 @@ EmployRig employ_rig(goc::core::World& w) {
     for (std::size_t i = 0; i < ents.all().size() && r.cop == SIZE_MAX; ++i) {
         const Entity& p = ents.all()[i];
         if (p.kind != EntityKind::Person || !p.alive || !p.on_map() ||
-            (p.raw_tag != 17 && p.raw_tag != 18))
+            p.raw_tag != 18)   // police2: 0x760690 answers a constable with his squad +0x88; ask a head
             continue;
         const Cell* c = grid.at(p.fine_col, p.fine_row);
         if (c != nullptr && c->type == 0) r.cop = i;
@@ -253,6 +253,22 @@ EmployRig employ_rig(goc::core::World& w) {
 }
 
 }  // namespace
+
+GOC_TEST(ext_police_offer_recipient_51B030) {
+    Entity p;
+    p.raw_tag = 17;
+    p.squad_index1 = 23;
+    EXPECT_EQ(goc::core::police_consent_head(p, 10, 2), 23u);
+    EXPECT(goc::core::police_offer_blocked(p, 2));
+    EXPECT(!goc::core::police_offer_blocked(p, 1));
+    EXPECT(!goc::core::on_payroll_of(p, 2));
+    p.squad_index1 = 0;
+    EXPECT_EQ(goc::core::police_consent_head(p, 10, 0), 0u);
+    EXPECT_EQ(p.police_offer_mask, 5);
+    p.raw_tag = 18;
+    EXPECT_EQ(goc::core::police_consent_head(p, 10, 1), 10u);
+    EXPECT_EQ(p.police_offer_mask, 5);
+}
 
 // The area order (0x75FFF0 + 0x75E0E0). The lawyer walks to
 // pavement points of the set blocks (0x760560); on the walk the ring search
@@ -324,6 +340,14 @@ GOC_TEST(x5_employ_police_refusal_raises_hostility) {
     // The asked officer holds his cell, so the lawyer's search 0x7607C0 (his own cell
     // first) reaches him on every tick of the walk leg, whatever his patrol leg draws.
     w->movement().set_pinned(r.cop, true);
+    // 0x760690 L30/40 tests the occupant even without a payroll bit.
+    for (Entity& p : all)
+        if (p.raw_tag == 17 || p.raw_tag == 18)
+            p.police_offer_mask = static_cast<std::uint8_t>(1u << G);
+    w->debug_run_ticks(8);
+    EXPECT_EQ(w->entities().all()[r.cop].attitude_hostility[G], 200);
+    for (Entity& p : all)
+        if (p.raw_tag == 17 || p.raw_tag == 18) p.police_offer_mask = 0;
     for (int t = 0; t < 400; ++t) w->debug_run_ticks(1);
     EXPECT(w->entities().all()[r.law].payroll.empty());
     int raised = 0;

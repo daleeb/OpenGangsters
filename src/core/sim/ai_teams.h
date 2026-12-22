@@ -39,6 +39,9 @@ struct AiGroup {
     int largest = 0;             // +0x2A
     std::uint16_t criteria = 0;  // +0x2C, skill bits for the picks
     std::vector<std::size_t> men;     // the team: men[0] the promoted lieutenant
+    // Teamsched round 10: the order of 0x6D5870's promotions (each appends its new 0x284 to the
+    // gang's +0xFC, 0x68BE60): 0 for the first group to promote, -1 for none.
+    int promoted = -1;
 };
 
 // A free man as the picks read him: +0x80 and the ten skills +0xAC..+0xB5.

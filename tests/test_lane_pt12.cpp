@@ -189,7 +189,9 @@ GOC_TEST(pt12_generated_world_force_census) {
         EXPECT_EQ(at_load.police, want);
         EXPECT_EQ(built.minted, 0);
         EXPECT_EQ(built.police, want);
-        EXPECT_EQ(built.tag18, 0);
+        // Re-pin: the six formers run at the scene build (0x56E725-0x56E74D) and make every
+        // squad head a class-18 record (0x748A60), so tag-18 men stand from the build on.
+        EXPECT(built.tag18 > 0);
         EXPECT(wk1.alive <= want);
     }
 }

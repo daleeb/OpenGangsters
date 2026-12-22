@@ -13,9 +13,11 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "game/setup_cover.h"
+#include "game/ui/book/edit_line.h"
 
 namespace goc::data {
 struct EconState;
@@ -61,13 +63,26 @@ std::array<std::vector<SetupRow>, kSetupCats> setup_lists(const data::EconState&
 // block-centre mask non-empty (game/setup_cover.h StripCover). They replace
 // U9's CHOICE (every size, the illegal list always).
 
+// GAPUI: the picker's own edit box (+13448; 0x5424B0(1) makes it from the Clipboard's record +502, so it
+// sits where the Clipboard's search box does, same capacity: 18 / 24). The text is what 0x541B90 searches.
+struct SetupBox {
+    std::string text;
+    std::size_t caret = 0;
+    bool focus = false;             // +272 / dword_7B3B80: taken at the open only when no edit has it
+    std::uint32_t blink_ms = 500;   // +312 (the deadline on the book clock)
+    bool caret_on = false;          // +316
+    bool held = false;              // +148 == 9: the button is still down after a press on the box
+};
+
 struct SetupPicker {
     bool open = false;                                 // +13356
+    SetupBox box;                                      // +13448
     int cat = -1;                                      // +13360
     std::array<std::uint8_t, kSetupCats> cat_state{};  // +13364: 0 / 1 lit / 2 off
     std::array<std::vector<SetupRow>, kSetupCats> lists;
     int scroll = 0;                                    // +13436
     int sel = -1;                                      // +13440 (-1: +13452 clear)
+    int sel_raw = 0;                                   // +13440 as retail keeps it with +13452 clear
     // The staged type (+12624 kind / +12628 mode); kind -1 = none picked.
     int kind = -1;
     int mode = 0;
@@ -76,6 +91,7 @@ struct SetupPicker {
     // U12: the planning phase's site masks (0x5AB500), copied at the open;
     // 0x542540 commits the staged row's mask from them.
     SetupSites sites;
+    SetupFront front;
 
     const std::vector<SetupRow>& rows() const {
         static const std::vector<SetupRow> kNone;
@@ -92,6 +108,34 @@ bool setup_open(SetupPicker& p, const data::EconState& st, const data::Economics
                 const StripCoverCache& phase);
 // 0x5424B0(0) and the card's teardown: the list shut, the staged type gone.
 void setup_close(SetupPicker& p);
+// GAPUI: the box has the keyboard (nothing else of the book's hotkeys fires then, 0x593080).
+inline bool setup_has_keyboard(const SetupPicker& p) { return p.open && p.box.focus; }
+// 0x5424B0(1) -> 0x5FBB70: the new box takes the keyboard only while no other edit box has it.
+void setup_claim_focus(SetupPicker& p, bool other_edit_has_it, std::uint32_t now_ms);
+// 0x5FAAF0 for the picker's box: typed text (UTF-8 -> Latin-1, the 0x5FB7A0 filter, `cap` characters),
+// Backspace, the caret keys / Delete. Each printable / Backspace / Delete posts message 9, whose handler
+// 0x5FF120 case 9 runs 0x541B90: the result is true when a row was found and staged (0x541FA0 then 0x542540
+// run: the caller does 0x542540's site gate), per key.
+bool setup_box_type(SetupPicker& p, const std::string& text, std::size_t cap, std::uint32_t now_ms);
+bool setup_box_backspace(SetupPicker& p, std::uint32_t now_ms);
+bool setup_box_key(SetupPicker& p, EditKey k, std::size_t cap, std::uint32_t now_ms);
+// 0x541B90 + 0x5418D0 on the box's text: trailing spaces cut (never the first character); empty or not
+// found clears the chosen flag (sel = -1, the staged type stays); found: the view's top and the chosen row
+// are the entry, the top at most count - 11 (CHOICE: not below 0, retail's negative top on a short list is
+// its bug GU21), and the row is staged as a press (0x542540). True when found.
+bool setup_type_ahead(SetupPicker& p);
+// 0x5418D0: the binary search of `name`'s prefix (strncmp, case-sensitive) over the list; false when
+// absent. `idx` is the lowest match the walk back reaches, which never tests entry 0 (GU18).
+bool setup_prefix_search(const std::string& name, const std::vector<SetupRow>& rows, int* idx);
+// 0x5420B0 (the organiser hovered, this+12): the held Down / PgDn / Up /
+// PgUp bytes act on every update, in that order, each setting the chosen flag +13452. Down: +13440 + 1,
+// the view's top + 1 when the row leaves the view, then the top := count - 11 (and +13440 := top + 10
+// when it passed the end). PgDn: the top += 11 and the row := the top, at the end both count - 11 (a
+// list shorter than 11: top 0, row count - 1). Up: row - 1 (never below 0), the top - 1 when the row
+// leaves the view (never below 0). PgUp: the top -= 11, the row := the top, both 0 when negative.
+// The staged type is 0x541F70's re-read of the row (a row past the list stages nothing). CHOICE (named,
+// the same as GU21): the top never goes negative on a list shorter than 11 rows. True when any key acted.
+bool setup_keys(SetupPicker& p, bool down, bool pgdn, bool up, bool pgup);
 // 0x5423C0: tab i (792 + i), when it is not the lit one.
 void setup_tab(SetupPicker& p, int i);
 // 0x5420B0: 174 / 175 page the view by 11, clamped.
@@ -116,6 +160,36 @@ bool setup_restore(SetupPicker& p, int mode, int kind);
 // (World::install_premises), so the card never
 // books a set-up the settle refuses. False with no type staged.
 bool setup_site_ok(const core::World& w, const SetupPicker& p, int fc, int fr, int human);
+
+// GAPUI (Buy-premises footprint, -GAPUI): the Set Up card's selection is the staged type's
+// FOOTPRINT, not one cell. 0x756A60 (the Rooftop press, modes by +444 = size) and 0x4EE080 (the City
+// Plan's, +476) clear the selection plane (0x40234C) and select (0x405420):
+//   size 1: the pointer's cell;
+//   size 3: the pointer cell at (2, 1) / (2, 3) of its block (and in the mask) -> that cell and its two
+//           left / right neighbours; at (1, 2) / (3, 2) (and in the mask) -> the cell and the two above /
+//           below; any other cell selects nothing;
+//   size 8: the block's inner 3x3 less its centre; size 9: the inner 3x3 (cells 5bx+1..+3, 5by+1..+3).
+// Other sizes (the recode's "full" mask rows) keep the one staged cell. The order's destination is the
+// selection's mean cell (0x5B8DC0 case 2 -> 0x408454 = 0x411FF0: unsigned integer means), so a ring's
+// is the block centre.
+using SetupCells = std::vector<std::pair<int, int>>;
+SetupCells setup_footprint(int size, int col, int row);
+// 0x411FF0 over a footprint (empty -> (-1, -1)).
+std::pair<int, int> setup_mean_cell(const SetupCells& cells);
+// The Rooftop press (0x756A60 gated by the hover 0x756790): the footprint when the pointer cell is a
+// valid anchor for the staged row (the row's mask at the cell, and for size 3 the side-middle position),
+// else empty.
+SetupCells setup_rooftop_pick(const SetupPicker& p, int col, int row);
+// The City Plan press (0x4ED9B0 mode 6 -> 0x4EDEE0 / 0x4EE080): the block of (col, row) is picked when
+// the count of mask cells in its 25 equals the size, or the size is 8 / 9 (always); the anchor cell is
+// 0x4EDEE0's: size 1 the first mask cell scanning columns outer, rows inner; size 3 the first of
+// (2,1) (3,2) (2,3) (1,2) in the mask; size 8 / 9 (1, 1) of the block. A block that does not match is
+// message 22: the Rooftop zooms to the block centre (96 * (5bx + 2) + 48). Returns true when picked
+// (anchor in *ac / *ar); false = zoom (block centre in *ac / *ar).
+bool setup_plan_pick(const SetupPicker& p, int col, int row, int* ac, int* ar);
+
+// GAPUI: setup_site_ok for the card's staged cell (the anchor, or an Edit re-open's mean cell).
+bool setup_stage_ok(const core::World& w, const SetupPicker& p, int fc, int fr, int human);
 // The card's cost for the staged type at a site (0x5B82F0: the cell's
 // vt+212(mode, kind) = Property_QuoteOrderPrice 0x5271C0 -> +12612). The
 // mode-2 quote reads its front's land value. The types 2 / 3 / 9

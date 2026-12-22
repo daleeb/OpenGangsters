@@ -27,6 +27,10 @@ namespace goc::core {
 struct DeathNote {
     std::uint32_t index1 = 0;
     std::uint8_t cause = 2;
+    // The record's +0x3C / +0x3D (0x43AB60: the low bytes of the man's
+    // Pos6 column / row words, +4 / +6, AT THE BOOKING). The paper reads the cell from
+    // here (0x43A1A0 -> 0x59A510), not from the corpse. GOCS v175.
+    std::uint8_t col = 0, row = 0;
 };
 
 // Event counters (lifetime since load + the current week's deltas; the
@@ -70,15 +74,19 @@ struct SimTelemetry {
         ++wk_kills;
     }
     // 0x43AB60: nothing is filed for a person already on the list (keyed on his +0x40 id).
-    void file_death(std::uint32_t index1, std::uint8_t cause = 2) {
+    void file_death(std::uint32_t index1, std::uint8_t cause, std::uint16_t fine_col,
+                    std::uint16_t fine_row) {
         if (index1 == 0) return;
         for (const DeathNote& n : wk_death_book)
             if (n.index1 == index1) return;
-        wk_death_book.push_back({index1, cause});
+        wk_death_book.push_back({index1, cause, static_cast<std::uint8_t>(fine_col & 0xFF),
+                                 static_cast<std::uint8_t>(fine_row & 0xFF)});
     }
-    void count_kill(std::uint32_t index1 = 0, std::uint8_t cause = 2) {
+    // The cell defaults to 0 for the test hooks; every src caller passes the man's own.
+    void count_kill(std::uint32_t index1 = 0, std::uint8_t cause = 2, std::uint16_t fine_col = 0,
+                    std::uint16_t fine_row = 0) {
         count_kill_stat();
-        file_death(index1, cause);
+        file_death(index1, cause, fine_col, fine_row);
     }
     void count_arrest() { ++arrests; ++wk_arrests; }
     void count_convictions(int n) { convictions += n; wk_convictions += n; }

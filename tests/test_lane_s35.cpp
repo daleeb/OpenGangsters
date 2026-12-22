@@ -217,6 +217,7 @@ GOC_TEST(s35_sim10b_hunter_in_the_mans_cell_walks_in_at_once) {
         e.sub_x = e.sub_y = 48;
         e.weapon = 9;
         e.firearms = 255;
+        e.raw_tag = 28;   // A: the Kill search runs on a head only (0x5DF4C0)
         hunter = i;
         break;
     }

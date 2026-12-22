@@ -31,16 +31,20 @@ public:
     // The 0x704E30 content at a 640-design origin (x0, y0) in a column
     // `wrap_w` wide: the left page (62, 46, 236) or the Objectives
     // popup on the Game Options view (rect @436). Lines past `max_y` are
-    // dropped (the popup window's fixed height).
+    // clipped. Measurement and paint use the same wrapping and standings.
+    int height(const PageSpace& ps, int wrap_w) const {
+        return content(ps, nullptr, 0, 0, wrap_w, 1 << 20);
+    }
     void draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
                  int max_y = 1 << 20) const;
 
     // The briefing text the page prints: the scenario's own (city[8630])
-    // else the manifest description, with the "XXX" placeholder
-    // substituted (a real territory target) or its dead clause excised.
+    // else the manifest description, verbatim (the authored "XXX"
+    // placeholder prints as stored, 0x704E30).
     std::string briefing() const;
 
 private:
+    int content(const PageSpace& ps, const BookPaint* paint, int x0, int y0, int wrap_w, int max_y) const;
     const BookContext& bx_;
     const std::optional<data::ScenarioManifest>& manifest_;
     const std::string& scene_name_;

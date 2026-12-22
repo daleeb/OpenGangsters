@@ -149,6 +149,10 @@ struct RooftopFrame {
     const std::vector<std::uint8_t>* elig = nullptr;
     const std::vector<std::uint8_t>* sites = nullptr;
     const std::vector<std::uint8_t>* sel = nullptr;
+    // (lane police2): `emp` +0x1FC, bit 0x1000: the Employ Police card's
+    // crime-type plane (0x5BBAA0 / 0x5BB9C0 {0x20000001, 0x1000, panel+0x2E18}) - tint 0xD6,
+    // after the bit-2 arm, not bit-1 gated (0x756FE0).
+    const std::vector<std::uint8_t>* emp = nullptr;
     int pick_mode = 0;
 };
 
@@ -172,6 +176,8 @@ public:
     static constexpr std::uint32_t kLayerEligible = 0x1;
     static constexpr std::uint32_t kLayerSites = 0x2;
     static constexpr std::uint32_t kLayerSelection = 0x4;
+    static constexpr std::uint32_t kLayerEmployPolice = 0x1000;   // +0x1FC (lane police2)
+    static constexpr std::uint8_t kTintEmployPolice = 0xD6;       // (252,223,36)
     static constexpr std::uint8_t kTintEligible = 0xE3;
     static constexpr std::uint8_t kTintSites = 0xB7;
     static constexpr std::uint8_t kTintSelection = 0xBC;

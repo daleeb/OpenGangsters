@@ -254,6 +254,15 @@ struct SaveGenIdentity {
     std::string leader_first, leader_nick, leader_last;
     bool leader_female = false;
     int leader_ethnic = 0;
+    // (GOCS v189): the victory block, the Load page's description inputs.
+    bool has_victory = false;
+    int victory_type = 0;
+    std::int32_t victory_blocks = 0, victory_assets = 0, victory_weeks = 0;
+    // (GOCS v193): the garage rule the file's store was built under.
+    bool has_garage_rule = false;
+    bool garage_staged = false;
+    std::uint16_t generator_stamp = 0;   // v300: nonzero for migrated generated cities
+    bool full_traffic = false;    // untrimmed scenario vehicles (1.0-1.3 or a migrated save)
 };
 
 // Header probe for the generation identity (peek-cheap, body unhashed —
@@ -261,6 +270,12 @@ struct SaveGenIdentity {
 // non-GOCS file; a valid pre-v24 file returns true with present == false,
 // and the caller keeps its legacy regeneration knobs.
 bool peek_generation_identity(const std::string& path, SaveGenIdentity* out);
+
+// The 40-byte settings blob (retail section 25) the Load page's description reads
+// (0x6495F0), rebuilt from a v189+ header (type / blocks / assets / weeks, economy band, opponents
+// AI; every other byte 0). False for an older, missing or non-GOCS file (retail's failed read:
+// the description is empty).
+bool peek_settings_blob(const std::string& path, std::array<std::uint8_t, 40>* out);
 
 // (GOCS v80): true when the save was written by the pre-v80 city
 // generator (the merged boss), whose "New City #<seed>" store the regeneration
@@ -286,10 +301,45 @@ bool regen_pre_v105(const SaveGenIdentity& gi);
 // draw order and labelled column mapping), which the regeneration must rebuild
 // (CityGenParams::generator_pre_v139).
 bool regen_pre_v139(const SaveGenIdentity& gi);
+// W51L29 (GOCS v165): true when the save was written by the pre-v165 generator (band
+// tail over the HQ fronts, roster +0x20 refresh, named arm / gang name), which
+// the regeneration must rebuild (CityGenParams::generator_pre_v165).
+bool regen_pre_v165(const SaveGenIdentity& gi);
 // PT12 (GOCS v108): true when the save was written by the pre-v108 generator (a department of
 // max(24, Constants[8] / 2) men with two tag-18 sergeants; PT12), which the
 // regeneration must rebuild (CityGenParams::generator_pre_v108).
 bool regen_pre_v108(const SaveGenIdentity& gi);
+// (GOCS v196): true when the save was written before the F.B.I. agent roll (0x4F3EA0's
+// loop), which the regeneration must not run (CityGenParams::generator_pre_v196).
+bool regen_pre_v196(const SaveGenIdentity& gi);
+// Lane gapcity (GOCS v204): true when the save was written by the generator before the retail
+// park / civic lot builders, which the regeneration must rebuild (CityGenParams::generator_pre_v204).
+bool regen_pre_v204(const SaveGenIdentity& gi);
+// Lane people2 (GOCS v215): true when the save was written before step 20's retail civilian count
+// and the full constable init at the bootstrap (CityGenParams::generator_pre_v215,
+// World::set_generated_pre_v215).
+bool regen_pre_v215(const SaveGenIdentity& gi);
+// (lane simrest, GOCS v254 placeholder): a pre-v254 save's warehouse blocks
+// are the old shed / yard stand-in (CityGenParams::generator_pre_v254).
+bool regen_pre_v254(const SaveGenIdentity& gi);
+// CITYGEN-PREMIUM-0x54E450 (lane simrest round 4, GOCS v258 placeholder): a pre-v258 save's
+// premium corner blocks are the old stand-in (CityGenParams::generator_pre_v258).
+bool regen_pre_v258(const SaveGenIdentity& gi);
+// (lane simrest round 5, GOCS v259 placeholder): a pre-v259 save's city has
+// the old class-24 records and no keeper init (CityGenParams::generator_pre_v259,
+// World::set_generated_pre_v259).
+bool regen_pre_v259(const SaveGenIdentity& gi);
+// B-KITCHEN-BUILDERS (GOCS v272 placeholder): mixed blocks / kitchen phase are the stand-ins.
+bool regen_pre_v272(const SaveGenIdentity& gi);
+// B-KITCHEN-BUILDERS / (GOCS v276 placeholder): a pre-v276 save's generated kitchens
+// made no M occupier record (CityGenParams::generator_pre_v276).
+bool regen_pre_v276(const SaveGenIdentity& gi);
+// (GOCS v277 placeholder): a pre-v277 save's city has the old shop rolls and the step-28
+// occupier fixup (CityGenParams::generator_pre_v277).
+bool regen_pre_v277(const SaveGenIdentity& gi);
+// (GOCS v238): true when the save was written before the step-19 bird flocks drew
+// on the bootstrap stream (World::set_generated_pre_v238).
+bool regen_pre_v238(const SaveGenIdentity& gi);
 // The GOCS stamp this build writes.
 std::uint32_t current_save_version();
 

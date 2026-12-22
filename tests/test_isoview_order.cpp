@@ -1463,3 +1463,196 @@ GOC_TEST(isoview_rnd4_scene1_thrown_molotov) {
         world.fire().tick(none, rng, 1);
     EXPECT(shot("rnd4_scene1_burst.png") > 0u);
 }
+
+// (lane civilians round 4): a bird part (class 6) is a tag-9 entry on its own
+// cell, built (0x5C2C30 branch A) or flat (branch B), painted over every other class; 0x5C8F80
+// draws it at the default bias (+0x35 / flipped -0x48) plus the wobble +0x1C, through record
+// 20's generic body. GOC_RND4_SHOT_DIR writes the frames (and a Scene1 frame) for a look.
+GOC_TEST(isoview_birds_draw_on_every_cell_with_the_wobble_5C8F80) {
+    const fs::path root = fs::path(GOC_GAME_ROOT);
+    std::error_code ec;
+    if (!fs::is_directory(root / "Graphics", ec)) {
+        std::printf("  [skip] no install\n");
+        return;
+    }
+    auto pal = goc::assets::Palette::load_jasc((root / "Graphics" / "game.pal").string());
+    auto atlas = goc::assets::TileBank::load_locations(
+        (root / "Graphics" / "Map Graphics" / "locations.tyl").string(), *pal);
+    auto tpl = goc::assets::LocationsDat::load(
+        (root / "Graphics" / "Map Graphics" / "locations.dat").string());
+    auto bank = goc::assets::FurnitureBank::load(
+        (root / "Graphics" / "VehicleAndStreetFurnitureSprites.dat").string(), *pal);
+    if (!pal || !atlas || !tpl || !bank) {
+        std::printf("  [skip] missing banks\n");
+        return;
+    }
+    LayerRig rig;
+    rig.atlas = &*atlas;
+    rig.tpl = &*tpl;
+    rig.bank = &*bank;
+    rig.build_base();
+    const auto grid = rig.make_grid(nullptr, 0, 0, 0xFF, 0, 0);
+    std::vector<goc::core::Cell> built_cells = rig.base_cells;
+    for (goc::core::Cell& c : built_cells)
+        if (c.fine_col == 5 && c.fine_row == 5) c.type = 3;
+    const auto built = goc::core::CityGrid::from_generated(
+        rig.bw, rig.bh, std::move(built_cells), {}, {});
+    const auto shot_dir = []() {
+        std::string dir;
+#ifdef _MSC_VER
+        char* v = nullptr;
+        std::size_t n = 0;
+        if (_dupenv_s(&v, &n, "GOC_RND4_SHOT_DIR") == 0 && v != nullptr) {
+            dir = v;
+            std::free(v);
+        }
+#else
+        if (const char* v = std::getenv("GOC_RND4_SHOT_DIR")) dir = v;
+#endif
+        return dir;
+    };
+    const auto dump = [&](const goc::present::Framebuffer& fb, const char* name) {
+        const std::string dir = shot_dir();
+        if (dir.empty()) return;
+        std::vector<std::uint8_t> rgba;
+        rgba.reserve(fb.px.size() * 4);
+        for (const auto& p : fb.px) {
+            rgba.push_back(p.r); rgba.push_back(p.g);
+            rgba.push_back(p.b); rgba.push_back(p.a);
+        }
+        const std::string path = (fs::path(dir) / name).string();
+        if (goc::util::write_png_rgba(path, fb.w, fb.h, rgba))
+            std::printf("  wrote %s\n", path.c_str());
+    };
+    const auto render = [&](const goc::core::CityGrid& g,
+                            const std::vector<goc::core::BirdFlock>* list, bool flipped) {
+        goc::present::IsoView view(g, *atlas, *tpl);
+        view.set_furniture(&*bank);
+        view.set_birds(list);
+        goc::present::Camera cam;
+        int sx, sy;
+        goc::present::IsoView::cell_to_iso(5, 5, sx, sy);
+        cam.set_focus(static_cast<float>(sx + 48),
+                      static_cast<float>(flipped ? sy + 33 : sy - 64));   // frames the flipped bird
+        cam.set_flipped(flipped);
+        goc::present::Framebuffer fb;
+        fb.w = kW;
+        fb.h = kH;
+        fb.px.assign(static_cast<std::size_t>(kW) * kH, kBg);
+        view.render(fb, cam);
+        return fb;
+    };
+    struct Box {
+        int x0 = kW, y0 = kH, x1 = -1, y1 = -1;
+        std::size_t n = 0;
+    };
+    const auto diff = [](const goc::present::Framebuffer& a, const goc::present::Framebuffer& b) {
+        Box bx;
+        for (int y = 0; y < kH; ++y)
+            for (int x = 0; x < kW; ++x) {
+                const std::size_t i = static_cast<std::size_t>(y) * kW + x;
+                if (same_px(a.px[i], b.px[i])) continue;
+                ++bx.n;
+                bx.x0 = std::min(bx.x0, x);
+                bx.y0 = std::min(bx.y0, y);
+                bx.x1 = std::max(bx.x1, x);
+                bx.y1 = std::max(bx.y1, y);
+            }
+        return bx;
+    };
+    goc::core::BirdFlock f;
+    f.lead.col = 5;
+    f.lead.row = 5;
+    f.lead.facing = 2;
+    f.lead.frame = 3;
+    const std::vector<goc::core::BirdFlock> none;
+    std::vector<goc::core::BirdFlock> one{f};
+    const auto ground = render(grid, &none, false);
+    const auto with = render(grid, &one, false);
+    const Box b0 = diff(ground, with);
+    // The generic body: record 20, details[0].facings[2].parts[3], anchored at x = 32*30 + 96,
+    // y = 32*(0-2) + 0x35 (the default bias).
+    const auto& d = bank->sprite(bank->type(20).details[0][2].parts[3][0]);
+    goc::present::Camera cam0;
+    int fx, fy;
+    goc::present::IsoView::cell_to_iso(5, 5, fx, fy);
+    cam0.set_focus(static_cast<float>(fx + 48), static_cast<float>(fy - 64));
+    const int ax = 32 * 30 + 96, ay = 32 * (0 - 2) + 0x35;
+    const int sel = d.wsel != 0 ? d.wsel : d.w;
+    float rx = 0.0f, ry = 0.0f;
+    cam0.world_to_screen(static_cast<float>(ax + d.xoff - (sel >> 1)),
+                         static_cast<float>(ay + d.yoff - d.ybase), static_cast<float>(kW),
+                         static_cast<float>(kH), rx, ry);
+    std::printf("  bird: %zu px in [%d,%d]..[%d,%d], desc rect @(%.0f,%.0f) %dx%d\n", b0.n, b0.x0,
+                b0.y0, b0.x1, b0.y1, rx, ry, d.w, d.h);
+    EXPECT(b0.n > 0u);
+    EXPECT(b0.x0 >= static_cast<int>(rx) && b0.x1 < static_cast<int>(rx) + d.w);
+    EXPECT(b0.y0 >= static_cast<int>(ry) && b0.y1 < static_cast<int>(ry) + d.h);
+    dump(with, "birds_flat.png");
+    // The wobble +0x1C hangs the same art that many px lower.
+    one[0].lead.wobble = 7;
+    const Box b1 = diff(ground, render(grid, &one, false));
+    EXPECT_EQ(b1.n, b0.n);
+    EXPECT_EQ(b1.y0, b0.y0 + 7);
+    EXPECT_EQ(b1.x0, b0.x0);
+    // A built cell (branch A emits subtype 6): drawn, over the building.
+    one[0].lead.wobble = 0;
+    const auto bground = render(built, &none, false);
+    const auto bwith = render(built, &one, false);
+    EXPECT(diff(bground, bwith).n > 0u);
+    dump(bwith, "birds_over_built.png");
+    // The flipped view (the +0x10 facing).
+    one[0].lead.facing_flip = 6;
+    const auto fwith = render(grid, &one, true);
+    const Box bf = diff(render(grid, &none, true), fwith);
+    std::printf("  flipped: %zu px in [%d,%d]..[%d,%d]\n", bf.n, bf.x0, bf.y0, bf.x1, bf.y1);
+    EXPECT(bf.n > 0u);
+    dump(fwith, "birds_flipped.png");
+    // A follower draws as its own entry; off the map nothing is drawn.
+    one[0].has_a = true;
+    one[0].a = one[0].lead;
+    one[0].a.sub_x = 20;
+    EXPECT(diff(ground, render(grid, &one, false)).n > b0.n);
+    one[0].has_a = false;
+    one[0].lead.col = -3;
+    EXPECT_EQ(diff(ground, render(grid, &one, false)).n, 0u);
+
+    // Scene1's own flocks over the city (a look only; GOC_RND4_SHOT_DIR).
+    if (shot_dir().empty()) return;
+    auto raw = read_file(root / "Scenarios" / "Scene1.dat");
+    if (!raw) return;
+    Bytes decomp = goc::data::decompress(*raw);
+    std::vector<goc::data::Section> secs;
+    goc::data::parse_sections(decomp, secs);
+    goc::core::World world;
+    if (!world.load(secs)) return;
+    for (int i = 0; i < 40; ++i) world.debug_run_ticks(1);
+    const goc::core::BirdPart* on = nullptr;
+    for (const auto& k : world.birds().flocks())
+        if (k.lead.col >= 0 && k.lead.row >= 0 &&
+            static_cast<std::uint32_t>(k.lead.col) < world.grid()->fine_width() &&
+            static_cast<std::uint32_t>(k.lead.row) < world.grid()->fine_height()) {
+            on = &k.lead;
+            break;
+        }
+    if (!on) return;
+    goc::present::IsoView view(*world.grid(), *atlas, *tpl);
+    view.set_furniture(&*bank);
+    view.set_birds(&world.birds().flocks());
+    goc::present::Camera cam;
+    cam.set_zoom(2.0f);
+    int sx, sy;
+    goc::present::IsoView::cell_to_iso(on->col, on->row, sx, sy);
+    cam.set_focus(static_cast<float>(sx + on->sub_x + on->sub_y),
+                  static_cast<float>(sy + ((on->sub_y - on->sub_x) >> 1) - 20));
+    goc::present::Framebuffer fb;
+    fb.w = 640;
+    fb.h = 400;
+    fb.px.assign(static_cast<std::size_t>(fb.w) * fb.h, goc::assets::Rgba{10, 12, 18, 255});
+    view.render(fb, cam);
+    dump(fb, "birds_scene1.png");
+    view.set_birds(nullptr);
+    fb.px.assign(fb.px.size(), goc::assets::Rgba{10, 12, 18, 255});
+    view.render(fb, cam);
+    dump(fb, "birds_scene1_none.png");
+}

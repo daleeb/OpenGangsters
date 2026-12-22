@@ -115,10 +115,7 @@ public:
     // true = leave for the main menu (false while the Clipboard's search box
     // has the keyboard: 0x593080 fires nothing then).
     bool quit_chord(ActionFrame& act);
-    // The Esc ladder's book layers (BookConfirm / BookAutoPaper /
-    // BookSubPage / BookTargeting / Book outside PLANNING); false = the
-    // layer is the session's (the planning book's Esc goes to the menu).
-    bool cancel(ModalLayer top);
+    // No Esc verb on any book layer (BookScreen::cancel is gone; ModalStack answers nothing).
     // The Organizer keys while the book is up
     // (the section keys + chords, the map level / pan / wheel, the team
     // and C/H/V/W keys); `mouse_rev` = SP_MOUSE (I6).
@@ -172,15 +169,6 @@ private:
     Session& session_;   // the map extent the book map pans within
     BookHooks hooks_;
     float mx_ = -1.0f, my_ = -1.0f;
-    // Right-click TAP vs DRAG discrimination for the book's
-    // back-out gesture. A press latches; motion past the threshold marks
-    // it a drag (the RMB drag-pan must stay free while an order is armed
-    // — panning-while-picking is the point); a still release backs the
-    // targeting out one stage. The street view keeps its press-fires
-    // disarm (retail feel). (run()'s historical names.)
-    bool book_rmb_latch = false;
-    bool book_rmb_moved = false;
-    float book_rmb_x = 0.0f, book_rmb_y = 0.0f;
 
 public:
     AccountantPage accountant;  // left 7

@@ -128,9 +128,15 @@ std::optional<CityGrid> CityGrid::from_section2(const data::Bytes& s2) {
 
     const std::uint32_t nvert = (g.width_ + 1) * (g.height_ + 1);
     std::size_t c = kHeader;
+    g.road_vertices_.assign(nvert, RoadVertexRecord{});
     for (std::uint32_t i = 0; i < nvert; ++i) {
         std::uint32_t v = r.u32(c); c += 4;
-        if (v != 0) c += 12;   // present vertex: u8x4 + 4x u16
+        if (v != 0) {   // present vertex: 0x47C500's u8 x 4 + 4 x u16
+            std::uint8_t rec[12];
+            for (std::size_t k = 0; k < 12; ++k) rec[k] = r.u8(c + k);
+            if (r.ok) g.road_vertices_[i] = road_vertex_record_unpack(rec);
+            c += 12;
+        }
         if (!r.ok) return std::nullopt;
     }
 
@@ -194,9 +200,16 @@ std::optional<CityGrid> CityGrid::from_section2(const data::Bytes& s2) {
             // Type-0 body bytes 0/1 = shape (cell+0x29, directed lane code) and
             // attr (cell+0x28: bit0 pavement, bit1 road-net).
             std::uint8_t shape = 0xFF, attr = 0;
+            std::uint32_t claims = 0, word30 = 0;
             if (type == 0) {
                 shape = r.u8(base_end);
                 attr = r.u8(base_end + 1);
+                // S4: 0x7110A0's three +0x2C bytes; a road cell (f03lo != 0, the
+                // 0x6737A0 class) then 0x6738E0's u16 road word.
+                claims = cell_claims_unpack(r.u8(base_end + 2), r.u8(base_end + 3), r.u8(base_end + 4));
+                if (f03lo != 0)
+                    word30 = road_word_unpack(static_cast<std::uint16_t>(r.u8(base_end + 5) |
+                                                                         (r.u8(base_end + 6) << 8)));
             }
             if (type == 0 && f03lo == 0)       { cls = CellClass::EmptyLot;   extra = 5; }
             else if (type == 0)                { cls = CellClass::Road;       extra = 7; }
@@ -357,6 +370,8 @@ std::optional<CityGrid> CityGrid::from_section2(const data::Bytes& s2) {
             cell.land_value = block_lv;
             cell.shape = shape;
             cell.attr = attr;
+            cell.claims = claims;
+            cell.word30 = word30;
             cell.levels = std::move(levels);
             cell.level_lifts = std::move(lifts);
             cell.ground_overlay = overlay;

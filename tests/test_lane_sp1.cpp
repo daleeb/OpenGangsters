@@ -180,12 +180,20 @@ GOC_TEST(lane_sp1_world_no_burst_off_speed_10_paused_or_without_a_clock) {
     const double ts = w.scheduler().tick_seconds();
     Sp1FakeClock clk;
     FastPathClock c = clk.make(1000.0);
-    // Speeds 1..8 keep the 30 ms pacing even with a clock: one tick for one tick of dt.
+    // Speeds 1..8 keep the 30 ms pacing even with a clock. Re-pin (0x729DD0):
+    // the paced pass now reads the wall clock (GetTickCount at entry) instead of banking `dt`,
+    // so the frame is placed half a tick past the pass's entry and runs exactly one pass
+    // (was: advance(ts) = one tick, clock never read).
+    clk.step = 0.0;
     for (int lvl = 0; lvl <= 3; ++lvl) {
         w.scheduler().set_speed_level(lvl);
+        clk.t = w.scheduler().paced_entry() + 0.5 * ts;
         EXPECT_EQ(w.advance(ts, &c), 1);
     }
-    EXPECT_EQ(clk.calls, 0);                         // the clock is never read off the path
+    EXPECT(clk.calls > 0);                           // the paced pass reads the clock (was == 0)
+    clk.step = 1.0;
+    clk.calls = 0;
+    // The window itself is the fast path only: at 10X the burst reads the clock as before.
     // Paused: nothing runs.
     w.scheduler().set_speed_level(4);
     w.scheduler().set_paused(true);
@@ -216,6 +224,10 @@ GOC_TEST(lane_sp1_burst_stops_at_the_planning_halt_and_speed_resets) {
     w.begin_working_week();
     EXPECT(!w.planning());
     EXPECT(!w.scheduler().fast_path_ready());
+    // Re-pin: the paced pass is clock-placed (0x729DD0); half a tick past the
+    // deadline the planning release left runs one pass (was: advance(tick_seconds) = one tick).
+    clk.step = 0.0;
+    clk.t = w.scheduler().paced_entry() + 0.5 * w.scheduler().tick_seconds();
     EXPECT_EQ(w.advance(w.scheduler().tick_seconds(), &c), 1);
 }
 
@@ -409,7 +421,13 @@ struct Sp1StreetRig {
                 hq_row = g.hq_row;
             }
     }
-    goc::game::FrameContext frame() { return {fb, cam, 1, sel}; }
+    // 0x5C6010 reads the compose's hit-rect list; the rig composes so it holds what the
+    // view drew for the world and camera as they stand now.
+    goc::game::FrameContext frame() {
+        goc::game::FrameContext fc{fb, cam, 1, sel};
+        street.build_pick(fc);
+        return fc;
+    }
     const std::vector<goc::core::Entity>& all() const { return book.world.entities().all(); }
     std::size_t hood() const {
         const int h = book.human();

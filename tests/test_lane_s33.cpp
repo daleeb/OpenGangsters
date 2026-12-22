@@ -13,6 +13,7 @@
 #include "data/codec/dat_codec.h"
 #include "data/names/names_dat.h"
 #include "data/xtx/gen_tables.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -197,6 +198,7 @@ GOC_TEST(s33_kill_search_walk_runs) {
         e.sub_x = e.sub_y = 48;
         e.weapon = 9;
         e.firearms = 255;
+        e.raw_tag = 28;   // A: the Kill search runs on a head only (0x5DF4C0)
         att = i;
     }
     EXPECT(att < all.size());
@@ -252,6 +254,7 @@ std::size_t s33_walker(World& w, std::size_t skip) {
             for (int dx = -rad; dx <= rad; ++dx) {
                 const int c = e.fine_col + dx, r = e.fine_row + rad;
                 if (c < 0 || r < 0 || !w.movement().walkable(c, r)) continue;
+                EXPECT(goctest::link_test_man(w, i));
                 w.orders().clear(i);
                 w.movement().ensure_agent(i);
                 if (w.movement().order_goto(i, c, r)) return i;
@@ -313,8 +316,11 @@ GOC_TEST(s33_choreo_steps_on_the_person_update_tick) {
 // The week-order mode machine (the 0x4C3AA0 completion in Person_Tick
 // 0x4C3DD0, the class-28 vt+0x4C) and the +0x2A8 meetings' vt+0x10 (0x663EF0, inside the
 // city+0x86F8 branch, 1/16 by ((obj+0x20 + (city+0x504 >> 1)) & 0xF) == 0) step only on the
-// person-update tick. A man in week-order mode with nothing left to do goes back to Normal on
-// the walkers' tick.
+// person-update tick. Re-staged (teamsched round 7): mode 1 is the street
+// order's regroup, read by 0x4C3DD0 on a class-28 / 31 man only (a hood's vt+0x4C is 0x6F22D0); a
+// class-28 man in mode 1 with no order and no meeting drops it (+0x68 := 0, +0x150 &= ~0xC,
+// @0x4C4BDB-@0x4C4BF0) on the walkers' tick. Was: a hood in the recode's "in week order" mode,
+// swept back to Normal.
 GOC_TEST(s33_meeting_mode_steps_on_the_person_update_tick) {
     if (!s33_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = s33_scene1_wired();
@@ -332,6 +338,8 @@ GOC_TEST(s33_meeting_mode_steps_on_the_person_update_tick) {
     }
     EXPECT(m < all.size());
     if (m >= all.size()) return;
+    all[m].raw_tag = 28;   // a class-28 gangster (0x4C3DD0 is his vt+0x4C)
+    all[m].type_index = 28;
     const std::size_t wk = s33_walker(*w, m);
     EXPECT(wk < all.size());
     if (wk >= all.size()) return;

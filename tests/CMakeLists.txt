@@ -45,10 +45,16 @@ add_executable(goc_tests
     test_lane_b14.cpp
     test_lane_b18.cpp
     test_lane_rt2.cpp
+    test_lane_w51l504.cpp
+    test_lane_w51l500.cpp
+    test_lane_gaptraffic.cpp
     test_lane_b19.cpp
     test_lane_b20.cpp
     test_lane_b24.cpp
     test_lane_w51l21.cpp
+    test_lane_w51l21b.cpp
+    test_lane_w51l21c.cpp
+    test_lane_w51l065.cpp
     test_lane_b25.cpp
     test_lane_s2.cpp
     test_lane_s30.cpp
@@ -67,12 +73,20 @@ add_executable(goc_tests
     test_lane_w51l04.cpp
     test_lane_w51l18.cpp
     test_lane_w51l39.cpp
+    test_lane_w51l38.cpp
+    test_lane_w51l52.cpp
     test_lane_w51l36.cpp
+    test_lane_w51audio.cpp
     test_lane_w51l19.cpp
     test_lane_w51l34.cpp
     test_lane_w51l37.cpp
     test_lane_w51l42.cpp
+    test_lane_w51uib.cpp
+    test_lane_w51uib2.cpp
     test_lane_v2.cpp
+    test_lane_gapai.cpp
+    test_lane_simecon.cpp
+    test_lane_econ2.cpp
     test_lane_s42.cpp
     test_lane_s45.cpp
     test_lane_s3.cpp
@@ -104,10 +118,14 @@ add_executable(goc_tests
     test_lane_r5.cpp
     test_lane_r5_session.cpp
     test_lane_resave13.cpp
+    test_lane_resave13s10.cpp
     test_lane_u3.cpp
     test_lane_u4.cpp
     test_lane_u5.cpp
     test_lane_w51l33.cpp
+    test_lane_w51l57.cpp
+    test_lane_w51l55b.cpp
+    test_lane_w51l57b.cpp
     test_lane_u6.cpp
     test_lane_u7.cpp
     test_lane_u10.cpp
@@ -125,10 +143,25 @@ add_executable(goc_tests
     test_lane_w51l11.cpp
     test_lane_w51l27.cpp
     test_lane_u12.cpp
+    test_lane_pr4.cpp
+    test_lane_pr5.cpp
+
+    test_lane_pr6sim.cpp
+    test_lane_civnames.cpp
+    test_lane_people2.cpp
+    test_lane_teamsched.cpp
+    test_lane_teamsched18.cpp
+    test_lane_teamsched19.cpp
+    test_lane_teamsched21.cpp
+    test_lane_teamsched22.cpp
+    test_lane_teamsched23.cpp
+    test_lane_teamsched24.cpp
     test_lane_u13.cpp
     test_lane_u14.cpp
     test_lane_u15.cpp
     test_lane_w51l54.cpp
+    test_lane_w51l55.cpp
+    test_lane_w51l368.cpp
     test_lane_u16.cpp
     test_lane_w51l53.cpp
     test_lane_s44.cpp
@@ -137,12 +170,16 @@ add_executable(goc_tests
     test_lane_s43.cpp
     test_lane_w1.cpp
     test_lane_w51l06.cpp
+    test_lane_sellboss.cpp
+    test_lane_w51l245.cpp
     test_lane_w51l07.cpp
     test_lane_v3.cpp
     test_lane_y4.cpp
     test_lane_w2.cpp
     test_lane_w6.cpp
     test_lane_u17.cpp
+    test_lane_pr6ui.cpp
+    test_lane_pr7.cpp
     test_lane_u18.cpp
     test_lane_w5.cpp
     test_lane_v1.cpp
@@ -152,7 +189,9 @@ add_executable(goc_tests
     test_lane_p2.cpp
     test_lane_y3.cpp
     test_lane_z4.cpp
+    test_lane_clip640.cpp
     test_lane_y2.cpp
+    test_lane_walkcorner.cpp
     test_lane_p3.cpp
     test_lane_m2.cpp
     test_lane_z2.cpp
@@ -190,6 +229,7 @@ add_executable(goc_tests
     test_lane_pt2.cpp
     test_lane_hl1.cpp
     test_lane_gl1.cpp
+    test_lane_w51l49.cpp
     test_lane_b13.cpp
     test_lane_b17.cpp
     test_lane_b10_route.cpp
@@ -296,18 +336,40 @@ add_executable(goc_tests
     test_rev5_authored_loyalty.cpp
     test_rev5_weekly_reset.cpp
     test_lane_pt1.cpp
+    test_lane_qa4tidy.cpp
     test_lane_pt6.cpp
     test_lane_pt9.cpp
     test_lane_w51l43.cpp
+    test_lane_w51l47.cpp
     test_lane_pt11.cpp
     test_lane_pt12.cpp
     test_lane_jt1.cpp
+    test_mass_arrests.cpp
     test_lane_sp1.cpp
+    test_lane_w51x01.cpp
     test_lane_uc1.cpp
+    test_lane_uc2btn.cpp
     test_lane_bm1.cpp
     test_lane_kit1.cpp
     test_lane_w51l58.cpp
+    test_lane_garageclass.cpp
+    test_lane_w51l59.cpp
+    test_lane_gapcity.cpp
     test_lane_lw1.cpp
+    test_lane_needsyou.cpp
+    test_lane_w51new.cpp
+    test_lane_carry.cpp
+    test_lane_carry4.cpp
+    test_lane_carry5.cpp
+    test_lane_carry6.cpp
+    test_lane_carry7.cpp
+    test_lane_carry8.cpp
+    test_lane_carry11.cpp
+    test_lane_carry12.cpp
+    test_lane_gapsp3.cpp
+    test_lane_uirest.cpp
+    test_lane_uirest_legend.cpp
+    test_lane_pr4lastweek.cpp
     test_lane_dl1.cpp
     test_lane_man1.cpp
     test_lane_skl1.cpp
@@ -315,30 +377,87 @@ add_executable(goc_tests
     test_lane_pay1.cpp
     test_lane_w51l32.cpp
     test_lane_w51l35.cpp
+    test_lane_w51l56.cpp
     test_lane_law2.cpp
     test_lane_w51l10.cpp
     test_lane_wk1.cpp
     test_lane_fu1.cpp
     test_lane_dsp1.cpp
     test_lane_acb1.cpp
+    test_lane_w51l30.cpp
     test_lane_w51l45.cpp
+    test_lane_w51l46.cpp
+    test_lane_w51l50.cpp
+    test_lane_gapui.cpp
+    test_lane_gapbook.cpp
+    test_lane_cards.cpp
     test_lane_w51l44.cpp
     test_lane_w51l44.cpp
     test_lane_w51l61.cpp
+    test_lane_w51l187.cpp
+    test_lane_w51l187b.cpp
+    test_lane_occupier.cpp
+    test_lane_simrest.cpp
+    test_lane_simrest8.cpp
+    test_lane_simrest9.cpp
+    test_lane_w51l062.cpp
+    test_lane_left187.cpp
     test_lane_w51l22.cpp
+    test_lane_w51l29.cpp
     test_lane_w51l24.cpp
+    test_lane_w51police.cpp
+    test_lane_gapsquad.cpp
+    test_lane_police2.cpp
+    test_lane_checks14.cpp
+    test_lane_squads.cpp
+    test_lane_squads16.cpp
+    test_lane_squads17.cpp
+    test_lane_w51fbi.cpp
+    test_lane_w51carry_a.cpp
     test_lane_w51l25.cpp
+    test_lane_w51l28.cpp
+    test_lane_w51l28b.cpp
     test_lane_w51l05.cpp
+    test_lane_w51snitch.cpp
     test_lane_w51l02.cpp
     test_lane_w51l01.cpp
     test_lane_w51l16.cpp
     test_lane_w51l40.cpp
+    test_lane_w51l41.cpp
+    test_lane_civilians.cpp
     test_lane_w51l12.cpp
     test_lane_w51l08.cpp
+    test_lane_w51l60.cpp
     test_lane_w51l03.cpp
+    test_lane_w51carryb.cpp
+    test_lane_w51left.cpp
+    test_lane_w51l48.cpp
     test_lane_w51l17.cpp
     test_lane_w51l20.cpp
     test_lane_w51l26.cpp
+    test_lane_w51l51.cpp
+    test_lane_w51l31.cpp
+    test_lane_gapmisc.cpp
+    test_lane_gapmisc3.cpp
+    test_lane_gapmisc4.cpp
+    test_lane_gapmisc5.cpp
+    test_lane_gapmisc6.cpp
+    test_lane_gapmisc7.cpp
+    test_lane_gapmisc8.cpp
+    test_lane_gapmisc9.cpp
+    test_lane_gapmisc10.cpp
+    test_lane_gapmisc11.cpp
+    test_lane_gapmisc12.cpp
+    test_lane_choices.cpp
+    test_lane_bodies.cpp
+    test_lane_misc14.cpp
+    test_lane_exporttruck.cpp
+    test_lane_fightgroup.cpp
+    test_lane_gaps1to1.cpp
+    test_lane_gaps1to1_r10.cpp
+    test_lane_gaps1to1_r14.cpp
+    test_lane_gaps1to1_r15.cpp
+    test_lane_trucks.cpp
     sha256.cpp)
 target_include_directories(goc_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -351,6 +470,11 @@ target_compile_definitions(goc_tests PRIVATE
     GOC_GAME_ROOT="${GOC_GAME_ROOT}"
     # Committed fixtures (legacy-save headers etc.) — install-free.
     GOC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+
+# Precompiled header (build speed only): STL + World + dat_codec + the harness.
+if(GOC_USE_PCH)
+    target_precompile_headers(goc_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/pch_tests.h")
+endif()
 
 add_test(NAME goc_tests COMMAND goc_tests)
 # The scenarios dir is the asset source; a missing install => tests self-skip.

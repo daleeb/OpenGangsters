@@ -10,7 +10,10 @@
 #include "game/sim_commands.h"
 #include "game/ui/chrome.h"
 #include "game/ui/hud_style.h"
+#include "game/ui/rooftop_window.h"
 #include "game/ui/scaled_blit.h"
+#include "game/ui/tip_surface.h"
+#include "game/spr_font.h"
 #include "present/camera/camera.h"
 #include "present/views/iso_view.h"
 
@@ -40,10 +43,36 @@ void MsgReader::remove_at(std::size_t i) {
     }
 }
 
+void MsgReader::weekly_purge() {
+    // 0x482450 frees the records and clears the unread bytes, but the panel's display list is
+    // not touched and 0x69B4B0 only rebuilds it when the shown category's unread byte
+    // is set: an open reader keeps the list it had (capture run H2). A closed reader's list is
+    // rebuilt by its opener (0x482770 -> 0x69BF60), so nothing is kept for it.
+    inbox.disp_stale = false;
+    inbox.disp.clear();
+    inbox.disp_cur = -1;
+    if (inbox.open) {
+        for (int i = 0; i < static_cast<int>(inbox.msgs.size()); ++i) {
+            if (!shown(i)) continue;
+            if (i == inbox.cur) inbox.disp_cur = static_cast<int>(inbox.disp.size());
+            inbox.disp.push_back(inbox.msgs[static_cast<std::size_t>(i)]);
+        }
+        inbox.disp_stale = true;
+    }
+    inbox.msgs.clear();
+    inbox.cur = -1;
+    for (bool& u : inbox.unread) u = false;
+    inbox.mute_all = false;
+}
+
 void MsgReader::enqueue(std::uint8_t type, std::string title,
                         std::string body, int cc, int cr, bool quiet,
-                        std::uint32_t feed_id) {
+                        std::uint32_t feed_id, int pos_c, int pos_r, int sub_x,
+                        int sub_y) {
     const int ncat = msg_category(type);
+    // 0x481E20 sets the category's unread byte: for the shown category 0x69B4B0
+    // rebuilds the panel's list from the live lists (the kept one of a purge ends).
+    if (ncat == inbox.shown_cat) inbox.disp_stale = false;
     int in_cat = 0;
     for (const Msg& o : inbox.msgs)
         if (msg_category(o.type) == ncat) ++in_cat;
@@ -63,6 +92,10 @@ void MsgReader::enqueue(std::uint8_t type, std::string title,
     m.body = std::move(body);
     m.cell_c = cc;
     m.cell_r = cr;
+    m.pos_c = pos_c;
+    m.pos_r = pos_r;
+    m.sub_x = sub_x;
+    m.sub_y = sub_y;
     m.week = app_.world.week();
     m.feed_id = feed_id;
     inbox.msgs.push_back(std::move(m));
@@ -95,11 +128,10 @@ void MsgReader::street_keys(const ActionFrame& act,
             static_cast<int>(Action::ReaderCat0);
         if (cat < 0 || cat > 3) continue;
         if (in.ctrl) {
-            int cc = -1, cr = -1;
-            if (latest_anchor(cat, cc, cr)) {
-                // The cell's diamond centre.
+            int wx = 0, wy = 0;
+            if (newest_point(cat, wx, wy)) {
                 float vx = 0.0f, vy = 0.0f;
-                present::IsoView::cell_centre_view(cc, cr, vx, vy);
+                RooftopWindow::world_to_focus(wx, wy, vx, vy);
                 cam.set_focus(vx, vy);
             }
         } else {
@@ -117,10 +149,10 @@ bool MsgReader::strip_rmb_centre(int hit, bool rmb_held, bool glide,
     if (rmb_latch_ != 0) return false;   // hover forced to the latch
     rmb_latch_ = hit;                    // L924: dword_9008B8 = this[37]
     if (hit < 408 || hit > 411) return false;
-    int cc = -1, cr = -1;
-    if (!latest_anchor(hit - 408, cc, cr)) return false;
+    int wx = 0, wy = 0;
+    if (!newest_point(hit - 408, wx, wy)) return false;
     float vx = 0.0f, vy = 0.0f;
-    present::IsoView::cell_centre_view(cc, cr, vx, vy);
+    RooftopWindow::world_to_focus(wx, wy, vx, vy);
     cam.set_focus(vx, vy);
     return true;
 }
@@ -149,7 +181,20 @@ bool MsgReader::shown(int i) const {
            inbox.shown_cat;
 }
 
+const Msg* MsgReader::current_msg() const {
+    if (inbox.disp_stale)
+        return inbox.disp_cur >= 0 &&
+                       inbox.disp_cur < static_cast<int>(inbox.disp.size())
+                   ? &inbox.disp[static_cast<std::size_t>(inbox.disp_cur)]
+                   : nullptr;
+    const int n = static_cast<int>(inbox.msgs.size());
+    return inbox.cur >= 0 && inbox.cur < n
+               ? &inbox.msgs[static_cast<std::size_t>(inbox.cur)]
+               : nullptr;
+}
+
 int MsgReader::shown_count() const {
+    if (inbox.disp_stale) return static_cast<int>(inbox.disp.size());
     int n = 0;
     for (int i = 0; i < static_cast<int>(inbox.msgs.size()); ++i)
         if (shown(i)) ++n;
@@ -157,6 +202,7 @@ int MsgReader::shown_count() const {
 }
 
 int MsgReader::shown_pos() const {
+    if (inbox.disp_stale) return current_msg() != nullptr ? inbox.disp_cur + 1 : 0;
     const int n = static_cast<int>(inbox.msgs.size());
     if (inbox.cur < 0 || inbox.cur >= n || !shown(inbox.cur)) return 0;
     int k = 0;
@@ -166,6 +212,15 @@ int MsgReader::shown_pos() const {
 }
 
 void MsgReader::nav(int dir) {
+    if (inbox.disp_stale) {   // the kept list: the same first / prev / next / last walk
+        const int dn = static_cast<int>(inbox.disp.size());
+        if (dn == 0) return;
+        if (dir == -2) inbox.disp_cur = 0;
+        else if (dir == 2) inbox.disp_cur = dn - 1;
+        else if (inbox.disp_cur + dir >= 0 && inbox.disp_cur + dir < dn)
+            inbox.disp_cur += dir;
+        return;
+    }
     const int n = static_cast<int>(inbox.msgs.size());
     if (n == 0) return;
     if (dir == -2 || dir == 2) {
@@ -180,6 +235,9 @@ void MsgReader::nav(int dir) {
 }
 
 void MsgReader::open_on_category(int cat) {
+    inbox.disp_stale = false;   // 0x69BF60 rebuilds the list (0x40613B)
+    inbox.disp.clear();
+    inbox.disp_cur = -1;
     inbox.open = true;
     inbox.shown_cat = cat;
     inbox.cur = -1;
@@ -197,13 +255,40 @@ int MsgReader::bar_state(int id) const {
     switch (id - kRdNavId0) {
         case 0: case 1: return k <= 1 ? 2 : 0;
         case 2: case 3: return k == 0 || k >= n ? 2 : 0;
-        case 4:
-            return k != 0 && inbox.msgs[static_cast<std::size_t>(inbox.cur)]
-                                     .cell_c >= 0
-                       ? 0 : 2;
+        case 4: {
+            // 0x69C5A0 @0x69C6E0-@0x69C70E: eye enabled only if
+            // rec+12 >= 0 && rec+14 >= 0 && city W >= rec+12 && H >= rec+14,
+            // `<=` as in retail (x == W, one past the last cell, is allowed).
+            if (k == 0) return 2;
+            const Msg& m = *current_msg();
+            if (m.cell_c < 0 || m.cell_r < 0) return 2;
+            if (const auto* g = app_.world.grid())
+                if (m.cell_c > static_cast<int>(g->fine_width()) ||
+                    m.cell_r > static_cast<int>(g->fine_height()))
+                    return 2;
+            return 0;
+        }   // (eye bounds, below)
         case 5: return k != 0 ? 0 : 2;
         default: return 2;
     }
+}
+
+bool MsgReader::newest_point(int cat, int& wx, int& wy) const {
+    for (auto it = inbox.msgs.rbegin(); it != inbox.msgs.rend(); ++it) {
+        if (msg_category(it->type) != cat) continue;
+        if (it->pos_c >= 0) {
+            wx = 96 * it->pos_c + it->sub_x;
+            wy = 96 * it->pos_r + it->sub_y;
+            return true;
+        }
+        if (it->cell_c >= 0) {
+            wx = 96 * it->cell_c + 48;
+            wy = 96 * it->cell_r + 48;
+            return true;
+        }
+        return false;   // 0x482960 reads the newest record, never an older one
+    }
+    return false;
 }
 
 bool MsgReader::latest_anchor(int cat, int& cell_c, int& cell_r) const {
@@ -400,15 +485,15 @@ void MsgReader::layout(const FrameContext& fc) {
             kRdNavId0 + i, reader_control_rect(kRdNavId0 + i, S, bh),
             [this, i, cam] {
                 const int n = static_cast<int>(inbox.msgs.size());
+                const Msg* shown_m = current_msg();
                 switch (i) {
                     case 0: nav(-2); break;
                     case 1: nav(-1); break;
                     case 2: nav(1); break;
                     case 3: nav(2); break;
                     case 4: {   // view event: centre the camera
-                        if (inbox.cur >= 0 && inbox.cur < n) {
-                            const Msg& m =
-                                inbox.msgs[static_cast<std::size_t>(inbox.cur)];
+                        if (shown_m != nullptr) {
+                            const Msg& m = *shown_m;
                             if (m.cell_c >= 0) {
                                 // The diamond centre.
                                 float vx = 0.0f, vy = 0.0f;
@@ -420,7 +505,10 @@ void MsgReader::layout(const FrameContext& fc) {
                         break;
                     }
                     case 5: {   // clear message (0x69CB20): next, else prev
-                        if (inbox.cur >= 0 && inbox.cur < n) {
+                        // 0x69CB20 -> 0x482D00 searches the live lists for the id: a record
+                        // the purge freed is not found (no unread byte, no rebuild), so the
+                        // kept list stays as it is.
+                        if (!inbox.disp_stale && inbox.cur >= 0 && inbox.cur < n) {
                             // The feed's live list loses it too (a
                             // later duplicate is no longer suppressed by it).
                             const int at = inbox.cur;
@@ -450,11 +538,11 @@ void MsgReader::draw(FrameContext& fc) {
     const auto& pal = app_.assets.pal;
     // The shown record: a list that lost it falls back to its first (0x69C370).
     const int total = static_cast<int>(inbox.msgs.size());
-    if (inbox.cur >= total || (inbox.cur >= 0 && !shown(inbox.cur)))
+    if (!inbox.disp_stale &&
+        (inbox.cur >= total || (inbox.cur >= 0 && !shown(inbox.cur))))
         inbox.cur = -1;
-    if (inbox.cur < 0) nav(-2);
-    Msg* m = inbox.cur >= 0 ? &inbox.msgs[static_cast<std::size_t>(inbox.cur)]
-                            : nullptr;
+    if (inbox.disp_stale ? inbox.disp_cur < 0 : inbox.cur < 0) nav(-2);
+    Msg* m = const_cast<Msg*>(current_msg());
     // 0x69C5A0: the body follows the wrapped text: grown to fit, and a body
     // above the first layout's height shrinks to it (no lower clamp). The
     // measure 0x6A36C0 counts the line after the template's closing '\n'
@@ -577,6 +665,96 @@ void MsgReader::draw(FrameContext& fc) {
 }
 
 // The reader window is movable: its title shows the move arrows (402 -> 11).
+// ---- hover captions (0x69BC30 / 0x7368C0 / 0x735820) -----------
+
+int MsgReader::hover_hit_code(int S, float mx, float my) const {
+    if (!inbox.open || inbox.x < 0) return 0;
+    const float ow = static_cast<float>((kRdW + 8) * S);
+    const float oh = static_cast<float>(outer_h(S));
+    if (!point_in_rect(mx, my, inbox.x, inbox.y, ow, oh)) return 0;
+    const float cx = mx - (inbox.x + static_cast<float>(4 * S));
+    const float cy = my - (inbox.y + static_cast<float>(21 * S));
+    if (cx < 0 || cx >= static_cast<float>(kRdW * S) || cy < 0) return 1;
+    if (cy < static_cast<float>(kRdStripH * S)) {
+        const int n = static_cast<int>(cx / static_cast<float>(24 * S));
+        return kRdFilterId0 + std::min(n, 9);
+    }
+    return 9;
+}
+
+int MsgReader::hover_code(int S, float mx, float my, const HoverIn& in,
+                          TipReq& req) const {
+    req = {};
+    const int code = hover_hit_code(S, mx, my);
+    const int ix = static_cast<int>(inbox.x), iy = static_cast<int>(inbox.y);
+    if (code >= kRdFilterId0 && code < kRdFilterId0 + 10) {
+        if (!in.glide) {
+            const int n = code - kRdFilterId0;
+            req.row = prev_code_ > 103 ? code + 436 : code - 11;
+            req.ax = ix + 4 * S + 24 * n * S;
+            req.ay = iy + (21 + kRdStripH + 15) * S;
+        }
+        return code;
+    }
+    if (code == 9 && was_hovered_) {
+        const int cx0 = ix + 4 * S;
+        const int by = iy + (21 + kRdStripH) * S + inbox.body_h * S;
+        const int dy = static_cast<int>(my) - by;
+        if (dy >= 0 && dy < kRdBarH * S) {
+            const int dx = (static_cast<int>(mx) - cx0) / S;   // design px
+            const int w = kRdW;
+            int id = 0, bx = 0;
+            if (dx < 96) {
+                // 408..411 at 0 / 24 / 48 / 72: rows 71 / 73 / 74 / 72, and
+                // 410 anchors at 409's x (@0x69BD5E).
+                static const int kRows[4] = {71, 73, 74, 72};
+                const int i = std::clamp(dx / 24, 0, 3);
+                id = kRdNavId0 + i;
+                req.row = kRows[i];
+                bx = (i == 2 ? 1 : i) * 24;
+            } else if (dx >= w - 48 && dx < w) {
+                const int i = dx >= w - 24 ? 5 : 4;
+                id = kRdNavId0 + i;
+                req.row = i == 4 ? 75 : 76;
+                bx = w - 48 + 24 * (i - 4);
+            }
+            if (id != 0) {
+                req.ax = cx0 + bx * S;
+                req.ay = by + (kRdBarH + 15) * S;
+            }
+        }
+    }
+    return code;
+}
+
+void MsgReader::hover_frame(int S, float mx, float my, bool topmost,
+                            const HoverIn& in, std::uint32_t now_ms) {
+    // 0x62D850 L120: the request resets to id 0 every frame.
+    TipReq req;
+    if (topmost) hover_code(S, mx, my, in, req);
+    tip_.update(now_ms, req.row, req.ax, req.ay);  // L139
+    was_hovered_ = topmost;
+    // 0x7368C0 (inside 0x69B4B0): this[37] = this[53] = the code.
+    if (in.help_armed) {
+        prev_code_ = 0;
+    } else if (!in.lmb_held) {
+        prev_code_ = hover_hit_code(S, mx, my);
+    }
+}
+
+void MsgReader::draw_tip(FrameContext& fc) const {
+    if (tip_.shown == 0) return;
+    const auto& tips = app_.assets.tooltips;
+    const std::size_t ti = static_cast<std::size_t>(tip_.shown - 1);
+    if (ti >= tips.size() || tips[ti].empty() || !app_.assets.pal) return;
+    const SprFont* tf = app_.assets.tip_font    ? &*app_.assets.tip_font
+                        : app_.assets.ui_font   ? &*app_.assets.ui_font
+                                                : nullptr;
+    if (tf == nullptr) return;
+    draw_tip_surface(fc.fb, *tf, *app_.assets.pal, tip_.ax, tip_.ay, tips[ti],
+                     static_cast<float>(fc.wnd_scale));
+}
+
 int MsgReader::hit(const FrameContext& fc, float x, float y) const {
     if (!inbox.open || inbox.x < 0) return -1;
     const int S = fc.wnd_scale;
@@ -592,6 +770,34 @@ int MsgReader::hit(const FrameContext& fc, float x, float y) const {
                                      static_cast<int>(inbox.y)))
         want = 8;
     return want;
+}
+
+// GAPBOOK: the reader's vt+0x78 0x69BE50 over its zones - 100 -> 89,
+// 101..103 -> 90..92, 104..109 -> 540..545, 408 -> 93, 409 -> 95, 410 -> 96, 411 -> 94, 412 -> 97,
+// 413 -> 98, the title 402 and the client 9 -> 533, a disabled button (zone 11) -> 523; the close
+// box 400 has none.
+int MsgReader::help_id_at(const FrameContext& fc, float x, float y) const {
+    if (!inbox.open || inbox.x < 0) return 0;
+    const int S = fc.wnd_scale;
+    const int h0 = chrome_hit(S, static_cast<int>(inbox.x), static_cast<int>(inbox.y), x, y);
+    if (h0 == 400) return 0;
+    if (h0 == 402) return 533;
+    const Widget* w = widgets_.at(x, y, static_cast<int>(inbox.x), static_cast<int>(inbox.y));
+    if (!w) return 533;
+    const int id = w->id;
+    if (id >= kRdNavId0 && bar_state(id) == 2) return 523;
+    if (id == 100) return 89;
+    if (id >= 101 && id <= 103) return 89 + (id - 100);
+    if (id >= 104 && id <= 109) return 540 + (id - 104);
+    switch (id) {
+        case 408: return 93;
+        case 409: return 95;
+        case 410: return 96;
+        case 411: return 94;
+        case 412: return 97;
+        case 413: return 98;
+        default: return 533;
+    }
 }
 
 bool MsgReader::click(FrameContext& fc, float x, float y) {

@@ -254,7 +254,7 @@ GOC_TEST(world_queries_orders_and_members) {
         const goc::core::Entity& e = all[i];
         if (e.kind == goc::core::EntityKind::Person && e.alive &&
             e.gang == h &&
-            (e.raw_tag == 28 || e.raw_tag == 29 || e.raw_tag == 31) &&
+            (e.raw_tag == 28 || e.raw_tag == 29) &&   // Never the command
             !e.arrested && !e.custody)
             first_free = i;
     }

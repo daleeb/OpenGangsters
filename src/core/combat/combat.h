@@ -139,7 +139,10 @@ inline int weapon_chase_range(int weapon_id) {
         case 3: return 4;    // tommy
         case 9: return 1;    // pistol
         case 10: return 3;   // twin pistols
-        default: return 1;
+        // 4B: 0x6F22D0 switches on +0xC4 with arms for 1 / 2 / 3 / 9 / 10
+        // only; any other code (0 = no gun, a bat, a knife) takes the default v39 = 0, never in
+        // reach: the roll is followed by phase 4 (the run at him).
+        default: return -1;
     }
 }
 

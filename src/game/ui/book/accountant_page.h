@@ -29,6 +29,8 @@ inline constexpr int kAcctSackId = 'e', kAcctKillId = 'f',
 inline constexpr int kAcctReportsTogId = 'v', kAcctOrdersTogId = 'w';
 inline constexpr int kAcctReportId0 = 719;   // + 0..4
 inline constexpr int kAcctAuditOrderId = 729;
+// The Audit job card's Confirm / Cancel (the job card's 736 / 737).
+inline constexpr int kAcctCardConfirmId = 736, kAcctCardCancelId = 737;
 inline constexpr int kAcctReports = 5;
 
 // Help.dat / Tooltips.dat caption rows (record help/tip u16 - 1
@@ -61,6 +63,14 @@ public:
 
     // The widget list in the 0x591250 hit order.
     void layout(const PageSpace& ps, WidgetList& wl) const;
+    // The click chain's layout with the press point (the Clipboard's
+    // search box puts its caret at the pressed column, 0x5FAAF0).
+    void layout(const PageSpace& ps, WidgetList& wl, float x, float y) const {
+        (void)y;
+        press_x_ = x;
+        layout(ps, wl);
+        press_x_ = -1.0f;
+    }
     void draw(const BookPaint& p, float mx, float my) const;
 
     // The page's view-model questions (0x6004C0).
@@ -70,13 +80,23 @@ public:
     // and the Orders item state (VM +477).
     std::array<int, kAcctReports> report_states() const;
     int audit_order_state() const;
+    int order_badge() const;   // 0x6004C0 VM +32, frame offset from LL1 fr30
     // The Orders toggle 'w' disabled face (0x601020: +5218 == 2, LL 40).
     bool orders_toggle_disabled() const;
 
     // 0x5207F0: close the open report (switch on +5324).
     void close_report() const;
+    // The Audit job card (page 0x18): the 729 press opens it (0x5E84B0
+    // -> 0x5B1D70 case 0x18), Confirm books the order (0x5B8DC0 case 0x18), the
+    // card draws over the Clipboard (0x4735E0's records, as page 8's card).
+    void open_audit_card() const;
+    void confirm_audit() const;
+    void draw_card(const BookPaint& p) const;
+    // The accountant's audited man (+0xF4) as an entity index, or SIZE_MAX.
+    std::size_t audited() const;
 
 private:
+    mutable float press_x_ = -1.0f;   // The layout's press x (-1 none)
     const BookContext& bx_;
     AccountantHooks hooks_;
 };

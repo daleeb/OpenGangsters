@@ -26,6 +26,7 @@
 #include "game/app_context.h"
 #include "game/input_router.h"
 #include "game/ui/screen.h"
+#include "game/ui/tip_clock.h"
 #include "game/ui/ui_cues.h"
 #include "game/ui/widget.h"
 #include "game/ui/world_strip.h"
@@ -47,6 +48,8 @@ struct Msg {
     std::uint8_t type = 0;
     std::string title, body;
     int cell_c = -1, cell_r = -1;   // -1 = no map anchor
+    int pos_c = -1, pos_r = -1;     // The record's Pos6 (+12 / +14: fine cell, +16 / +17 sub)
+    int sub_x = 0, sub_y = 0;
     std::uint32_t week = 0;
     bool read = false;
     // The core feed record's id (core::Telegram::id) — the key the
@@ -77,6 +80,15 @@ struct Inbox {
     bool dragging = false;
     float drag_dx = 0.0f, drag_dy = 0.0f;
     int cur = -1;                   // current message index into msgs
+    // The panel's OWN display list (+396 count / +400 cursor / +420 list /
+    // +428 shown node), which an open reader keeps across the weekly purge 0x482450 (0x69B4B0
+    // rebuilds it only when the shown category's unread byte +0x88.. is set; the purge
+    // has just cleared it; capture run H2: "6 / 7" still painted over an emptied inbox). `disp`
+    // is that list as it stood at the purge (copies of the shown category's records, arrival
+    // order), `disp_cur` the shown node's index; live only while `disp_stale`.
+    std::vector<Msg> disp;
+    int disp_cur = -1;
+    bool disp_stale = false;
     // The ONE category the reader shows (panel +432, 0x69BF60) and
     // the body's height (+440; +452 = kRdBodyH0, the first layout).
     int shown_cat = 0;
@@ -154,9 +166,25 @@ public:
     // record's id (0 = app-originated).
     void enqueue(std::uint8_t type, std::string title, std::string body,
                  int cc = -1, int cr = -1, bool quiet = false,
-                 std::uint32_t feed_id = 0);
+                 std::uint32_t feed_id = 0, int pos_c = -1, int pos_r = -1,
+                 int sub_x = 0, int sub_y = 0);
+    // 0x482960 - the category's NEWEST record (no skipping), its Pos6 as a world point
+    // (96 * fine cell + sub-pixel; the reader anchor cell centre when the record carries no Pos6).
+    // False only when the category is empty or the newest has no position at all.
+    bool newest_point(int cat, int& wx, int& wy) const;
     // Remove one record (feed retire / player delete), keeping `cur` valid.
     void remove_at(std::size_t i);
+    // GAPBOOK: MessageInbox_WeeklyPurge 0x482450 on the player's inbox (the rollover 0x65FA00
+    // step 9): every record goes, the unread bytes +0x88..+0x8B and the shown slots
+    // +0xBC..+0xCC clear, and the Override latch +0xA4 / master mute +0x90 go off (the
+    // player's inbox is city+0x24D0). The window, its category and the mutes +0x8C.. stay.
+    // (capture run H2): an OPEN reader keeps its display list
+    // (Inbox::disp) and keeps painting it - the counter, the shown record's text and the
+    // bar - until the list is rebuilt: by a new record of the shown category (0x481E20 sets
+    // the unread byte, 0x69B4B0 then rebuilds) or by reopening (0x482770 -> 0x69BF60).
+    void weekly_purge();
+    // The feed purge count this reader has applied (SimCommands::telegram_purges).
+    std::uint32_t purges_seen = 0;
     // The reader shows ONE category (panel +432, 0x69BF60), its list
     // in arrival order. The strip's category buttons 100-103 only toggle the
     // per-category mute bytes +140[cat] (0x482B80: no toast / cue / slam;
@@ -166,6 +194,8 @@ public:
     // counter "%d / %d" (0x69C450).
     int shown_count() const;
     int shown_pos() const;
+    // The record on show: the kept display list's after a purge, else the live inbox's.
+    const Msg* current_msg() const;
     // dir: -2 first / -1 prev / +1 next / +2 last, inside the shown list.
     void nav(int dir);
     // The retail F5-F8 street keys and the strip's 408-411 (0x709380
@@ -210,9 +240,44 @@ public:
     // on the release over itself (0x69B4B0's second half).
     void follow_drag(bool lmb_down, float mouse_x, float mouse_y);
 
+    // The reader's hover captions (factory type 21 vt+0x28 =
+    // 0x69BC30, the request 0x42B4C0; the clock 0x42B600 = tip_clock.h).
+    struct TipReq {
+        int row = 0;           // 1-based Tooltips.dat row, 0 = no request
+        int ax = 0, ay = 0;    // the anchor (this[65] / this[66]), frame px
+    };
+    struct HoverIn {
+        bool glide = false;       // dword_7B3B7C: the glide latch
+        bool lmb_held = false;    // dword_7B3B70
+        bool help_armed = false;  // dword_7C0BD8: '?' help
+    };
+    // The window hit test 0x735820 on the pointer: 100 + n over strip slot n
+    // (0-9), 9 on the client below the strip, 1 on the frame, 0 outside.
+    int hover_hit_code(int S, float mx, float my) const;
+    // 0x69BC30: returns the hit code and fills the request. Strip slots
+    // 100..109 (glide latch clear) test the PREVIOUS frame's code (this[37]):
+    // row = prev > 103 ? code + 436 : code - 11. The bar (408-413) answers
+    // only while the reader was the hovered window (this[3]); no state gating.
+    int hover_code(int S, float mx, float my, const HoverIn& in,
+                   TipReq& req) const;
+    // One frame of 0x62D850 for the reader: `topmost` = it is the
+    // first window under the pointer (the loop's first non-zero answer).
+    // Feeds the clock, then sets the hovered flag and the previous code
+    // (0x7368C0: kept while the left button is held, 0 while '?' is armed).
+    void hover_frame(int S, float mx, float my, bool topmost, const HoverIn& in,
+                     std::uint32_t now_ms);
+    // The shown caption's text and anchor (Tooltip_Update 0x42B600); the
+    // frame driver draws it after every window.
+    const TipClock& tip_clock() const { return tip_; }
+    void draw_tip(FrameContext& fc) const;
+
     void layout(const FrameContext& fc) override;
+    // The reader is a z-list window while the inbox is open (0x482770: created
+    // only when none is up, so a re-point keeps its place).
+    bool is_up() const override { return inbox.open; }
     void draw(FrameContext& fc) override;
     int hit(const FrameContext& fc, float x, float y) const override;
+    int help_id_at(const FrameContext& fc, float x, float y) const override;   // GAPBOOK
     bool click(FrameContext& fc, float x, float y) override;
 
     // The outer height at chrome scale S.
@@ -229,6 +294,11 @@ public:
 
 private:
     int rmb_latch_ = 0;   // dword_9008B8 (GH-BATCH3 #6)
+    // (0x69BC30 / 0x7368C0): this[37] the previous hover code, this[3]
+    // the "was the hovered window" flag, and the Tooltip object's clock.
+    int prev_code_ = 0;
+    bool was_hovered_ = false;
+    TipClock tip_;
 
     const AppContext& app_;
     UiCues& cues_;

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <vector>
 
 #include "core/economy/economy.h"
@@ -77,6 +78,16 @@ void warehouse_tick_cell(Cell& c, std::vector<GangDef>& gangs, EntityStore& enti
 std::int64_t bank_posted_till(Entity& e, std::uint32_t index1, GangDef& gang,
                               const CityGrid* grid);
 
+// The two halves of bank_posted_till (0x4C3AA0 gate, money).
+bool posted_home_gate(const Entity& e, std::uint32_t index1, const CityGrid* grid, int& home_type);
+std::int64_t bank_posted_take(Entity& e, GangDef& gang, int home_type);
+// 0x525710 for the person a new occupier displaces (`old1` = his index + 1,
+// 0 none): his posted bit is cleared (Entity::post_cleared) and his home becomes the gang's HQ (+0x2D0 / +0x2D2). CHOICE:
+// the setPos to the HQ (L168) is not done here; the displaced man is not posted, so his next
+// weekly reset (0x460300 L91) stands him at the HQ, the only difference being the days between.
+void unpost_displaced(std::vector<Entity>& ents, std::uint32_t old1, std::uint32_t new1,
+                      const std::vector<GangDef>* gangs);
+
 // Weekly finance core per gang (0x6CFB30 money tail + payroll 0x6D3B20/
 // 0x6D3D20 + accountant skim 0x4BF180), in the original's order:
 //  1. remit: every member's carried till banks into the treasury
@@ -113,7 +124,16 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                          std::vector<long>* gang_net,
                          std::vector<GangLedger>* report_ledgers,
                          int opponents_ai = 0,
-                         std::int32_t election_cost_divisor = 4);   // Stanza 2a
+                         std::int32_t election_cost_divisor = 4,   // Stanza 2a
+                         const std::array<bool, 4>* hq_returned = nullptr);   // B
+
+// 0x41E140 (thunk 0x405691) on one ledger delivery item `sc` of gang `g`.
+// True = done with it: released (no truck), good 3, delivered, or a refused (0x10) item now
+// booked back (flag 4 -> carry, else fresh); false = the per-good update (0x41F3D0 / 0x41F5D0 /
+// 0x41F7D0) refused it, and it takes 0x10. The rollover's depot pass and the Export unload
+// 0x41FD70 both count through it.
+bool goods_count(GangDef& gang, std::size_t g, SupplyContract& sc, CityGrid* grid,
+                 const data::EconState* econ);
 
 // Weekly depot pass (GangDepot_WeeklyDistribute 0x41E260, §7): stage
 // promotions (inbox -> carry, aged -> for-sale), CONTRACT deliveries (the

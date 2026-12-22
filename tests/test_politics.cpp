@@ -1016,6 +1016,7 @@ GOC_TEST(politics_soup_kitchen_buy_and_weekly_sink) {
     }
     EXPECT(buyer != SIZE_MAX);
     if (buyer == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(*w, buyer));
     const std::int64_t cash0 = w->gangs()[human].cash;
     goc::core::Order o;
     o.kind = goc::core::OrderKind::BuyPremises;
@@ -1102,17 +1103,11 @@ GOC_TEST(politics_player_verbs_gates_and_effects) {
     // Scene1 week 0: nobody holds 100 blocks — blocked.
     EXPECT(w->run_for_office_blocker(human) != nullptr);
 
-    // --- Evade Tax + Audit ----------------------------------------------------
+    // --- Evade Tax ------------------------------------------------------------
+    // (retail's Audit is the accountant's order 0x24, 0x4C0780; it settles
+    // no levy, so the old once-a-week settle pins went with it.)
     w->politics_set_evade_tax(human, true);
     EXPECT(w->gang_evading(human));   // The accountant's own +0xF8
-    w->politics().tax_due[human] = 5000;
-    const std::int64_t cash0 = w->gangs()[human].cash;
-    EXPECT(w->audit_available(human));
-    EXPECT(w->politics_audit(human));
-    EXPECT_EQ(static_cast<long long>(w->politics().tax_due[human]), 0ll);
-    EXPECT_EQ(static_cast<long long>(cash0 - w->gangs()[human].cash), 5000ll);
-    EXPECT(!w->audit_available(human));   // one audit per week
-    EXPECT(!w->politics_audit(human));
     w->politics_set_evade_tax(human, false);
 
     // --- Employ Police ---------------------------------------------------------
@@ -1182,31 +1177,48 @@ GOC_TEST(politics_player_verbs_gates_and_effects) {
             if (!w->entities().all()[i].identity_known_to(static_cast<int>(human))) ++u;
         return u;
     };
-    const int q = w->snitch_quality(human);
+    // The seller is the first city snitch (a SpyPatrol spy, Spy::b99 = his +0x99 quality);
+    // his counts are the week's book-build snapshot (0x751230 L54 -> 0x6317B0, taken here), the
+    // offer = the rival's colour row toggled. The retail anchors are unchanged (0x6317B0 count,
+    // 0x631F40 price, 0x631FC0 reveal); what moved is the seller (no per-buyer stand-in person)
+    // and the once-a-week gate (0x751820 spends every table spy, 0x631130 clears him).
+    EXPECT(!w->spy_patrol().spies().empty());
+    if (w->spy_patrol().spies().empty()) return;
+    const auto seller = [&]() { return w->spy_patrol().spies()[0].entity_index; };
+    const auto rival_mask = [&]() {
+        return static_cast<std::uint8_t>(1u << (w->gangs()[rival].colour_index & 3));
+    };
+    const auto buy = [&](int price) {
+        const std::uint32_t sp = seller();
+        return w->snitch_buy(human, sp, rival_mask(), price, {sp + 1, 0, 0});
+    };
+    w->snitch_fill_all();
+    const int q = w->spy_patrol().spies()[0].b99;
     EXPECT(q >= 1 && q <= 3);
     const int u0 = count_unknown();
-    const int sq = w->snitch_quote(human, rival);
+    const int sq = w->snitch_price(seller(), rival, human);
     std::printf("  snitch quote vs gang %zu: $%d (quality %d, %d unknown)\n",
                 rival, sq, q, u0);
     EXPECT(sq >= 0);
-    EXPECT(w->snitch_available(human));
-    const int named = w->snitch_buy(human, rival);
+    EXPECT(w->spy_patrol().spies()[0].b9a == 0);
+    const std::int64_t cash_w = w->gangs()[human].cash;
+    const int named = buy(sq);
+    EXPECT_EQ(w->gangs()[human].cash, cash_w - sq);   // 0x751820: no cash check, no ledger
     // The 0x6317B0 count formula decides the batch (0 = reveal all).
     const int cf = u0 > 8 ? q : (u0 >= 4 && u0 <= 7) ? (q >> 1) : 0;
     EXPECT_EQ(named, cf == 0 ? u0 : std::min(cf, u0));
-    EXPECT(!w->snitch_available(human));            // one per week
-    EXPECT_EQ(w->snitch_buy(human, rival), -1);     // refused
+    EXPECT(w->spy_patrol().spies()[0].b9a == 1);      // spent until the weekly clear (0x631130)
     // Weekly buys drain the roster to fully known (the <4 tail rides the
     // free reveal-all arm).
     int guard = 0;
     while (count_unknown() > 0 && ++guard < 24 &&
            w->gangs()[rival].active) {   // elimination ends the market
         step_week(*w);
-        EXPECT(w->snitch_available(human));         // the stamp rolls over
+        EXPECT(w->spy_patrol().spies()[0].b9a == 0);   // the weekly walk clears +0x9A
         if (!w->gangs()[rival].active) break;
-        EXPECT(w->snitch_buy(human, rival) >= 0);
+        EXPECT(buy(w->snitch_price(seller(), rival, human)) >= 0);
     }
-    if (guard == 0) step_week(*w);   // small roster: still roll the stamps
+    if (guard == 0) step_week(*w);   // small roster: still roll the week
     if (w->gangs()[rival].active) {
         EXPECT_EQ(count_unknown(), 0);
         for (const std::size_t i : w->gang_list_sequence(static_cast<int>(rival)))   // List entries only
@@ -1215,7 +1227,6 @@ GOC_TEST(politics_player_verbs_gates_and_effects) {
         std::printf("  (rival eliminated at week %u - drain leg ended)\n",
                     w->week());
     }
-    EXPECT(w->audit_available(human));
 }
 
 // Q3 — the retail snitch count machine pinned band by band
@@ -1244,46 +1255,73 @@ GOC_TEST(politics_snitch_count_machine_bands) {
     // Trim the unknown pool to exactly K members (mark the rest known).
     const auto set_unknown_pool = [&](int k) {
         // The pool is the gang's list entries (0x631830), taken in list order.
-        int kept = 0;
+        // Re-stage (teamsched round 9, the merge-111 red): 0x6317B0 counts 0x631830's ENTRIES,
+        // and a man the opening commit seats on a head's +0x114 (0x48FF60 -> 0x495C00, now at the
+        // commit) can stand on two of the walked lists, so he counts twice (and
+        // 0x631FC0 names him once). The pool is unmarked man by man in list order, a man with two
+        // entries kept known, until the walk holds exactly K entries = K men. Was: K men.
         for (auto& e : all)
             if (e.kind == goc::core::EntityKind::Person && e.gang == static_cast<int>(rival))
                 e.identity_known_mask |= bit;
+        const auto entries = [&]() {
+            return static_cast<int>(w->snitch_unknown_walk(rival, human).size());
+        };
+        int doubled = 0;
         for (const std::size_t i : w->gang_list_sequence(static_cast<int>(rival))) {
-            if (kept >= k) break;
+            if (entries() >= k) break;
             if (!(all[i].identity_known_mask & bit)) continue;
+            const int before = entries();
             all[i].identity_known_mask &= static_cast<std::uint8_t>(~bit);
-            ++kept;
+            if (entries() - before > 1) {
+                all[i].identity_known_mask |= bit;
+                ++doubled;
+            }
         }
-        return kept;
+        if (doubled > 0) std::printf("  pool of %d: %d man(s) listed twice kept known\n", k, doubled);
+        return entries();
     };
-    const int q = w->snitch_quality(human);
+    // The first city snitch sells (Spy::b99 quality); his counts are refilled by hand after
+    // each staging (0x6317B0 at the book build, snitch_fill_counts); the retail anchors are
+    // unchanged: 0x6317B0 bands, 0x631F40 price, 0x631FC0 reveal.
+    EXPECT(!w->spy_patrol().spies().empty());
+    if (w->spy_patrol().spies().empty()) return;
+    const std::uint32_t spy = w->spy_patrol().spies()[0].entity_index;
+    const auto mask = static_cast<std::uint8_t>(1u << (w->gangs()[rival].colour_index & 3));
+    const auto fill = [&]() { w->snitch_fill_counts(spy, human); };
+    const auto price = [&]() { return w->snitch_price(spy, rival, human); };
+    const auto buy = [&]() { return w->snitch_buy(human, spy, mask, price(), {spy + 1, 0, 0}); };
+    const int q = w->spy_patrol().spies()[0].b99;
     EXPECT(q >= 1 && q <= 3);
 
     // Band 4..7: count = quality>>1 (0 -> reveal-all).
     if (set_unknown_pool(5) == 5) {
+        fill();
         const int exp = (q >> 1) == 0 ? 5 : (q >> 1);
-        EXPECT_EQ(w->snitch_buy(human, rival), exp);
+        EXPECT_EQ(buy(), exp);
         if ((q >> 1) == 0)
-            EXPECT_EQ(w->snitch_quote(human, rival), 0);   // free arm
+            EXPECT_EQ(price(), 0);   // free arm
         step_week(*w);
     }
     // Band <4: count 0 -> price 0, reveal ALL.
     if (set_unknown_pool(2) == 2) {
-        EXPECT_EQ(w->snitch_quote(human, rival), 0);
-        EXPECT_EQ(w->snitch_buy(human, rival), 2);
+        fill();
+        EXPECT_EQ(price(), 0);
+        EXPECT_EQ(buy(), 2);
         step_week(*w);
     }
     // The ==8 quirk: the shipped bytes drop 8 into the 0 branch too.
     if (set_unknown_pool(8) == 8) {
-        EXPECT_EQ(w->snitch_quote(human, rival), 0);
-        EXPECT_EQ(w->snitch_buy(human, rival), 8);
+        fill();
+        EXPECT_EQ(price(), 0);
+        EXPECT_EQ(buy(), 8);
         step_week(*w);
     }
     // Band >8: count = quality, priced from the first `quality` members.
     if (set_unknown_pool(9) == 9) {
-        const int quote = w->snitch_quote(human, rival);
+        fill();
+        const int quote = price();
         EXPECT(quote > 0);   // q>=1 members at modeled skills price > 0
-        EXPECT_EQ(w->snitch_buy(human, rival), q);
+        EXPECT_EQ(buy(), q);
     } else {
         std::printf("  (rival roster < 9 - the >8 band leg skipped)\n");
     }

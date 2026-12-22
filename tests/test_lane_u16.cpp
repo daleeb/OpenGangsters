@@ -76,7 +76,13 @@ struct StreetRig {
                 hq_row = g.hq_row;
             }
     }
-    goc::game::FrameContext frame() { return {fb, cam, 1, sel}; }
+    // 0x5C6010 reads the compose's hit-rect list - the rig composes (build_pick) so
+    // the list holds what the view drew for the world and camera as they stand now.
+    goc::game::FrameContext frame() {
+        goc::game::FrameContext fc{fb, cam, 1, sel};
+        street.build_pick(fc);
+        return fc;
+    }
     const std::vector<Entity>& all() const { return book.world.entities().all(); }
     std::size_t member(int tag, std::size_t skip = 0) const {
         const int h = book.human();
@@ -242,14 +248,21 @@ GOC_TEST(u16_drag_box_selects_every_man_inside_and_opens_the_box) {
     EXPECT(r.street.order_box().open());
 }
 
-// The issue walks (0x70C780 / 0x70D2F0 / 0x70D680): the order goes to every
-// man in the list, then each mark is cleared and the list kept. 417 Flee =
-// the stop (0x70D680) on both men.
+// The issue walks (0x70C780 / 0x70D2F0 / 0x70D680) hand the list to 0x6DA370, then each mark
+// is cleared and the list kept. 417 Flee = the stop (0x70D680): kind 0, 2 | 0x10 | 0x100, the
+// place (-1, -1). (teamsched round 8): both men under one head are one group
+// (0x6DA6D0): their own orders are gone, the new leader holds the stop copy (0x80) with its place
+// snapped from (-1, -1) and the other man is his squad. Was: each man's orders dropped.
 GOC_TEST(u16_box_flee_stops_every_selected_man_and_keeps_the_list) {
     StreetRig r("u16_flee");
     if (skip(r)) return;
     std::size_t a = 0, b = 0;
     if (!two_men(r, a, b)) return;
+    const std::size_t head = r.member(28);
+    EXPECT(head != SIZE_MAX);
+    if (head == SIZE_MAX) return;
+    r.book.ent(a).head_index1 = static_cast<std::uint32_t>(head) + 1;
+    r.book.ent(b).head_index1 = static_cast<std::uint32_t>(head) + 1;
     EXPECT(r.press_man(a, false));
     EXPECT(r.press_man(b, true));
     for (const std::size_t m : {a, b}) {
@@ -257,6 +270,7 @@ GOC_TEST(u16_box_flee_stops_every_selected_man_and_keeps_the_list) {
         go.kind = OrderKind::GoTo;
         go.dest_col = r.all()[m].fine_col;
         go.dest_row = static_cast<std::uint16_t>(r.all()[m].fine_row + 3);
+        r.book.world.orders().clear(m);
         r.book.world.orders().assign(m, go);
     }
     PickMode pick;
@@ -267,24 +281,43 @@ GOC_TEST(u16_box_flee_stops_every_selected_man_and_keeps_the_list) {
     in.click_y = in.mouse_y = static_cast<float>(box.y() + 4 + 22 * 4 + 11);   // 417
     auto fc = r.frame();
     EXPECT(r.street.box_press(fc, in, pick, r.book.cmd, r.book.cues));
-    for (const std::size_t m : {a, b}) {
-        const goc::core::OrderQueue* q = r.book.world.orders().queue(m);
-        EXPECT(q == nullptr || !q->has_current());
+    const std::size_t lo = std::min(a, b), hi = std::max(a, b);
+    if (!r.book.world.planning()) {
+        const goc::core::OrderQueue* hq = r.book.world.orders().queue(hi);
+        EXPECT(hq && hq->has_current() && hq->current()->kind == OrderKind::GoTo &&
+               (hq->current()->flags & goc::core::kOrderCopy80) != 0 &&
+               (hq->current()->flags & goc::core::kOrderNoDistract) != 0);
+        EXPECT_EQ(r.all()[lo].squad_leader1, static_cast<std::uint32_t>(hi) + 1);
+        const goc::core::OrderQueue* lq = r.book.world.orders().queue(lo);
+        EXPECT(!lq || !lq->has_current() ||
+               lq->current()->dest_row != static_cast<std::uint16_t>(r.all()[lo].fine_row + 3));
     }
     EXPECT(r.street.street_marked().empty());
     EXPECT_EQ(r.street.street_selection_list().size(), std::size_t{2});
     EXPECT(!box.open());
 }
 
-// The armed Go to (mode 3) issues to both listed men (0x70D2F0 -> 0x6DA370).
+// The armed Go to (mode 3) hands the list to 0x6DA370 (0x70D2F0).
+// (teamsched round 8): the two men under one head are one group - the new leader takes the
+// order copy (0x80) and the other man is his squad - and a pool hood with no head (+0xBC == 0)
+// gets nothing. During the planning halt every listed man books it (the recode's plan routing).
 GOC_TEST(u16_armed_go_to_reaches_every_man_in_the_list) {
     StreetRig r("u16_goto");
     if (skip(r)) return;
     std::size_t a = 0, b = 0;
     if (!two_men(r, a, b)) return;
+    const std::size_t head = r.member(28);
+    const std::size_t c = r.member(29, 2);
+    EXPECT(head != SIZE_MAX && c != SIZE_MAX);
+    if (head == SIZE_MAX || c == SIZE_MAX) return;
+    r.book.ent(a).head_index1 = static_cast<std::uint32_t>(head) + 1;
+    r.book.ent(b).head_index1 = static_cast<std::uint32_t>(head) + 1;
+    r.book.ent(c).head_index1 = 0;
+    r.stand_outdoors(c, 2);
     EXPECT(r.press_man(a, false));
     EXPECT(r.press_man(b, true));
-    for (const std::size_t m : {a, b}) r.book.world.orders().clear(m);
+    EXPECT(r.press_man(c, true));
+    for (const std::size_t m : {a, b, c}) r.book.world.orders().clear(m);
     PickMode pick = PickArmed{3};
     goc::platform::InputFrame in;
     in.clicked = true;
@@ -293,14 +326,18 @@ GOC_TEST(u16_armed_go_to_reaches_every_man_in_the_list) {
     auto fc = r.frame();
     r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues);
     EXPECT(std::holds_alternative<PickIdle>(pick));
-    for (const std::size_t m : {a, b}) {
-        const bool booked =
-            r.book.world.planning()
-                ? r.book.world.week_plan(static_cast<std::size_t>(r.book.human()))
-                          .count_for(static_cast<std::uint32_t>(m) + 1) > 0
-                                    : (r.book.world.orders().queue(m) &&
-                                       r.book.world.orders().queue(m)->has_current());
-        EXPECT(booked);
+    if (r.book.world.planning()) {
+        for (const std::size_t m : {a, b, c})
+            EXPECT(r.book.world.week_plan(static_cast<std::size_t>(r.book.human()))
+                       .count_for(static_cast<std::uint32_t>(m) + 1) > 0);
+    } else {
+        const std::size_t lo = std::min(a, b), hi = std::max(a, b);
+        const goc::core::OrderQueue* hq = r.book.world.orders().queue(hi);
+        EXPECT(hq && hq->has_current() && hq->current()->kind == OrderKind::GoTo &&
+               (hq->current()->flags & goc::core::kOrderCopy80) != 0);
+        EXPECT_EQ(r.all()[lo].squad_leader1, static_cast<std::uint32_t>(hi) + 1);
+        const goc::core::OrderQueue* cq = r.book.world.orders().queue(c);
+        EXPECT(!cq || !cq->has_current());
     }
     EXPECT(r.street.street_marked().empty());
 }

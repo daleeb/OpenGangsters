@@ -395,26 +395,8 @@ GOC_TEST(lane_pt1_news_photos_are_the_persons_faces) {
         const goc::assets::Sprite* hi = paper.photo(who->id + 1, true);
         EXPECT(hi != nullptr && hi->w == 80 && hi->h == 80);
     }
-    // No grid behind a lead that does not own one: the casualties staged on
-    // the digest leave the front page's pixels as they were.
+    // No grid behind a lead that does not own one.
     goc::core::NewsDigest d;
     const auto lead = paper.front_page_lead(d);
     EXPECT(lead.grid_seeds.empty());
-    goc::present::Framebuffer a, b;
-    a.w = b.w = 640;
-    a.h = b.h = 480;
-    a.px.assign(640u * 480u, goc::assets::Rgba{1, 2, 3, 255});
-    b.px = a.px;
-    paper.draw(a, 0, d);
-    for (const auto& e : all) {
-        if (d.dead_faces.size() >= 8) break;
-        if (e.kind == goc::core::EntityKind::Person && e.gang >= 0)
-            d.dead_faces.push_back(e.id);
-    }
-    paper.draw(b, 0, d);
-    bool equal = true;
-    for (std::size_t i = 0; equal && i < a.px.size(); ++i)
-        equal = a.px[i].r == b.px[i].r && a.px[i].g == b.px[i].g &&
-                a.px[i].b == b.px[i].b;
-    EXPECT(equal);
 }

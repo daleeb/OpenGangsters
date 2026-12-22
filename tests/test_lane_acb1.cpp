@@ -134,11 +134,13 @@ Court40 acb1_court(World& w, std::uint32_t serial, std::uint32_t man1) {
     ct.judge1 = acb1_first(w, 21, -1);
     ct.da1 = acb1_first(w, 22, -1);
     auto& all = w.entities_mutable().all_mutable();
-    for (std::size_t i = 0; i < all.size() && ct.jurors.size() < 12; ++i)
-        if (all[i].kind == EntityKind::Person && all[i].alive && all[i].raw_tag == 16)
-            ct.jurors.push_back(static_cast<std::uint32_t>(i) + 1);
+    // The jury is 12 keepers' cells (the pool 0x723FC0 case 4 draws from).
+    w.justice().set_grid(w.grid());
+    for (const std::uint32_t ref : w.justice().juror_pool())
+        if (ct.jurors.size() < 12) ct.jurors.push_back(ref);
     if (ct.judge1 == 0 || ct.da1 == 0 || ct.jurors.size() < 12) return ct;
-    for (const std::uint32_t j1 : ct.jurors) all[j1 - 1].attitude_hostility[kG] = 255;
+    auto& cells = const_cast<CityGrid*>(w.grid())->cells_mutable();
+    for (const std::uint32_t j1 : ct.jurors) cells[j1 - 1].occ_hostility[kG] = 255;
     all[ct.da1 - 1].attitude_hostility[kG] = 255;
     CrimeEvent c;
     c.serial = serial;
@@ -440,11 +442,12 @@ GOC_TEST(acb1_a_case_juror_arm_reads_past_the_jury) {
         auto& all = w->entities_mutable().all_mutable();
         all[ct.da1 - 1].attitude_hostility[kG] = 100;
         all[ct.da1 - 1].stealth = 0x10;
+        auto& cells = const_cast<CityGrid*>(w->grid())->cells_mutable();
         for (const std::uint32_t j1 : ct.jurors) {
-            all[j1 - 1].case_juror_mark = static_cast<std::uint8_t>(kG + 1);
-            all[j1 - 1].attitude_hostility[kG] = 150;
+            cells[j1 - 1].occ_juror_mark = static_cast<std::uint8_t>(kG + 1);   // the keeper's mark
+            cells[j1 - 1].occ_hostility[kG] = 150;
         }
-        all[ct.jurors[5] - 1].attitude_hostility[kG] = 250;
+        cells[ct.jurors[5] - 1].occ_hostility[kG] = 250;
         w->debug_set_gang_cash(kG, 500000);
         w->debug_set_gang_budget(kG, rich ? 500000 : 1);
         w->debug_run_gang_ai();
@@ -473,12 +476,14 @@ GOC_TEST(acb1_staged_court_bribe_block_is_gone) {
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     w->advance(0.0);
     auto& all = w->entities_mutable().all_mutable();
-    const std::uint32_t juror1 = acb1_first(*w, 16, -1);
+    w->justice().set_grid(w->grid());
+    const std::vector<std::uint32_t> pool = w->justice().juror_pool();
+    const std::uint32_t juror1 = pool.empty() ? 0 : pool.front();   // a keeper's cell
     const std::uint32_t man1 = acb1_first(*w, 29, static_cast<int>(kG));
     EXPECT(juror1 != 0 && man1 != 0);
     if (juror1 == 0 || man1 == 0) return;
     all[man1 - 1].custody = true;
-    all[juror1 - 1].attitude_hostility[kG] = 200;
+    const_cast<CityGrid*>(w->grid())->cells_mutable()[juror1 - 1].occ_hostility[kG] = 200;
     CrimeEvent c;
     c.serial = 990005;
     c.order_type = 0x1A;
@@ -499,7 +504,7 @@ GOC_TEST(acb1_staged_court_bribe_block_is_gone) {
     w->debug_set_gang_budget(kG, 500000);
     const std::int64_t paid0 = w->gangs()[kG].ledger.purchases_paid;
     w->debug_run_gang_ai();
-    EXPECT_EQ(static_cast<int>(all[juror1 - 1].attitude_hostility[kG]), 200);
+    EXPECT_EQ(static_cast<int>(w->grid()->cells()[juror1 - 1].occ_hostility[kG]), 200);
     EXPECT(acb1_crime(*w, 990006)->state == CrimeState::Pending);
     EXPECT(acb1_crime(*w, 990007)->state == CrimeState::Pending);
     EXPECT_EQ(w->gangs()[kG].ledger.purchases_paid, paid0);

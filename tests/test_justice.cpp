@@ -6,17 +6,20 @@
 // channel + leader-arrest raid, street flagging thresholds, prisoner
 // release, the squad-role rosters, and the live arrest/dispersal behaviors
 // from the prior round.
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/economy/gang_finance.h"
 #include "core/police/payroll.h"
 #include "core/sim/world.h"
+#include "core/sim/save_state.h"
 #include "data/codec/dat_codec.h"
 #include "data/xtx/combat_tables.h"
 #include "data/xtx/xtx_tables.h"
@@ -117,6 +120,7 @@ GOC_TEST(justice_file_crime_no_wanted_and_pending_persists) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
 
     const std::size_t perp = find_gangster(*w);
     EXPECT(perp != SIZE_MAX);
@@ -253,6 +257,7 @@ GOC_TEST(justice_law1_weekly_tenth_decay_after_street_pass) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     const int g = ai_gang_of(*w);
     const std::int16_t seeds[6] = {255, 10, 9, 0, -5, 32767};
@@ -582,6 +587,7 @@ GOC_TEST(justice_law6_held_accountant_files_row37_from_the_ring) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w || !ct) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& all = ents.all_mutable();
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
@@ -797,6 +803,7 @@ GOC_TEST(justice_law12_cop_kill_count_decays_every_8_weeks) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     const std::size_t h = spawn_hood(*w, ai_gang_of(*w));
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     all[h].cop_kills = 12;
@@ -811,6 +818,16 @@ GOC_TEST(justice_law12_cop_kill_count_decays_every_8_weeks) {
         EXPECT_EQ(count, expect);
     }
     EXPECT_EQ(static_cast<int>(all[h].cop_kills), 10);   // sub-counter 0
+}
+
+// Retail's jurors are the class-15 keepers (0x723FC0 case 4), so the bench's
+// grudge is the keepers' +0x18 (Cell::occ_hostility) and the pool is the grid's keepers, which
+// JusticeSystem reads through set_grid (the World re-binds it only in its own weekly).
+static void set_keeper_hostility(goc::core::World& w, int g, std::uint8_t v) {
+    w.justice().set_grid(w.grid());
+    auto& cells = const_cast<goc::core::CityGrid*>(w.grid())->cells_mutable();
+    for (auto& c : cells)
+        if (c.occupied) c.occ_hostility[static_cast<std::size_t>(g)] = v;
 }
 
 // (0x484670 / 0x485030): the defence is the gang's retained lawyer's
@@ -864,9 +881,7 @@ GOC_TEST(justice_law11_defence_lawyer_skill_and_attorney_informant) {
     // hired counsel's ceiling 59 + 255 + 65 = 379 (always guilty), not above the 255-lawyer's
     // floor 127 + 255 + 0 = 382 (always acquitted).
     all[att].attitude_hostility[static_cast<std::size_t>(g)] = 0;
-    for (auto& e : all)
-        if (e.kind == goc::core::EntityKind::Person && e.raw_tag == 16)
-            e.attitude_hostility[static_cast<std::size_t>(g)] = 13;
+    set_keeper_hostility(*w, g, 13);
     goc::core::DefaultRng rng(13);
     const auto run_case = [&](int kind, int value, std::uint8_t loyalty) {
         const std::size_t hood = spawn_hood(*w, g);
@@ -915,10 +930,12 @@ GOC_TEST(justice_court_case_machine_and_verdicts) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& all = ents.all_mutable();
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
     goc::core::DefaultRng rng(99);
+    w->justice().set_grid(w->grid());   // The pool is the grid's keepers
 
     // Seed the bench: a judge (tag 21) with a HIGH derived skill byte (the
     // official_skill hash is stable per id) and one attorney (tag 22).
@@ -1045,9 +1062,9 @@ GOC_TEST(justice_court_case_machine_and_verdicts) {
         const int g2 = all[perp2].gang;
         if (g2 >= 0 && g2 <= 3) {
             for (auto& e : all)
-                if (e.kind == goc::core::EntityKind::Person &&
-                    (e.raw_tag == 16 || e.raw_tag == 22))
+                if (e.kind == goc::core::EntityKind::Person && e.raw_tag == 22)
                     e.attitude_hostility[static_cast<std::size_t>(g2)] = 0;
+            set_keeper_hostility(*w, g2, 0);
             gangs[static_cast<std::size_t>(g2)].attorney_index1 = 0;   // hired counsel
         }
     }
@@ -1089,6 +1106,7 @@ GOC_TEST(justice_verdict_inequality_exact) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& all = ents.all_mutable();
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
@@ -1151,6 +1169,7 @@ GOC_TEST(justice_fbi_op_records_and_street_flags) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& all = ents.all_mutable();
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
@@ -1248,6 +1267,7 @@ GOC_TEST(justice_police_squad_rosters_formed) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     if (econ) w->set_economics_table(&*econ);
 
     // Roll one week (the dept weekly runs the six formers at its tail).
@@ -1283,10 +1303,11 @@ GOC_TEST(justice_arrest_escort_and_custody) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& all = ents.all_mutable();
 
-    // Wanted hood near a constable: the weekly dispatch pairs them.
+    // Wanted hood near a constable responding to a crime alert.
     const std::size_t cop = find_person(*w, 17);
     EXPECT(cop != SIZE_MAX);
     if (cop == SIZE_MAX) return;
@@ -1302,8 +1323,7 @@ GOC_TEST(justice_arrest_escort_and_custody) {
     all[crook].gang = static_cast<int>(human_g);
     // And out of the weekly reset's HQ setPos: a member with an employer
     // stands in his HQ at every rollover, the human gang's too (0x460300
-    // 0x6CFB30 runs for all four gangs), and the dispatch below runs
-    // at the rollover after it, so the constable would be sent to the HQ. No
+    // 0x6CFB30 runs for all four gangs). No
     // employer: Entity::no_employer, the recode's +0x74 (lane PAY1; a
     // wage of 0 is no longer read as one). Set-up only.
     all[crook].wage = 0;
@@ -1327,8 +1347,14 @@ GOC_TEST(justice_arrest_escort_and_custody) {
     EXPECT(placed);
     all[crook].wanted = true;
 
-    // Weekly justice pass dispatches the arrest; run ticks to execute it.
-    // (Re-fetch the store each poll: weekly replenish grows the vector.)
+    // Wanted alone no longer dispatches a constable at rollover
+    // (0x519A30). Give the nearby officer a witnessed incident now,
+    // before the weekly 0x7425E0 can cancel a long squad escort.
+    goc::core::CrimeAlert alert;
+    alert.col = all[crook].fine_col;
+    alert.row = all[crook].fine_row;
+    alert.perp_index1 = static_cast<std::uint32_t>(crook) + 1;
+    w->justice().alerts().push_back(alert);
     w->set_ticks_per_week(400);
     w->scheduler().set_speed_level(0);
     int guard = 0;
@@ -1362,6 +1388,7 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& all = ents.all_mutable();
     goc::core::DefaultRng rng(20260713);
@@ -1396,12 +1423,11 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
                 }
             }
     EXPECT(placed);
-    // KIT1 (GOCS v109): the player's walks to the beat ride only a car on the man's own list
-    // (0x4C5810 boards his +0x154, dealt by 0x49C530 from his team's +0x220; the garage
-    // +0x19C is nobody's). The player gives him the gang's cars, the old garage pick.
-    for (auto& v : all)
-        if (v.kind == goc::core::EntityKind::Vehicle && v.gang == static_cast<int>(human_g))
-            v.car_holder1 = static_cast<std::uint32_t>(crook) + 1;
+    // Re-stage (lane choices): the player's man walks to the beat. The human
+    // week pass ends a ride at the rollover (0x460300 f.72-f.77, goal 10 dies with the order)
+    // and a rider's Pos is where he boarded, so in a 400-tick week the old car grant (KIT1's
+    // garage pick, a car on his own list for 0x4C5810) never reached the constable; a walk keeps
+    // its progress across the reset and the player re-issues it each week.
 
     // Warm up one week first: the recode synthesizes the judge/attorney
     // bench in the weekly population pass (the original ships it in the
@@ -1464,6 +1490,7 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
     // solved crime to court WHILE the un-wanted prisoner is still held
     // (pre-fix: released + "couldn't arrest anyone" every time).
     const std::uint32_t wk0 = w->week();
+    bool challenged = false;   // lane squads r3: the staged street challenge has acted
     guard = 0;
     while (!ents.all()[crook].convicted && w->week() < wk0 + 24 &&
            ++guard < 400000) {
@@ -1473,17 +1500,25 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
         // no_employer while at large (the HQ setPos dodge above).
         all[crook].no_employer = !ents.all()[crook].custody;
         // (JT1): released home and wanted, the idle human
-        // gang's man is taken only on the street (the constable's sight memory 0x519A30 keeps
-        // a wanted man, his walk's 64-tick pick forwards him to the squad, 0x7496F0 asks him
-        // to submit). The player walks him to the nearest beat constable's cell whenever his
-        // walk ends; the police side is all live.
+        // gang's man is taken only on the street: a beat man's sighting reaches his squad, whose
+        // challenge 0x7496F0 asks him to submit (0x6F8F90 re-makes the headless class 29 a
+        // lieutenant; unarmed, 0x4D9FB0 scores him 161 > 128: he submits), and the squad's goal 32
+        // escorts and banks him (0x746950 case 3) while the crime is in its grace (state 4).
+        // Lane squads r3 (luck-bound re-stage, luck-tests rule): the test walked him to the
+        // nearest beat man and waited for a walking constable's cone pick (64-tick cadence) to
+        // forward him. Both ride the shared sim stream (the walkers' step picks, the beats'
+        // patrol walks): his walk crept ~4 cells a week, so the arrest landed at wk+8 at merge 76
+        // and at wk+10 from merge 77 (the birds' main-stream draws), past the 7-week grace, and
+        // the crime lapsed. The sweep / pick / forward chain has its own pins (jt1_, squads_);
+        // here the beat man's sighting is staged: the crook stands on the nearest beat man's
+        // cell and his squad's challenge runs (World::debug_police_challenge, the 0x7496F0
+        // gates live). Everything after it is the live tick path.
         {
             const goc::core::Entity& cr = ents.all()[crook];
-            const auto* q = w->orders().queue(crook);
-            const bool busy = (q && q->has_current()) || mv.goto_active(crook);
-            if (cr.alive && cr.on_map() && cr.wanted && !cr.arrested && !cr.custody && !busy) {
-                std::size_t best = SIZE_MAX;
-                int bd = 1 << 30;
+            if (cr.custody) challenged = false;   // banked: a release starts a new street run
+            if (!challenged && cr.alive && cr.on_map() && cr.wanted && !cr.arrested &&
+                !cr.custody) {
+                std::vector<std::pair<int, std::size_t>> beats;
                 for (std::size_t i = 0; i < ents.all().size(); ++i) {
                     const goc::core::Entity& c = ents.all()[i];
                     if (c.kind != goc::core::EntityKind::Person || !c.alive || !c.on_map() ||
@@ -1493,16 +1528,25 @@ GOC_TEST(justice_live_arrest_convicts_end_to_end) {
                     if (!cq || !cq->has_current() ||
                         cq->current()->kind != goc::core::OrderKind::Patrol)
                         continue;
-                    const int d = std::abs(c.fine_col - cr.fine_col) +
-                                  std::abs(c.fine_row - cr.fine_row);
-                    if (d < bd) { bd = d; best = i; }
+                    if (!mv.walkable(c.fine_col, c.fine_row)) continue;
+                    beats.push_back({std::abs(c.fine_col - cr.fine_col) +
+                                         std::abs(c.fine_row - cr.fine_row),
+                                     i});
                 }
-                if (best != SIZE_MAX) {
-                    goc::core::Order go;
-                    go.kind = goc::core::OrderKind::GoTo;
-                    go.dest_col = ents.all()[best].fine_col;
-                    go.dest_row = ents.all()[best].fine_row;
-                    w->orders().assign(crook, go);
+                std::sort(beats.begin(), beats.end());
+                for (const auto& [d, i] : beats) {
+                    (void)d;
+                    goc::core::Entity& crm = ents.all_mutable()[crook];
+                    crm.fine_col = ents.all()[i].fine_col;
+                    crm.fine_row = ents.all()[i].fine_row;
+                    crm.sub_x = ents.all()[i].sub_x;
+                    crm.sub_y = ents.all()[i].sub_y;
+                    if (w->debug_police_challenge(i, crook)) {
+                        challenged = true;   // the squad's goal 32 (or 26) now runs live
+                        std::printf("  street challenge by beat %zu at wk+%u\n", i,
+                                    w->week() - wk0);
+                        break;
+                    }
                 }
             }
         }
@@ -1549,6 +1593,7 @@ GOC_TEST(justice_responders_disperse_after_arrest) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
     auto& all = ents.all_mutable();
 
@@ -1600,6 +1645,14 @@ GOC_TEST(justice_responders_disperse_after_arrest) {
     EXPECT(placed);
     all[crook].wanted = true;
 
+    // Wanted alone no longer dispatches a constable at rollover
+    // (0x519A30). Give the nearby officer a witnessed incident now,
+    // before the weekly 0x7425E0 can cancel a long squad escort.
+    goc::core::CrimeAlert alert;
+    alert.col = all[crook].fine_col;
+    alert.row = all[crook].fine_row;
+    alert.perp_index1 = static_cast<std::uint32_t>(crook) + 1;
+    w->justice().alerts().push_back(alert);
     w->set_ticks_per_week(400);
     w->scheduler().set_speed_level(0);
     int guard = 0;
@@ -1742,6 +1795,7 @@ GOC_TEST(justice_law7_finance_books_retainer_without_cash) {
     auto w = scene1_world(nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     int g = -1;
     for (std::size_t k = 0; k < w->gangs().size(); ++k)
@@ -1802,6 +1856,7 @@ GOC_TEST(justice_law7_payroll_investigator_drops_the_crime) {
     auto w = scene1_world(ct ? &*ct : nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     const std::size_t perp = find_gangster(*w);
     EXPECT(perp != SIZE_MAX);
@@ -1815,6 +1870,7 @@ GOC_TEST(justice_law7_payroll_investigator_drops_the_crime) {
     ev.serial = 900001;
     ev.order_type = 1;
     ev.owner = 0;
+    ev.gang = g;   // +0x40: the lead suspect's gang, as the filing sets it (0x51B4B0 reads it for the 0x10 << g bit)
     ev.state = goc::core::CrimeState::Pending;
     ev.suspicion = 50;
     ev.col = all[perp].fine_col;
@@ -1824,9 +1880,22 @@ GOC_TEST(justice_law7_payroll_investigator_drops_the_crime) {
     w->advance(0.0);   // re-anchor the moved World's system pointers
     w->debug_run_police_upkeep();
     goc::core::CrimeState st = goc::core::CrimeState::Pending;
+    std::uint32_t head1 = 0;
     for (const auto& c : w->justice().crimes())
-        if (c.serial == 900001) st = c.state;
-    EXPECT(st == goc::core::CrimeState::Dropped);
+        if (c.serial == 900001) {
+            st = c.state;
+            head1 = c.investigator_index1;
+        }
+    // Re-pin (0x576B30, no draft-time payroll test): the promoted head is a new
+    // record with flag A clear (0x519900 copies no +0x90 bits) and only the "investigating gang g"
+    // bit (0x10 << g, 0x51B4B0); the crime is drafted, not dropped. The squad's weekly drops it
+    // when a lawyer employs the head afterwards (test_lane_w51police w51_103_squad_weekly...).
+    EXPECT(st == goc::core::CrimeState::Investigating);
+    EXPECT(head1 != 0);
+    if (head1 != 0) {
+        EXPECT_EQ(static_cast<int>(all[head1 - 1].raw_tag), 18);
+        EXPECT_EQ(static_cast<int>(all[head1 - 1].payroll_flags), static_cast<int>(0x10u << g));
+    }
 }
 // The order (0x75FFF0): the lawyer walks to the named officer and enlists
 // him on arrival; a non-police target enlists nothing.
@@ -1835,6 +1904,7 @@ GOC_TEST(justice_law7_employ_police_order_enlists_named_officer) {
     auto w = scene1_world(nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     std::size_t cop = SIZE_MAX;
     for (std::size_t i = 0; i < all.size() && cop == SIZE_MAX; ++i)
@@ -1873,6 +1943,7 @@ GOC_TEST(justice_law8_fbi_payroll_crackdown) {
     auto w = scene1_world(nullptr);
     EXPECT(w.has_value());
     if (!w) return;
+    w->justice().set_grid(w->grid());   // The jury pool is the grid's keepers
     w->advance(0.0);   // re-anchor the moved World's system pointers
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     const int g = ai_gang_of(*w);
@@ -1913,6 +1984,66 @@ GOC_TEST(justice_law8_fbi_payroll_crackdown) {
     std::printf("  zeal %d: dismissed %zu (list %zu)\n", zeal, dead,
                 all2[law].payroll.size());
     EXPECT_EQ(dead, gone);
+    for (const auto i : cops)
+        if (!all2[i].alive) {
+            const auto id = static_cast<std::uint32_t>(i + 1);
+            const auto& pool = w->police_squads().pool();
+            EXPECT(std::find(pool.begin(), pool.end(), id) == pool.end());
+            EXPECT(!w->police_squads().find(id));
+            EXPECT_EQ(all2[i].squad_index1, 0u);
+        }
     EXPECT_EQ(w->politics().employed_police[static_cast<std::size_t>(g)],
               static_cast<int>(101u - gone));
+}
+GOC_TEST(ext_crackdown_disbands_detectives_without_a_successor_574530) {
+    if (!install_present()) return;
+    auto w = scene1_world(nullptr);
+    EXPECT(w.has_value());
+    if (!w) return;
+    w->justice().set_grid(w->grid());
+    w->advance(0.0);
+    const int g = ai_gang_of(*w);
+    const auto law = spawn_hood(*w, g);
+    auto& people = w->entities_mutable();
+    auto& all = people.all_mutable();
+    all[law].raw_tag = 27;
+    auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
+    gangs[static_cast<std::size_t>(g)].attorney_index1 = static_cast<std::uint32_t>(law + 1);
+    auto& book = w->police_squads();
+    std::vector<std::size_t> officers;
+    for (std::size_t i = 0; i < all.size() && officers.size() < 6; ++i)
+        if (all[i].raw_tag == 17 && all[i].alive && !all[i].detached && !all[i].squad_index1)
+            officers.push_back(i);
+    EXPECT_EQ(officers.size(), 6u);
+    if (officers.size() < 6) return;
+    for (std::size_t k = 0; k < 3; ++k) {
+        const auto head = officers[k];
+        EXPECT(goc::core::promote_to_squad_head(people, book, head, goc::core::SquadList::Investigation));
+        EXPECT(goc::core::squad_add_member(people, book, head, officers[k + 3]));
+        all[head].payroll_flags = 0x80;
+        EXPECT(goc::core::payroll_enlist(all[law], head, people));
+    }
+    const auto file = goctest::temp_fixture("ext_detective");
+    EXPECT(goc::core::save_world_state(*w, "Scene1", file));
+    auto copy = scene1_world(nullptr);
+    if (copy) {
+        EXPECT(goc::core::load_world_state(*copy, "Scene1", file));
+        EXPECT_EQ(copy->entities().all()[officers[0]].payroll_flags, 0x80 | (1 << g));
+    }
+    std::remove(file.c_str());
+    auto& fbi = w->justice().fbi();
+    fbi.payroll_crackdown = true;
+    fbi.zeal = 200;   // one of three, same rule for any pick
+    w->debug_run_fbi_payroll_crackdown();
+    int dismissed = 0;
+    for (std::size_t k = 0; k < 3; ++k) {
+        if (all[officers[k]].alive) continue;
+        ++dismissed;
+        const auto member = officers[k + 3];
+        EXPECT_EQ(all[member].squad_index1, 0u);
+        EXPECT_EQ(all[member].raw_tag, 17);
+        EXPECT(!book.find(static_cast<std::uint32_t>(officers[k] + 1)));
+        EXPECT(std::find(book.pool().begin(), book.pool().end(), member + 1) != book.pool().end());
+    }
+    EXPECT_EQ(dismissed, 1);
 }

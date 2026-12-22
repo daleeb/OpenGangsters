@@ -1,4 +1,4 @@
-// RESAVE-13 (2026-12-05, the OpenGangsters 1.3 release blocker): a 1.2 (GOCS v108) scenario game
+// (2026-12-05, the OpenGangsters 1.3 release blocker): a 1.2 (GOCS v108) scenario game
 // continued in 1.3 wrote saves 1.3 refused (savecompat runs L13_resave / L13_resave2: Continue
 // on the v161 re-save of a 1.2 Scene1 game loaded nothing, `entity count saved 3473 vs live
 // 3467`). Two store shapes the reload could not rebuild:
@@ -209,4 +209,131 @@ GOC_TEST(resave13_corpse_walker_rides_the_save) {
     }
     std::error_code ec;
     fs::remove(file, ec);
+}
+
+// migration: a 1.2 game's shops were installed without the block-centre reveal
+// (0x525710 @0x5260EA, landed after 1.2), so their centres stay unknown and can never be
+// bought for an illegal Set Up. A pre-v161 file replays the reveal for every hosted master at
+// load; a current file keeps its saved bits as they are.
+GOC_TEST(buy_centre_pre_v161_load_reveals_hosted_block_centres) {
+    const std::string file = goctest::temp_fixture("goc_buyctr_mig");
+    std::uint32_t ci = UINT32_MAX;
+    int g = -1;
+    {
+        ResaveRig r("goc_buyctr_a");
+        if (!r.ok) { std::printf("  (no install - skip)\n"); return; }
+        EXPECT(r.session->start_pick("Scene1", 1, 0, "L. T").started);
+        auto& grid = const_cast<goc::core::CityGrid&>(*r.world.grid());
+        const auto& cells = grid.cells();
+        for (const goc::core::Cell& c : cells) {
+            if (c.type < 1 || c.type > 10 || c.master_col != 0xFFFF || c.master_row != 0xFFFF ||
+                c.runner_gang < 0 || c.runner_gang > 3)
+                continue;
+            const std::uint32_t cc = c.fine_col - c.fine_col % 5u + 2u;
+            const std::uint32_t cr = c.fine_row - c.fine_row % 5u + 2u;
+            const goc::core::Cell* ctr = grid.at(cc, cr);
+            if (!ctr || ctr->type < 1 || ctr->type > 10 || ctr->master_col != 0xFFFF ||
+                ctr->master_row != 0xFFFF || (cc == c.fine_col && cr == c.fine_row))
+                continue;
+            ci = static_cast<std::uint32_t>(ctr - cells.data());
+            g = c.runner_gang;
+            break;
+        }
+        EXPECT(ci != UINT32_MAX);
+        if (ci == UINT32_MAX) return;
+        // The 1.2 shape: the host's bit is missing on its block's centre.
+        grid.cells_mutable()[ci].known_mask &=
+            static_cast<std::uint8_t>(~(1u << static_cast<unsigned>(g)));
+        EXPECT(goc::core::save_world_state(r.world, "Scene1", file));
+    }
+    const auto centre_known = [&](const World& w) {
+        return w.grid() && w.grid()->cells()[ci].known_to(g);
+    };
+    {
+        ResaveRig r("goc_buyctr_b");   // a current file: the saved bits stand
+        EXPECT(r.session->start_save(file, 1, 0, "L. T").started);
+        EXPECT(!centre_known(r.world));
+    }
+    EXPECT(restamp(file, 108));
+    {
+        ResaveRig r("goc_buyctr_c");   // 1.2's file: the reveal is replayed
+        const auto res = r.session->start_save(file, 1, 0, "L. T");
+        EXPECT(res.started);
+        if (!res.started) return;
+        EXPECT(centre_known(r.world));
+    }
+}
+
+// Removed the heads of both traffic lists after 1.3. Scene1
+// lost 39 vehicles, then gained 40 police cars at v267. These two
+// cohorts must be reconstructed independently, even on the second load.
+GOC_TEST(resave14_full_scenario_traffic_is_independent_of_the_garage_rule) {
+    ResaveRig r("resave14_scenario");
+    if (!r.ok) { std::printf("  (no install - skip)\n"); return; }
+    const auto old = goctest::temp_fixture("resave14_old");
+    const auto current = goctest::temp_fixture("resave14_current");
+    for (const std::uint32_t version : {108u, 161u}) {
+        r.world.set_scenario_boot_stamp(version);
+        EXPECT(r.session->start_pick("Scene1", 1, 0, "L. T").started);
+        const auto trimmed = r.world.entities().size();
+        r.world.set_scenario_boot_stamp(version, true);
+        EXPECT(r.session->start_pick("Scene1", 1, 0, "L. T").started);
+        const auto count = r.world.entities().size();
+        EXPECT_EQ(count, trimmed + 39u);
+        EXPECT(goc::core::save_world_state(r.world, "Scene1", old));
+        EXPECT(restamp(old, version));
+        const auto a = r.session->start_save(old, 1, 0, "L. T");
+        EXPECT(a.started);
+        if (!a.started) return;
+        EXPECT_EQ(r.world.entities().size(), count);
+        EXPECT(goc::core::save_world_state(r.world, "Scene1", current));
+        goc::core::SaveGenIdentity gi;
+        EXPECT(goc::core::peek_generation_identity(current, &gi));
+        EXPECT(gi.full_traffic);
+        EXPECT_EQ(gi.garage_staged, version == 108u);
+        goc::core::SaveView sv{};
+        EXPECT(r.session->reload_from_save(current, sv));
+        EXPECT_EQ(r.world.entities().size(), count);
+        EXPECT(r.session->start_pick("Scene1", 1, 0, "L. T").started);
+        EXPECT(goc::core::save_world_state(r.world, "Scene1", current));
+        EXPECT(goc::core::peek_generation_identity(current, &gi));
+        EXPECT(!gi.full_traffic && !gi.garage_staged && !gi.generator_stamp);
+    }
+    std::error_code ec;
+    fs::remove(old, ec);
+    fs::remove(current, ec);
+}
+
+GOC_TEST(resave14_new_city_keeps_the_original_generator_across_two_reloads) {
+    ResaveRig r("resave14_generator");
+    if (!r.ok) { std::printf("  (no install - skip)\n"); return; }
+    const auto current = goctest::temp_fixture("resave14_city");
+    goc::core::SaveGenIdentity recipe;
+    for (const auto version : {161u, 299u, 300u}) {
+        recipe.version = version;
+        EXPECT(r.session->generate_scene(7, 1, 1, "A. Vaccaro", &recipe));
+        const auto count = r.world.entities().size();
+        const auto name = r.world.gangs().at(0).name;
+        const auto cash = r.world.gangs().at(0).cash;
+        for (int i = 0; i < 2; ++i) {
+            EXPECT(goc::core::save_world_state(r.world, r.session->scene_name, current));
+            goc::core::SaveGenIdentity gi;
+            EXPECT(goc::core::peek_generation_identity(current, &gi));
+            EXPECT_EQ(gi.version, goc::core::current_save_version());
+            EXPECT_EQ(gi.generator_stamp, version);
+            EXPECT(!gi.full_traffic);
+            const auto a = r.session->start_save(current, 2, 2, "Other");
+            EXPECT(a.started);
+            if (!a.started) return;
+            EXPECT_EQ(r.world.entities().size(), count);
+            EXPECT(r.world.gangs().at(0).name == name);
+            EXPECT_EQ(r.world.gangs().at(0).cash, cash);
+        }
+    }
+    EXPECT(r.session->generate_scene(7, 1, 1, "Other"));
+    EXPECT(goc::core::save_world_state(r.world, r.session->scene_name, current));
+    EXPECT(goc::core::peek_generation_identity(current, &recipe));
+    EXPECT(!recipe.generator_stamp);
+    std::error_code ec;
+    fs::remove(current, ec);
 }

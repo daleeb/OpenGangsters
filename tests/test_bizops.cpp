@@ -4,6 +4,7 @@
 // goodwill, AdjustProtection level stamping, and the block-sweep collection
 // with backlog.
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -13,6 +14,7 @@
 
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -94,6 +96,129 @@ bool run_order_watch_fail(goc::core::World& w, std::size_t ent,
 
 }  // namespace
 
+// 0x4CC470 writes +150. Only the later 0x48E140 weekly
+// (@0x48F0D6-FF) unlinks the buyer and appends him to the managers.
+GOC_TEST(ext_buy_post_keeps_the_active_roster_until_rollover) {
+    if (!install_present()) return;
+    auto w = scene1();
+    EXPECT(w.has_value());
+    if (!w) return;
+    auto& all = w->entities_mutable().all_mutable();
+    for (std::size_t g = 0; g < w->gangs().size() && g < 4; ++g) {
+        const auto before = w->debug_hq_move_roster(g);
+        for (const auto i : before) {
+            auto& man = all[i];
+            if (man.raw_tag != 28 || man.post_cleared || man.buy_posted) continue;
+            const auto snapshot = w->debug_gang_snapshot_6d93b0(g);
+            man.buy_posted = true;
+            EXPECT(w->debug_hq_move_roster(g) == before);
+            EXPECT(w->debug_gang_snapshot_6d93b0(g) == snapshot);
+            return;
+        }
+    }
+    EXPECT(false);
+}
+
+// 0x49B700: the members report in +0x1C0 order. Two buyers
+// arrive at the same warehouse. Only the first report can install a man.
+GOC_TEST(ext_buy_member_order_49B700) {
+    if (!install_present()) return;
+    auto w = scene1();
+    EXPECT(w.has_value());
+    if (!w || !w->grid()) return;
+    w->advance(0.0);
+    auto& all = w->entities_mutable().all_mutable();
+    std::vector<std::size_t> team;
+    for (std::size_t i = 0; i < all.size() && team.size() < 3; ++i) {
+        const auto& man = all[i];
+        if (man.kind == goc::core::EntityKind::Person && man.alive && man.raw_tag == 29 &&
+            man.gang >= 0 && man.gang < 4 &&
+            (team.empty() || all[team.front()].gang == man.gang)) team.push_back(i);
+    }
+    EXPECT_EQ(team.size(), 3u);
+    if (team.size() != 3) return;
+    const goc::core::Cell* site = nullptr;
+    for (const auto& cell : w->grid()->cells())
+        if (cell.type == 6 && cell.runner_gang < 0 && cell.master_col == 0xffff &&
+            cell.master_row == 0xffff && !cell.vacant) {
+            site = &cell;
+            break;
+        }
+    EXPECT(site != nullptr);
+    if (!site) return;
+    const auto g = static_cast<std::size_t>(all[team[0]].gang);
+    w->debug_set_gang_cash(g, 50000);
+    all[team[2]].raw_tag = 31;
+    for (std::size_t k = 0; k < 2; ++k) {
+        auto& man = all[team[k]];
+        man.raw_tag = 28;
+        man.crew_leader_index1 = static_cast<std::uint32_t>(team[2] + 1);
+        man.team_head_seq = static_cast<std::uint32_t>(2 - k);
+        goc::core::Order buy;
+        buy.kind = goc::core::OrderKind::BuyPremises;
+        buy.dest_col = site->fine_col;
+        buy.dest_row = site->fine_row;
+        buy.money = 100;
+        buy.flags = goc::core::kOrderReport | goc::core::kOrderDone;
+        buy.set_phase(4);
+        w->orders().clear(team[k]);
+        w->orders().assign(team[k], buy);
+    }
+    w->debug_settle_week_buys();
+    EXPECT_EQ(site->runner_entity, static_cast<std::uint32_t>(team[1] + 1));
+    EXPECT_EQ(w->gangs()[g].cash, 49900);
+}
+
+GOC_TEST(ext_buy_first_teams_member_reports_before_head_and_other_teams) {
+    if (!install_present()) return;
+    auto w = scene1();
+    EXPECT(w.has_value());
+    if (!w || !w->grid()) return;
+    w->advance(0.0);
+    auto& all = w->entities_mutable().all_mutable();
+    std::vector<std::size_t> team;
+    for (std::size_t i = 0; i < all.size() && team.size() < 4; ++i) {
+        const auto& man = all[i];
+        if (man.kind == goc::core::EntityKind::Person && man.alive && man.raw_tag == 29 &&
+            man.gang >= 0 && man.gang < 4 &&
+            (team.empty() || all[team.front()].gang == man.gang)) team.push_back(i);
+    }
+    EXPECT_EQ(team.size(), 4u);
+    if (team.size() != 4) return;
+    const goc::core::Cell* site = nullptr;
+    for (const auto& cell : w->grid()->cells())
+        if (cell.type == 6 && cell.runner_gang < 0 && cell.master_col == 0xffff &&
+            cell.master_row == 0xffff && !cell.vacant) {
+            site = &cell;
+            break;
+        }
+    EXPECT(site != nullptr);
+    if (!site) return;
+    const auto g = static_cast<std::size_t>(all[team[0]].gang);
+    w->debug_set_gang_cash(g, 50000);
+    // Entity order is A, B, B's buyer, A's buyer. A himself and both
+    // buyers claim the site. 0x49B700 puts A's buyer first.
+    for (std::size_t k = 0; k < 4; ++k) {
+        auto& man = all[team[k]];
+        man.raw_tag = k < 2 ? 31 : 28;
+        man.crew_leader_index1 = k < 2 ? 0u : static_cast<std::uint32_t>(team[3 - k] + 1);
+        man.team_head_seq = 1;
+        if (k == 1) continue;
+        goc::core::Order buy;
+        buy.kind = goc::core::OrderKind::BuyPremises;
+        buy.dest_col = site->fine_col;
+        buy.dest_row = site->fine_row;
+        buy.money = 100;
+        buy.flags = goc::core::kOrderReport | goc::core::kOrderDone;
+        buy.set_phase(4);
+        w->orders().clear(team[k]);
+        w->orders().assign(team[k], buy);
+    }
+    w->debug_settle_week_buys();
+    EXPECT_EQ(site->runner_entity, static_cast<std::uint32_t>(team[3] + 1));
+    EXPECT_EQ(w->gangs()[g].cash, 49900);
+}
+
 GOC_TEST(bizops_buy_run_and_setup) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = scene1();
@@ -144,13 +269,18 @@ GOC_TEST(bizops_buy_run_and_setup) {
         other = i;
         break;
     }
+    EXPECT(other != SIZE_MAX);
     if (other != SIZE_MAX) {
+        EXPECT(goctest::link_test_man(*w, other));
         EXPECT(park_near(*w, other, target->fine_col, target->fine_row));
         goc::core::Order run;
         run.kind = goc::core::OrderKind::RunBusiness;
         run.dest_col = target->fine_col;
         run.dest_row = target->fine_row;
         run_order(*w, other, run);
+        const auto* active = w->orders().queue(other)->current();
+        EXPECT(active && active->kind == goc::core::OrderKind::RunBusiness &&
+               active->phase() == 2 && (active->flags & goc::core::kOrderDone));
         // (lane ORD7): 0x4CC070 / 0x4CCEF0 never settle; the man stands posted at phase 2
         // until the rollover report (0x4C7DE0 case 2 / case 9) settles him.
         w->debug_settle_week_buys();
@@ -292,6 +422,7 @@ GOC_TEST(bizops_buy_settles_or_messages) {
         const bool failed = run_order_watch_fail(*w, thug, buy);
         EXPECT(!failed);
         // Posted until the rollover's report (0x4C7DE0 case 6).
+        EXPECT(all[thug].buy_posted);
         w->debug_settle_week_buys();
         EXPECT_EQ(static_cast<int>(kitchen->runner_gang), g);
         EXPECT(w->gangs()[gs].cash < cash0);   // the quote was charged
@@ -815,13 +946,37 @@ GOC_TEST(bizops_racket_attitude_drift_ladder) {
     light->occ_hostility[0] = 100;
     w->set_ticks_per_week(100);
     w->scheduler().set_speed_level(0);
+    // Lane GAPMISC r2: the spread reads each org's live +0x18 byte (World::newspaper_orgs, 0x5A2AB0
+    // on the org @0x6F0548) as it stands at the rollover's 0x660B70 walk.
+    std::vector<std::uint8_t> org_h0;
+    for (const auto& no : w->newspaper_orgs()) org_h0.push_back(no.hostility[0]);
     const std::uint32_t wk = w->week();
     while (w->week() == wk) w->advance(0.001);
     std::printf("  level-4 hostility 100 -> %d, level-1 100 -> %d\n",
                 static_cast<int>(harsh->occ_hostility[0]),
                 static_cast<int>(light->occ_hostility[0]));
-    EXPECT_EQ(static_cast<int>(harsh->occ_hostility[0]), 104);   // +10, then 0x4692D0 -6
-    EXPECT_EQ(static_cast<int>(light->occ_hostility[0]), 88);    // -8, then 0x4692D0 -4
+    // Lane GAPMISC re-pin (was 104 / 88): after the priests (city+0x04), 0x660B70 walks the
+    // newspaper orgs (city+0x44), whose weekly 0x6F0320 runs the same spread from each org's
+    // +0xCC with the org's own hostility: each org in list order whose office is within +/-50
+    // cells pulls the keeper by (org - h) / 10 again (Scene1: 98 / 91).
+    const auto press = [&](const goc::core::Cell* c, int h) {
+        const auto& orgs = w->reporters().orgs();
+        for (std::size_t oi = 0; oi < orgs.size() && oi < org_h0.size(); ++oi) {
+            const auto& o = orgs[oi];
+            // Scene1's four orgs are culled by this same rollover (0x660B70 @0x660D2E), AFTER
+            // their weekly: gone or not, each spread once.
+            if (o.office_col < 0) continue;
+            if (std::abs(static_cast<int>(c->fine_col) - o.office_col) > 50 ||
+                std::abs(static_cast<int>(c->fine_row) - o.office_row) > 50)
+                continue;
+            h += (static_cast<int>(org_h0[oi]) - h) / 10;
+        }
+        return h;
+    };
+    EXPECT_EQ(static_cast<int>(harsh->occ_hostility[0]), press(harsh, 104));   // +10, 0x4692D0 -6
+    EXPECT_EQ(static_cast<int>(light->occ_hostility[0]), press(light, 88));    // -8, 0x4692D0 -4
+    EXPECT_EQ(static_cast<int>(harsh->occ_hostility[0]), 98);
+    EXPECT_EQ(static_cast<int>(light->occ_hostility[0]), 91);
 }
 
 // Sack (panel widget 408, 0x686870): the stationed manager leaves the gang

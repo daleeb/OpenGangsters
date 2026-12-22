@@ -290,10 +290,11 @@ GOC_TEST(lw1_planning_save_round_trips_week_log) {
     fs::remove(tmp, ec);
 }
 
-// GH-BATCH3 #2 (player report): a dead man stays drawn on his cell until the
-// weekly sweep 0x660B70 (rollover step 22) deletes him; the iso
-// view draws a Person with !alive && !corpse_swept. A load marks every dead
-// man swept (CHOICE: corpse_swept is not saved, no bodies after a load).
+// GH-BATCH3 #2 (player report): a dead man stays drawn on his cell until he is deleted; the iso
+// view draws a Person with !alive && !corpse_swept. B (lane civilians r3)
+// re-pin: the weekly sweep 0x660B70 (step 22) only unlinks him (0x407DCE -> 0x523E30, a list
+// remove); World_cleanup_week 0x663A00 (step 34) ages him 0 -> 1 -> 2 and deletes him at the third
+// rollover. A GOCS v234 save keeps the body (was: no bodies after a load).
 GOC_TEST(gh3_corpse_stays_until_weekly_sweep) {
     goc::core::World w;
     if (!load_scene1(w)) {
@@ -312,7 +313,12 @@ GOC_TEST(gh3_corpse_stays_until_weekly_sweep) {
     EXPECT(!w.entities().all()[victim - 1].alive);
     EXPECT(!w.entities().all()[victim - 1].corpse_swept);   // still drawn
     w.debug_run_weekly_entity_sweep();
-    EXPECT(w.entities().all()[victim - 1].corpse_swept);    // gone at the sweep
+    EXPECT(!w.entities().all()[victim - 1].corpse_swept);   // 0x660B70 only unlinks
+    w.debug_week_cleanup_bodies();
+    w.debug_week_cleanup_bodies();
+    EXPECT(!w.entities().all()[victim - 1].corpse_swept);   // age 2
+    w.debug_week_cleanup_bodies();
+    EXPECT(w.entities().all()[victim - 1].corpse_swept);    // gone at the third 0x663A00
     const std::string tmp = goctest::temp_fixture("goc_gh3_corpse");
     goc::core::World w1;
     EXPECT(load_scene1(w1));
@@ -322,5 +328,5 @@ GOC_TEST(gh3_corpse_stays_until_weekly_sweep) {
     EXPECT(load_scene1(w2));
     EXPECT(goc::core::load_world_state(w2, "Scene1", tmp));
     EXPECT(!w2.entities().all()[victim - 1].alive);
-    EXPECT(w2.entities().all()[victim - 1].corpse_swept);
+    EXPECT(!w2.entities().all()[victim - 1].corpse_swept);   // v234: the body is saved
 }

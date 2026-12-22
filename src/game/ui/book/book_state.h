@@ -20,6 +20,7 @@
 
 #include "assets/spr/spr.h"
 #include "core/sim/gang.h"
+#include "core/sim/legal_node.h"
 #include "game/music_director.h"
 #include "game/ui/book/setup_picker.h"
 #include "game/ui/book_tables.h"
@@ -45,6 +46,7 @@ struct OptionsState {
     // +16952: the slot list's mode (1 = load list, 4 = save list).
     int slot_mode = 0;
     bool objectives = false;     // +17037 the Objectives popup is up
+    bool objectives_enter = false;   // 0x4A6060: type-14 +388
     // +16970..+16972: the Quit button (106/107/108) whose confirm is up —
     // lit until the dialog slot +5312 is gone again (0 = none).
     int quit_lit = 0;
@@ -66,6 +68,13 @@ struct OptionsState {
     CdPanel cd;
     // +17030: the Test SFX button lit (the Sound\Test.wav loop is live).
     bool test = false;
+    // The busy plate (+16929, SaveAndLoad.spr fr25 drawn instead of Accept / Reject)
+    // and its deferred file operation (+16952's steps 2 -> 3 -> load, 5 -> 6 -> save; the
+    // vault's update 0x5EC440 steps it, so the plate shows for two updates). `run` is
+    // the pending load / save. 0x703A20 (options_reset) clears all three. UI-only.
+    bool busy = false;
+    int step = 0;
+    std::function<void()> run;
 };
 
 // One Clipboard row. A person (ent), an organisation's caption
@@ -80,6 +89,7 @@ struct ClipRow {
     std::string first, sur;
     int ink = 0;        // game.pal index, 0 = the record's 87 (0x503880)
     bool tick = false;  // +11561, fr253
+    int keeper_col = -1, keeper_row = -1;   // list 25 / 55: class-15 occupier, no Entity
     bool mark = false;  // +11550, fr252: mode 3, a witness marked for this gang
 };
 // The retail Clipboard's state (game/ui/book/clipboard_panel.h).
@@ -100,6 +110,13 @@ struct ClipboardState {
     // dword_7B3B80): on at open (0x5FBB70), off on Return (0x5FAAF0), on
     // again at a press on the box, off when the Clipboard shuts (0x5FA720).
     bool focus = false;
+    // The edit's caret +296, blink deadline +312 / shown flag +316
+    // (0x5FADD0 L59, 0x5FA5A0, 0x5FAAF0) and the press latch
+    // (+148 == 9 while the left button stays down after a press on the box).
+    std::size_t caret = 0;
+    std::uint32_t blink_ms = 500;
+    bool caret_on = false;
+    bool search_held = false;
     int armed_kind = -1;                       // order the columns were built for
     int armed_class = 0;                       // U9.3: and Recruit's class (0x5BB160)
     // 0x406EE7's mask from an Accountant report (721 Police on Payroll).
@@ -111,6 +128,10 @@ struct BookState {
     bool open = false;
     bool news = false;           // newspaper page (mode 11) is up
     bool saveload = false;       // save&load spread (mode 13) is up
+    // GAPBOOK (UNSETTLED 0x753110): setMode 0x414BA0 case 13 (@0x4161C2-@0x4161D3) closes every
+    // building window (type 10) through 0x753110 on the way into the Save & Load page; the
+    // frame driver spends this flag on the business popup.
+    bool close_building_windows = false;
     int news_tab = 0;            // 0 = front page, 1..6 = sections
     // The per-section sub-page index (mgmt+0x3B90.., widgets
     // 108 prev / 109 next); clamped to the section's pages at draw.
@@ -130,8 +151,9 @@ struct BookState {
     // The setMode page pair (0x414BA0 +276/+280; ui/book_tables.h).
     BookLeft left_mode = BookLeft::Gang;
     BookRight right_mode = BookRight::Map;
-    // setMode previous-page stash (0x414BA0 +284/+288): only updated
-    // from non-map modes; Restore (1) = the "restore previous" token.
+    // setMode previous-page stash (0x414BA0 +284/+288); Restore (1) = the "restore previous"
+    // token. +288 (prev_right) takes the old right page on EVERY right change (@0x416219);
+    // +284 (prev_left) skips old 2 / 4 and unchanged pages (0x414BA0).
     BookLeft prev_left = BookLeft::Gang;
     BookRight prev_right = BookRight::Map;
     // Lawyer reports: the open report +5324 (-1 none,
@@ -141,20 +163,56 @@ struct BookState {
     int law_type = 0;
     int law_idx = 0;
     int law_person = 0;
+    // The Legal Proceedings list (panel+15032 / +15036) and its current node
+    // (+15040). Built at the book's entry (0x5FD8A0 -> 0x6C9640 -> 0x6C6D00); the position
+    // survives a report close / reopen (0x5E8D70 psL273-L276, 0x6C7A90 case 4 leave it).
+    std::vector<core::LegalNode> law_nodes;
+    int law_node = 0;
+    // Map part (0x6C81D0 -> panel+0x2DF8 = +11768, the map's selection plane): the
+    // current node's merged-cell bitmap, one byte per fine cell (empty = none); the node the
+    // map was last centred for (-1: re-run on the next render; 0x5E8D70's 723 press and the
+    // snapshot reset it).
+    std::vector<std::uint8_t> law_hl;
+    // Last Week's Orders' map part. 0x4ADB50 -> 0x6C8710 puts the node's order
+    // copy into the selection plane (0x6C8EA0: the area, order+0x24; a cell order's one cell);
+    // `rep_map_key` is the result-log index the plane was built for (-1: none, -2: no node).
+    // UI-only, never saved.
+    std::vector<std::uint8_t> rep_hl;
+    int rep_map_key = -1;
+    int law_map_node = -1;
+    std::uint32_t law_map_serial = 0;
     // The lawyer's Orders column (+5218), its open job card (+5336: 0
     // Bribe Officials, 1 Employ Police, 2 Go Straight, 3 Run for Office, -1 none)
     // and the Bribe card's pick (0-3 the officials, -1 none; ent = the Clipboard
     // row's person, SIZE_MAX for a caption).
     bool law_orders = false;
     int law_order = -1;
+    // gapai: the Launch campaign card's quote (0x5B1D70 case 0x1C: +12612 := 0x6C6C60() at the
+    // card open), shown as "Cost $%i" on the fourth line. UI-only, never saved.
+    int law_cost = 0;
     int law_pick = -1;
     std::size_t law_pick_ent = SIZE_MAX;
     std::string lawyer_status;   // lawyer page feedback line
     // The diplomacy tabs (+17076 gang row, +17756 snitch, +17664 list), the
     // snitch's open offer (a gang row, -1 none), the highlighted name.
     int dip_gang = 0;
+    bool dip_unattached = false;   // Tab 713 (+17076 == 4) is the selected tab
     int dip_snitch = -1;
-    int dip_offer = -1;
+    // / (0x74E8D0 values at every session start; 0x751230 / 0x751370 / 0x751820):
+    // tab k = the k-th unspent city snitch (book+17744 table as entity index + 1, 0 none; states
+    // +17704..17706: 0 live, 2 spent / not yet filled, the selected tab draws 1), the gang card
+    // (+17080) hidden while a snitch is selected, the five info toggles +17736..17740 (persist
+    // across purchases and weeks, cleared only at session start), the offer (+17764 price, +17768
+    // clip, +17760 Accept state 0 / 1 pressed / 2 dead) and its unwrapped speech.
+    std::array<std::uint32_t, 3> dip_tab_spy{};
+    std::array<std::uint8_t, 3> dip_tab_state{2, 2, 2};
+    bool dip_card_shown = true;
+    std::array<bool, 5> dip_toggle{};
+    int dip_price = 0;
+    bool dip_clip = false;
+    std::uint8_t dip_accept = 2;
+    int dip_latch = 0;           // the pressed Accept (+17112): 116 while held
+    std::string dip_text;        // 0x751370's Source (wrapped at draw: 0x6A3910 over the record width)
     // True = the map is up in place of the person cards (+17664).
     bool dip_list = false;
     int dip_card = -1;        // selected card +17660 (with slot +32 set)
@@ -164,7 +222,6 @@ struct BookState {
     int dip_list_scroll = 0;  // +11580 on this page
     std::function<void(std::size_t)> dip_list_target;   // 0x7511C0, set by the page
     std::size_t dip_row = SIZE_MAX;
-    std::string diplo_status;    // diplomacy page feedback line
     // Graphs page state: selected series (0..6 = the retail
     // seven), the line/bar toggle, the Your/All Data scope.
     int graph_series = 0;
@@ -178,9 +235,27 @@ struct BookState {
     // clip (the selected slot's +48) and its value +16696.
     int hood_key = 0;
     int hood_sel = -1;
-    // The +14072 initial value was not read in the pass; the hood
-    // tab (the bulk of the market) is the recode's documented default.
-    int pers_tab = 2;
+    // 0x5FC8F0 L67 resets +14072 to 0 (the ctor, the load / new-game paths and the
+    // week's re-created panel); the 724 press then re-picks via 0x418230.
+    int pers_tab = 0;
+    // GU27: the type the PERSONNEL cards were last filled for (0x601760 builds the four cards'
+    // person / text / face objects from list[+14072] at the fill). Fills: entering right 6
+    // (0x414BA0), the type tabs 743-745 (0x5E7E50), the arrows 231 / 232
+    // (0x5E8140), and the list rebuild 0x602230 (its +14084 dirty: the week's panel 0x5FC8F0
+    // L75 and the hire commands 15 / 16 / 26 / 47). 0x418230 changes +14072 and asks
+    // setMode(0, 6), which fills nothing while right 6 is already up: the old cards stay.
+    // -1 = the cards were filled for the tab byte (every fill writes -1); else the type the
+    // stale cards still show.
+    int pers_card_tab = -1;
+    // Carry r16 (GU27 snapshot lists): the three type lists +13840 / +13844 / +13848 (accountant / lawyer / hood) and
+    // their rebuild flag +14084. 0x602230 (run every frame by the book, 0x5FF5E0 L625) rebuilds them ONLY while the flag
+    // is set: 0x5FC8F0 L75 (the week's re-created panel: BookState reset) and the hire commands 0x680980 L162,
+    // 0x680E40 L184, 0x681460 L164 / L169, 0x681980 L180 / L184. The rebuild is a plain type split of the human's
+    // +0x27C list with no test of the man, so a man who dies or is arrested after the build stays
+    // on his card until the next one. Mutable: the readers rebuild on the first read after the flag is set
+    // (personnel_snapshot, hire_page.cpp). Entity indices; not saved.
+    mutable std::array<std::vector<std::size_t>, 3> pers_lists;
+    mutable bool pers_dirty = true;
     int pers_sel = -1;
     // RECRUIT-SORT (recode extra; the user's request of 2026-12-03 - retail's PERSONNEL hire list has no
     // attribute sort, only the three type tabs): the skill the list is sorted by (0..10 = kHpSkillNames, best
@@ -301,12 +376,22 @@ struct BookState {
     bool show_skills = false;    // team/attributes toggle: flips
                                  // the squad plate between the plan/team
                                  // list and the skills sheet
+    // GU28: retail keeps the toggle's MODE apart from the sheet. show_skills is the
+    // selected slot's sheet flag (rec +50, lit +5203 == 1); skills_mode is +17913, which
+    // only 'g' (0x5E5E70 case 103) writes and the panel ctor 0x5FC220 L48 zeroes. The
+    // roster tab 0x5EE200 and the page enter 0x600EF0 re-open the sheet from the mode;
+    // 0x417780(1) (the list back) closes it without touching the mode.
+    bool skills_mode = false;
     bool lmb = false;            // LMB held this frame (pressed faces)
     int order_pending = -1;      // OrderKind awaiting a map target (-1 none)
     bool target_staged = false;  // a map target has been picked
     // The City Plan press's message 22 (0x4ED9B0) empties the selection
     // plane but keeps the card's target; UI-only, never saved.
     bool sel_cleared = false;
+    // The level the area band was anchored in (map_zoom < kBookMapRoofLevel): the
+    // City Plan child applies its band per BLOCK (0x4ED4F0), the Rooftop per cell (0x755FF0).
+    // UI-only, never saved.
+    bool band_plan = false;
     // (8): the area pick (panel+0x2DF8, fine cells row-major), its kind,
     // and the live drag's cell span. `lt_area_on` = the 783 strip slot (mask 8):
     // a drag then toggles the card lieutenant's blocks (0x755FF0 arm). Arming
@@ -362,6 +447,11 @@ struct BookState {
     int biz_open_fc = -1, biz_open_fr = -1;
     int target_fc = 0, target_fr = 0;
     std::size_t target_victim = SIZE_MAX;   // person-target entity index
+    // (lane econ2): a Bribe row the recode keeps off the entity store - the
+    // keeper of the cell (target_fc, target_fr) or the newspaper org target_org (core::Order's
+    // kTargetKeeper / kTargetOrg); 0 = target_victim's entity row (or none).
+    std::uint8_t target_place = 0;
+    std::uint8_t target_org = 0;
     // The job-card options for the pending order —
     // the retail panel bytes +11701..+11704 (0x5B8DC0 packs them into
     // OrderTarget flags bits 1/2/9/8) + the people spinner (right-click
@@ -429,6 +519,11 @@ struct BookState {
     // Squad slot L[+40] (ids 121-129): the hood's sheet, or with a job
     // card up the preferred person (0x5B6900). Entity index, or SIZE_MAX.
     std::size_t team_sel = SIZE_MAX;
+    // GU24: each roster tab's own record (0x5FC220 L6: 8 x 0x214 at +324, ctor 0x601A70) keeps
+    // its squad row L[+40] (0 at the ctor; a row press 121-129 writes id - 121, 0x5E5E70
+    // with or without a job card). The zone-219 portrait (rec +1428) drags that row's
+    // man, drawn or not (0x58F810, 0x5E6C20). Indexed by roster slot.
+    std::array<int, 8> team_row{};
     std::size_t order_pref = SIZE_MAX;
     // The plan entry the duplicate-order box is asking about (0x5B9C00 +11844); the
     // dial leaves it out while the box is up (0x4917D0's return is dropped at the press).
@@ -439,18 +534,25 @@ struct BookState {
     // -1 none) and the report panels: Finances = the right-page ledger
     // (+14556), Tax Evasion (+14558), Audit (+14555). set_pages clears
     // them on leave (the 0x5207F0 close semantics).
+    // The Employed Police officer card (book +14559 = shown, 0x5207B0 /
+    // 0x51F1A0) and its +14088 block as 0x51F1A0 fills it: the officer (+14156), the name rows'
+    // state (+14148: hostility - 64 > fear toward the local gang), his node's fee (0x75D950)
+    // and the payroll total (0x75DA00), fixed at the show. SIZE_MAX = no card.
+    std::size_t pay_card = SIZE_MAX;
+    bool pay_card_hostile = false;
+    std::int32_t pay_card_fee = 0;
+    std::int32_t pay_card_total = 0;
     int acct_strip = kAcctStripReports;
     int acct_report = -1;
     bool acct_fin = false;
     bool acct_tax = false;
     bool acct_audit = false;
-    // The audited lieutenant (retail acct+0xF4): the Audit exec writes it
-    // when the accountant reaches the target's home building (0x4C0780
-    // step 2: `this[61] = order+0x1C`; settled). The
-    // recode's audit is the World::politics_audit levy reduction (no
-    // walk), so nothing in play writes this yet — the Audit panel is
-    // drawn over it when set (the --menu-page acctaudit view).
-    std::size_t acct_audit_l = SIZE_MAX;
+    // The Audit job card on the accountant page (729 -> +5336 = 24,
+    // 0x5B1D70 case 0x18) and its pick (+12644, staged by a Clipboard row in mode 2, 0x5B85F0;
+    // the "Select person" prompt 0x5B6FB0 clears it). UI-only, never saved. The audited man
+    // himself is the accountant's Entity::audit_target1 (+0xF4).
+    bool acct_card = false;
+    std::size_t acct_card_target = SIZE_MAX;
     // VM +477, the 729 item state as the last accountant-tab refresh left it
     // (0x6004C0 does not write it while the accountant is held).
     int acct_audit_state = 2;
@@ -483,12 +585,15 @@ struct BookConfirm {
     // successfully.", 0x703BC0), 9000 = one fr-4 button (the corrupt-save
     // variant). A one-button dialog's button dismisses (on_yes if set).
     int buttons = 4;
+    // The one-button box's press-latched face (0x4A6060: +389, the +1
+    // frame while the button is down over the latched id); the reply fires on the release.
+    bool held = false;
 };
 // The 0x4A5800 style-9003 plate ("Generating new city. Please wait....."): text only.
 inline constexpr int kConfirmNoButtons = 9003;
 
 // The setMode port (0x414BA0): Restore (1) = the restore-previous token;
-// the +284/+288 stash only updates from non-map modes; the lawyer page
+// the +288 right stash takes every previous right page (@0x416219); the lawyer page
 // insists on its right half (degrade guard); the graphs own the
 // spread. News / Save&Load ride the page bools the draw pass keys off.
 // Every switch clears the pending order target and tears down a pending
@@ -570,6 +675,7 @@ void rebuild_roster(BookState& st, const core::World& w);
 inline constexpr int kTipCardBtnId0 = 0x7A00, kTipRepTabId0 = 0x7B00;
 inline constexpr int kTipCurlBotId = 400, kTipCurlTopId = 0x7C00;
 inline constexpr int kTipSpineId0 = 709;
+inline constexpr int kTipBmId0 = 739;   // The bookmark clips' captions (rows 398..400)
 void tip_post(BookState& st, int id, int x, int y, std::string text, int style);
 int tip_step(BookState& st, int verb_id, int vx, int vy);
 

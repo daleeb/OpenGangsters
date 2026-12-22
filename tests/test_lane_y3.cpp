@@ -76,7 +76,7 @@ std::size_t y3_hood(const World& w, int g) {
 }
 
 // The S41 template: park the man beside the shop and run his Extort to its end.
-void y3_extort(World& w, std::size_t man, Cell& c) {
+void y3_extort(World& w, std::size_t man, Cell& c, bool booked = false) {
     auto* grid = const_cast<CityGrid*>(w.grid());
     auto& am = w.entities_mutable().all_mutable();
     bool parked = false;
@@ -97,7 +97,7 @@ void y3_extort(World& w, std::size_t man, Cell& c) {
                   static_cast<std::uint16_t>(grid->fine_height()));
     o.area.set(c.fine_col, c.fine_row);
     w.orders().clear(man);
-    w.orders().assign(man, o);
+    w.orders().assign(man, booked ? goc::core::booked_order(o) : o);
     for (int t = 0; t < 3000 && w.orders().queue(man)->has_current(); ++t) w.debug_run_ticks(1);
 }
 
@@ -242,6 +242,54 @@ GOC_TEST(y3_human_extort_marks_refusals_and_clears_on_a_win) {
     EXPECT_EQ(static_cast<int>(shops[2]->gang_nibbles), 0);
 }
 
+// Both posts (human 0x5B9C00 L136, AI 0x6D4690 L595/811) go through
+// 0x48F860 L83. 0x567220 copies the report bit. 0x4D0F90
+// /110-134 collects the keeper, but only 0x6D9CA0 lets
+// 0x6DE6D0 step his home nibble. Exercise the actual order
+// end, including a direct assignment without the bit on each side.
+GOC_TEST(y3_extort_booking_gates_the_extra_keeper_step_6D9CA0) {
+    if (!y3_install_present()) { std::puts("  (no install - skip)"); return; }
+    for (const bool human : {true, false}) {
+        for (const bool booked : {false, true}) {
+            World w;
+            EXPECT(y3_load(w));
+            if (!w.grid()) return;
+            int g = -1;
+            for (std::size_t i = 0; i < w.gangs().size() && i < 4; ++i)
+                if (w.gangs()[i].human == human && w.gangs()[i].active) {
+                    g = static_cast<int>(i);
+                    break;
+                }
+            EXPECT(g >= 0);
+            if (g < 0) return;
+            const auto man = y3_hood(w, g);
+            EXPECT(man != SIZE_MAX);
+            if (man == SIZE_MAX) return;
+            auto& cells = const_cast<CityGrid&>(*w.grid()).cells_mutable();
+            auto shop = std::find_if(cells.begin(), cells.end(),
+                                     [&](const Cell& c) { return y3_free_keeper_shop(w, c); });
+            EXPECT(shop != cells.end());
+            if (shop == cells.end()) return;
+            shop->occ_hostility[g] = 255;
+            shop->occ_fear[g] = 0;
+            shop->order_flags = 0;
+            goc::core::clear_gang_nibbles(*shop);
+            w.orders().clear_result_log();
+            y3_extort(w, man, *shop, booked);
+            EXPECT(!w.orders().queue(man)->has_current());
+            EXPECT_EQ(shop->order_flags & 4, 4);
+            // 0x4DD9C0 marks only the local command on refusal.
+            EXPECT_EQ(goc::core::gang_nibble(*shop, g), static_cast<int>(human) + static_cast<int>(booked));
+            const auto& log = w.orders().result_log();
+            const auto reports = std::count_if(log.begin(), log.end(), [&](const auto& r) {
+                return r.reporter_index1 == man + 1 && r.kind == goc::core::OrderKind::ExtortBusiness &&
+                       r.code == goc::core::kResultRefused;
+            });
+            EXPECT_EQ(reports, booked ? 1 : 0);
+        }
+    }
+}
+
 // 0x5AB500's four planes on a keeper's shop the human does not know, holds nor protects:
 // nibble 0 lights none; 1 lights Assault (+0x1BC) and Intimidate (+0x1CC) (`!= 0`); 2 lights
 // Smash / Torch / Bomb (+0xEC) and Kill (+0x31C) too (`== 2`). The bit goes on the master and
@@ -278,6 +326,25 @@ GOC_TEST(y3_planes_read_the_nibble) {
     const auto p1 = planes();
     goc::core::set_gang_nibble(*shop, human, 2);
     const auto p2 = planes();
+    // 0x5AB500,1700: a command host is tested and listed
+    // even when the shop itself is unknown.
+    bool command_tested = false;
+    for (std::size_t i = 0; i < w.entities().all().size(); ++i) {
+        const auto& cmd = w.entities().all()[i];
+        if (cmd.raw_tag != 31 || cmd.gang < 0 || cmd.gang >= 4 || cmd.gang == human) continue;
+        auto people = w.entities().all();
+        command_tested = true;
+        people[i].tip_marks = static_cast<std::uint8_t>(1u << human);
+        shop->runner_gang = static_cast<std::int8_t>(cmd.gang);
+        goc::core::set_gang_nibble(*shop, human, 0);
+        const auto sites = goc::game::build_setup_sites(*grid, people, human, nullptr, nullptr);
+        EXPECT(sites.assault.test(shop->fine_col, shop->fine_row));
+        EXPECT(std::find(sites.assault_men.begin(), sites.assault_men.end(), i) != sites.assault_men.end());
+        shop->runner_gang = -1;
+        goc::core::set_gang_nibble(*shop, human, 2);
+        break;
+    }
+    EXPECT(command_tested);
     std::printf("  shop (%u,%u) type %u kind %u: smash/assault/intimidate/kill n0 %d%d%d%d, "
                 "n1 %d%d%d%d, n2 %d%d%d%d\n",
                 shop->fine_col, shop->fine_row, shop->type, shop->biz_kind, p0[0], p0[1], p0[2],
@@ -323,7 +390,7 @@ GOC_TEST(y3_save_keeps_the_nibbles_v92) {
     if (!a) return;
     a->gang_nibbles = 0x0412;
     const std::size_t ai = grid->cell_index_of(*a);
-    const std::string path = (fs::temp_directory_path() / "y3_v92.gocs").string();
+    const std::string path = goctest::temp_fixture("y3_v92");
     EXPECT(goc::core::save_world_state(w, "Scene1", path));
     {
         World w2;

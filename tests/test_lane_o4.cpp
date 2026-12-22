@@ -183,6 +183,9 @@ std::optional<Held> o4_raid_the_boss(goc::core::World& w, bool police_crime = fa
     auto& all = w.entities_mutable().all_mutable();
     all[h.boss].weapon = 0;
     all[h.boss].squad.clear();
+    // Re-stage: 0x4F6ED0 flags the cell's occupants at the dispatch, not
+    // at the work; the boss stands on the cell from the dispatch here, so he is flagged then.
+    all[h.boss].wanted = true;
     if (police_crime) {
         goc::core::CrimeEvent c;
         c.serial = w.justice().next_serial();

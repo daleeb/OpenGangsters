@@ -641,9 +641,8 @@ GOC_TEST(fire_works_dressing_census) {
         if (ev.kind == K::Gawkers) n_gawk += ev.count;
     std::printf("  census: %zu events (gawkers %d)\n", dressing.size(), n_gawk);
     // Re-pin: 0x627700 forwards the base event to every footprint
-    // part, so a NON-tough part occupant DIES (0x43AB60 + vt+0x90) - it was
-    // evacuated; no Evacuate record is produced any more.
-    for (const auto& ev : dressing) EXPECT(ev.kind != K::Evacuate);
+    // part, so a NON-tough part occupant DIES (0x43AB60 + vt+0x90). 0x43AB60
+    // is the death-book record writer, not a flee: the evacuate record kind is gone.
     EXPECT(!all[soft].alive);                   // the soft hood dies
     EXPECT(all[tough].alive);                   // Stealth 255 rides it out
     EXPECT_EQ(count(tough, K::ToughReaction), 0);

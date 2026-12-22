@@ -130,6 +130,7 @@ bool person_die_drift(Entity& e, const CityGrid* grid, int walk_dx, int walk_dy,
     e.alive = false;
     e.burning = false;
     e.flee_from1 = 0;
+    e.flee_walk = false;
     (void)rng.next_u32();   // vt+0x80 head: rng(0x296) & 7, a flag bit the recode does not keep
     if (e.anim_set == 12) {
         e.action = 23;

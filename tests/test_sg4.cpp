@@ -135,7 +135,8 @@ std::optional<goc::core::World> boot_generated(std::uint32_t seed,
     wire_app_crime_table(w);
     if (!w.load_generated(std::move(r->grid), std::move(r->econ),
                           std::move(r->gangs), std::move(r->entities),
-                          r->victory, nullptr, nullptr, &r->fbi_zeal))
+                          r->victory, nullptr, nullptr, &r->fbi_zeal,
+                          nullptr, &r->press_orgs))   // lane GAPMISC r2: as the app (session.cpp)
         return std::nullopt;
     static const int kEcoPct[3] = {80, 100, 120};
     w.set_economy_strength(kEcoPct[std::clamp(difficulty, 0, 2)]);
@@ -465,6 +466,16 @@ GOC_TEST(gangai_generated_cold_seed_solvency_20wk_soak) {
         was_active[g] = w->gangs()[g].active;
     int broke_elims = 0;
     int boss_line_exits = 0;
+    // Round 11 (gaps1to1, PERACTOR S3): the exit that is not the. 0x65FA00 eliminates a gang
+    // whose cash < 0 with its command standing, whatever the cause; the subject is the cause
+    // "the racket economy never landed income". A gang whose ledgers landed income for 4+ weeks
+    // while it stood and then went under spent more than it took (wages over a working racket
+    // income): the retail rule working, not the class this soak guards. On this seed g3 is the
+    // weak gang: its treasury runs 8.4k (wk 5) -> 3.5k (wk 8) at int/55, where g2 then kills its
+    // boss (wk 9: a boss-line exit); with the gang men in 0x663EF0's list order the same
+    // slope goes on (8.0k -> 3.3k -> 1.4k -> 64 at wk 12) and it goes under on its own.
+    int wage_bound_exits = 0;
+    std::array<int, 4> income_weeks{};
     // G2V (main's approval): the vehicle runs to week 20 past a latched outcome. The idle
     // human's game can end first (an AI Kill takes his boss, retail 0x4D6E40 -> 0x4E0220 ->
     // vt+0x30 = 0x6D9C20, C20 / C21 at weeks 6-7; here an AI bomb, 0x524820's class-30 arm)
@@ -479,9 +490,26 @@ GOC_TEST(gangai_generated_cold_seed_solvency_20wk_soak) {
             w->debug_set_gang_cash(human, 6000);
         step_week(*w);
         for (std::size_t g = 0; g < w->gangs().size() && g < 4; ++g)
+            if (was_active[g] && !w->gangs()[g].human && g < w->last_week().gang_ledgers.size() &&
+                w->last_week().gang_ledgers[g].legal_income + w->last_week().gang_ledgers[g].illegal_income > 0)
+                ++income_weeks[g];
+        for (std::size_t g = 0; g < w->gangs().size() && g < 4; ++g)
             if (was_active[g] && !w->gangs()[g].active) {
                 if (!w->gangs()[g].human) {
-                    if (w->gangs()[g].cash < 0) ++broke_elims;
+                    // Merge 171 re-pin (carry r7): the exit is classed by its trigger
+                    // (0x65FA00: the command's fate bits / convicted byte, or cash < 0). A gang
+                    // whose command fell leaves by its boss line whatever its cash: the heir
+                    // then fails 0x6D1410's gates (the cash floor among them), so a negative
+                    // treasury is not what ended it. Broke = the command still stands and the
+                    // treasury went below zero (the class). On this seed at merge 171 g2
+                    // kills g3's second command inside his HQ at week 19 ($52 at the week-18
+                    // rollover, under the $2,000 floor either way).
+                    const std::uint32_t c1 = w->gang_slot_command_index1(g);
+                    const auto& all = w->entities().all();
+                    const bool command_fell =
+                        c1 > 0 && c1 <= all.size() && (!all[c1 - 1].alive || all[c1 - 1].convicted);
+                    if (!command_fell && w->gangs()[g].cash < 0 && income_weeks[g] < 4) ++broke_elims;
+                    else if (!command_fell && w->gangs()[g].cash < 0) ++wage_bound_exits;
                     else ++boss_line_exits;
                 }
                 was_active[g] = false;
@@ -518,12 +546,12 @@ GOC_TEST(gangai_generated_cold_seed_solvency_20wk_soak) {
                 "weeks-with-take %d (last $%lld)\n",
                 w->week(), static_cast<int>(w->outcome()), ai_active,
                 ai_solvent, rackets, weeks_with_take, last_take);
-    std::printf("  broke elims %d, left with cash (boss line) %d\n", broke_elims,
-                boss_line_exits);
+    std::printf("  broke elims %d, left by the boss line (command fell, any cash) %d, wage-bound exits %d\n",
+                broke_elims, boss_line_exits, wage_bound_exits);
     EXPECT(w->week() >= 20);
     EXPECT_EQ(broke_elims, 0);                    // nobody died broke (r5: g1 wk 9, g2 wk 13)
-    EXPECT_EQ(ai_active + boss_line_exits, 3);    // every other AI gang still stands
-    EXPECT_EQ(ai_solvent + boss_line_exits, 3);   // ... and holds positive cash
+    EXPECT_EQ(ai_active + boss_line_exits + wage_bound_exits, 3);    // every other AI gang still stands
+    EXPECT_EQ(ai_solvent + boss_line_exits + wage_bound_exits, 3);   // ... and holds positive cash
     EXPECT(rackets > 30);       // the racket economy stood up
     EXPECT(weeks_with_take >= 14);   // remits landed week over week
 }

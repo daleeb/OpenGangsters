@@ -75,6 +75,12 @@ std::vector<goc::core::Order> orders_of(const goc::core::World& w, int g) {
         if (q->current()) out.push_back(*q->current());
         for (const auto& o : q->pending()) out.push_back(o);
     }
+    // (lane teamsched): the bound records not yet handed wait in the teams' row tables
+    // (0x48FF60 -> 0x496310 hands one record per row at a time).
+    for (const auto& ts : w.team_schedules())
+        if (ts.gang == g)
+            for (const auto& r : ts.recs)
+                if (!r.handed) out.push_back(r.c.order);
     return out;
 }
 

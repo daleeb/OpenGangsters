@@ -16,6 +16,8 @@
 #include "game/ui/book/gang_page.h"
 #include "game/ui/verb_picker.h"
 #include "rev3_rig.h"
+#include "game/frame_context.h"
+#include "present/camera/camera.h"
 
 namespace book = goc::game::ui::book;
 namespace ui = goc::game::ui;
@@ -172,14 +174,14 @@ GOC_TEST(u12_held_vacant_3x3_gives_cap_9_and_the_illegal_list) {
     EXPECT_EQ(r.st.strip_cover.cover.size_cap, 9);
     EXPECT(r.st.strip_cover.cover.illegal);
     // 0x69DAB0: the centre's front. All eight neighbours are held Lots (none a
-    // type 3 / 9 master), so retail opens its chooser; the named reduction
-    // takes the first in scan order, N.
+    // type 3 / 9 master), so retail opens its chooser without a selection.
     const goc::core::CityGrid& g = *r.world.grid();
     const auto& ents = r.world.entities().all();
     int fx = -1, fy = -1;
-    EXPECT(goc::game::setup_front(g, ents, h, cx, cy, &fx, &fy));
-    EXPECT_EQ(fx, cx);
-    EXPECT_EQ(fy, cy - 1);
+    EXPECT(!goc::game::setup_front(g, ents, h, cx, cy, &fx, &fy));
+    const auto fronts = goc::game::setup_front_choices(g, ents, h, cx, cy, nullptr);
+    EXPECT(fronts.open && !fronts.picked());
+    EXPECT_EQ(fronts.count, 8);
     // With exactly one type 3 master among them, the cascade keeps the LOWEST set bit
     // of all the passing neighbours (0x69DAB0 @0x69DEC6-@0x69DEFC): N.
     Cell& nw = *grid_of(r).at_mutable(static_cast<std::uint32_t>(cx - 1),
@@ -319,6 +321,49 @@ GOC_TEST(u12_cover_is_computed_once_per_planning_phase) {
     r.st.target_fc = cx;
     r.st.target_fr = cy;
     r.st.target_staged = true;
+    book::setup_row_staged(r.st, r.world);
+    EXPECT(r.st.setup.front.open);
+    EXPECT(!press(r.screen->gang, ps, 199));  // disabled until a selection
+    EXPECT(!press(r.screen->gang, ps, book::kTrayIssueId));
+    EXPECT(press(r.screen->gang, ps, 200));
+    book::setup_front_track(r.st, ps, 555, 320, false);
+    EXPECT(!r.st.setup.front.open && !r.st.target_staged);
+    r.st.target_staged = true;
+    book::setup_row_staged(r.st, r.world);
+    EXPECT(press(r.screen->gang, ps, 203));   // E by direction
+    EXPECT_EQ(r.st.setup.front.selected, 2);
+    for (const int width : {640, 800}) {
+        const bool hi = width == 800;
+        const auto space = ui::page_space(width, hi ? 600 : 480);
+        goc::present::Framebuffer fb;
+        fb.w = width;
+        fb.h = hi ? 600 : 480;
+        goc::present::Camera cam;
+        goc::game::Selection sel;
+        goc::game::FrameContext frame{fb, cam, 1, sel};
+        EXPECT_EQ(r.screen->hit(frame, 60, 20), 9);  // underlying tabs are blocked
+        EXPECT(r.screen->click(frame, hi ? 588.0f : 465.0f, hi ? 340.0f : 276.0f));
+        EXPECT_EQ(r.st.setup.front.selected, 5);
+        EXPECT(r.screen->click(frame, hi ? 535.0f : 430.0f, hi ? 315.0f : 255.0f));
+        EXPECT_EQ(r.st.setup.front.selected, 2);
+        rev3::WidgetList widgets;
+        r.screen->gang.layout(space, widgets);
+        const auto* east = rev3::find_widget(widgets, 203);
+        const auto* name = rev3::find_widget(widgets, 215);
+        const auto* ok = rev3::find_widget(widgets, 199);
+        EXPECT(east && east->rect.x == (hi ? 522 : 418) && east->rect.y == (hi ? 296 : 237));
+        EXPECT(name && name->rect.x == (hi ? 573 : 459) && name->rect.y == (hi ? 333 : 268));
+        EXPECT(ok && ok->rect.x == (hi ? 586 : 468) && ok->rect.y == (hi ? 384 : 307));
+    }
+    EXPECT(press(r.screen->gang, ps, 215));   // SW by compact name
+    EXPECT(press(r.screen->gang, ps, 199));
+    book::setup_front_track(r.st, ps, 100, 200, true);   // moved off: release cannot fire
+    book::setup_front_track(r.st, ps, 480, 320, false);
+    EXPECT(r.st.setup.front.open);
+    EXPECT(press(r.screen->gang, ps, 199));
+    book::setup_front_track(r.st, ps, 480, 320, false);
+    const auto* front = r.st.setup.front.picked();
+    EXPECT(front && front->x == cx - 1 && front->y == cy + 1);
     EXPECT(press(r.screen->gang, ps, book::kTrayIssueId));
     std::printf("  booked: '%s'\n", r.st.order_status.c_str());
     EXPECT(!r.st.strip_cover.sites.ill.test(cx, cy));
@@ -375,6 +420,7 @@ GOC_TEST(u12_buy_mask_reaches_a_lot_and_the_bought_lot_opens_set_up) {
     r.st.strip_cover.refresh(r.world);
     EXPECT(r.st.strip_cover.sites.buy.test(lc, lr));
     EXPECT(r.st.strip_cover.cover.setup_covered);
+    EXPECT(r.wq->buy_card_label(lc, lr) == "Free site");
     const std::int32_t q = r.wq->buy_quote_at(lc, lr);
     EXPECT(q > 0);
     // A held cell is never a Buy site (0x5AC428-0x5AC44C).
@@ -409,6 +455,7 @@ GOC_TEST(u12_buy_mask_reaches_a_lot_and_the_bought_lot_opens_set_up) {
     const std::size_t lead = r.st.roster[static_cast<std::size_t>(r.st.roster_sel)];
     goc::core::Order o;
     o.kind = OrderKind::BuyPremises;
+    o.flags = goc::core::kOrderReport;   // 0x48F860 L83 0x20 (0x4C5D70)
     o.dest_col = static_cast<std::uint16_t>(lc);
     o.dest_row = static_cast<std::uint16_t>(lr);
     o.money = q;
@@ -458,4 +505,108 @@ GOC_TEST(u12_buy_mask_reaches_a_lot_and_the_bought_lot_opens_set_up) {
     EXPECT_EQ(r.st.order_pending, static_cast<int>(OrderKind::SetUpBusiness));
     EXPECT(r.st.setup.lists[0].empty() && r.st.setup.lists[1].empty());
     EXPECT_EQ(r.st.setup.lists[4].size(), std::size_t{15});
+}
+
+// (player report 2026-12-05: "I own a legal business on the block but cannot buy
+// its empty centre lot"). The manual's chain (p.56, Business Orders 1 / 2): buy a legal
+// business on the block, then the empty land at its centre, then Set Up an illegal business
+// there with the shop as its front. Retail: buying the shop installs the gang as its host
+// (0x4CC8F0 -> 0x525710), whose install arm reveals the block centre (@0x5260EA), so the
+// centre joins the +0xFC Buy plane (0x61F870 case 1 no longer 8); the bought centre is a held
+// vacant centre with a held neighbour, so +0x10C lights it and Set Up offers the illegal
+// list (0x5AB220). 1.2 had no reveal (landed in merge 54), so the centre never lit.
+// Nothing is forced here: every bit comes from the two Buy settles.
+GOC_TEST(buy_centre_player_buys_a_block_shop_then_its_centre_and_sets_up_illegal) {
+    BookRig r("buyctr");
+    if (!r.load()) {
+        std::printf(kSkipU12);
+        return;
+    }
+    EXPECT(stage_lieutenant(r));
+    const int h = r.human();
+    goc::core::CityGrid& g = grid_of(r);
+    // A block whose centre Lot h does not know, with an unheld door shop among the centre's
+    // eight neighbours.
+    Cell* lot = nullptr;
+    Cell* shop = nullptr;
+    for (Cell& c : g.cells_mutable()) {
+        if (c.type != 1 || c.fine_col % 5 != 2 || c.fine_row % 5 != 2 || c.premises ||
+            c.runner_gang >= 0 || c.known_to(h))
+            continue;
+        for (int dy = -1; dy <= 1 && !shop; ++dy)
+            for (int dx = -1; dx <= 1 && !shop; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                Cell* rc = g.at_mutable(static_cast<std::uint32_t>(c.fine_col + dx),
+                                        static_cast<std::uint32_t>(c.fine_row + dy));
+                if (rc && rc->master_col == 0xFFFF && rc->master_row == 0xFFFF &&
+                    (rc->type == 3 || rc->type == 9) && rc->runner_gang < 0 &&
+                    rc->racket_gang < 0 && !rc->vacant &&
+                    r.world.civilians().own_door(rc->fine_col, rc->fine_row, r.world.movement()))
+                    shop = rc;
+            }
+        if (shop) {
+            lot = &c;
+            break;
+        }
+    }
+    EXPECT(lot != nullptr && shop != nullptr);
+    if (!lot || !shop) return;
+    const int lc = lot->fine_col, lr = lot->fine_row;
+    const int sc = shop->fine_col, sr = shop->fine_row;
+    // The block is inside the gang's reach (the manual: "within two blocks of your territory").
+    if (auto* cl = g.block_claims_mutable(static_cast<std::uint32_t>(lc / 5),
+                                          static_cast<std::uint32_t>(lr / 5)))
+        (*cl)[static_cast<std::size_t>(h)] = 1;
+    r.world.debug_set_gang_cash(static_cast<std::size_t>(h), 500000);
+    const std::size_t lead = r.st.roster[static_cast<std::size_t>(r.st.roster_sel)];
+    const auto buy = [&](int c, int rr) {
+        goc::core::Order o;
+        o.kind = OrderKind::BuyPremises;
+        o.flags = goc::core::kOrderReport;   // 0x48F860 L83 0x20 (0x4C5D70)
+        o.dest_col = static_cast<std::uint16_t>(c);
+        o.dest_row = static_cast<std::uint16_t>(rr);
+        o.money = r.wq->buy_quote_at(c, rr);
+        auto& mv = r.world.movement();
+        bool parked = false;
+        for (int d = 1; d <= 5 && !parked; ++d)
+            for (int dy = -d; dy <= d && !parked; ++dy)
+                for (int dx = -d; dx <= d && !parked; ++dx)
+                    if (mv.walkable(c + dx, rr + dy)) {
+                        r.ent(lead).fine_col = static_cast<std::uint16_t>(c + dx);
+                        r.ent(lead).fine_row = static_cast<std::uint16_t>(rr + dy);
+                        parked = true;
+                    }
+        r.world.orders().clear(lead);
+        r.world.orders().assign(lead, o);
+        for (int t = 0; t < 3000 && r.world.orders().queue(lead)->has_current(); ++t)
+            r.world.debug_run_ticks(1);
+        r.world.debug_settle_week_buys();
+    };
+    // Week 1: the shop is a Buy site, the unknown centre is not.
+    r.st.strip_cover.invalidate();
+    r.st.strip_cover.refresh(r.world);
+    EXPECT(r.st.strip_cover.sites.buy.test(sc, sr));
+    EXPECT(!r.st.strip_cover.sites.buy.test(lc, lr));
+    buy(sc, sr);
+    std::printf("  shop (%d,%d) runner %d, centre (%d,%d) known %d\n", sc, sr,
+                static_cast<int>(shop->runner_gang), lc, lr, lot->known_to(h) ? 1 : 0);
+    EXPECT_EQ(static_cast<int>(shop->runner_gang), h);
+    EXPECT(lot->known_to(h));   // @0x5260EA: the host install reveals the block centre
+    // Week 2: the centre is a Buy site; buying it gives the gang the Lot.
+    r.st.strip_cover.invalidate();
+    r.st.strip_cover.refresh(r.world);
+    EXPECT(r.st.strip_cover.sites.buy.test(lc, lr));
+    EXPECT(r.wq->buy_quote_at(lc, lr) > 0);
+    buy(lc, lr);
+    EXPECT_EQ(static_cast<int>(lot->runner_gang), h);
+    // Week 3: Set Up is live on the held centre, with the illegal list.
+    r.st.strip_cover.invalidate();
+    r.st.strip_cover.refresh(r.world);
+    EXPECT(r.st.strip_cover.sites.ill.test(lc, lr));
+    EXPECT(!r.st.strip_cover.cover.setup_covered);
+    EXPECT(r.st.strip_cover.cover.illegal);
+    const PageSpace ps = ui::page_space(640, 480);
+    press(r.screen->gang, ps, book::kVerbSlotId0 + kSlotSetUp);
+    EXPECT_EQ(r.st.order_pending, static_cast<int>(OrderKind::SetUpBusiness));
+    EXPECT(!r.st.setup.lists[4].empty());
 }

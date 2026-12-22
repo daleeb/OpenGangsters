@@ -96,9 +96,11 @@ std::size_t ai_pick_man(const std::vector<AiPoolMan>& pool, std::uint16_t criter
 void ai_assign_men(std::vector<AiGroup>& groups, std::vector<AiPoolMan> pool) {
     // A group with no team promotes its first man (0x6D5870), else drafts
     // (0x6D55E0 + 0x48DE90); either takes him off the pool.
+    int promotions = 0;
     const auto give = [&](AiGroup& g) {
         const std::size_t k = ai_pick_man(pool, g.criteria, g.men.empty());
         if (k == SIZE_MAX) return false;
+        if (g.men.empty()) g.promoted = promotions++;   // 0x6D5870 -> 0x68BE60 on +0xFC
         g.men.push_back(pool[k].entity);
         pool.erase(pool.begin() + static_cast<std::ptrdiff_t>(k));
         return true;

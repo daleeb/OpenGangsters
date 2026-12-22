@@ -1,5 +1,6 @@
 // 102: the City Plan window — see city_plan_window.h.
 #include "game/ui/city_plan_window.h"
+#include "game/ui/map_drag.h"
 
 #include <algorithm>
 
@@ -43,6 +44,7 @@ void CityPlanWindow::open(const core::CityGrid& grid, int world_x,
     fp_armed_ = false;   // 0x4EBB10: this[74] = 0, this[75] = -1
     fp_x0_ = -1;
     dragging_ = false;
+    drag_ = MapDrag{};
     set_fp_size(cw, ch, mode);
     CityPlanView::centre_camera(world_x, world_y, cw, ch - kStripH, cam_x_,
                                 cam_y_);
@@ -100,22 +102,27 @@ void CityPlanWindow::tick(const core::CityGrid& grid, double dt, float mx,
     last_ch_ = ch;
     const float dmx = mx / static_cast<float>(s) - kOriginX;
     const float dmy = my / static_cast<float>(s) - kOriginY;
-    // 0x4EB4E0: while the drag latch holds, cam += mouse - anchor.
-    if (rmb) {
-        if (dragging_) {
-            cam_x_ += static_cast<int>(dmx) - static_cast<int>(drag_x_);
-            cam_y_ += static_cast<int>(dmy) - static_cast<int>(drag_y_);
-        }
-        dragging_ = true;
-        drag_x_ = dmx;
-        drag_y_ = dmy;
-    } else {
-        dragging_ = false;
+    // 0x4EB4E0 + 0x736740 / 0x7367A0 / 0x736850: the drag starts on the RMB press edge over
+    // the client, follows with Mouse Reversal on the vertical axis only, warps the cursor past the
+    // fixed edges and returns it to the press point on release.
+    {
+        int dcx = 0, dcy = 0;
+        const bool on_client = dmx >= 0.0f && dmx < static_cast<float>(cw) &&
+                               dmy >= static_cast<float>(kStripH) &&
+                               dmy < static_cast<float>(ch);
+        drag_.step(rmb, static_cast<int>(mx / static_cast<float>(s)),
+                   static_cast<int>(my / static_cast<float>(s)), on_client, mouse_rev,
+                   warp_cursor, dcx, dcy);
+        cam_x_ += dcx;
+        cam_y_ += dcy;
+        dragging_ = drag_.active;
     }
     clamp(grid, cw, ch);
     // 0x4EB9C0: the footprint follows the pointer over the client; hidden
-    // on the strip or while dragging.
-    if (fp_armed_ && !dragging_ && dmy >= static_cast<float>(kStripH)) {
+    // on the strip or while dragging. Hit 9 (this[37]) is the client
+    // only, so it hides past the client's right / bottom edge too.
+    if (fp_armed_ && !dragging_ && dmx >= 0.0f && dmx < static_cast<float>(cw) &&
+        dmy >= static_cast<float>(kStripH) && dmy < static_cast<float>(ch)) {
         fp_x0_ = static_cast<int>(dmx);
         fp_y0_ = static_cast<int>(dmy) - kStripH;
     } else {
@@ -144,18 +151,25 @@ void CityPlanWindow::tick(const core::CityGrid& grid, double dt, float mx,
 
 CityPlanWindow::Press CityPlanWindow::click(const core::CityGrid& grid,
                                             float x, float y, int S, int& wx,
-                                            int& wy) {
+                                            int& wy, bool locked) {
     if (!active_) return Press::None;
     const int s = std::max(1, S);
     const int dx = static_cast<int>(x / static_cast<float>(s)) - kOriginX;
     const int dy = static_cast<int>(y / static_cast<float>(s)) - kOriginY - kStripH;
     if (dy < 0) return Press::None;
     if (fp_armed_) {
+        // 0x4EB9C0 runs 0x4EB730 only with the pointer on the client
+        // (this[37] == 9) and no drag (this[35]); an armed press anywhere else does nothing (the
+        // L151 label block needs hit 9 too, and on the client 0x4EB730 clears dword_7B3B70 first).
+        const int cw = last_cw_ > 0 ? last_cw_ : 0;
+        const int mh = (last_ch_ > 0 ? last_ch_ : 0) - kStripH;
+        if (dx < 0 || dx >= cw || dy >= mh || drag_.active) return Press::None;
         // 0x4EB730: the footprint centre's world point (480 px per block).
         wx = 480 * (dx + fp_w_ / 2 + cam_x_) / CityPlanView::kBlock;
         wy = 480 * (dy + fp_h_ / 2 + cam_y_) / CityPlanView::kBlock;
         return fp_rooftop_ ? Press::OpenRooftop : Press::OpenStreet;
     }
+    if (locked) return Press::None;
     return set_label(grid, dx, dy) ? Press::Label : Press::None;
 }
 

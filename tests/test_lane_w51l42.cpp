@@ -192,7 +192,7 @@ GOC_TEST(w51_262_dead_log_fills_filters_clears_and_saves) {
     os.log_dead(none, static_cast<std::uint32_t>(mine) + 1, false);
     EXPECT_EQ(os.dead_log().size(), 2u);
     // GOCS: the list survives a mid-week save.
-    EXPECT_EQ(goc::core::current_save_version(), 161u);
+    EXPECT_EQ(goc::core::current_save_version(), 301u);   // merge 55: W51L41 v163, W51L29 v165, W51L46 v166, W51L30 v167, W51L47 v169, W51L51 v175, W51POLICE v181, W51L21B v184, W51L504 v186, W51SNITCH v187, W51L368 v189 (header), W51L28B v190, PR5CHIEF v191, PR4LASTWEEK v192, v193, GENCITYFBI v196, W51L500+GAPTRAFFIC v202; gapcity v204; people2 v215; civilians v224; w51left v233; civilians r3 v234; cards r2 v236; birds v238; gaptraffic r11 v239; exporttruck v244; aiweight v245; fightgroup v248; teamsched r3 v249; gaptraffic r13 v250; teamsched r4 v251; squads r4 v252; squads r5 v253; simrest v254; gaptraffic r18 v255; gaptraffic r19 v256; fightgroup r9 v257; simrest r4 v258; simrest r5 v259; gaptraffic r21 v260; fightgroup r10 v261; teamsched r9 v262; fightgroup r11 v263; squads r11 v264; teamsched r10 v265; bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
     const std::string path = goctest::temp_fixture("w51_262_deadlog");
     EXPECT(goc::core::save_world_state(r.world, "Scene1", path));
     auto w2 = l42_world();
@@ -219,8 +219,13 @@ GOC_TEST(w51_259_hire_arrows_fire_on_release_over_the_same_id) {
     book::BookScreen::page_layout(page, ps, wl, -1.0f, -1.0f);
     const ui::Widget* dn = rev3::find_widget(wl, book::kHireDownId);
     if (!dn) { std::printf("  (skipped: no scroll arrow)\n"); return; }
-    const float cx = static_cast<float>(dn->rect.x + dn->rect.w / 2);
-    const float cy = static_cast<float>(dn->rect.y + dn->rect.h / 2);
+    // The arrow is hit on its fr10 mask (0x62A6C0 -> 0x6A1420): the box centre of a thin
+    // arrow shape can be transparent, so the press / release point is the first opaque pixel.
+    float cx = static_cast<float>(dn->rect.x + dn->rect.w / 2);
+    float cy = static_cast<float>(dn->rect.y + dn->rect.h / 2);
+    for (int y = dn->rect.y; y < dn->rect.y + dn->rect.h; ++y)
+        for (int x = dn->rect.x; x < dn->rect.x + dn->rect.w; ++x)
+            if (!dn->mask || dn->mask(x, y)) { cx = static_cast<float>(x); cy = static_cast<float>(y); y = dn->rect.y + dn->rect.h; break; }
     const int before = r.st.pers_scroll;
     dn->on_click();   // the press only latches
     EXPECT_EQ(r.st.hp_latch, book::kHireDownId);

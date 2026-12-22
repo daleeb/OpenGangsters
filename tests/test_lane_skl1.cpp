@@ -25,6 +25,7 @@
 #include "data/codec/dat_codec.h"
 #include "data/xtx/combat_tables.h"
 #include "data/xtx/gen_tables.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace skl1_test {
@@ -178,6 +179,7 @@ GOC_TEST(skl1_ord5_raid_loot_reads_business_and_leaves_the_till) {
                     thug = i;
     EXPECT(thug != SIZE_MAX);
     if (thug == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(w, thug));
     auto& cells = const_cast<goc::core::CityGrid*>(w.grid())->cells_mutable();
     std::vector<Cell*> targets;
     for (auto& c : cells) {
@@ -264,7 +266,12 @@ GOC_TEST(skl1_snitch_quote_base_sums_intelligence) {
         if (w.gangs()[g].human) { human = g; break; }
     auto& all = const_cast<EntityStore&>(w.entities()).all_mutable();
     const auto bit = static_cast<std::uint8_t>(1u << human);
-    const int q = w.snitch_quality(human);
+    // The seller is the first city snitch (Spy::b99 = his +0x99 quality), the quote
+    // 0x631F40 = snitch_price over his book-build count (0x6317B0).
+    EXPECT(!w.spy_patrol().spies().empty());
+    if (w.spy_patrol().spies().empty()) return;
+    const std::uint32_t spy = w.spy_patrol().spies()[0].entity_index;
+    const int q = w.spy_patrol().spies()[0].b99;
     EXPECT(q >= 1 && q <= 3);
     std::size_t rival = SIZE_MAX;
     for (std::size_t g = 0; g < w.gangs().size() && g < 4 && rival == SIZE_MAX; ++g) {
@@ -286,10 +293,12 @@ GOC_TEST(skl1_snitch_quote_base_sums_intelligence) {
         }
     };
     set_skills(0, 255);
-    EXPECT_EQ(w.snitch_quote(human, rival), 0);
+    w.snitch_fill_counts(spy, human);
+    EXPECT_EQ(w.snitch_price(spy, rival, human), 0);
     set_skills(200, 0);
     const int base = (q * 200) >> 2;
-    const int quote = w.snitch_quote(human, rival);
+    w.snitch_fill_counts(spy, human);
+    const int quote = w.snitch_price(spy, rival, human);
     std::printf("  snitch quote %d (quality %d, base %d)\n", quote, q, base);
     EXPECT(quote == base || quote == base + (base >> 1) || quote == 2 * base);
 }

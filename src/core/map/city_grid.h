@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "core/map/road_vertex.h"
 #include "data/codec/dat_codec.h"
 
 namespace goc::core {
@@ -70,6 +71,13 @@ struct CellPremises {
     std::uint16_t stolen = 0;      // +0x6A stolen-goods stock $
     std::uint16_t cfeit = 0;       // +0x6C counterfeit stock $
     std::uint32_t pool = 0;        // +0x70 setup-installments / protection money
+    // GAPBOOK (GOCS v208): +0x4C the week's production (0x6EC640 / 0x6EC740: the amount added,
+    // 0 while not producing), +0x50 its running total, +0x74 what the flows took out this week
+    // (0x6EDC40 / 0x6EE1C0 / 0x6EE210; 0 at the top of 0x41A1D0). The building window prints
+    // +0x4C / +0x74 as "Produced:" / "Dispatched:" (0x6B1840 @0x6B3427-@0x6B34E3).
+    std::int32_t produced = 0;
+    std::uint32_t produced_total = 0;
+    std::uint16_t dispatched = 0;
     std::uint16_t tile_col = 0xFFFF;  // +0x56 home/front tile record
     std::uint16_t tile_row = 0xFFFF;
     std::int8_t owner_gang = -1;   // runtime: owning gang (stock: seeded from HQ)
@@ -120,6 +128,14 @@ struct Cell {
     // patch with those cells (0x673F10 copies the old +0x2C but bit 4); 0x6161E0's parking
     // spiral refuses a gated lane cell. Set by the generator only (a scenario's cells keep 0).
     bool vertex_gate = false;
+    // S4: the type-0 cell's +0x2C bits 0-23 as the cell stream carries them (0x7110A0: the
+    // three body bytes after shape / attr; bit 4 the vertex gate, bit 7 parked / placed, bits 5-6
+    // the target markers, 0-3 the car nibble, 8-23 the four claim counters) and the road-junction
+    // cell's +0x30 word (0x6738E0 / 0x673970: bits 2-4 the approach code, 5-15 the vertex index).
+    // Read by no sim code yet (the vehicle mover is not wired); `vertex_gate` stays the flag the
+    // sim reads until the switch.
+    std::uint32_t claims = 0;
+    std::uint32_t word30 = 0;
     // Street furniture placed on this cell (trees/lamps/hydrants/benches/bins).
     std::vector<CellProp> props;
     // Business fields baked in section 2 (the full 33-byte econ tail map),
@@ -146,11 +162,13 @@ struct Cell {
     std::int8_t runner_gang = -1;
     std::uint32_t runner_entity = 0;
     // (D): the command lists +0x1DC / +0x1FC / +0x23C / +0x25C the wealth rating 0x6DD2A0
-    // walks, as the weekly rebuild 0x6E0890 (rollover step 20) left them. list_host = the gang
-    // that hosted the cell then (-1 none); list_pass = that gang when the cell passed the arms'
-    // gates (works state != 3, no booked shutdown, no closure timer), else -1. Between
-    // rebuilds only the occupier writers move a cell on or off a list, so a host change since
-    // the rebuild counts the cell with no gate (World::gang_wealth_rating). GOCS v123.
+    // walks. The weekly rebuild 0x6E0890 (rollover step 20) sets list_host = the gang that hosted
+    // the cell then (-1 none) and list_pass = that gang when the cell passed the arms' gates
+    // (works state != 3, no booked shutdown, no closure timer), else -1. Between rebuilds only
+    // 0x525710 (an occupier install, CityGrid::note_occupier_install) moves a cell: list_host =
+    // the host after it, list_pass = the gang whose list it joined, no gate (-1 for a keeper /
+    // null occupier). A host change no hook saw still counts the cell with no gate
+    // (World::gang_wealth_rating). GOCS v123.
     std::int8_t list_host = -1;
     std::int8_t list_pass = -1;
     // ---- construction-works machine --
@@ -259,9 +277,9 @@ struct Cell {
     // (0x4D8EA0 kind 0x12, every 0x4DD9C0 fail arm, the 0x4D0B10 ph1 danger
     // arm), 0x10 intimidated; bits 1 (served this week) and 8 (refused) are
     // the Collect exec's (unwired). Kept on the master cell. The
-    // clear writer is not located; the recode clears the word at the week
-    // rollover (OrderSystem::tick on the week change — reduction). GOCS v40
-    // tail (b), sparse.
+    // clear is the rollover's step 34 (0x663A00 @0x66059A: `& 0x1C0` on every
+    // type 1..10 cell, World::weekly_order_flag_mask
+    // closed). GOCS v40 tail (b), sparse.
     // The word is retail's 11 bits (+0x38 bits 3..13,
     // vt+0x88 0x5275A0 `(this[14] >> 3) & 0x7FF`, vt+0x8C 0x5275B0), loaded from the cell
     // pack's bytes 6..7 (0x5243B0). 0x40 = not operational (the 0x627A20 window), 0x80 =
@@ -285,6 +303,24 @@ struct Cell {
     // Intimidate's keeper arm (0x4DE030), each after the crime it files. Kept on the
     // cell that carries the keeper's attitude pair. GOCS v79.
     std::uint8_t occ_tip_marks = 0;
+    // (lane econ2): the tag-15 occupier's +0x24 bits 16..19, bit g = "bribed
+    // by gang g" (vt+0x34 = 0x5A3B50, Bribe's success 0x4DD6A0 @0x4DD72A on a class-0x0F
+    // target). Kept on the cell that carries the keeper's attitude pair. GOCS v226.
+    std::uint8_t occ_bribed = 0;
+    // (lane gapmisc r3, GOCS v281): the tag-15 occupier's +0x24 bits 24..26 =
+    // the D.A. bribe's JUROR mark (0x5A4870 sets, 0x5A47E0 tests `(+0x24 & 0x7000000) == (g + 1) << 24`,
+    // 0x75F940 writes it on a keeper of his case's jury). Retail's jurors are the class-15
+    // keepers of city+0x27C (0x723FC0 case 4), so the mark lives on the cell that carries the keeper.
+    // Value = gang + 1 of the mark, 0 none. Dies with the keeper (0x5A1580 zeroes +0x24).
+    std::uint8_t occ_juror_mark = 0;
+    // (lane gaps1to1 r13, GOCS v280 placeholder): the keeper's +0x44 byte, kept as
+    // (the byte the keeper was made with - the keepers' tick count of that moment), so occ_phase + serial
+    // = the counter 0x5A40A0 holds now (it does ++(+0x44) once per tick; 0x5A1580 zeroes it, 0x5A2CD0 rolls
+    // rand(0x1B9) into it, the readers 0x44CC60 / 0x5A3140 take it from the file). occ_phase_set 0 = no
+    // byte on record (a pre-v280 save, a keeper made without the init's draws): WitnessSystem falls back
+    // to its old cell-index phase. Dies with the keeper (the next one is made anew).
+    std::uint8_t occ_phase = 0;
+    std::uint8_t occ_phase_set = 0;
     // Multi-tile master redirect: for a secondary cell, the master's fine coords
     // (in the same block); 0xFFFF when this cell is itself a master / standalone.
     std::uint16_t master_col = 0xFFFF;
@@ -396,6 +432,38 @@ public:
     // +0x6A+g -1 for the departing owner (@0x5265E4; at 0 the gang's grid-B
     // territory bit clears, 0x40200E) and +1 for the new one (@0x52682A,
     // grid-B set 0x405420). The recode's territory reads the byte itself.
+    // (D): the gang that hosts a master cell for the command lists, -1 none: a premises'
+    // owner (types 2 / 3 / 9, the recode front overlay included), else the gang running a type 3 /
+    // 9 / 6 / 7 master (0x6E0890's occupier arms: class 28 with +0x74 == the command, or class 30).
+    static int list_host_cell(const Cell& c) {
+        if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) return -1;
+        int h = -1;
+        if (c.premises) {
+            if (c.type == 2 || c.type == 3 || c.type == 9) h = c.premises->owner_gang;
+        } else if (c.type == 3 || c.type == 9 || c.type == 6 || c.type == 7) {
+            h = c.runner_gang;
+        }
+        return h >= 0 && h < 4 ? h : -1;
+    }
+    // 0x525710 (vt+0xAC, thunk 0x40675D) with a NEW occupier
+    // object (a3 != +0x2C, @0x525732; the same object returns at once). It unlinks the cell from
+    // the OLD occupier's command list by cell type (class 28 / 31: his +0x74, class 30: itself;
+    // the vt+0x20 switch @0x525954: 2 -> +0x1FC @0x52596F, 3 / 9 -> +0x1DC @0x525ACA, 6 -> +0x23C
+    // @0x525C25, 7 -> +0x25C @0x525D80), then appends it to the NEW occupier's command list with
+    // none of 0x6E0890's gates (0x434C60 type 2 @0x52623F, the inline add types 3 / 9 @0x526249,
+    // 0x435260 type 6 @0x52645D, 0x435560 type 7 @0x526474). gang = the new occupier's command
+    // (-1: a class-15 keeper or the null occupier, which append nothing). Call it after the
+    // install's host write. The cell's marks take the move at once (the wealth rating's reading);
+    // the log keeps the install order for the ordered lists (World::flush_cell_installs drains it
+    // before any read). Transient: drained before a save, cleared by the weekly rebuild.
+    void note_occupier_install(Cell& c, int gang) const {
+        if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) return;
+        const int g = gang >= 0 && gang < 4 ? gang : -1;
+        c.list_host = static_cast<std::int8_t>(list_host_cell(c));
+        c.list_pass = static_cast<std::int8_t>(g);
+        install_log_.emplace_back(cell_index_of(c), static_cast<std::int8_t>(g));
+    }
+    std::vector<std::pair<std::size_t, std::int8_t>>& install_log() const { return install_log_; }
     void step_block_claim(std::uint32_t fine_col, std::uint32_t fine_row, int gang,
                           int delta) {
         if (gang < 0 || gang > 3) return;
@@ -504,8 +572,12 @@ public:
         for (Cell& c : cells_) c.event_flags = 0;
         for (BlockEvents& b : block_events_) b.count = 0;
     }
-    // Cells are stored block-major (25 per block, engine order): direct slot
-    // access for the per-block churn walk.
+    // Cells are stored block-major, 25 per block, each block ROW-major: sub =
+    // 5 * sy + sx (the scene file's order and the generator's). Retail's block
+    // pointer array is column-major (slot 5 * sx + sy: 0x545A40 case 24,
+    // 0x664D50), so a retail walk over slot k reads sub (k % 5) * 5 + k / 5
+    // here (lot_churn / fire_system). Direct slot access for
+    // the per-block walks.
     Cell& cell_at_slot(std::size_t blk, int sub) {
         return cells_[blk * 25 + static_cast<std::size_t>(sub)];
     }
@@ -513,7 +585,11 @@ public:
     // (native-save patch list — the scenario grid does not know about them).
     std::vector<std::uint32_t>& churn_log() { return churn_log_; }
     const std::vector<std::uint32_t>& churn_log() const { return churn_log_; }
+    // Transient only. A second conversion of an already logged lot also
+    // invalidates the per-pump walk and occupied-cell indexes.
+    std::uint64_t churn_revision() const { return churn_revision_; }
     void log_churn(std::size_t cell_index) {
+        ++churn_revision_;
         const auto v = static_cast<std::uint32_t>(cell_index);
         for (std::uint32_t x : churn_log_)
             if (x == v) return;
@@ -535,6 +611,13 @@ public:
     // rngSeed (stream +0 -> dword_9008E4; the MP desync fingerprint) and the
     // authored week counter (stream +42 -> city[2405]; 0 in stock scenes).
     std::uint32_t rng_seed() const { return rng_seed_; }
+    // 0x5330C0's generated initial run, before the train entity binds.
+    void set_train_start(std::uint8_t n, std::uint8_t jitter) {
+        train_count_ = n;
+        train_jitter_ = jitter;
+    }
+    int train_count() const { return train_count_; }
+    int train_jitter() const { return train_jitter_; }
     std::uint32_t start_week() const { return start_week_; }
     // Stream +20 -> city+0x16E0 (city[1464]), the person
     // appearance seed bias (0x53D690 srand(person+0x40 + city+0x16E0)). The
@@ -564,6 +647,12 @@ public:
     std::int32_t avenue_row(int i) const {
         return (i >= 0 && i < 4) ? avenue_rows_[static_cast<std::size_t>(i)] : -1;
     }
+    // S4: the junction vertex records (city+0x86FC, one slot per lattice point): section 2
+    // carries them for an authored city (0x657D90: a u32 present flag, then 0x47C500's
+    // 12 bytes); the generator's 0x673970 creates them for a generated one. The queues' head /
+    // tail links (section 12 / a save) are not kept: nothing queues on them yet.
+    const std::vector<RoadVertexRecord>& road_vertices() const { return road_vertices_; }
+    void set_road_vertices(std::vector<RoadVertexRecord> v) { road_vertices_ = std::move(v); }
     void set_avenue_records(const std::array<std::int32_t, 4>& cols,
                             const std::array<std::int32_t, 4>& rows) {
         avenue_cols_ = cols;
@@ -660,6 +749,7 @@ private:
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
     std::vector<Cell> cells_;                 // dense, indexed by fine_row*fine_width + fine_col
+    mutable std::vector<std::pair<std::size_t, std::int8_t>> install_log_;
     static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
     std::vector<std::size_t> index_;          // fine grid -> cells_ index (kNone if none)
     std::vector<std::array<std::uint8_t, 4>> block_claims_;  // per block
@@ -668,10 +758,13 @@ private:
     std::vector<std::uint8_t> block_last_biz_;    // header byte 2 (+0x6E)
     std::vector<std::uint8_t> block_min_lv_;      // header byte 3 (+0x6F)
     std::vector<BlockEvents> block_events_;       // +0x76 / +0x74 (lazy)
+    std::uint64_t churn_revision_ = 0;
     std::vector<std::uint32_t> churn_log_;        // converted cell indices
+    std::uint8_t train_count_ = 0, train_jitter_ = 0;
     std::uint32_t rng_seed_ = 0;                  // section-2 header +0
     std::uint32_t start_week_ = 0;                // section-2 header +42
     std::uint32_t appearance_seed_ = 0;           // section-2 header +20
+    std::vector<RoadVertexRecord> road_vertices_;                  // city+0x86FC
     std::array<std::int32_t, 4> avenue_cols_{{-1, -1, -1, -1}};   // city+800+68i
     std::array<std::int32_t, 4> avenue_rows_{{-1, -1, -1, -1}};   // city+1072+68i
     std::uint8_t river_band_top_ = 0;             // city+5336

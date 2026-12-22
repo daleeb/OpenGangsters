@@ -16,7 +16,7 @@ struct CellInfo {
     std::string kind_name;      // economics row name, or a type one-liner
     int value = 0;              // $ — economy value formula when available, else setup cost
     int profit = 0;             // $/week, signed (baked from section 2)
-    int security = 0;           // tier 0..15+ (P2: 0 at load — runtime-only)
+    int security = 0;           // 0..15 (grid-only 0; World::cell_security_524720 on the card)
     int type = 0;               // cell kind code (panel +0x1B0 semantics)
     std::string type_text;      // one-liner for non-business types
     std::string security_text;  // None/Low/Medium/High/Very High

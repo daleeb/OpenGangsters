@@ -100,6 +100,9 @@ GOC_TEST(o2_reissued_walk_starts_from_where_he_stands) {
     EXPECT(m != SIZE_MAX);
     if (m == SIZE_MAX) return;
     const auto& all = w->entities().all();
+    // Merge 195: 0x4C3DD0's idle arm (class 28 / 31 only) sends an orderless gang man
+    // home and cancels this test's own goto; the staged man is a hood (class 29), which does not take it.
+    w->entities_mutable().all_mutable()[m].raw_tag = 29;
     w->movement().ensure_agent(m);
     EXPECT(w->movement().order_goto(m, col + 6, row));
     bool mid = false;
@@ -221,7 +224,7 @@ GOC_TEST(o2_employ_police_find_stops_the_lawyer_where_he_stands) {
     for (std::size_t i = 0; i < ents.all().size() && cop == SIZE_MAX; ++i) {
         const Entity& p = ents.all()[i];
         if (p.kind != EntityKind::Person || !p.alive || !p.on_map() ||
-            (p.raw_tag != 17 && p.raw_tag != 18))
+            p.raw_tag != 18)   // police2: 0x760690 answers a constable with his squad +0x88; ask a head
             continue;
         const goc::core::Cell* c = grid.at(p.fine_col, p.fine_row);
         if (c != nullptr && c->type == 0) cop = i;

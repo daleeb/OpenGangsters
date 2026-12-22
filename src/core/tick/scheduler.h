@@ -32,9 +32,8 @@
 // pairs (0x672EA0 + 0x663EF0) back to back under the CriticalSection until
 // GetTickCount() - start >= 400 ms (0x190; do-while, so at least one tick),
 // then Sleep(5). Top speed is CPU-bound, not 10x the 30 ms rate. The recode is
-// single-threaded, so the window maps onto the frame loop: a frame at the fast
-// path runs ticks back to back for kFastPathWindowSeconds of wall time (the
-// FastPathClock the frame driver hands World::advance), then presents. Same
+// single-threaded. SessionTick splits that same wall-clock window into
+// presentation slices at tick boundaries. Same
 // rule: the clock decides only HOW MANY ticks run; each executed tick is
 // the same consume_tick + run_sim_tick, so the tick sequence (and so the sim)
 // is identical to the paced path's.
@@ -50,10 +49,23 @@ namespace goc::core {
 // now() - start >= window_seconds (0x729DD0's do-while on GetTickCount).
 // No clock (nullptr / empty now) = the paced path at every speed: headless
 // runs, replays and --fixed-dt QA keep their tick counts.
-struct FastPathClock {
+struct FrameClock {
     std::function<double()> now;
     double window_seconds = 0.0;
+    // 0x729DD0's Sleep(): wait until `until` (the clock's seconds). Real
+    // clocks sleep; fake clocks advance their counter; empty = no wait.
+    std::function<void(double until)> sleep_until;
+    // Run on the sim side of each tick, before its clock credit (the
+    // speed keys 0x663EF0 poll) and after it (the sound / telegram
+    // inserts retail makes inside the entity updates). Either may be empty.
+    std::function<void()> before_tick;
+    std::function<void()> after_tick;
+    // 0x729DD0 checks the speed byte on entry only. A presentation slice can
+    // resume the same window even when a speed key changed the tick scale.
+    bool resume_burst = false;
 };
+using FastPathClock = FrameClock;  // SP1's name
+
 
 class Scheduler {
 public:
@@ -111,13 +123,11 @@ public:
     // Retail's busy window: 0x190 ms of back-to-back ticks, then Sleep(5).
     static constexpr double kRetailFastWindowSeconds = 0.400;
     static constexpr double kRetailFastSleepSeconds = 0.005;
-    // The recode's window per frame (the single-threaded mapping of retail's
-    // 400 ms window + parallel UI thread): ticks run back to back for this
-    // long, then the frame draws and presents. 25 ms keeps a 60 Hz vsync'd
-    // frame at about 30 fps with the sim busy ~3/4 of the wall clock.
-    static constexpr double kFastPathWindowSeconds = 0.025;
-    // Safety cap on ticks per burst (a stuck clock must not hang the frame).
-    static constexpr int kFastPathMaxTicks = 4096;
+    // The window the frame driver runs IS retail's 400 ms (the 25 ms
+    // recode window, ruled 2026-11-30, is superseded by the 2026-12-04 ruling).
+    static constexpr double kFastPathWindowSeconds = kRetailFastWindowSeconds;
+    // Guard on ticks per burst (retail has none; a stuck clock must not hang the frame).
+    static constexpr int kFastPathMaxTicks = 1 << 20;
     // 0x729DD0's entry test, scheduler side: speed 10 and not paused. The
     // week-complete latch (+0x16E8) is World's planning phase, which runs no
     // tick at all (World::advance returns before the pump).
@@ -139,9 +149,34 @@ public:
         return now - start >= window;
     }
 
+    // ---- retail's 0x729DD0 paced deadline --------------------------
+    // The paced branch's next pass starts at max(entry + 30 ms, end of the tick):
+    // an overlong tick is never made up (no credit for the time it took) and
+    // there is no 8-tick cap (a stall's ticks all run). Wall-clock state only,
+    // never saved. kPacedMaxLagSeconds is a recode guard (retail has none): a
+    // debugger break / window drag must not replay for seconds.
+    static constexpr double kPacedMaxLagSeconds = 1.0;
+    void paced_reset(double now) { next_entry_ = now; paced_primed_ = true; }
+    void paced_invalidate() { paced_primed_ = false; }
+    // Frame start: prime on the first clocked frame, apply the lag guard.
+    void paced_begin(double frame_now) {
+        if (!paced_primed_) { paced_reset(frame_now); return; }
+        if (frame_now - next_entry_ > kPacedMaxLagSeconds)
+            next_entry_ = frame_now - kPacedMaxLagSeconds;
+    }
+    bool paced_due(double frame_now) const { return next_entry_ <= frame_now; }
+    double paced_entry() const { return next_entry_; }
+    // 0x729DD0: deadline = entry + 30 ms, then Sleep to it; a tick that
+    // ran longer starts the next pass at once from its end.
+    void paced_done(double entry, double cost) {
+        next_entry_ = entry + (cost > tick_dt_ ? cost : tick_dt_);
+    }
+
 private:
     double tick_dt_;        // seconds per tick (speed-independent)
     double accumulator_ = 0.0;
+    double next_entry_ = 0.0;      // Paced clock (wall seconds)
+    bool paced_primed_ = false;
     std::uint64_t ticks_ = 0;   // scaled time units (see tick_count())
     int speed_level_ = 0;   // index into {1,2,4,8,10}
     bool paused_ = false;

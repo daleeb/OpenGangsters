@@ -121,6 +121,9 @@ struct CityPlanFrame {
     const std::vector<std::uint8_t>* elig = nullptr;
     const std::vector<std::uint8_t>* sites = nullptr;
     const std::vector<std::uint8_t>* sel = nullptr;
+    // (lane police2): +0x1C4, bit 0x1000 (the Rooftop's `emp`), any of the
+    // block's 25 cells set -> 0xD6 (0x4EE5B0 @004EEDB8).
+    const std::vector<std::uint8_t>* emp = nullptr;
     int pick_mode = 0;
 };
 
@@ -136,6 +139,7 @@ public:
     static constexpr std::uint32_t kLayerEligible = 0x1;
     static constexpr std::uint32_t kLayerSites = 0x2;
     static constexpr std::uint32_t kLayerSelection = 0x4;
+    static constexpr std::uint32_t kLayerEmployPolice = 0x1000;   // lane police2
     static constexpr std::uint8_t kFlashColour = 177;      // base ctor this[55]
     static constexpr std::uint8_t kFlashColour1 = 182;     // base ctor this[56]
     static constexpr std::uint8_t kFootprintColour = 188;  // 0x4EE5B0 tail

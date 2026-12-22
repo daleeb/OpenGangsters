@@ -1,16 +1,20 @@
 // The front end's browsing model: the Scenarios (page 7), Load Game
 // (page 10) and Tutorials (page 11) row lists and their display names, moved
 // out of app.cpp's run() with the menu screen. Built once at boot from the
-// install (read-only VFS: Scenarios\*.dat + Data\Scenario.xtx, Saved
-// Games\*.0%i, Tutorials\*.dat + Data\Tutorial.xtx) and the working
-// directory's saves\ (the recode-native GOCS slots, rescanned on every Load
-// page entry).
+// install (read-only VFS: Scenarios\*.dat + Data\Scenario.xtx,
+// Tutorials\*.dat + Data\Tutorial.xtx).
 //
-// Row tokens: a scenario stem ("Scene2"), "save:<file>" (an original 1998
-// slot, loaded through the save dialect), "gocsave:<file>" (a native save),
-// "tutorial:<stem>".
+// The Load page's rows are retail's 12-slot scan 0x648C40: one row per slot 1..12,
+// in slot order, packed, from the working directory's saves\ (the vault's folder) and, for a
+// slot it has no file for, the install's Saved Games\. Run at boot and at every menu entry
+// (0x634B20 @0x634D7C: `rescan_load_slots`), never on opening the page.
+//
+// Row tokens: a scenario stem ("Scene2"), "save:<file>" (an install slot file, loaded through
+// the save dialect), "gocsave:<file>" (a saves\ slot file), "tutorial:<stem>".
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -50,49 +54,48 @@ public:
     // Data\Scenario.txt; the generated-city start
     // is the New Game page's Start Game button, never a list row).
     std::vector<std::string> scen_entries;
-    // The original "save:" slots (the Continue fallback).
-    std::vector<std::string> save_entries;
-    // Page 10 rows: the original slots + the native "gocsave:" rows (newest
-    // first, labelled "[date] - scene - Week N" from the GOCS header).
+    // Page 10, one entry per found slot file (0x648C40; packed, slot order, at most 12).
+    struct LoadSlot {
+        int slot = 0;           // 1..12 (the file's extension .0<slot>)
+        std::string file;       // the file name inside its folder
+        bool native = false;    // true: saves\ ("gocsave:"); false: the install's Saved Games\ ("save:")
+        std::string name;       // the file name up to its last '.' (0x648C40)
+        std::string date;       // platform::short_date of the file's write time
+        std::string token() const { return (native ? "gocsave:" : "save:") + file; }
+    };
+    std::vector<LoadSlot> load_slots;
+    // The Load page's list tokens, derived from load_slots (same order; rows = the count at
+    // +0x1028, the main menu's Load Game gate 0x635480 @0x6355E1).
     std::vector<std::string> load_entries;
     // Page 11 rows ("tutorial:<stem>").
     std::vector<std::string> tut_entries;
-    // Native files whose GOCS header peek fails (flipped magic,
-    // truncated, 0-byte ADS carriers) — listed greyed + unclickable instead
-    // of being presented as loadable. (The original's Load page had no
-    // corrupt-slot annotation — only models the 12 present/absent
-    // flags — so grey+dead is the recode's documented choice.)
-    std::set<std::string> gocsave_invalid;
-    // A weekly autosave existed at boot (enables Continue on a cold menu).
-    bool boot_autosave_present = false;
+    // The Continue target = the vault's slot 12 ("saves/<first *.012>", 0x648C40
+    // Only the 12th slot bumps the enable count and records +0x1044).
+    // Empty = Continue disabled (0x635480). Rescanned at every menu entry (0x634B20 @0x634D7C).
+    std::string continue_target;
+    bool continue_enabled() const { return !continue_target.empty(); }
+    void rescan_continue();
 
-    // The row label for a list token.
+    // The row label for a list token (a slot row: "[date] - name", 0x6399B0 L72).
     std::string display_name(const std::string& stem) const;
-    // Retail-slot metadata peek (retail-save import lane): filled lazily
-    // when an original "save:" row is SELECTED on the Load page — one
-    // decompress + gang walk per file, cached by entry so the 46-save list
-    // stays instant (QA5 bar). The ROW list itself stays mtime+filename
-    // only, which is the retail model (scanner 0x703730: date =
-    // GetDateFormatA(file time); nothing on the retail page reads the
-    // container) — the selection panel is the recode extension.
-    const data::RetailSaveInfo& retail_peek(const std::string& stem);
-    // R9: rebuild load_entries (original slots + the native saves\*.gocsave
-    // rows) — run on every Load-page entry so an F5 quicksave from seconds
-    // ago appears; the retail peeks re-run per entry too.
-    void rescan_gocsaves();
-    // Newest weekly autosave (GOCS rotating slots): presence
-    // enables Continue at cold boot; the handler loads this file. Empty =
-    // none.
-    static std::filesystem::path newest_autosave();
+    // 0x648C40: rebuild load_slots / load_entries. Boot and every menu entry; also refreshes
+    // Continue's slot-12 target.
+    void rescan_load_slots();
+    // 0x6495F0: the description text of the Load page's row `token` (read on the row's
+    // selection; cached per scan - files only change between scans, from the menu's side).
+    // "" when the read fails (retail: the static is empty).
+    const std::string& load_description(const std::string& token);
 
 private:
     const platform::Vfs& vfs_;
-    // Save rows render "[date] - name" (0x648C40/0x6399B0: file mtime
-    // through the short date format, extension stripped).
-    std::map<std::string, std::string> save_dates_;
-    std::map<std::string, data::RetailSaveInfo> retail_peeks_;
-    // R9: the native rows' labels (resolved from the GOCS header at scan).
-    std::map<std::string, std::string> gocsave_labels_;
+    std::map<std::string, std::string> labels_;   // slot token -> the row label
+    std::map<std::string, std::string> desc_cache_;
 };
+
+// 0x6495F0: the description text of a settings blob (section 25, GameSettings layout:
+// +0 gametype, +4 blocks, +8 wealth, +0xC weeks, +0x14 economy, +0x15 opponents). nullptr (a
+// failed read) = "". A gametype above 3 writes nothing in retail (the buffer is uninitialised);
+// the recode starts the text with the two settings lines.
+std::string load_slot_description(const std::array<std::uint8_t, 40>* blob);
 
 }  // namespace goc::game

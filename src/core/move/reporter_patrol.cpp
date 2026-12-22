@@ -1,10 +1,12 @@
 // The tag-25 press walkers - see reporter_patrol.h.
 #include "core/move/reporter_patrol.h"
+#include "core/rng/draw_trace.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
 
+#include "core/sim/keeper_attitudes.h"
 #include "data/xtx/actions_table.h"
 
 namespace goc::core {
@@ -47,42 +49,30 @@ void ReporterPatrol::clear() {
     orgs_.clear();
     walkers_.clear();
     next_serial = 0;
-    pass = 0;
 }
 
 bool ReporterPatrol::report_crime(int order_type, std::uint16_t col, std::uint16_t row) {
     // 0x6EFB60 at the crime's birth: its state is 1 (ctor 0x722DF0), so of the switch only
     // the arm that takes any state can fire, 0x17..0x1C.
     if (order_type < 0x17 || order_type > 0x1C) return false;
+    // (lane gapmisc r3): 0x6EFB60 asks only 0x401CC1 on each org's +0xBC and
+    // has no nearest-office fallback; a generated city's orgs hold a quadrant each (World, step 18).
     Org* best = nullptr;
     for (Org& o : orgs_)
         if (!o.gone && o.covers(col / 5, row / 5)) {
             best = &o;   // the crime's +0x80 bit stops the next org
             break;
         }
-    if (!best) {
-        long best_d = std::numeric_limits<long>::max();
-        for (Org& o : orgs_) {
-            if (o.gone || o.w != 0) continue;   // an authored area said no
-            const long dx = o.office_col - col, dy = o.office_row - row;
-            const long d = dx * dx + dy * dy;
-            if (d < best_d) {
-                best_d = d;
-                best = &o;
-            }
-        }
-    }
     if (!best || best->queue.size() >= 64) return false;
     best->queue.emplace_back(col, row);
     return true;
 }
 
-void ReporterPatrol::hand_out(EntityStore& entities, MovementSystem& movement,
+void ReporterPatrol::hand_out(std::size_t oi, EntityStore& entities, MovementSystem& movement,
                               const CivilianDirector& civ) {
-    // 0x6EFCE0 L36: the org's update runs its hand-out one pass in 128.
-    if ((pass++ & 0x7Fu) != 0) return;
+    // 0x6EFCE0 f.39-f.135 for one org; the window gate (f.36) is the caller's.
     auto& all = entities.all_mutable();
-    for (std::size_t oi = 0; oi < orgs_.size(); ++oi) {
+    {
         Org& o = orgs_[oi];
         while (!o.queue.empty()) {
             // Free: alive, and no order, or the way back, or still at the office.
@@ -149,9 +139,17 @@ bool ReporterPatrol::step_walker(Walker& w, EntityStore& entities, MovementSyste
     if (w.entity_index >= all.size() || w.org >= orgs_.size()) return false;
     Entity& e = all[w.entity_index];
     if (!e.alive || !e.on_map() || e.custody) return false;
+    const DrawScope draw_scope(w.entity_index, DrawSys::Reporter);   // PERACTOR S1: the per-walker entry
     movement.set_controlled(w.entity_index, true);
     movement.set_private_stream(w.entity_index, true);
     e.anim_set = kAnimSet;   // 0x702B40 L165, every pass
+    // Carry r10: 0x702B40 runs the base executor (0x402A4F, L162) for every
+    // top goal but its own photograph Stop (type 1, mode 1: the work, mode 2 here): the walks to the
+    // crime and home (modes 1 / 3) take 0x5D2740, ++(+0x44) and the slot's play on the 16th.
+    if ((w.mode == 1 || w.mode == 3) && !movement.goto_done(w.entity_index)) {
+        ++e.look_tick;
+        if ((e.look_tick & 0xFu) == 0) base_play_.push_back(w.entity_index);
+    }
     if (w.mode == 0) return false;
     if (w.mode == 1) {
         if (!movement.goto_done(w.entity_index)) return false;
@@ -262,6 +260,29 @@ bool ReporterPatrol::org_survives(const Org& o, const CityGrid& grid) {
 void ReporterPatrol::weekly(EntityStore& entities, MovementSystem& movement, const CityGrid& grid) {
     reindex(entities);
     auto& all = entities.all_mutable();
+    // Lane GAPMISC: 0x6F0320, first in every org's weekly (each org on city+0x44, ahead of
+    // the 0x660B70 cull): its crime queue +0x9C (count +0xA8) is freed. Was: kept unless culled.
+    spread_orgs_.clear();
+    refill_slots_.clear();
+    for (std::size_t oi = 0; oi < orgs_.size(); ++oi) {
+        if (orgs_[oi].gone) continue;
+        orgs_[oi].queue.clear();
+        spread_orgs_.push_back(static_cast<std::uint8_t>(oi));
+        // Round 2: 0x6F0320 unlinks each dead follower (+0x24 state 2, 0x10000000: the
+        // recode's !alive && !burning) and deletes it (vt+8); then builds new ones while
+        // the list holds fewer than 8 (World::run_press_refill, at the org walk's place).
+        int live = 0;
+        std::vector<std::uint32_t> dead;
+        for (std::size_t wi = 0; wi < walkers_.size(); ++wi) {
+            const Walker& w = walkers_[wi];
+            if (w.org != oi || w.entity_index >= all.size()) continue;
+            const Entity& e = all[w.entity_index];
+            if (e.alive || e.burning) ++live;
+            else dead.push_back(static_cast<std::uint32_t>(wi));
+        }
+        for (std::size_t k = 0; k < dead.size() && live + static_cast<int>(k) < 8; ++k)
+            refill_slots_.push_back(dead[k]);
+    }
     for (std::size_t oi = 0; oi < orgs_.size(); ++oi) {
         Org& o = orgs_[oi];
         if (o.gone) continue;
@@ -295,6 +316,24 @@ void ReporterPatrol::weekly(EntityStore& entities, MovementSystem& movement, con
         set_action(e, movement, kActStand);
         e.facing = 0;   // D: 0x702E70 (+0x0E / +0x10 := 0)
     }
+}
+
+void ReporterPatrol::seat_new_walker(Walker& w, Entity& e, MovementSystem& movement) const {
+    w.mode = 0;
+    w.counter = 0;
+    w.shot = false;
+    w.stepping = false;
+    if (w.org < orgs_.size() && orgs_[w.org].office_col >= 0) {
+        const Org& o = orgs_[w.org];
+        e.fine_col = static_cast<std::uint16_t>(o.office_col);
+        e.fine_row = static_cast<std::uint16_t>(o.office_row);
+        e.sub_x = 48;
+        e.sub_y = 48;
+        e.home_col = static_cast<std::uint8_t>(o.office_col & 0xFF);
+        e.home_row = static_cast<std::uint8_t>(o.office_row & 0xFF);
+    }
+    set_action(e, movement, kActStand);
+    e.facing = 0;
 }
 
 }  // namespace goc::core

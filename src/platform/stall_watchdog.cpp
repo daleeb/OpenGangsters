@@ -226,6 +226,10 @@ void StallWatchdog::stamp() {
         impl_->stamp.store(now_ms(), std::memory_order_relaxed);
 }
 
+void StallWatchdog::suspend() {
+    if (impl_ != nullptr) impl_->stamp.store(0, std::memory_order_relaxed);
+}
+
 bool StallWatchdog::take_override_note() {
     return impl_ != nullptr &&
            impl_->override_note.exchange(false, std::memory_order_acq_rel);

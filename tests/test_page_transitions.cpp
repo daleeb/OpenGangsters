@@ -74,10 +74,10 @@ GOC_TEST(page_transitions_begin_mid_fade_runs_immediately) {
     EXPECT_EQ(second, 1);
 }
 
-// The FIRST click of a fade window is buffered (coordinates kept),
-// a second click in the same window is dropped, every other input is eaten;
-// the first post-fade frame re-delivers exactly the buffered click.
-GOC_TEST(page_transitions_buffered_click_delivers_once) {
+// (re-pin of): while a ramp blocks, every input is eaten - the page never sees it.
+// What the devices keep is delivered after the ramp by the site's rule (0x765760 latch in game,
+// the Win32 queue in the front end); with no site stated the ramp keeps nothing but the keys.
+GOC_TEST(page_transitions_blocked_input_is_eaten) {
     PageTransitions t;
     t.begin(10, [] {});
     InputFrame a;
@@ -100,31 +100,20 @@ GOC_TEST(page_transitions_buffered_click_delivers_once) {
     EXPECT(a.keys.empty());
     EXPECT_EQ(a.pan_x, 0.0f);
     EXPECT_EQ(a.zoom_mul, 1.0f);
-    InputFrame b;   // a second click in the same fade: dropped
-    b.clicked = true;
-    b.click_x = 90.0f;
-    b.click_y = 91.0f;
-    t.filter_input(b);
-    EXPECT(!b.clicked);
-    // Run the transition to completion (swap at black, fade-in).
     tick_to_black(t);
     if (std::function<void()> swap = t.take_pending()) swap();
     t.begin_in(5, 0);
     int guard = 0;
     while (t.active() && ++guard < 400) {
         InputFrame mid;
+        mid.clicked = true;
         t.filter_input(mid);
         EXPECT(!mid.clicked);
         t.tick(kFrame);
     }
-    InputFrame post;   // first post-fade frame: the buffered click arrives
+    InputFrame post;   // no site keeps a click (no cursor thread, no front-end queue)
     t.filter_input(post);
-    EXPECT(post.clicked);
-    EXPECT_EQ(post.click_x, 40.0f);
-    EXPECT_EQ(post.click_y, 50.0f);
-    InputFrame next;   // ... exactly once
-    t.filter_input(next);
-    EXPECT(!next.clicked);
+    EXPECT(!post.clicked);
 }
 
 // Idle: filter_input passes input through untouched and apply() is the

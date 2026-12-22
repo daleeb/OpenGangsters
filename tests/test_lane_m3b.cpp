@@ -409,11 +409,13 @@ GOC_TEST(m3b_scene1_dispatch_cases) {
     }
 }
 
-// End to end, a journey (DrivingSystem::plan_route): the car is planned when the driver
-// boards (0x4C3DD0 @0x4C457D -> 0x617010 -> 0x617090), to retail_car_target's cell, by the
-// dispatched planner from the car's cell with 0x618360's start heading; the car then drives
-// exactly the planner's cells and stops on the route's tail. Red before: the BFS park search.
-GOC_TEST(m3b_journey_drives_the_planner_route_to_the_car_target) {
+// End to end, a journey on the mover (gaptraffic round 19): when the driver boards, 0x4C3DD0
+// @0x4C457D hands the destination to the car's 0x617010 -> 0x617090, which sets +0x12C (the
+// 0x6161E0 spiral, 0x60C0D0, 0x607B10), gives the car a kind-0 errand and queues the pull-out
+// (a kind-2 node at the car, +8 = +9 = 1). The car then drives itself (0x611300 -> 0x6121F0) and
+// parks at +0x12C, where 0x6121F0 case 2 calls its riders (code 6) and the driver steps out.
+// Re-staged from the recode's drive_step pin (red before: the journey drove its own route).
+GOC_TEST(m3b_journey_drives_on_the_mover_to_its_target_0x617090) {
     auto w = m3b_load("Scenarios", "Scene1");
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     const CityGrid& g = *w->grid();
@@ -442,6 +444,12 @@ GOC_TEST(m3b_journey_drives_the_planner_route_to_the_car_target) {
         // KIT1 (GOCS v109): a car is driven only from its holder's list (0x4C5810 boards the
         // man's +0x154, dealt by 0x49C530 from his team's +0x220): the test car is his.
         all[car].car_holder1 = static_cast<std::uint32_t>(person) + 1;
+        // Re-stage: 0x4C5810 boards only his +0x154 (a class 28 / 31 field, 0x49C530).
+        all[person].car_slot1 = static_cast<std::uint32_t>(car) + 1;
+        if (all[person].raw_tag == 29) {
+            all[person].raw_tag = 28;
+            all[person].type_index = 28;
+        }
         for (std::size_t i = 0; i < all.size(); ++i)   // the test car is the only gang-0 car
             if (i != car && all[i].kind == EntityKind::Vehicle && all[i].gang == 0)
                 all[i].alive = false;
@@ -460,123 +468,55 @@ GOC_TEST(m3b_journey_drives_the_planner_route_to_the_car_target) {
                 }
         if (!placed) continue;
         ms.bind(es);
+        goc::core::TrafficSystem ts;
+        ts.bind(es, g);
+        ts.set_movement(&ms);
+        // 0x6D7AD0's walk reaches the car (World::gang_car_step_order hands it over in a city).
+        ts.set_gang_step_order({static_cast<std::uint32_t>(car)});
         goc::core::DrivingSystem ds;
         ds.bind(es, g);
-        // The expected route, from a twin stream.
-        goc::core::DefaultRng twin(7u), rng(7u);
-        goc::core::DrivingSystem::CarTarget t;
-        EXPECT(ds.retail_car_target(es, car, d[0], d[1], twin, t));
-        CarPos from = at(c.fine_col, c.fine_row, static_cast<std::uint8_t>(c.sub_x),
-                         static_cast<std::uint8_t>(c.sub_y));
-        int hdx = 0, hdy = 0;
-        goc::core::route_start_heading(g.at(c.fine_col, c.fine_row), c.facing, from, hdx, hdy);
-        CarPos to = at(t.col, t.row, t.sub_x, t.sub_y);
-        CarPlanner planner(g, ds.river_course());
-        std::vector<CarRouteNode> nodes;
-        planner.plan_segment(from, to, 0, hdx, hdy, nodes);
-        std::vector<std::pair<int, int>> want;
-        CarPlanner::expand_cells(c.fine_col, c.fine_row, nodes, want);
+        ds.set_traffic(&ts);
+        goc::core::DefaultRng rng(7u);
+        std::size_t k = SIZE_MAX;
+        for (std::size_t q = 0; q < ts.vehicle_count(); ++q)
+            if (ts.car_entity(q) == car) k = q;
+        EXPECT(k != SIZE_MAX);
+        if (k == SIZE_MAX) continue;
+        EXPECT(!ts.car_mover(k).errand_present);   // 0x60FCA0 L106: no errand until boarded
         if (!ds.maybe_start_journey(es, person, static_cast<std::uint16_t>(d[0]),
                                     static_cast<std::uint16_t>(d[1]), ms))
             continue;
         std::vector<std::pair<int, int>> seen;
         seen.emplace_back(c.fine_col, c.fine_row);
+        bool boarded = false;
+        goc::core::MoverPos6 target{};
         for (int tick = 0; tick < 30000 && ds.riding(person); ++tick) {
+            ts.tick(es, rng, 1);
             ds.tick(es, ms, 1, nullptr, &rng);
+            if (!boarded && ts.car_mover(k).errand_present) {
+                boarded = true;
+                target = ts.car_mover(k).target;
+                EXPECT_EQ(static_cast<int>(ts.car_mover(k).errand_tag), 0);
+            }
             const Entity& cc = es.all()[car];
             if (seen.back() != std::make_pair(static_cast<int>(cc.fine_col), static_cast<int>(cc.fine_row)))
                 seen.emplace_back(cc.fine_col, cc.fine_row);
         }
-        std::printf("  dest (%d,%d) target (%d,%d) arm %d tail (%d,%d) cells %zu seen %zu\n", d[0],
-                    d[1], t.col, t.row, static_cast<int>(planner.last_arm), to.x, to.y, want.size(),
-                    seen.size());
+        const Entity& cc = es.all()[car];
+        std::printf("  dest (%d,%d) target (%d,%d) parked (%d,%d) cells %zu\n", d[0], d[1], target.col,
+                    target.row, cc.fine_col, cc.fine_row, seen.size());
+        EXPECT(boarded);
         EXPECT(!ds.riding(person));
-        EXPECT(seen.size() >= want.size());
-        bool prefix = seen.size() >= want.size();
-        for (std::size_t i = 0; prefix && i < want.size(); ++i) prefix = seen[i] == want[i];
-        EXPECT(prefix);
+        EXPECT(seen.size() > 1);   // it drove
+        // Parked on +0x12C: 0x617090's target, or where the mounted arrival 0x5F5BE0 moved it (the
+        // opposite lane of the same cell pair, 0x6121F0 LABEL_116 +0x12C := v92).
+        const auto& fin = ts.car_mover(k).target;
+        EXPECT_EQ(static_cast<int>(cc.fine_col), static_cast<int>(fin.col));
+        EXPECT_EQ(static_cast<int>(cc.fine_row), static_cast<int>(fin.row));
+        EXPECT(std::abs(static_cast<int>(fin.col) - target.col) + std::abs(static_cast<int>(fin.row) - target.row) <= 1);
+        EXPECT(!ts.car_mover(k).nodes.empty() && ts.car_mover(k).nodes.front().kind == 2);
         ++ran;
     }
     EXPECT(ran >= 2);
 }
 
-// End to end, an ambient trip (TrafficSystem::plan_trip): 0x6121F0's resolve - the door
-// (0x606AF0 + 0x60C0D0), 0x607B10's lane point, 0x6161E0's spiral from it with the first step
-// by the car's facing - then 0x5F2F60 to it; the trip's target is the route's tail. Red
-// before: the flow-net BFS to the lane nearest the door.
-GOC_TEST(m3b_ambient_trip_resolves_through_the_spiral) {
-    auto w = m3b_load("Scenarios", "Scene1");
-    if (!w) { std::printf("  (skipped: no install)\n"); return; }
-    const CityGrid& g = *w->grid();
-    goc::core::EntityStore es = w->entities();
-    goc::core::TrafficSystem ts0;
-    ts0.bind(es, g);
-    // Car k <-> entity: bind's filter.
-    std::vector<std::size_t> ent;
-    for (std::size_t i = 0; i < es.size(); ++i) {
-        const Entity& e = es.all()[i];
-        if (e.kind != EntityKind::Vehicle || (e.raw_tag != 13 && e.raw_tag != 12)) continue;
-        if (e.gang >= 0 || e.source_section == goc::core::TrafficSystem::kPoliceSource) continue;
-        ent.push_back(i);
-    }
-    EXPECT(ent.size() == ts0.vehicle_count());
-    int checked = 0;
-    for (std::size_t k = 0; k < ent.size() && checked < 6; ++k) {
-        const Entity& e = es.all()[ent[k]];
-        if (!goc::core::TrafficSystem::drivable(g.at(e.fine_col, e.fine_row))) continue;
-        goc::core::TrafficSystem ts;   // fresh: no other car's trip target as a claim
-        ts.bind(es, g);
-        goc::core::DefaultRng twin(11u + static_cast<std::uint32_t>(k)), rng(11u + static_cast<std::uint32_t>(k));
-        // The resolve, written out (no claims: no trips yet, no store in a bare call).
-        // 0x606AF0 returns the BUILDING, 0x6121F0 runs 0x60C0D0 on it (its own
-        // side and sub draws) before 0x607B10, and the loop has no round cap.
-        const int fc = e.fine_col, fr = e.fine_row;
-        const Cell* car_cell = g.at(e.fine_col, e.fine_row);
-        CarPos target;
-        bool got = false;
-        for (int round = 0; !got && round < 100000; ++round) {
-            int dc = 0, dr = 0;
-            if (!ts.pick_destination(&fc, &fr, twin, dc, dr)) break;
-            CarPos door = at(dc, dr);
-            if (!ts.door_step_60c0d0(dc, dr, &twin, door)) break;
-            goc::core::lane_point_607b10(g, door, twin);
-            int sdx = 0, sdy = 0;
-            goc::core::spiral_first_step(e.facing, car_cell, twin, sdx, sdy);
-            int oc = 0, orow = 0, lc = 0, lr = 0;
-            const auto none = [](int, int) { return false; };
-            const bool found = goc::core::parking_spiral(g, door.x, door.y, sdx, sdy, none, oc, orow, lc, lr);
-            target = found ? at(oc, orow) : at(lc, lr);
-            if (found) {
-                const Cell* tc = g.at(static_cast<std::uint32_t>(oc), static_cast<std::uint32_t>(orow));
-                switch (tc->shape) {
-                    case 0: case 8: target.sub_x = 72; target.sub_y = 24; break;
-                    case 1: case 9: target.sub_x = 24; target.sub_y = 72; break;
-                    case 2: case 0xA: target.sub_x = 72; target.sub_y = 72; break;
-                    case 3: case 0xB: target.sub_x = 24; target.sub_y = 24; break;
-                    default: break;
-                }
-            }
-            got = target.x != fc && target.y != fr;
-        }
-        CarPos from = at(fc, fr);
-        int hdx = 0, hdy = 0;
-        goc::core::route_start_heading(car_cell, e.facing, from, hdx, hdy);
-        CarPlanner planner(g, ts.river_course());
-        std::vector<CarRouteNode> nodes;
-        if (got) planner.plan_segment(from, target, 0, hdx, hdy, nodes);
-        const int before = ts.plans_made();
-        const bool planned = ts.debug_plan(k, rng);
-        EXPECT(planned == (got && !nodes.empty()));
-        if (!planned) continue;
-        EXPECT(ts.plans_made() == before + 1);
-        int tc = -1, tr = -1;
-        EXPECT(ts.car_trip_target(k, tc, tr));
-        std::printf("  car %zu at (%d,%d) target (%d,%d) arm %d\n", k, fc, fr, tc, tr,
-                    static_cast<int>(planner.last_arm));
-        EXPECT(tc == target.x && tr == target.y);
-        // The draws match too: both streams stand at the same point.
-        EXPECT(twin.next_u32() == rng.next_u32());
-        ++checked;
-    }
-    EXPECT(checked >= 3);
-}

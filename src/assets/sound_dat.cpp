@@ -34,6 +34,27 @@ std::optional<SoundDat> SoundDat::parse(const std::vector<std::uint8_t>& b) {
     if (data_start > b.size()) return std::nullopt;
 
     SoundDat out;
+    {
+        SoundHeader& h = out.header_;
+        h.window_cols = u32(b, 0x00);
+        h.window_rows = u32(b, 0x04);
+        h.camera_jump = u32(b, 0x08);
+        h.ram_low = u32(b, 0x0C);
+        h.budget_low = u32(b, 0x10);
+        h.ram_mid = u32(b, 0x14);
+        h.budget_mid = u32(b, 0x18);
+        h.budget_high = u32(b, 0x1C);
+        h.def_count = n_clips;
+        h.voice_cap = u32(b, 0x24);
+        h.h40 = u32(b, 0x28);
+        h.h44 = u32(b, 0x2C);
+        h.ambient_count = n_pos;
+        // Recode guard: a header with the cap or the window zeroed (a hand-built image) falls back
+        // to the shipped words; retail's own file always carries 5 / 20 x 20.
+        if (h.voice_cap == 0) h.voice_cap = 5;
+        if (h.window_cols == 0) h.window_cols = 20;
+        if (h.window_rows == 0) h.window_rows = 20;
+    }
     // Positional config fields +3/+4 carry the sample rate (0x5622 = 22050).
     if (n_pos > 0) {
         const std::uint32_t r = u32(b, pos_base + 12);

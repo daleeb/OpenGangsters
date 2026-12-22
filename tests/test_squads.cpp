@@ -122,12 +122,13 @@ bool walkable_near(goc::core::World& w, const Entity& e, int d, int& oc, int& or
 
 }  // namespace
 
-// 0x48FF60 + 0x4D7B90 + 0x4C5F70 + 0x4C3DD0: a crew-3 order holds its
-// leader on the wait-forever Stop while the cloned members walk to him;
-// each arrival parks on a kind-4 Stop (order kind 4, goal type
-// 1, +10 = 1, on the leader's cell); the last park releases the leader, who
-// then runs the order with the squad in tow; the completion (0x4C5D70)
-// hands the members back.
+// 0x48FF60 + 0x4D7B90 + 0x4C5F70 + 0x4C3DD0. Re-pin (teamsched round 11, steps 2-4): the
+// GoTo exec 0x4CB870 reads the gate at phase 0 (L212) and phase 1 (L99). The order set's copy
+// (0x4C8A70 L57) has no goals, so 0x6F22D0 parks each man where he stands (@0x6F6236: Stop(1, 0),
+// kind 4) and the phase-0 gate opens at once; the walk (0x4C5810) copies itself to the men
+// (vt+0xC8, the route re-rooted by 0x565F00), who walk to its end and park there; the phase-1
+// gate holds the leader at the end until the last of them has; the completion (0x4C5D70) hands
+// them back. Was: the leader stood until the men had walked to him (hold_for_squad).
 GOC_TEST(sweep13_squad_gathers_then_releases_the_leader) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");
@@ -149,6 +150,10 @@ GOC_TEST(sweep13_squad_gathers_then_releases_the_leader) {
     Order o;
     o.kind = OrderKind::GoTo;
     o.crew = 3;
+    // Re-stage (round 6, site 2): the class-28 head's GoTo exec 0x4CB870
+    // ends a GoTo through 0x4C5D70 (the completion that hands the squad back) only with 0x100
+    // (the recode's kOrderNoDistract); a plain GoTo becomes a Guard.
+    o.flags = goc::core::kOrderNoDistract;
     o.dest_col = static_cast<std::uint16_t>(dc);
     o.dest_row = static_cast<std::uint16_t>(dr);
     w->orders().assign(lead, o);
@@ -168,28 +173,24 @@ GOC_TEST(sweep13_squad_gathers_then_releases_the_leader) {
     EXPECT(!w->orders().squad_gathered(L));
 
     const std::uint16_t c0 = L.fine_col, r0 = L.fine_row;
-    w->debug_run_ticks(4);
-    // Held on the wait-forever Stop while the squad walks in.
-    if (!w->entities().all()[lead].squad_released) {
-        EXPECT_EQ(w->entities().all()[lead].fine_col, c0);
-        EXPECT_EQ(w->entities().all()[lead].fine_row, r0);
-    }
+    // The men park on their copies and the gate opens: the leader is under way at once, the men
+    // not yet beside him.
     int t = 0;
-    while (!w->entities().all()[lead].squad_released && t < 4000) {
-        w->debug_run_ticks(10);
-        t += 10;
+    while (w->orders().gather_view(lead).gate_state != 1 && t < 40) {
+        w->debug_run_ticks(1);
+        ++t;
     }
-    EXPECT(w->entities().all()[lead].squad_released);
-    // Up to the release the leader never left his spot.
+    EXPECT_EQ(static_cast<int>(w->orders().gather_view(lead).gate_state), 1);
+    EXPECT(cheb(w->entities().all()[m1], w->entities().all()[lead]) > 2);
     for (std::size_t m : {m1, m2}) {
-        const auto* q = w->orders().queue(m);
-        EXPECT(q && q->has_current());
-        if (q && q->has_current()) {
-            // Parked (kind 4) on the leader, or already riding along.
-            EXPECT(cheb(w->entities().all()[m], w->entities().all()[lead]) <= 2);
-        }
+        const auto v = w->orders().gather_view(m);
+        EXPECT(v.copy_walk);   // the copied walk: the leader's walk end
+        if (v.copy_walk) EXPECT(v.copy_col == dc && v.copy_row == dr);
     }
-    std::printf("  squad gathered after %d ticks\n", t);
+    // The leader never waited at his start.
+    w->debug_run_ticks(400);
+    EXPECT(w->entities().all()[lead].fine_col != c0 || w->entities().all()[lead].fine_row != r0);
+    std::printf("  leader under way after %d ticks\n", t);
     // The leader runs the order to completion; the squad is handed back.
     t = 0;
     while (w->orders().queue(lead)->has_current() && t < 6000) {

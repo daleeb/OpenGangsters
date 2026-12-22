@@ -31,7 +31,7 @@ std::optional<goc::data::CrimeTable> crime_table() {
 }
 
 // A standalone court: a held suspect, a mate at large, a D.A., a judge and `jurors`
-// civilians (tag 16), one crime of kind 0x1A against gang 0 in court with a record.
+// keepers (a rigged pool), one crime of kind 0x1A against gang 0 in court with a record.
 struct Court {
     EntityStore ents;
     JusticeSystem js;
@@ -55,8 +55,10 @@ struct Court {
         mate = add(29, 0);
         da = add(22, -1);
         judge = add(21, -1);
+        // The jury is `n_jurors` keepers (a rigged pool of that size).
+        js.rig_juror_pool(static_cast<std::size_t>(n_jurors));
         for (int i = 0; i < n_jurors; ++i)
-            jurors.push_back(static_cast<std::uint32_t>(add(16, -1)) + 1);
+            jurors.push_back(JusticeSystem::kJurorRigBase + static_cast<std::uint32_t>(i) + 1u);
         auto& all = ents.all_mutable();
         all[held].custody = true;
         all[held].arrested = true;   // D: the court reads bit 0x80 (0x485030), not custody
@@ -90,7 +92,7 @@ struct Court {
     void set_bench(int hostility, int favor, int da_skill) {
         auto& all = ents.all_mutable();
         for (const std::uint32_t j1 : jurors) {
-            all[j1 - 1].attitude_hostility[0] = static_cast<std::uint8_t>(hostility);
+            js.rig_juror_hostility(j1, 0, static_cast<std::uint8_t>(hostility));
             (void)favor;   // official_favor is gone
         }
         all[da].attitude_hostility[0] = static_cast<std::uint8_t>(hostility);
@@ -130,7 +132,7 @@ GOC_TEST(law2_verdict_reads_juror_and_da_hostility) {
 }
 
 // The guilty arm walks every suspect with an employer, held or not; the mate at
-// large is convicted and leaves the gang too, and 0x4849C0 removes him two passes later.
+// large is convicted and leaves the gang too; 0x4849C0's walk (GL2) skips him two passes later.
 GOC_TEST(law2_guilty_convicts_the_suspect_at_large) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto ct = crime_table();
@@ -151,12 +153,15 @@ GOC_TEST(law2_guilty_convicts_the_suspect_at_large) {
     k.js.weekly_tick(k.ents, &k.gangs, rng);   // stage 3, timer 1 -> 0
     EXPECT(all[k.mate].alive);
     const JusticeWeekly r3 = k.js.weekly_tick(k.ents, &k.gangs, rng);
-    EXPECT(!all[k.mate].alive);
+    // Merge-55 re-pin (GL2, main/police round 4 6ce96cd9; 0x4849C0 @0x484B9D-@0x484BA0 + 0x723A60):
+    // the case-delete walk erases each visited suspect by value while its index steps on, so the
+    // second suspect (the mate, suspects = {held, mate}) is never visited: he stays alive and
+    // convicted on the jailed list. Was: both removed, the mate at large.
+    EXPECT(all[k.mate].alive);
+    EXPECT(all[k.mate].convicted);
     EXPECT(!all[k.held].alive);
-    EXPECT_EQ(r3.removed, 2);
-    EXPECT_EQ(r3.removed_at_large.size(), 1u);
-    if (!r3.removed_at_large.empty())
-        EXPECT_EQ(r3.removed_at_large[0], static_cast<std::uint32_t>(k.mate) + 1);
+    EXPECT_EQ(r3.removed, 1);
+    EXPECT(r3.removed_at_large.empty());
 }
 
 // With the World's deferral the verdict leaves the gang to the World's release.

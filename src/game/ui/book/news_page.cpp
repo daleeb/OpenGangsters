@@ -1,4 +1,6 @@
 #include "game/ui/book/news_page.h"
+#include "game/ui/book/lawyer_page.h"
+#include "game/ui/book/piece_hit.h"
 
 #include "core/sim/world.h"
 #include "game/ui/newspaper.h"
@@ -10,7 +12,7 @@ namespace {
 // Retail hit-tests a piece against its base frame (0x62A6C0 ->
 // 0x6A1420: the frame's extents at record + hotspot, then its 1-bit mask, here
 // reduced to the extents), so the rect is the rung's own art at its authored
-// berth.
+// berth. The mask is applied now (news_piece / piece_hit.h).
 WidgetRect news_art_rect(const PageSpace& ps, const AppAssets& a, const B& b,
                          std::size_t fr) {
     const auto& bank = ps.hi && a.mh_news ? a.mh_news : a.news_bank;
@@ -19,6 +21,12 @@ WidgetRect news_art_rect(const PageSpace& ps, const AppAssets& a, const B& b,
     return {ps.BX(b) + static_cast<int>(s.hotspot_x * ps.s),
             ps.BY(b) + static_cast<int>(s.hotspot_y * ps.s),
             static_cast<int>(s.w * ps.s), static_cast<int>(s.h * ps.s)};
+}
+
+// The same record as a masked widget (0x6A1420's 1-bit mask on the record's fr0).
+PieceBox news_piece(const PageSpace& ps, const AppAssets& a, const B& b, std::size_t fr) {
+    const auto& bank = ps.hi && a.mh_news ? a.mh_news : a.news_bank;
+    return piece_box(ps, bank, b, fr, news_art_rect(ps, a, b, fr));
 }
 
 }  // namespace
@@ -33,8 +41,8 @@ void NewsPage::layout(const PageSpace& ps, WidgetList& wl) const {
         const int t = i == 6 ? 0 : i + 1;
         if (t != 0 && hooks_.section_pages && hooks_.section_pages(t) == 0)
             continue;
-        wl.add(kNewsTabId0 + i,
-               news_art_rect(ps, art, news_tab_berth(i),
+        add_piece(wl, kNewsTabId0 + i,
+               news_piece(ps, art, news_tab_berth(i),
                              static_cast<std::size_t>(3 * i)),
                [this, t] {
                    bx_.st.news_tab = t;
@@ -49,12 +57,12 @@ void NewsPage::layout(const PageSpace& ps, WidgetList& wl) const {
         if (n > 0 && sub > n - 1) sub = n - 1;
         // The hit rects are the arrow frames' own extents (News fr 21/24).
         if (sub > 0)
-            wl.add(kNewsPrevId, news_art_rect(ps, art, kBNewsPrev, 21), [this] {
+            add_piece(wl, kNewsPrevId, news_piece(ps, art, kBNewsPrev, 21), [this] {
                 --bx_.st.news_sub[static_cast<std::size_t>(bx_.st.news_tab - 1)];
                 bx_.cues.play(UiCue::Click);
             });
         if (sub + 1 < n)
-            wl.add(kNewsNextId, news_art_rect(ps, art, kBNewsNext, 24), [this] {
+            add_piece(wl, kNewsNextId, news_piece(ps, art, kBNewsNext, 24), [this] {
                 ++bx_.st.news_sub[static_cast<std::size_t>(bx_.st.news_tab - 1)];
                 bx_.cues.play(UiCue::Click);
             });
@@ -70,7 +78,9 @@ void NewsPage::layout(const PageSpace& ps, WidgetList& wl) const {
                                [this, t] {
                                    set_pages(bx_.st, bx_.confirm,
                                              kLeftTabPages[t].left,
-                                             kLeftTabPages[t].right);
+                                             kLeftTabPages[t].right,
+                                             page_specialist_retained(
+                                                 bx_.app.world, kLeftTabPages[t].left));
                                    bx_.cues.play(UiCue::Click);
                                });
         }

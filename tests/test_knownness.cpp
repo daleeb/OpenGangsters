@@ -57,14 +57,15 @@ int human_gang(const World& w) {
     return -1;
 }
 
-// First free human field unit (tags 28/29/31) — the popup/QA pick.
+// Pick a hired field unit. 0x663EF0 skips a section-15 orphan
+// even if his gang code is the player's and he is standing in the street.
 std::size_t human_unit(const World& w) {
     const int h = human_gang(w);
     const auto& all = w.entities().all();
     for (std::size_t i = 0; i < all.size(); ++i) {
         const Entity& e = all[i];
         if (e.kind == EntityKind::Person && e.alive && e.gang == h &&
-            (e.raw_tag == 28 || e.raw_tag == 29 || e.raw_tag == 31))
+            !e.no_employer && e.raw_tag == 29 && e.on_map())
             return i;
     }
     return SIZE_MAX;
@@ -206,14 +207,25 @@ GOC_TEST(knownness_arrival_writer) {
 
     goc::core::Order o;
     o.kind = goc::core::OrderKind::GoTo;
+    // Re-stage (merge 109 suite; round 6, site 2): the walker is a
+    // class 28 / 31 gang head, whose GoTo exec 0x4CB870 ends a GoTo through 0x4C5D70 only with
+    // 0x100 (kOrderNoDistract); a plain one becomes a Guard and stays current.
+    { const auto& we = w->entities().all()[u];
+      if (we.raw_tag == 28 || we.raw_tag == 31) o.flags = goc::core::kOrderNoDistract; }
     o.dest_col = static_cast<std::uint16_t>(dc);
     o.dest_row = static_cast<std::uint16_t>(dr);
     w->orders().assign(u, o);
-    for (int slice = 0; slice < 60; ++slice) {
-        w->debug_run_ticks(100);
-        if (!w->orders().queue(u)->has_current()) break;
+    // Re-pin (gapmisc round 12): the GoTo is over when it is no longer his
+    // current order; a gang head then takes 0x4C3DD0's idle arm (the auto order home) on his next update.
+    const auto goto_over = [&] {
+        const auto* c = w->orders().queue(u)->current();
+        return !c || c->kind != goc::core::OrderKind::GoTo;
+    };
+    for (int slice = 0; slice < 600; ++slice) {
+        w->debug_run_ticks(10);
+        if (goto_over()) break;
     }
-    EXPECT(!w->orders().queue(u)->has_current());
+    EXPECT(goto_over());
     const Cell* after = w->grid()->at(dc, dr);
     EXPECT(after != nullptr);
     if (after) EXPECT(after->known_to(human));
@@ -238,14 +250,27 @@ GOC_TEST(knownness_reveal_sets_known_bit_only) {
     const auto walk_to = [&](std::uint16_t c, std::uint16_t r) {
         goc::core::Order o;
         o.kind = goc::core::OrderKind::GoTo;
+        // Re-stage (merge 109 suite; round 6, site 2): the walker is a
+        // class 28 / 31 gang head, whose GoTo exec 0x4CB870 ends a GoTo through 0x4C5D70 only with
+        // 0x100 (kOrderNoDistract); a plain one becomes a Guard and stays current.
+        { const auto& we = w->entities().all()[u];
+          if (we.raw_tag == 28 || we.raw_tag == 31) o.flags = goc::core::kOrderNoDistract; }
         o.dest_col = c;
         o.dest_row = r;
+        // Re-pin (gapmisc round 12): the first arrival leaves him on his auto order
+        // home (0x4C3DD0's idle arm), which an assigned order would wait behind; clear it so the second
+        // GoTo is current at once, and the GoTo is over when it is no longer current.
+        w->orders().clear(u);
         w->orders().assign(u, o);
-        for (int slice = 0; slice < 60; ++slice) {
-            w->debug_run_ticks(100);
-            if (!w->orders().queue(u)->has_current()) break;
+        const auto goto_over = [&] {
+            const auto* cur = w->orders().queue(u)->current();
+            return !cur || cur->kind != goc::core::OrderKind::GoTo;
+        };
+        for (int slice = 0; slice < 600; ++slice) {
+            w->debug_run_ticks(10);
+            if (goto_over()) break;
         }
-        EXPECT(!w->orders().queue(u)->has_current());
+        EXPECT(goto_over());
     };
     walk_to(dc, dr);
     EXPECT(w->grid()->at(dc, dr)->known_to(human));   // known bit only (no toast feed)
@@ -322,6 +347,9 @@ GOC_TEST(knownness_scout_order_and_blockcentre_gate) {
         all[unit].sub_y = 48;
         goc::core::Order o;
         o.kind = goc::core::OrderKind::Explore;   // kind 12
+        // 0x4DD1B0: proceed even with a recognised rival on the
+        // tile. Keep the front-door and strict prominence tests independent.
+        o.flags |= goc::core::kOrderAggressive;
         o.dest_col = static_cast<std::uint16_t>(bx * 5 + 2);
         o.dest_row = static_cast<std::uint16_t>(by * 5 + 2);
         w->orders().assign(unit, o);
@@ -435,10 +463,13 @@ GOC_TEST(knownness_extort_flip_clear_and_reveal) {
         bc0 = w->grid()->at(bc0->master_col, bc0->master_row);
     const bool centre_known_before = bc0 && bc0->known_to(human);
     w->orders().assign(u, o);
+    // Re-pin (gapmisc round 12): the Extort is over when it is no longer his current
+    // order (a gang head then walks home, 0x4C3DD0's idle arm).
     bool done = false;
     for (int slice = 0; slice < 60 && !done; ++slice) {
         w->debug_run_ticks(50);
-        done = !w->orders().queue(u)->has_current();
+        const auto* cur = w->orders().queue(u)->current();
+        done = !cur || cur->kind != goc::core::OrderKind::ExtortBusiness;
     }
     EXPECT(done);
     EXPECT_EQ(c->racket_gang, human);          // the racket flipped
@@ -605,10 +636,27 @@ GOC_TEST(knownness_interrogation_dumps_victim_assets) {
     EXPECT(v != SIZE_MAX);
     if (v == SIZE_MAX) return;
     all[v].age_base = 255;   // 31 names, 15 sites at most (0x4A6C60)
-    all[v].fine_col = all[u].fine_col;
-    all[v].fine_row = static_cast<std::uint16_t>(all[u].fine_row + 1);
+    // 0x4D45B0 requires both at the hideout. Start the
+    // seize out on its street so the pair can return before rollover.
+    const auto& home = w->gangs()[static_cast<std::size_t>(human)];
+    all[u].fine_col = static_cast<std::uint16_t>(home.hq_col);
+    all[u].fine_row = static_cast<std::uint16_t>(home.hq_row / 5 * 5);
+    all[v].fine_col = static_cast<std::uint16_t>(all[u].fine_col - 1);
+    all[v].fine_row = all[u].fine_row;
+    EXPECT(w->movement().walkable(all[u].fine_col, all[u].fine_row));
+    EXPECT(w->movement().walkable(all[v].fine_col, all[v].fine_row));
     all[v].loyalty = 40;
     all[u].intimidation = 200;
+    // The surround's contest (0x4E1790, vt+0x134 of a 28 / 31 victim, with an unarmed captor):
+    // the victim breaks the hold when his Fists (+0xAD) + his +0x114 men's + (rand(0) & 0xF) >
+    // the captor's + his men's + rand(0) % 16. Its draws are luck: round 10
+    // the held victim's goal-12 Stop draws each animation loop in the surround (0x5D2740 case
+    // 0xC), which moved them. The rule pinned here is the submit: a captor of Fists 255 against
+    // a victim and crew of Fists 0 always holds him (v <= 15 < c).
+    all[v].skills_aux[1] = 0;
+    for (std::size_t i = 0; i < all.size(); ++i)
+        if (all[i].head_index1 == v + 1 && all[i].gang == rival) all[i].skills_aux[1] = 0;
+    all[u].skills_aux[1] = 255;
     // Rival assets the dump must cover (stage one far-away racket cell).
     auto& grid = const_cast<CityGrid&>(*w->grid());
     Cell* asset = nullptr;
@@ -633,9 +681,20 @@ GOC_TEST(knownness_interrogation_dumps_victim_assets) {
     o.target_index1 = static_cast<std::uint32_t>(v) + 1;
     o.target_id = all[v].id;
     w->orders().assign(u, o);
-    for (int i = 0; i < 40 && w->orders().abductions().empty(); ++i)
+    // (merge 93): custody registers only after the grab's surround, the captor's
+    // run to his ring spot and the Stop(0, 80, victim) under it (0x4D45B0), then
+    // and the walk home; the in-flight entry exists from the seize. The week
+    // rollover deletes every gang-list man's order (0x6CFB30 -> 0x460300 f.72-f.78), so a
+    // grab still in flight there never registers: wait for the registered (held) record.
+    const auto registered = [&] {
+        for (const auto& a : w->orders().abductions())
+            if (a.held) return true;
+        return false;
+    };
+    for (int i = 0; i < 40 && !registered(); ++i)
         w->debug_run_ticks(25);
     EXPECT(!w->orders().abductions().empty());
+    EXPECT(registered());
     // The weekly evaluation runs for every record (0x6CFB30).
     // Snapshot the victim roster BEFORE the rollover: the dump names the
     // members that exist at interrogation time (the same rollover's AI
@@ -839,15 +898,26 @@ GOC_TEST(knownness_identity_seed_and_arrival_reveal) {
     // rider; same walk shape as knownness_arrival_writer).
     goc::core::Order o;
     o.kind = goc::core::OrderKind::GoTo;
+    // Re-stage (merge 109 suite; round 6, site 2): the walker is a
+    // class 28 / 31 gang head, whose GoTo exec 0x4CB870 ends a GoTo through 0x4C5D70 only with
+    // 0x100 (kOrderNoDistract); a plain one becomes a Guard and stays current.
+    { const auto& we = w->entities().all()[u];
+      if (we.raw_tag == 28 || we.raw_tag == 31) o.flags = goc::core::kOrderNoDistract; }
     o.dest_col = host->fine_col;
     o.dest_row = host->fine_row;
     w->orders().clear(u);
     w->orders().assign(u, o);
-    for (int slice = 0; slice < 60; ++slice) {
-        w->debug_run_ticks(100);
-        if (!w->orders().queue(u)->has_current()) break;
+    // Re-pin (gapmisc round 12): the GoTo is over when it is no longer his current
+    // order (a gang head then walks home, 0x4C3DD0's idle arm).
+    const auto goto_over = [&] {
+        const auto* cur = w->orders().queue(u)->current();
+        return !cur || cur->kind != goc::core::OrderKind::GoTo;
+    };
+    for (int slice = 0; slice < 600; ++slice) {
+        w->debug_run_ticks(10);
+        if (goto_over()) break;
     }
-    EXPECT(!w->orders().queue(u)->has_current());
+    EXPECT(goto_over());
     EXPECT(host->known_to(human));
     EXPECT(all[runner].identity_known_to(human));
 }
@@ -990,7 +1060,14 @@ GOC_TEST(knownness_snitch_purchase_feeds_kidnap_person_gate) {
     for (const std::size_t i : unknown)
         EXPECT(!goc::game::stage_person_ok(all[i], human));
 
-    const int named = w->snitch_buy(static_cast<std::size_t>(human), rival);
+    // The purchase is the selected city snitch's (a SpyPatrol spy) on the toggled colour
+    // row; his info counts are the week's book-build snapshot (0x751230 L54), taken after the staging.
+    EXPECT(!w->spy_patrol().spies().empty());
+    if (w->spy_patrol().spies().empty()) return;
+    w->snitch_fill_all();
+    const std::uint32_t spy = w->spy_patrol().spies()[0].entity_index;
+    const auto mask = static_cast<std::uint8_t>(1u << (w->gangs()[rival].colour_index & 3));
+    const int named = w->snitch_buy(static_cast<std::size_t>(human), spy, mask, 0, {spy + 1, 0, 0});
     EXPECT(named > 0);
     EXPECT(named <= static_cast<int>(unknown.size()));
     if (named <= 0 || named > static_cast<int>(unknown.size())) return;

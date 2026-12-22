@@ -174,7 +174,14 @@ GOC_TEST(w51_c02_snitch_quote_sums_in_list_order) {
     auto& all = const_cast<goc::core::EntityStore&>(w.entities()).all_mutable();
     const std::size_t human = w08_human(w);
     const auto bit = static_cast<std::uint8_t>(1u << human);
-    const int q = w.snitch_quality(human);
+    // The seller is the first city snitch (Spy::b99 quality); his attitude toward the
+    // buyer is pinned to the neutral 128 / 128 channel the old stand-in defaulted to.
+    EXPECT(!w.spy_patrol().spies().empty());
+    if (w.spy_patrol().spies().empty()) return;
+    const std::uint32_t spy = w.spy_patrol().spies()[0].entity_index;
+    const int q = w.spy_patrol().spies()[0].b99;
+    all[spy].attitude_hostility[human] = 128;
+    all[spy].attitude_fear[human] = 128;
     std::size_t rival = SIZE_MAX;
     std::vector<std::size_t> seq;
     for (std::size_t g = 0; g < w.gangs().size() && g < 4 && rival == SIZE_MAX; ++g) {
@@ -199,7 +206,8 @@ GOC_TEST(w51_c02_snitch_quote_sums_in_list_order) {
     for (int k = 0; k < q && k < 3; ++k) expect += all[seq[static_cast<std::size_t>(k)]].intelligence;
     expect >>= 2;
     // The default snitch band 128 is above 111: twice the base.
-    EXPECT_EQ(w.snitch_quote(human, rival), 2 * expect);
+    w.snitch_fill_counts(spy, human);
+    EXPECT_EQ(w.snitch_price(spy, rival, human), 2 * expect);
 }
 
 // 0x631FC0's reveal names list entries only: a reveal-all buy leaves the command, the
@@ -228,7 +236,12 @@ GOC_TEST(w51_c02_snitch_reveal_never_names_off_list_people) {
     for (std::size_t k = 3; k < seq.size(); ++k) all[seq[k]].identity_known_mask |= bit;
     const auto& gd = w.gangs()[rival];
     w.debug_set_gang_cash(human, 100000);
-    (void)w.snitch_buy(human, rival);
+    EXPECT(!w.spy_patrol().spies().empty());
+    if (w.spy_patrol().spies().empty()) return;
+    w.snitch_fill_all();   // the week's book-build counts (3 unknown: count 0, reveal all, free)
+    const std::uint32_t spy = w.spy_patrol().spies()[0].entity_index;
+    const auto mask = static_cast<std::uint8_t>(1u << (gd.colour_index & 3));
+    (void)w.snitch_buy(human, spy, mask, 0, {spy + 1, 0, 0});
     const std::size_t boss = w.designated_boss_index1(rival);
     if (boss != 0) EXPECT((all[boss - 1].identity_known_mask & bit) == 0);
     if (gd.accountant_index1 != 0) EXPECT((all[gd.accountant_index1 - 1].identity_known_mask & bit) == 0);
@@ -242,6 +255,7 @@ namespace {
 goc::core::Order w08_area_order(const World& w, const std::vector<const Cell*>& cells) {
     goc::core::Order o;
     o.kind = goc::core::OrderKind::ExtortBusiness;
+    o.flags |= goc::core::kOrderReport;
     o.area.resize(static_cast<std::uint16_t>(w.grid()->fine_width()),
                   static_cast<std::uint16_t>(w.grid()->fine_height()));
     for (const Cell* c : cells) o.area.set(c->fine_col, c->fine_row);
@@ -291,10 +305,18 @@ GOC_TEST(w51_040_extort_report_steps_refusing_keepers_nibble) {
     goc::core::clear_gang_nibbles(*shops[0]);
     goc::core::clear_gang_nibbles(*shops[1]);
     const goc::core::Order o = w08_area_order(w, {shops[0], shops[1]});
+    shops[1]->order_flags = 2;
     w.orders().report_extort_area_nibbles(reporter, o);
     EXPECT_EQ(goc::core::gang_nibble(*shops[0], g), 0);
     EXPECT_EQ(goc::core::gang_nibble(*shops[1], g), 1);
-    // Four more reports in one rollover cap at 4 (vt+0xA4 = 0x527980).
+    const auto& refused = w.orders().result_log().back();
+    EXPECT_EQ(refused.code, goc::core::kResultRefused);
+    EXPECT_EQ(refused.list_cells.size(), std::size_t{1});
+    if (!refused.list_cells.empty()) EXPECT_EQ(refused.list_cells[0].first, shops[1]->fine_col);
+    shops[1]->order_flags = 0;
+    w.orders().report_extort_area_nibbles(reporter, o);
+    EXPECT_EQ(w.orders().result_log().back().code, goc::core::kResultOutOfTime);
+    // More reports in one rollover cap at 4 (vt+0xA4 = 0x527980).
     for (int k = 0; k < 6; ++k) w.orders().report_extort_area_nibbles(reporter, o);
     EXPECT_EQ(goc::core::gang_nibble(*shops[1], g), 4);
 }
@@ -313,7 +335,7 @@ GOC_TEST(w51_040_extort_report_skips_unreported_orders) {
     shops[0]->racket_gang = -1;
     goc::core::clear_gang_nibbles(*shops[0]);
     goc::core::Order o = w08_area_order(w, {shops[0]});
-    o.flags = goc::core::kOrderAutoIssued;
+    o.flags = 0;   // ordinary live order, no 0x20 (0x6D9CA0 L15)
     std::size_t reporter = 0;
     const auto& all = w.entities().all();
     for (std::size_t i = 0; i < all.size(); ++i)

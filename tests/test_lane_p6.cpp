@@ -129,17 +129,32 @@ GOC_TEST(p6_dropped_specialist_batch_is_made_again_next_turn) {
     for (std::size_t k = 0; k < 4; ++k) w->justice().fbi().pressure[k] = 0;
     w->justice().fbi().pressure[g] = 40;
     w->debug_run_gang_ai();
+    // 0x677DE0 resets the latch before task 53. Inspect the actual
+    // 0x6751F0 plants before 0x6D4690 can drop a full team's orders.
+    const auto batches = [&] {
+        int count = 0;
+        for (const auto& note : w->debug_ai_week_plants(g)) {
+            if (note.task != 53 || note.order.kind != OrderKind::Recruit) continue;
+            const auto* c = w->grid()->at(note.order.dest_col, note.order.dest_row);
+            EXPECT(c && c->type == 3 && (c->biz_kind == 0 || c->biz_kind == 67));
+            ++count;
+        }
+        return count;
+    };
+    const int planted = batches();
+    EXPECT(planted > 0);
     const int first = p6_accountancy_recruits(*w, static_cast<int>(g));
     // The bind drops them: every order of the gang's men goes.
     for (std::size_t i = 0; i < all.size(); ++i)
         if (all[i].gang == static_cast<int>(g)) w->orders().clear(i);
     const int dropped = p6_accountancy_recruits(*w, static_cast<int>(g));
     w->debug_run_gang_ai();
-    const int second = p6_accountancy_recruits(*w, static_cast<int>(g));
-    std::printf("  g%zu accountancy recruits: first turn %d, after the drop %d, next turn %d, "
+    const int second = batches();
+    std::printf("  g%zu accountancy recruits: first turn %d, after the drop %d, next turn planted %d, "
                 "latch %u\n",
                 g, first, dropped, second, static_cast<unsigned>(gd.ai_recruit_latch));
     EXPECT(first >= 1);
+    EXPECT_EQ(dropped, 0);
     EXPECT(second > dropped);
     EXPECT_EQ(static_cast<int>(gd.ai_recruit_latch & 2), 2);
 }

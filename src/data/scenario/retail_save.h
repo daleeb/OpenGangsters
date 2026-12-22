@@ -7,9 +7,11 @@
 //   - container = the scenario codec + 25 sections, SAVE dialect (D1..D16);
 //     the ONLY version stamp is section 24's build string (retail saves =
 //     "b2r291098"); no magic, no checksum, no slot header.
-//   - the retail Load page reads NOTHING from inside the file: slot dates
-//     are file mtimes (scanner 0x703730 via GetDateFormatA), names are the
-//     filename stems. In-container metadata is a recode extension.
+//   - the retail Load page's ROWS read nothing from inside the file: slot dates
+//     are file mtimes (scanner 0x648C40 via GetDateFormatA), names are the
+//     filename stems. Its description panel reads section 25's 40-byte settings
+//     blob (0x6495F0); the rest of the metadata here is the
+//     import's.
 //   - runtime overlay locations: week = section-2 header +42 (city[2405];
 //     autosave filenames stamp week+1); RNG seed = section-2 +0 (the load
 //     path reseeds from it); per-gang latches/ledger/heat =
@@ -19,7 +21,9 @@
 //     same sections the scenario parse already applies.
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,6 +48,11 @@ struct RetailSaveInfo {
     std::int64_t gang_cash = 0;   // human gang treasury (+0x514)
     std::int32_t members = 0;     // human gang member count (+0x528)
     int mayor_gang = -1;          // first gang with the +1228 isMayor latch
+    // Section 25's first 40 bytes (the victory / settings blob -> city+0x25A8
+    // Section 25) = what the retail Load page's description reads (0x6495F0: the first
+    // section tagged 25, 40 bytes only if the section is that long). Nullopt = the read failed.
+    // Filled even when `ok` is false (a container without a section 2 still has its blob).
+    std::optional<std::array<std::uint8_t, 40>> settings_blob;
 };
 
 // Parse slot metadata + overlay summary from an already-decompressed

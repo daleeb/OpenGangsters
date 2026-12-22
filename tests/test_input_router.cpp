@@ -156,8 +156,7 @@ GOC_TEST(modal_stack_esc_ladder_order) {
     f.reader_open = true;
     EXPECT(ModalStack::build(f).top() == ModalLayer::BookConfirm);
     EXPECT(!ModalStack::build(f).contains(ModalLayer::Reader));
-    f.week_end = true;
-    EXPECT(ModalStack::build(f).top() == ModalLayer::WeekEnd);
+    // No layer for the week-ended window (a plain type-18 list window, 0x65FA00 L230).
     f.pick_armed = true;
     EXPECT(ModalStack::build(f).top() == ModalLayer::PickMode);
     ModalFlags s;
@@ -185,9 +184,6 @@ GOC_TEST(modal_stack_esc_never_leaves_the_game_ui23) {
     ModalStack::dispatch_cancel(ModalLayer::PickMode, mc);
     EXPECT_EQ(pick, 1);     // disarm + deselect, in one press
     EXPECT_EQ(street, 2);
-    ModalStack::dispatch_cancel(ModalLayer::WeekEnd, mc);
-    EXPECT_EQ(street, 2);   // nothing at all
-    EXPECT_EQ(session, 0);
     ModalStack::dispatch_cancel(ModalLayer::Book, mc);
     EXPECT_EQ(book, 1);
     EXPECT_EQ(session, 0);  // a refused book layer no longer falls through
@@ -251,4 +247,31 @@ GOC_TEST(input_router_pad_buttons_fire_the_key_actions) {
     InputFrame pos;
     pos.pad = {PadButton::South, PadButton::West, PadButton::DpadUp};
     EXPECT(ActionFrame::route(pos).events().empty());
+}
+
+// WASD camera keys (recode extension, user request 2026-12-11): the platform hands the held keys'
+// pan over in key_pan_x / key_pan_y; only the street's add_street_held_pan moves the camera, so W
+// in the book stays the Armoury bookmark and pans nothing.
+GOC_TEST(input_router_wasd_pans_on_the_street_only) {
+    InputFrame in;
+    in.key_pan_x = -24.0f;   // A held
+    in.key_pan_y = 24.0f;    // S held
+    EXPECT_EQ(in.pan_x, 0.0f);   // not in the frame's pan until the street adds it
+    goc::game::add_street_held_pan(in);
+    EXPECT_EQ(in.pan_x, -24.0f);
+    EXPECT_EQ(in.pan_y, 24.0f);
+
+    InputFrame both;         // arrows (already in pan) + WASD + d-pad add up
+    both.pan_x = 24.0f;
+    both.key_pan_x = 24.0f;
+    both.pad_dpad_x = 1;
+    goc::game::add_street_held_pan(both);
+    EXPECT_EQ(both.pan_x, 72.0f);
+
+    InputFrame book;         // W typed in the book: the Armoury bookmark, no pan
+    book.text.push_back('w');
+    book.key_pan_y = -24.0f;
+    const ActionFrame af = ActionFrame::route(book);
+    EXPECT(af.fired(Action::BookArmoury, kCtxBookPage));
+    EXPECT_EQ(book.pan_y, 0.0f);
 }

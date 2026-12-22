@@ -321,7 +321,8 @@ GOC_TEST(g2b_v88_blob_identity_command_draws_and_starting_cars) {
     p.leader.nick = "Fingers";
     p.leader.last = "Fresco";
     p.leader.female = false;
-    p.leader.ethnic = 2;
+    p.leader.ethnic = 0xA2;   // 0x6CBE10: only the low nibble survives.
+    p.leader.face = 0xFFFF235Au;
     p.player_name = "V. Fresco";
     goc::core::World w;
     if (!g2_install(w, p)) { std::printf("  (skipped: no install)\n"); return; }
@@ -338,6 +339,7 @@ GOC_TEST(g2b_v88_blob_identity_command_draws_and_starting_cars) {
     EXPECT_EQ(hc.name_last, std::string("Fresco"));
     EXPECT_EQ(static_cast<int>(hc.gender), 1);
     EXPECT_EQ(static_cast<int>(hc.ethnic), 2);
+    EXPECT_EQ(hc.face_bits & 0x7FFFu, 0x235Au);
     EXPECT_EQ(static_cast<int>(hc.first_name) + hc.second_name + hc.nick_name, 0);
     EXPECT_EQ(goc::core::person_full_name(&*g2_fixture().names, hc), std::string("Vito Fresco"));
     EXPECT_EQ(w.gangs()[human].name, std::string("V. Fresco"));
@@ -350,7 +352,7 @@ GOC_TEST(g2b_v88_blob_identity_command_draws_and_starting_cars) {
             }
         }
         if (e.kind == EntityKind::Person && e.gang >= 0 && e.source_section >= 6 &&
-            e.source_section <= 9 && e.raw_tag != 31)
+            e.source_section <= 9)   // 0x6CBE10 includes the command
             EXPECT_EQ(static_cast<int>(e.identity_known_mask), 0x0F);
         if (e.kind == EntityKind::Vehicle && e.raw_tag == 13 && e.gang >= 0 && e.gang < 4 &&
             e.id >= 0xFDA00000u && e.id < 0xFDA00100u) {

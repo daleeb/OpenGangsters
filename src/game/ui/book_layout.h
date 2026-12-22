@@ -168,6 +168,9 @@ inline short kRosterItemY6[8] = {47,  99,  151, 203,
 inline short kRosterItemY8[8] = {52,  116, 182, 247,
                                            312, 377, 442, 507};
 inline short kRosterItemX6 = 16, kRosterItemX8 = 13;
+inline B roster_item_berth(std::size_t i) {
+    return B{kRosterItemX6, kRosterItemY6[i], kRosterItemX8, kRosterItemY8[i]};
+}
 inline B kBRosterBadge{17, 64, 22, 82};        // LL1 fr66/67+p
 // The eight time pies (pieceN rec +1648 + 14i, 0x46FD00 L158).
 inline short kRosterPieY6[8] = {64, 116, 168, 220, 272, 324, 376, 428};
@@ -252,7 +255,7 @@ inline constexpr B kBJobLine[4] = {{58, 179, 77, 225},
                         {58, 193, 77, 242},
                         {58, 207, 77, 259},
                         {58, 221, 77, 276}};
-inline constexpr int kJcTextW6 = 178;
+inline constexpr int kJcTextW6 = 178, kJcTextW8 = 204;   // 0x4735E0 rows +166..+226
 inline short kOrdTrayItemX6 = 285, kOrdTrayItemX8 = 357;
 inline short kOrdTrayItemY6[2] = {330, 404};   // recode faces
 inline short kOrdTrayItemY8[2] = {504, 549};   // 800 t8 {9,54}
@@ -303,6 +306,7 @@ inline short kSaveSlotH6 = 16, kSaveSlotH8 = 21;
 // alt frames (alt = the greyed state-2 face).
 inline B kBOptSlotBg{75, 49, 112, 74};         // @310 fr26
 inline B kBOptAccept{345, 210, 432, 257};      // @62 103 fr28/30
+inline B kBOptBusy{345, 210, 432, 257};        // @304 (0x7AA4B8 / 0x7AF1A8) fr25
 inline B kBOptReject{405, 210, 492, 257};      // @76 104 fr29/31
 inline B kBOptQuitBtn{54, 403, 62, 513};       // @132 105 fr42/43
 inline B kBOptVolBtn{221, 403, 309, 513};      // @146 124 fr40/41

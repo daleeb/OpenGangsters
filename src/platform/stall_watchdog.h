@@ -57,6 +57,11 @@ public:
     // call. The app answers by re-asserting its current cursor slot.
     bool take_override_note();
 
+    // A native modal box (retail MessageBoxA) parks the main thread
+    // on purpose; zero the stamp so it is not read as a stall. The next
+    // stamp() (the first pump after the box) re-arms the watch.
+    void suspend();
+
 private:
     struct Impl;
     Impl* impl_ = nullptr;

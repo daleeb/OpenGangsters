@@ -3,6 +3,7 @@
 // refusal map (0x5BBEE0), the combat/entity Sound.dat def indices against the
 // real archive's bounds and def fields, and the Log.dat pan curve +
 // linear attenuation + doppler math (0x6AABD0/0x6A99B0).
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include "data/codec/dat_codec.h"
 #include "data/xtx/combat_tables.h"
 #include "game/sound_events.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -190,9 +192,8 @@ GOC_TEST(audio_order_bark_table_resolves) {
 }
 
 GOC_TEST(audio_person_gender_model) {
-    // Deterministic identity-bit stand-in: police (17-20) and gang
-    // units resolve male; civilians split on the stable id ^ group hash so
-    // BOTH sample sets are reachable; the result never changes per entity.
+    // Identity bit (+0x28 bit 0): police (17-20) and gang units are male; a clear bit is a
+    // man (step 6 dropped the id ^ group hash stand-in).
     goc::core::Entity e;
     e.kind = goc::core::EntityKind::Person;
     // Police tags: always male (the rip ships the police lines male-only).
@@ -209,25 +210,16 @@ GOC_TEST(audio_person_gender_model) {
     e.gang = 0;
     e.id = 3;
     EXPECT(!person_female(e));
-    // Civilians: deterministic, stable, and both genders occur.
+    // Civilians (step 6): retail reads the identity bit and a clear bit is a man; the old
+    // id ^ appearance-group hash stand-in is gone, so an unrolled (gender 0) civilian is male
+    // whatever his id or row.
     e.raw_tag = 16;
     e.gang = -1;
-    int fem = 0;
     for (std::uint32_t id = 0; id < 64; ++id) {
         e.id = 0xFFE00000u + id;
         e.sprite_row = static_cast<std::uint16_t>((id * 7u) % 400u * 4u);
-        const bool a = person_female(e);
-        const bool b = person_female(e);
-        EXPECT_EQ(a, b);   // stable
-        if (a) ++fem;
+        EXPECT(!person_female(e));
     }
-    EXPECT(fem >= 16 && fem <= 48);   // a real mix, not all-male/all-female
-    // Variants within one appearance GROUP share the row>>2 hash input.
-    e.id = 42;
-    e.sprite_row = 100;   // group 25, variant 0
-    const bool g0 = person_female(e);
-    e.sprite_row = 103;   // group 25, variant 3
-    EXPECT_EQ(person_female(e), g0);
     // The ADDITIVE Entity::gender identity bit wins over every derivation
     // (1 = male, 2 = female) - even on police/gang tags.
     e.gender = 2;
@@ -238,7 +230,7 @@ GOC_TEST(audio_person_gender_model) {
     e.gender = 2;
     EXPECT(person_female(e));
     e.gender = 0;
-    EXPECT(!person_female(e));   // unauthored police derive male again
+    EXPECT(!person_female(e));   // an unrolled constable is male (clear bit)
     e.raw_tag = 16;
     // Non-persons are never female-voiced.
     e.kind = goc::core::EntityKind::Vehicle;
@@ -443,6 +435,18 @@ GOC_TEST(audio_log_curve_and_attenuation_math) {
     EXPECT_EQ(pan_centibels(*curve, 1000), -10000);    // clamp at 4999
 }
 
+// (lane gaps1to1 r3): the vehicle rows read the mover's +0x4F
+// (VehicleMoverState::state); a car on the traffic lists gets `st`. False: no mover.
+static bool gaps1to1_set_mover79(goc::core::World& w, std::size_t ent, std::uint8_t st) {
+    auto& tr = w.traffic_mutable();
+    for (std::size_t k = 0; k < tr.vehicle_count(); ++k)
+        if (tr.car_entity(k) == ent) {
+            tr.car_mover_mutable(k).state = st;
+            return true;
+        }
+    return false;
+}
+
 GOC_TEST(audio_service_dispatch_chain) {
     // End-to-end service check against a real scene: order issue bark ->
     // sustained combat shots -> death gunshot/scream/voice, plus the loop
@@ -488,6 +492,7 @@ GOC_TEST(audio_service_dispatch_chain) {
     all[victim].fine_row = static_cast<std::uint16_t>(all[shooter].fine_row + 1);
     all[vehicle].fine_col = all[shooter].fine_col;
     all[vehicle].fine_row = all[shooter].fine_row;
+    (void)gaps1to1_set_mover79(*w, vehicle, 1);   // Its mover moving (+0x4F 1)
     // Author the victim FEMALE (Entity::gender identity bit) so the
     // female scream (64) + WomanDie dispatch deterministically through the
     // real pipeline (run with GOC_SND_DEBUG=1 for the [snd] evidence lines).
@@ -783,6 +788,7 @@ GOC_TEST(audio_police_siren_and_vehicle_states) {
     // counts as eternal scenery (the horn window keys off time-since-last-move).
     all[car].sub_x = static_cast<std::int8_t>(all[car].sub_x + 4);
     (void)svc.update(*w, lis, 0.25);
+    (void)gaps1to1_set_mover79(*w, car, 4);   // Held (+0x4F 4)
     bool saw_held_drive = false, saw_idle = false;
     for (int t = 0; t < 8; ++t) {
         (void)svc.update(*w, lis, 0.25);
@@ -1655,9 +1661,13 @@ GOC_TEST(audio_ambient_bed_determinism_and_spin_guard) {
 GOC_TEST(audio_detonation_blast_clips) {
     // (rows; Cell_OnViolenceEvent
     // 0x524820): bomb (fireKind 1) and molotov (2) blasts play def 46
-    // through Sound_PlaySample46At 0x6ABC40(96x, 96y, 10000) - the extra
-    // arg is the radius override, so the blast is heard far beyond the
-    // def's own 1070 px - and the torch/incendiary (fireKind 3) plays
+    // through Sound_PlaySample46At 0x6ABC40(96x, 96y, 10000). RE-PIN
+    // (0x6ABC40 -> thunk 0x405402 -> 0x6AB6B0: the 4th arg lands in a6, and
+    // 0x6AB6B0 stores GetTickCount() + a6 at +36): 10000 is the command's
+    // DURATION in ms, not a radius. Def 46 (a loop in Sound.dat: priority 3,
+    // 1070 px) loops for 10 s as a command node and is heard only within its
+    // own 1070 px - was: a one-shot heard across town. The torch/incendiary
+    // (fireKind 3) plays
     // def 74 through Sound_PlaySample74At 0x6ABBE0 (its own 10700 px def
     // row). The service drains FireSystem's detonation feed — one
     // row per applied violence event (tick's kind map: bomb 3 -> event 1,
@@ -1702,18 +1712,16 @@ GOC_TEST(audio_detonation_blast_clips) {
     SoundEventService svc;
     svc.set_pan_curve(PanCurve::synthetic());
     svc.set_sound_dat(&*dat);
-    // Listener parked ~4.6k px from the venue: far outside def 46's own
-    // 1070 px cull but inside the 10000 px blast radius - the long-range
-    // override is what makes the bomb audible at all from here.
+    // Listener ~500 px from the venue: inside def 46's own 1070 px cull.
     SoundListener lis;
     int vx = 0, vy = 0;
     SoundEventService::cell_iso_pos(venue->fine_col, venue->fine_row, vx, vy);
-    lis.x = static_cast<float>(vx + 3300);
-    lis.y = static_cast<float>(vy + 3300);
+    lis.x = static_cast<float>(vx + 350);
+    lis.y = static_cast<float>(vy + 350);
     const int dist = static_cast<int>(std::sqrt(
         std::pow(lis.x - static_cast<float>(vx), 2.0f) +
         std::pow(lis.y - static_cast<float>(vy), 2.0f)));
-    EXPECT(dist > 1070 && dist < 10000);
+    EXPECT(dist > 400 && dist < 1070);
 
     goc::core::Msvc1998Rng prng{0xBADD1CEu};
     (void)svc.update(*w, lis, 0.25);   // prime (adopts the empty list)
@@ -1722,7 +1730,13 @@ GOC_TEST(audio_detonation_blast_clips) {
         bool saw = false;
         for (int t = 0; t < 400 && !saw; ++t) {
             w->debug_run_ticks(1);
-            for (const AudioEvent& ev : svc.update(*w, lis, 0.05)) {
+            const auto evs = svc.update(*w, lis, 0.05);
+            if (expect_sample == 46)   // a looping command voice (0x40000000 | serial)
+                for (const LoopWant& lw : svc.loops())
+                    if (lw.sample == 46 && (lw.entity & 0xE0000000u) == 0x40000000u &&
+                        (lw.left > 0.0f || lw.right > 0.0f))
+                        saw = true;
+            for (const AudioEvent& ev : evs) {
                 if (ev.type == AudioEvent::Type::Clip &&
                     ev.sample == expect_sample &&
                     std::strcmp(ev.what, expect_what) == 0) {
@@ -1810,6 +1824,7 @@ GOC_TEST(audio_rnd4_flying_projectile_blasts_once_on_impact) {
             venue->fine_row, 48, 48, venue->fine_col, venue->fine_row, 48, 48,
             0, armed);
     };
+    std::set<std::uint32_t> seen_cmds;
     const auto count_blasts = [&](int ticks, int& cells_seen) {
         int blasts = 0;
         std::uint16_t last_col = 0xFFFF;
@@ -1821,13 +1836,13 @@ GOC_TEST(audio_rnd4_flying_projectile_blasts_once_on_impact) {
                 last_col = w->fire().projectiles()[0].col;
                 ++cells_seen;
             }
-            for (const AudioEvent& ev : svc.update(*w, lis, 0.05))
-                if (ev.type == AudioEvent::Type::Clip &&
-                    std::strcmp(ev.what, "bomb blast") == 0) {
+            (void)svc.update(*w, lis, 0.05);
+            // RE-PIN (0x6ABC40 / 0x6AB6B0): the bomb blast is a looping command voice
+            // (def 46), so one blast = one new command key on the loop list, not a Clip.
+            for (const LoopWant& lw : svc.loops())
+                if (lw.sample == 46 && (lw.entity & 0xE0000000u) == 0x40000000u &&
+                    seen_cmds.insert(lw.entity).second)
                     ++blasts;
-                    EXPECT_EQ(ev.ex, vx);
-                    EXPECT_EQ(ev.ey, vy);
-                }
         }
         return blasts;
     };
@@ -1888,6 +1903,7 @@ GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
     EXPECT(shooter != SIZE_MAX && victim != SIZE_MAX);
     if (shooter == SIZE_MAX || victim == SIZE_MAX) return;
     for (goc::core::World* w : {wa.get(), wb.get()}) {
+        EXPECT(goctest::link_test_man(*w, shooter));
         auto& all =
             const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
         all[shooter].fine_col = static_cast<std::uint16_t>(sc);
@@ -1953,24 +1969,34 @@ GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
             EXPECT_EQ(ev.sample, 45);
             EXPECT(ev.combat);
         }
-        if (rel_now != play_now) ++mismatched_frames;
+        // RE-PIN (0x6A89D0): the weapon row takes the
+        // person's pending sound-event count down only when its request succeeds, and the slot
+        // refuses while its voice plays (0x6AB330) - so a shot released while the
+        // previous clip still sounds waits, and no two start together. Was: one clip per release
+        // in the same frame.
+        if (play_now > 1) ++mismatched_frames;
         released += rel_now;
         played += play_now;
     }
+    // The count drains with the slot: run out the last clip with no new tick.
+    for (int t = 0; t < 40; ++t)
+        for (const AudioEvent& ev : svc.update(*wa, lis, 0.05))
+            if (ev.type == AudioEvent::Type::Clip && std::strcmp(ev.what, "weapon shot") == 0)
+                ++played;
     std::printf("  standoff: %d released shots, %d one-shots\n", released, played);
     EXPECT(released > 0);
-    EXPECT_EQ(played, released);
+    EXPECT(played <= released);
+    EXPECT(played >= released - 1);   // none lost: at most the newest still waits on its action
     EXPECT_EQ(mismatched_frames, 0);
 }
 
-GOC_TEST(audio_construction_loops_at_developing_lots) {
-    // (rows): the five construction raws -
-    // ConstructionSounds_Load 0x702270's Bulldozer/Saw/Hammering/Excavator/
-    // Jackhammer set - play as positional loops at cells under NEW
-    // CONSTRUCTION (works_state 4 with weeks remaining: lot-churn develops
-    // + order builds), picked per site by the deterministic cell-identity
-    // hash and profiled on the def 70..73 family row (2000/535/107).
-    // The raw path set resolves against the install.
+GOC_TEST(audio_construction_timer_702470_plays_the_fifteen_handles) {
+    // ConstructionSounds_Load 0x702270 loads the five raws
+    // (Bulldozer / Saw / Hammering / Excavator / Jackhammer) and two copies of each, 15
+    // handles; its 1000 ms timer 0x7023F0 runs 0x702470: per handle, rand() & 7 >= 3 and not
+    // playing (0x733BB0) -> volume -(rand() & 0x1FFF), pan (rand() & 0x3FFF) - 0x2000, one
+    // Play. No site, no position, no game state (the old positional loops at works_state-4
+    // cells were the recode's).
     for (int i = 0; i < kConstructionRawCount; ++i) {
         const std::string rel = construction_raw_rel(i);
         EXPECT(!rel.empty());
@@ -1987,8 +2013,6 @@ GOC_TEST(audio_construction_loops_at_developing_lots) {
     std::error_code ec;
     const fs::path scene = fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene1.dat";
     if (!fs::exists(scene, ec)) { std::printf("  (skipped: no install)\n"); return; }
-    // The shipped raws all exist (headerless PCM beds; sizes
-    // §0: Bulldozer 511,368 ... Jackhammer 86,392 - non-empty is the pin).
     for (int i = 0; i < kConstructionRawCount; ++i) {
         const fs::path p = fs::path(GOC_GAME_ROOT) / "Sound" /
                            fs::path(construction_raw_rel(i)).filename();
@@ -2003,77 +2027,45 @@ GOC_TEST(audio_construction_loops_at_developing_lots) {
     auto w = std::make_unique<goc::core::World>();
     EXPECT(w->load(secs));
 
-    auto* grid = const_cast<goc::core::CityGrid*>(w->grid());
-    std::size_t ci = SIZE_MAX;
-    for (std::size_t c = 0; c < grid->cells().size(); ++c) {
-        const goc::core::Cell& cell = grid->cells()[c];
-        if (cell.is_business() && cell.master_col == 0xFFFF &&
-            cell.master_row == 0xFFFF && cell.works_state == 0) {
-            ci = c;
-            break;
-        }
-    }
-    EXPECT(ci != SIZE_MAX);
-    if (ci == SIZE_MAX) return;
-    goc::core::Cell& site = grid->cells_mutable()[ci];
-
     SoundEventService svc;
     svc.set_pan_curve(PanCurve::synthetic());
+    std::vector<int> busy(SoundEventService::kConstructionHandles, 0);
+    svc.set_instance_probe([&busy](int, int inst) {
+        return inst >= 0 && inst < static_cast<int>(busy.size()) && busy[inst] != 0;
+    });
     SoundListener lis;
-    int cx = 0, cy = 0;
-    SoundEventService::cell_iso_pos(site.fine_col, site.fine_row, cx, cy);
-    lis.x = static_cast<float>(cx);
-    lis.y = static_cast<float>(cy);
-    (void)svc.update(*w, lis, 0.25);   // prime
-
-    const std::uint32_t key = 0x80000000u | static_cast<std::uint32_t>(ci);
-    auto find_want = [&]() -> const LoopWant* {
-        for (const LoopWant& lw : svc.loops())
-            if (lw.entity == key) return &lw;
-        return nullptr;
+    const auto build_events = [](const std::vector<AudioEvent>& v) {
+        std::vector<AudioEvent> out;
+        for (const AudioEvent& e : v)
+            if (e.type == AudioEvent::Type::Clip && is_construction_sample(e.sample))
+                out.push_back(e);
+        return out;
     };
-
-    // Fire-shared repair states 1..3 stay silent (a burning building must
-    // not hammer); idle cells are silent.
-    EXPECT(find_want() == nullptr);
-    site.works_state = 1;
-    site.works_weeks = 3;
-    (void)svc.update(*w, lis, 0.25);
-    EXPECT(find_want() == nullptr);
-
-    // New construction (state 4) hosts the bed; the pick is the stable
-    // cell-identity hash into the 0x702270 set and holds across frames.
-    site.works_state = 4;
-    (void)svc.update(*w, lis, 0.25);
-    const LoopWant* want = find_want();
-    EXPECT(want != nullptr);
-    if (want == nullptr) return;
-    const int expect_sample =
-        kSampleConstructionBase +
-        static_cast<int>(((static_cast<std::uint32_t>(site.fine_col) * 31u) ^
-                          site.fine_row) %
-                         static_cast<std::uint32_t>(kConstructionRawCount));
-    EXPECT_EQ(want->sample, expect_sample);
-    EXPECT(want->left > 0.0f || want->right > 0.0f);
-    EXPECT(want->freq_ratio == 1.0f);   // static site: no doppler
-    (void)svc.update(*w, lis, 0.25);
-    want = find_want();
-    EXPECT(want != nullptr);
-    if (want) EXPECT_EQ(want->sample, expect_sample);
-
-    // Beyond the def 70..73 family's 535 px the site is culled...
-    lis.x = static_cast<float>(cx + 700);
-    lis.y = static_cast<float>(cy);
-    (void)svc.update(*w, lis, 0.25);
-    EXPECT(find_want() == nullptr);
-    // ...and back in range it returns; works completion silences it.
-    lis.x = static_cast<float>(cx);
-    (void)svc.update(*w, lis, 0.25);
-    EXPECT(find_want() != nullptr);
-    site.works_state = 0;
-    site.works_weeks = 0;
-    (void)svc.update(*w, lis, 0.25);
-    EXPECT(find_want() == nullptr);
+    // Before the first second: nothing.
+    EXPECT(build_events(svc.update(*w, lis, 0.5)).empty());
+    // The first tick: each handle at most once, raw k for k < 5, else (k - 5) / 2; a volume at
+    // or under 0 dB; about 5 / 8 of the 15 fire.
+    int fired = 0;
+    for (int t = 0; t < 40; ++t) {
+        const auto ev = build_events(svc.update(*w, lis, 1.0));
+        std::vector<int> seen(SoundEventService::kConstructionHandles, 0);
+        for (const AudioEvent& e : ev) {
+            EXPECT(e.inst >= 0 && e.inst < SoundEventService::kConstructionHandles);
+            if (e.inst < 0 || e.inst >= SoundEventService::kConstructionHandles) continue;
+            EXPECT_EQ(seen[e.inst]++, 0);
+            const int raw_k = e.inst < 5 ? e.inst : (e.inst - 5) / 2;
+            EXPECT_EQ(e.sample, kSampleConstructionBase + raw_k);
+            EXPECT(e.left <= 1.0f && e.right <= 1.0f);   // attenuation only
+        }
+        fired += static_cast<int>(ev.size());
+    }
+    std::printf("  40 ticks: %d plays (5/8 of 600 = 375)\n", fired);
+    EXPECT(fired > 300 && fired < 450);
+    // A playing handle is skipped (0x733BB0).
+    std::fill(busy.begin(), busy.end(), 1);
+    for (int t = 0; t < 5; ++t) EXPECT(build_events(svc.update(*w, lis, 1.0)).empty());
+    // No looping site voices any more.
+    for (const LoopWant& lw : svc.loops()) EXPECT(!is_construction_sample(lw.sample));
 }
 
 GOC_TEST(audio_assault_resolution_voices) {

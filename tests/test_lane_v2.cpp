@@ -131,13 +131,19 @@ GOC_TEST(v2_shoot_keeps_a_target_who_rides) {
                 all[vic].alive ? 1 : 0);
     EXPECT(kept || !all[vic].alive);
     // Held (custody, +0x24 state 3) still ends it: the 0x38000000 test.
-    // SHOOT-ANIM: a goal ending from draw / aim / fire puts the gun away first
-    // (0x6F22D0 phase 5; the pistol's row 69 is 2 frames), so the Shoot ends within 8 ticks.
+    // (lane gaps1to1 r3): the test is 0x6F22D0's every-8th-update one (L655), so the held man is
+    // dropped at the next update whose +0x44 is a multiple of 8 (at most 8 person updates, 16
+    // ticks), 0x404EB2 finds nobody of his group in sight, and a goal in draw / aim / fire puts
+    // the gun away first (phase 5) and then pops. Within 40 ticks it has ended.
     if (all[vic].alive) {
         all[vic].custody = true;
-        w.debug_run_ticks(8);
-        const auto* q2 = w.orders().queue(atk);
-        EXPECT(!(q2 && q2->has_current() && q2->current()->kind == OrderKind::Shoot));
+        bool ended = false;
+        for (int t = 0; t < 40 && !ended; ++t) {
+            w.debug_run_ticks(1);
+            const auto* q2 = w.orders().queue(atk);
+            ended = !(q2 && q2->has_current() && q2->current()->kind == OrderKind::Shoot);
+        }
+        EXPECT(ended);
         all[vic].custody = false;
     }
     all[vic].aboard = false;
@@ -173,7 +179,7 @@ V2EmployRig v2_employ_rig(World& w, int g) {
     for (std::size_t i = 0; i < ents.all().size() && r.cop == SIZE_MAX; ++i) {
         const Entity& p = ents.all()[i];
         if (p.kind != EntityKind::Person || !p.alive || !p.on_map() ||
-            (p.raw_tag != 17 && p.raw_tag != 18))
+            p.raw_tag != 18)   // police2: 0x760690 answers a constable with his squad +0x88; ask a head
             continue;
         const goc::core::Cell* c = grid.at(p.fine_col, p.fine_row);
         if (c != nullptr && c->type == 0) r.cop = i;

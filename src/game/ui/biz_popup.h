@@ -24,6 +24,7 @@
 
 #include "game/app_context.h"
 #include "game/cell_info.h"
+#include "game/world_queries.h"
 #include "game/ui/screen.h"
 #include "game/ui/ui_cues.h"
 
@@ -47,6 +48,7 @@ inline constexpr int kBizStripH = 24;     // icon-strip band (§4 style 7)
 inline constexpr int kBizBtnY = 49;       // triplet y below the strip
 inline constexpr int kBizClusterH = 44;   // mode-4 rate cluster height
 inline constexpr int kBizConfirmH = 60;   // modes 2/3/5 confirm cluster
+inline constexpr int kBizConfirmClientH = 148;   // GAPBOOK: 0x6B1840's 0x405FCE(w, 148)
 
 struct BizPopup {
     float x = -1.0f, y = -1.0f;   // outer top-left; -1 = unplaced
@@ -65,7 +67,6 @@ struct BizPopup {
     int wage = 24;         // staged wage $ (BizPanel+0x1C8, clamp 1..999)
     double spin_hold = 0.0;   // held-arrow repeat clock (300 ms gate)
     int spin_dir = 0;         // -1/+1 while an arrow is held
-    std::string status;    // action feedback line (dedicated foot slot)
     std::string confirm_text;   // modes 2/3/5 question (built at click)
 };
 
@@ -108,6 +109,17 @@ public:
     // Body-row pitch = the panel font's line height (font 4 semantics).
     int row_h() const { return row_h_; }
     BizLayout layout_for(const Selection& s, const core::Cell* cell) const;
+    // GAPBOOK: the window destroyed from outside (0x753110 -> 0x406EBA): a staged wage page
+    // commits, a confirm page dies unanswered, the selection drops; no cue.
+    void close_window(Selection& sel);
+    // GAPBOOK: a confirm page, its body rows (the question there) and its
+    // Buttons.spr Yes / No rects (0x6B05A0).
+    bool confirm_page(const BizLayout& L) const;
+    std::vector<BizLine> body_rows_for(const Selection& s, const core::Cell* cell) const;
+    bool confirm_btn_rect(int i, int cx0, int cy0, int S, int& x, int& y, int& w, int& h) const;
+    // The populate snapshot (0x6B10A0) of the shown cell, re-taken on
+    // 0x6B3DE0's triggers only. The Status / Market rows and the star count read it.
+    const BizSnap& populate_snap(const core::Cell* cell) const;
     // Pixel-mask hit for the 26x25 BuildingWindow triplet button i.
     bool btn_mask_hit(int i, float mx, float my, int cx0, int cyc,
                       int S) const;
@@ -135,10 +147,17 @@ public:
     void spin_repeat(const platform::InputFrame& in, double dt,
                      const FrameContext& fc, bool book_open);
 
+    // The popup is a z-list window while a selection is up; it is created at the front
+    // (0x752BD0) and a selection on ANOTHER master cell is another window (dedup by
+    // master cell), so that re-stamps it.
+    void layout(const FrameContext& fc) override;
+    bool is_up() const override { return up_; }
+    std::uint64_t open_stamp() const override { return stamp_; }
     void draw(FrameContext& fc) override;
     // The hover caption plate (drawn above the popup: its own stack slot).
     void draw_caption(FrameContext& fc) const;
     int hit(const FrameContext& fc, float x, float y) const override;
+    int help_id_at(const FrameContext& fc, float x, float y) const override;   // GAPBOOK
     bool click(FrameContext& fc, float x, float y) override;
 
 private:
@@ -149,7 +168,21 @@ private:
     const std::vector<std::size_t>& roster_;
     const int& roster_sel_;
     int row_h_ = 16;
+    mutable BizSnap snap_;
+    mutable int stars_ = -2;   // +0x1A8 half-stars at the populate (-2: not taken yet)
+    bool up_ = false;
+    std::uint64_t stamp_ = 0;
+    const void* last_cell_ = nullptr;   // the master cell the popup follows (0x752BD0)
+    int last_fc_ = -1, last_fr_ = -1;   // ... or the selected cell when none resolves
 };
+
+// 0x6B10A0 @0x6B1607-@0x6B1686: the occupier's half-star count +0x1A8 from his
+// Organisation / Business bytes. Index = (u8)((org + bus) >> 1) >> 2 (0..63) into the 16-entry
+// stack table; retail does not clamp, so 16.. reads the frame past it. On the open path (the
+// recode's only one: a new slot, @0x752F06) index 16..19 are the return address 0x6B095C and
+// 24..27 the caller's 0x752F0B; 20..23 / 28..63 are heap pointers and untraced frames (not
+// reproducible: CAPTURE-RESIDUE, kept at the old clamp of 10).
+int occ_half_stars(int organisation, int business);
 
 // The popup's hover captions as their own stack slot (they paint above the
 // popup and route nothing).

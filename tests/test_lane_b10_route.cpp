@@ -9,6 +9,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/move/ped_router.h"
@@ -16,6 +17,7 @@
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
 #include "test_framework.h"
+#include "sha256.h"
 
 namespace fs = std::filesystem;
 using goc::data::Bytes;
@@ -76,6 +78,118 @@ bool pavement_run(const goc::core::PedRouter& r, const goc::core::CityGrid& g,
 }
 
 }  // namespace
+
+// . Original 0x563DB0 -> 0x564850 @564A87 and 0x5D2740
+// @5D31A0. Two disjoint pavement squares, constant draw 1, 4 px step.
+GOC_TEST(r7_refused_crawler_keeps_and_steps_its_head) {
+    using namespace goc::core;
+    struct One final : IRng {
+        std::uint32_t next_u32() override { return 1; }
+        void seed(std::uint32_t) override {}
+    } rng;
+    std::vector<Cell> cells;
+    for (std::uint16_t y = 0; y < 25; ++y) {
+        for (std::uint16_t x = 0; x < 25; ++x) {
+            const bool paved = ((x >= 2 && x <= 4 && y >= 2 && y <= 4) ||
+                  (x >= 13 && x <= 15 && y >= 12 && y <= 14));
+            Cell c{};
+            c.fine_col = x;
+            c.fine_row = y;
+            c.type = 0;
+            c.shape = 20;
+            c.attr = paved ? 1 : 0;
+            cells.push_back(c);
+        }
+    }
+    const auto grid = CityGrid::from_generated(5, 5, std::move(cells),
+                                               std::vector<std::uint32_t>(25, 58), {});
+    MovementSystem move;
+    move.set_grid(&grid);
+    EntityStore store;
+    Entity e{};
+    e.kind = EntityKind::Person;
+    e.raw_tag = 29;
+    e.fine_col = e.fine_row = 3;
+    e.sub_x = e.sub_y = 48;
+    store.add(e);
+    move.bind(store);
+    move.ensure_agent(0);
+    std::vector<MovementSystem::WorldGoal> goals;
+    EXPECT(move.route_goals(0, 3, 3, 48, 48, 15, 14, 48, 48, 0, goals, nullptr, &rng, true));
+    EXPECT_EQ(goals.size(), 301u);
+    if (goals.empty()) return;
+    // 0x564850 on the reference image. Head to tail, little-endian
+    // Pos6 followed by the two signed direction bytes for each goal.
+    std::vector<std::uint8_t> bytes;
+    for (const auto& g : goals) {
+        for (int v : {g.x / 96, (g.x / 96) >> 8, g.y / 96, (g.y / 96) >> 8, g.x % 96,
+                      g.y % 96, static_cast<int>(g.gx), static_cast<int>(g.gy)})
+            bytes.push_back(static_cast<std::uint8_t>(v));
+    }
+    EXPECT_EQ(goctest::sha256_hex(bytes),
+              std::string("7ac3c822320e62261eeb0bd94e45da9b9ad7d81858ce10ed3ed77c2ff188c36e"));
+    EXPECT_EQ(goals.front().x, 14 * 96 + 19);
+    EXPECT_EQ(goals.front().y, 13 * 96 + 19);
+    EXPECT_EQ(goals.front().gx, 1);
+    EXPECT_EQ(goals.front().gy, 0);
+    EXPECT_EQ(goals.back().x, 15 * 96 + 48);
+    EXPECT_EQ(goals.back().y, 14 * 96 + 48);
+    EXPECT(move.order_goto(0, 15, 14));
+    EXPECT(move.walk_pass_begin(store));
+    EXPECT(move.step_person(0, store, rng, 2));
+    move.walk_pass_end();
+    const auto& man = store.all().front();
+    EXPECT_EQ(man.fine_col, 3);
+    EXPECT_EQ(man.fine_row, 13);
+    EXPECT_EQ(man.sub_x, 52);
+    EXPECT_EQ(man.sub_y, 19);
+}
+
+// 0x563DB0 and 0x5642C0. An isolated target
+// exhausts 0x564850 (one outer + one inner count/turn).
+// The near leg must still consume the 0x607D90 draws in walk-build order.
+GOC_TEST(ext62_failed_far_leg_still_builds_near_legs) {
+    using namespace goc::core;
+    struct Count final : IRng {
+        unsigned n = 0;
+        std::uint32_t next_u32() override { ++n; return 0; }
+        void seed(std::uint32_t) override { n = 0; }
+    };
+    std::vector<Cell> cells;
+    auto add = [&](std::uint16_t x, std::uint16_t y) {
+        Cell c{};
+        c.fine_col = x;
+        c.fine_row = y;
+        c.type = 0;
+        c.shape = 20; // all four quadrants open
+        c.attr = 1;
+        cells.push_back(c);
+    };
+    for (std::uint16_t y = 6; y <= 20; ++y) add(10, y);
+    add(16, 23);
+    std::vector<std::uint32_t> zones(25, 58);
+    zones[12] = 37; // bridge at (10,12)
+    const auto grid = CityGrid::from_generated(5, 5, std::move(cells), std::move(zones), {});
+    RiverCourse rc;
+    rc.bend.resize(5);
+    rc.delta.resize(5);
+    rc.row.assign(5, 2);
+    Count rng;
+    PedRouter router(grid, rc, 0);
+    router.drawing(&rng);
+    EXPECT(!router.route(10, 15, 16, 23, 0));
+    EXPECT_EQ(rng.n, 50000u + 4u); // (10,20) back to (10,15)
+    // 0x564850 pushes the walk and calls 0x565120 for
+    // the connector. Both end at the same point on a straight run.
+    EXPECT_EQ(router.goals().size(), 2u);
+    for (const auto& goal : router.goals()) EXPECT_EQ(goal.y, 20);
+    rng.seed(0);
+    EXPECT(!router.route(10, 6, 16, 23, 0));
+    EXPECT_EQ(rng.n, 50000u + 7u + 5u); // 20 to 12, then 12 to 6
+    EXPECT_EQ(router.goals().size(), 4u);
+    for (std::size_t i = 0; i < router.goals().size(); ++i)
+        EXPECT_EQ(router.goals()[i].y, i < 2 ? 20 : 12);
+}
 
 // A straight pavement run: the crawler walks back from T along x (the
 // first-axis probe finds pavement behind T), reaches F level and done —

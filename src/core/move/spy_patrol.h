@@ -29,10 +29,19 @@
 // gang hostility 64, fear by slot {96,160,128,160} / {128,96,160,128} /
 // {160,128,96,96}) and +0x99 = rand % 3 + 1.
 //
-// Recorded reductions: the spawned object is never placed by 0x663480
-// (its start position is unread) - the recode stands it on its first set
-// waypoint; the 0x5D1FB0 person-stream roll of the slot setter is not
-// drawn; the phase-1 0x609CF0 re-walk (the entry leg) is not modelled
+// (SIM): the slot setter 0x630C50 opens with the
+// civilian init 0x5D1FB0 (thunk 0x407ACC; 063/00630C50.txt L6): Mobile_init2
+// 0x5A2CD0 via 0x4A4380 (the id, gender, ethnic group, names and face), the
+// pose, the look pick 0x666CC0, the home pick 0x606FF0(9) with home := Pos,
+// the position pick 0x606DC0 and vt+4 SetPos, the CIV pairs; then 0x631190
+// and the slot attitudes. The spawn runs it through the caller's `init`
+// (World: civ_init2_5D1FB0). Was: no init at all, so every spawned spy kept
+// name indices 0 (the same first and last name in every city) and was stood
+// on his first set waypoint, a gang's HQ front (the "frozen man at HQ" of
+// player report 6, three of them stacked when the fronts permuted alike).
+// CHOICE (fixtures only): with no `init` the spy still stands on his first
+// set waypoint, as before.
+// Recorded reductions: the phase-1 0x609CF0 re-walk (the entry leg) is not modelled
 // (the walk ends at the door point, as the civilian director's does). The
 // weekly home step (0x609CF0 gate, 0x606FF0(9) re-pick, SetPos) is the
 // civilian director's weekly_home. The spies tick with the civilians
@@ -41,6 +50,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -56,6 +66,11 @@ namespace goc::core {
 
 class SpyPatrol {
 public:
+    // Test observer for 0x606DC0. During city generation the director
+    // and movement grid belong to the builder, before World installation.
+    using PickObserver = std::function<void(const IRng&, const CivilianDirector&,
+                                            const MovementSystem&)>;
+
     // The cohort marker (Entity::source_section) of the spy persons: the
     // authored L2 records, appended at the store tail by finalize_load.
     static constexpr std::uint8_t kSpySource = 0xFA;
@@ -72,6 +87,9 @@ public:
         std::uint16_t wp_index = 0;      // +0x90
         std::uint32_t slot = 0;          // +0x94
         std::uint8_t b98 = 0, b99 = 1, b9a = 0;
+        // +0x9C..+0xAC: the per-target info counts 0x6317B0 writes at the book build;
+        // zeroed by the ctor 0x630B30, transient (0x630E50 / 0x630D80 do not stream it).
+        std::array<std::int32_t, 5> count{};
         std::array<Waypoint, 4> wp{};    // +0x76 / +0x7C / +0x82 / +0x88
     };
 
@@ -95,21 +113,38 @@ public:
     void tick(EntityStore& entities, MovementSystem& movement,
               const CivilianDirector& civ, const OrderSystem* orders,
               IRng& rng, int tick_scale);
+    // PERACTOR S1: one spy of tick() (the body, verbatim).
+    void tick_one(Spy& s, EntityStore& entities, MovementSystem& movement,
+                  const CivilianDirector& civ, const OrderSystem* orders,
+                  IRng& rng, int tick_scale);
+    // S2: the spy standing for entity `entity_index` (if any) takes his step inside his own
+    // update (the spies are a handful: a scan).
+    void tick_person(std::size_t entity_index, EntityStore& entities, MovementSystem& movement,
+                     const CivilianDirector& civ, const OrderSystem* orders, IRng& rng, int tick_scale) {
+        for (Spy& s : spies_)
+            if (s.entity_index == entity_index) tick_one(s, entities, movement, civ, orders, rng, tick_scale);
+    }
     // 0x631130 + 0x5D1EC0 for every live spy (the 0x660B70 walk).
     void weekly(EntityStore& entities, MovementSystem& movement,
                 const CivilianDirector& civ, const std::vector<GangDef>& gangs,
                 const CityGrid& grid, IRng& rng);
     // 0x6633F0; returns the spies spawned. `week` = city[2405].
+    // `init` is the 0x5D1FB0 civilian init the slot setter opens with (see above).
+    using SpyInit = std::function<void(Entity&)>;
     int keeper(EntityStore& entities, const std::vector<GangDef>& gangs,
-               const CityGrid& grid, IRng& rng, std::uint32_t week);
+               const CityGrid& grid, IRng& rng, std::uint32_t week,
+               const SpyInit& init = {});
+    // Carry r10: the spies whose 0x5D2740 L505 step landed on a 16th (their slot is played now).
+    std::vector<std::uint32_t>& base_play_requests() { return base_play_; }
     // Live spies (the keeper's list count this[84]).
     int live_count(const EntityStore& entities) const;
 
 private:
     // 0x663480 (+ 0x630C50): one new spy appended to the store.
     void spawn(EntityStore& entities, const std::vector<GangDef>& gangs,
-               const CityGrid& grid, IRng& rng);
+               const CityGrid& grid, IRng& rng, const SpyInit& init);
     std::vector<Spy> spies_;
+    std::vector<std::uint32_t> base_play_;
     std::int32_t counter_ = 0;   // city[8487]
     std::int32_t owed_ = 0;      // city[8488]
 };

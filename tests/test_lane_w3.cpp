@@ -121,7 +121,7 @@ EmployRig employ_rig(World& w) {
     for (std::size_t i = 0; i < ents.all().size() && r.cop == SIZE_MAX; ++i) {
         const goc::core::Entity& p = ents.all()[i];
         if (p.kind != goc::core::EntityKind::Person || !p.alive || !p.on_map() ||
-            (p.raw_tag != 17 && p.raw_tag != 18))
+            p.raw_tag != 18)   // police2: 0x760690 answers a constable with his squad +0x88; ask a head
             continue;
         const Cell* c = grid.at(p.fine_col, p.fine_row);
         if (c != nullptr && c->type == 0) r.cop = i;

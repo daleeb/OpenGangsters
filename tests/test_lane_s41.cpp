@@ -180,8 +180,13 @@ GOC_TEST(s41_blast_on_a_keeper_shop_vacates_and_shuts_it) {
 // (2): 0x4D8EA0's kind-0x12 arm calls 0x609CF0 on the cell, which refuses a cell
 // whose works state (vt+0xC8, +0x38 & 7) is not 0. So an Extort booked on a shop that burns
 // after a blast finds no candidate at ph0 and ends at ph4 without the 0x4DD9C0 roll (C18d: 12
-// of the human's c10-14 orders and 4 of c15-19 ended so, on vacant shops). The same vacant
-// shop, not burning, reaches the roll and fails at the occupant test (flags |= 4).
+// of the human's c10-14 orders and 4 of c15-19 ended so, on vacant shops).
+// Staging (gaps1to1 r5): both shops keep a class-15 keeper whose resistance to the man's gang
+// is 255 ((hostility 255 - fear 0 + 256) >> 1) against his intimidation 40, so 0x4DD9C0's free
+// gate refuses whenever it runs (resistance >= intimidation + 108) and that refusal
+// arm flags the shop |= 4 (L75; only the refusal arms flag, stage 4).
+// The shop that does not burn is flagged: the exec reached the roll. The burning one is not:
+// 0x609CF0 refused it at ph0 and the roll never ran.
 GOC_TEST(s41_extort_on_a_burning_shop_ends_without_the_roll) {
     if (!s41_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto secs = s41_sections("Scene1");
@@ -226,17 +231,22 @@ GOC_TEST(s41_extort_on_a_burning_shop_ends_without_the_roll) {
         for (int t = 0; t < 3000 && w.orders().queue(man)->has_current(); ++t)
             w.debug_run_ticks(1);
     };
-    for (Cell* c : shops) c->occupied = 0;   // both vacant (the keeper is gone)
+    w.entities_mutable().all_mutable()[man].intimidation = 40;
+    for (Cell* c : shops) {   // both keep the keeper, who refuses the man's gang at any roll
+        c->occ_hostility[0] = 255;
+        c->occ_fear[0] = 0;
+        c->occ_crime[0] = 0;   // no filing on the refusal (> 200 only)
+    }
     shops[0]->works_state = 2;               // the first one burns
     shops[0]->works_weeks = 3;
     try_extort(*shops[0]);
     const std::uint16_t burning_flags = shops[0]->order_flags;   // merge 36: S43 widened the word to u16
     try_extort(*shops[1]);
-    std::printf("  burning vacant shop (%u,%u): flags %u; vacant shop (%u,%u): flags %u\n",
+    std::printf("  burning keeper shop (%u,%u): flags %u; keeper shop (%u,%u): flags %u\n",
                 shops[0]->fine_col, shops[0]->fine_row, burning_flags, shops[1]->fine_col,
                 shops[1]->fine_row, shops[1]->order_flags);
-    EXPECT_EQ(static_cast<int>(burning_flags & 4), 0);
-    EXPECT_EQ(static_cast<int>(shops[1]->order_flags & 4), 4);
+    EXPECT_EQ(static_cast<int>(burning_flags & 4), 0);            // no roll
+    EXPECT_EQ(static_cast<int>(shops[1]->order_flags & 4), 4);   // the roll ran and refused
     EXPECT_EQ(static_cast<int>(shops[0]->racket_gang), -1);
     EXPECT_EQ(static_cast<int>(shops[1]->racket_gang), -1);
 }
@@ -430,9 +440,9 @@ GOC_TEST(s41_premises_raze_releases_the_claims) {
     EXPECT(cell != nullptr);
     if (!cell) return;
     const int b0 = s41_claim(*grid, *cell, 1);
-    cell->type = 2;   // a session-converted premises cell whose premises the raid removed
+    cell->type = 2;   // 0x557AF0 also takes an authored cell absent from the log
     cell->premises.reset();
-    grid->log_churn(grid->cell_index_of(*cell));
+    EXPECT(grid->churn_log().empty());
     goc::core::set_gang_host(*grid, *cell, 1);   // g1 hosts it (claim +1, racket +1)
     const int b_held = s41_claim(*grid, *cell, 1);
     EXPECT(goc::core::raze_premises_cell(*grid, grid->cell_index_of(*cell), -1));

@@ -55,11 +55,11 @@ struct DragPayload {
     int code = kDragNone;
     std::size_t person = SIZE_MAX;  // entity index (codes 1/2/3)
     int pool_row = -1;              // hire-pool index (code 6)
-    // Ghost art: retail draws Sprites.spr frame dword_80C3B8
-    // under the cursor — frame 0 for the person codes (art identity MED).
-    // The recode ghost is the dragged person's composed portrait keyed by
-    // `ghost_seed` (see the app's ghost-draw note); `ghost_frame` keeps the
-    // byte-true Sprites.spr alternative one switch away.
+    // Ghost art (0x62F470 @0x62F684): retail draws the PAYLOAD object's frame dword_80C3B8
+    // at the mouse point - for the person codes the source slot's own composed portrait (0x5ED7A0
+    // -> 0x53EC30), not Sprites.spr frame 0 (misread it). The recode keys it by
+    // `ghost_seed` = the person's id + 1 (the shell maps it to the page's portrait); the icon
+    // codes keep their bank frame in `ghost_frame`.
     int ghost_frame = 0;
     std::uint32_t ghost_seed = 0;
     bool active() const { return code != kDragNone; }

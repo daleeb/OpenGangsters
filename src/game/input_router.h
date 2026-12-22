@@ -23,7 +23,7 @@
 // input (clicks, cursor, drags, wheel/pan deltas — they carry coordinates
 // the hit-tests own), the text-capture streams (the cheat matcher walks the
 // raw typed sequence, 0x62D850), and the window chrome keys handled before
-// the fade input-eat (Alt+Enter, F12, M — they stay live in every state).
+// the fade input-eat (Alt+Enter, F9 — they stay live in every state).
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -43,7 +43,6 @@ enum class Action : std::uint8_t {
     SpeedUp,          // ] .   (0x74E2C0)
     SpeedDown,        // [ ,
     SpeedSlam,        // LMB+RMB held (0x62D850 -> 0x74E470)
-    Disarm,           // right-button press on the street
     ArmMode0,         // F1-F4: the armed-order modes
     ArmMode1,
     ArmMode2,
@@ -53,8 +52,6 @@ enum class Action : std::uint8_t {
     ReaderCat1,       //   (0x482770; Ctrl held = centre on its newest
     ReaderCat2,       // message, 0x482960)
     ReaderCat3,
-    RestartSame,      // R on the outcome overlay (0x7045F0)
-    RestartNew,       // G on the outcome overlay (0x7047D0)
     ViewSwap,         // Space on the street / Rooftop (0x709380
                       //   0x754E30): swap the full-screen view
     CityPlanKey,      // Insert on the street / Rooftop: id 102
@@ -99,7 +96,7 @@ enum class Action : std::uint8_t {
     TeamKey7,
     TeamKey8,
     // Lane MAN1 (user request 2026-12-01; no retail counterpart): F9 opens
-    // the player's own Manual.pdf (game/manual.h). Window chrome like F12:
+    // the player's own Manual.pdf (game/manual.h). Window chrome like Alt+Enter:
     // live in every state (menu pages, briefings, street, book) except while
     // an edit field has the keyboard; never a game action (no sim, book or
     // pause effect). The menu has no router contexts, so the row is kCtxAny
@@ -125,7 +122,6 @@ enum class SourceKind : std::uint8_t {
 };
 enum class Flag : std::uint8_t {
     Escape, Enter, QaBook, Space,
-    RightPress,
     ChordLR,    // both mouse buttons held (dword_7B3B70 && dword_7B3B74)
 };
 
@@ -161,17 +157,26 @@ public:
     void consume(Action a);
     const std::vector<ActionEvent>& events() const { return events_; }
     void clear() { events_.clear(); }
+    // An event the raw buttons fired before the dialog's pointer eat (the LMB+RMB slam).
+    void inject(Action a, std::uint8_t ctx) { events_.push_back({a, ctx, false}); }
 
 private:
     std::vector<ActionEvent> events_;
 };
 
 // The two input-modal windows of the PLAYING frame eat the frame
-// here, so a new input source is eaten by both (the pad was missed:
-// East said No to the quit dialog and then ran the Esc ladder underneath).
-// The quit dialog's grab (0x4A5800) holds every source, the pointer included;
-// the rotate glide (dword_7B3B7C) keeps the pointer and Return.
-void eat_dialog_input(platform::InputFrame& in);
+// here, so a new input source is eaten by both.
+// The quit dialog's grab (0x4A5800 +0x3C -> dword_7B3B84) is POINTER-ONLY (read by the hover
+// scan 0x62D850 L126): while it holds, no other window is hovered, so clicks, the wheel, the pointer
+// position and the arrow scroll (behind the street's hover gate, 0x709380) are eaten; keys,
+// text, Esc, Return, Space and the pad stay (every window's key block runs, 0x709380 L146 / 0x754E30 /
+// 0x4EC770). `over_clock`: the clock beats the grab and keeps the pointer.
+// The rotate glide (dword_7B3B7C) keeps the pointer and Return.
+void eat_dialog_pointer(platform::InputFrame& in, bool over_clock);
 void eat_glide_input(platform::InputFrame& in);
+// The street's held camera keys (recode extensions: the pad d-pad, WASD 2026-12-11) added
+// into pan_x / pan_y. The app calls it on the street only (the book closed), so the book's
+// letter keys and edit fields never pan.
+void add_street_held_pan(platform::InputFrame& in);
 
 }  // namespace goc::game

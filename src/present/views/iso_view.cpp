@@ -584,6 +584,58 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
                 &p);
         }
     }
+    // The live flame decal particles, bucketed by the cell they sit on (retail
+    // attaches each one to its block's cell through cell vt+0x30 = 0x61EEA0, which links at the HEAD of
+    // the +0x20 chain, so the chain walks newest first; the order is kept). A timer's particles derive
+    // from its frame F (FireVisualTimer): row r < F was spawned by update r, stepped once per later
+    // update (0x51DAB0: frame +0xF += 1, gone at the bank's frame count), so its frame is F - 1 - r.
+    std::unordered_map<std::uint32_t, std::vector<FlameDecal>> decals;
+    if (fire_visuals_ && damage_ && !fire_visuals_->empty()) {
+        const auto& states = damage_->states();
+        const auto& sets = damage_->framesets();
+        std::size_t max_life = 0;
+        for (const auto& fs : sets) max_life = std::max(max_life, fs.size());
+        for (auto vit = fire_visuals_->rbegin(); vit != fire_visuals_->rend(); ++vit) {
+            const goc::core::FireVisualTimer& t = *vit;
+            if (t.track >= states.size()) continue;
+            const auto& subs = states[t.track].subs;
+            const int rows_done = std::min<int>(t.frame, static_cast<int>(subs.size()));
+            const int r_lo = std::max(0, static_cast<int>(t.frame) - static_cast<int>(max_life));
+            for (int r = rows_done - 1; r >= r_lo; --r) {
+                const goc::assets::DamageSub& sub = subs[static_cast<std::size_t>(r)];
+                const int age = static_cast<int>(t.frame) - 1 - r;
+                for (int blk = 1; blk >= 0; --blk) {
+                    if (!((t.blocks >> blk) & 1)) continue;
+                    // 0x51CC80: state 2 = the struck cell (this[4]); state 3 = x - 1 (this[4]) and
+                    // x + 1 (this[6]); 0x51D1A0: +8 / +9 = 0x34 / 0x2C for the
+                    // first block, 0x2C / 0x34 for the second, +0x20 = the block, +0x28 = this[8].
+                    int cc = t.col;
+                    if (t.track == 1) cc = blk == 0 ? t.col - 1 : t.col + 1;
+                    if (cc < 0 || cc >= fw || t.row >= fh) continue;
+                    if (!cell_in_window(cc, t.row)) continue;
+                    for (int i = static_cast<int>(sub.arr_a.size()) - 1; i >= 0; --i) {
+                        const int type = static_cast<std::int16_t>(sub.arr_a[static_cast<std::size_t>(i)]);
+                        if (type < 0 || static_cast<std::size_t>(type) >= sets.size() ||
+                            static_cast<std::size_t>(age) >= sets[static_cast<std::size_t>(type)].size())
+                            continue;
+                        FlameDecal d;
+                        d.col = static_cast<std::uint16_t>(cc);
+                        d.row = t.row;
+                        d.xoff = sub.arr_b[static_cast<std::size_t>(i)];
+                        d.yoff = sub.arr_c[static_cast<std::size_t>(i)] - 48;
+                        d.sub_x = blk == 0 ? 0x34 : 0x2C;
+                        d.sub_y = blk == 0 ? 0x2C : 0x34;
+                        d.frame = age;
+                        d.type = type;
+                        d.second = blk == 1;
+                        d.interior = t.track == 0;
+                        decals[(static_cast<std::uint32_t>(t.row) << 16) |
+                               static_cast<std::uint32_t>(cc)].push_back(d);
+                    }
+                }
+            }
+        }
+    }
     prof_lap(prof.gather);
 
     // Alpha band rank: east of the fence paints first (front-first reversed).
@@ -601,6 +653,7 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
         const Cell* cell;
         const goc::core::CellProp* prop;   // kind 1 only
         const goc::core::Projectile* proj = nullptr;   // kind 4 only
+        const FlameDecal* decal = nullptr;             // kind 5 only
         int a3, a4;
         int band, dw, s, kind, idx;
         int col;
@@ -722,27 +775,6 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
                                  rfr - rfc, rfc});
         }
 
-        // Fire/scorch decal: the original spawns subtype-4 decal
-        // objects on burning cells (tag 1 = content family); the recode
-        // derives one from the cell fire state (fire_flags = cell+0x08).
-        if (damage_ && c->fire_flags != 0 && damage_->frames() &&
-            !damage_->frames()->empty()) {
-            ContentEnt e;
-            e.cell = c;
-            e.prop = nullptr;
-            e.a3 = a3;
-            e.a4 = a4;
-            e.band = band(rfc);
-            e.dw = 96 * (rfr - rfc);
-            e.s = rfc + rfr;
-            e.kind = 3;
-            e.idx = ++prop_seq;
-            e.col = rfc;
-            e.cut = -1;
-            content.push_back(e);
-            if (prof.enabled) ++prof.n_fire;
-        }
-
         // Street furniture: tag-4 ground slice + tag-0 standing part per prop
         // Depth-keyed at sub-cell resolution.
         // Flip: depth from the mirrored point (96*rf + (96-sub)) — the
@@ -797,6 +829,36 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
                     e.col = rfc;
                     e.cut = -1;
                     content.push_back(e);
+                }
+            }
+        }
+
+        // The exterior flame decals (subtype 4, +0x28 != 0) of populate 0x5C2C30,
+        // built cell or flat: one entry per particle, only the ones whose +0x20
+        // equals the flip (block 1 unflipped, block 2 mirrored), keyed like a prop at the sub point +8 / +9.
+        if (!decals.empty()) {
+            const auto it = decals.find((static_cast<std::uint32_t>(fr) << 16) |
+                                        static_cast<std::uint32_t>(fc));
+            if (it != decals.end()) {
+                for (const FlameDecal& d : it->second) {
+                    if (d.interior || d.second != flip) continue;
+                    const int psx = flip ? 96 - d.sub_x : d.sub_x;
+                    const int psy = flip ? 96 - d.sub_y : d.sub_y;
+                    ContentEnt e;
+                    e.cell = c;
+                    e.prop = nullptr;
+                    e.decal = &d;
+                    e.a3 = a3;
+                    e.a4 = a4;
+                    e.band = band(rfc);
+                    e.dw = (96 * rfr + psy) - (96 * rfc + psx);
+                    e.s = rfc + rfr;
+                    e.kind = 5;
+                    e.idx = ++prop_seq;
+                    e.col = rfc;
+                    e.cut = -1;
+                    content.push_back(e);
+                    if (prof.enabled) ++prof.n_fire;
                 }
             }
         }
@@ -921,11 +983,18 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
     }
     prof_lap(prof.sweep);
 
-    // Pass B — tag-4 prop ground slices (cmp_tag4_pair: all recode props are
-    // furniture-family, so band + depth + emit order decides). Ground
+    // Pass B — tag-4 prop ground slices (cmp_tag4_pair). Ground
     // slices/shadows paint over the flat ground and UNDER every mobile — a
     // car drives over a tree pit or a lamp's cast shadow, never beneath it.
+    // GAPBOOK: 0x720A80 splits the pair by the owner's class byte +0x0A first
+    // (@0x720A8B-@0x720A9A): an owner of class >= 0x0F (the static markers'
+    // ellipses, kinds 0x10..0x24) is in front of (first-wins: sorted before)
+    // every furniture slab (class < 0x0F, the recode's props); then rail band +
+    // depth, then the owner pointer (here the emit order). Alpha order draws
+    // the furniture group first and the marker group over it.
     std::sort(slabs.begin(), slabs.end(), [](const SlabEnt& a, const SlabEnt& b) {
+        const bool am = a.prop == nullptr, bm = b.prop == nullptr;
+        if (am != bm) return bm;
         if (a.band != b.band) return a.band < b.band;
         if (a.dw != b.dw) return a.dw < b.dw;
         return a.idx < b.idx;
@@ -977,8 +1046,8 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
             draw_projectile(fb, rcam, *e.proj, e.a3, e.a4, flip);
             return;
         }
-        if (e.kind == 3) {
-            draw_fire_decal(fb, rcam, *e.cell, e.a3, e.a4, flip);
+        if (e.decal) {
+            draw_flame_decal(fb, rcam, *e.decal, e.a3, e.a4, e.a3 & 1, flip);
             return;
         }
         const Cell& c = *e.cell;
@@ -1075,6 +1144,19 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
         // U3: nobody on the cell is drawn with it. Retail's cut-away shows
         // the room and not who is in it (0x5C7430 draws the
         // cell's interior decals and nothing else off its chain).
+        // Those interior decals (subtype 4, +0x28 == 0: a state-2 FireVisual's
+        // block 1 on the struck cell), after the layers (v156 = the layer-0 state 2 with the
+        // bit, and not the single-kept-level cut), through 0x4086C0 = 0x5C8F80 with the cell's own
+        // col / row for the stagger (a2[4], a2[5]).
+        if (st14 == 2 && !decals.empty() && !cut_single_keep(e.cut)) {
+            const auto it = decals.find((static_cast<std::uint32_t>(c.fine_row) << 16) |
+                                        static_cast<std::uint32_t>(c.fine_col));
+            if (it != decals.end())
+                for (const FlameDecal& d : it->second)
+                    if (d.interior)
+                        draw_flame_decal(fb, rcam, d, e.a3, e.a4, (c.fine_col + c.fine_row) & 1,
+                                         flip);
+        }
     };
     const auto draw_track = [&](const TrackEnt& t) {
         if (t.ent)
@@ -1125,6 +1207,39 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
                 prof_lap(prof.content);
             }
         }
+    }
+
+    // Pass E — the tag-9 entries (class 6, 0x71FBC0 `6 -> 9`), which the
+    // comparator 0x720080 puts in front of every other class: painted last, over the frame.
+    // Within the class the rail band, then the depth key (alpha: deepest first).
+    if (birds_ && furniture_ && !birds_->empty()) {
+        struct BirdEnt {
+            const goc::core::BirdPart* p;
+            int a3, a4, band, dw;
+        };
+        std::vector<BirdEnt> be;
+        const auto add = [&](const goc::core::BirdPart& p) {
+            // 0x664D50: an off-map part has no cell, so no chain and no entry.
+            if (p.col < 0 || p.row < 0 || p.col >= fw || p.row >= fh) return;
+            if (!cell_in_window(p.col, p.row)) return;
+            const int rfc = mcol(p.col);
+            const int rfr = mrow(p.row);
+            const int num = 3 * (rfr - rfc);
+            const int psx = flip ? 96 - p.sub_x : p.sub_x;
+            const int psy = flip ? 96 - p.sub_y : p.sub_y;
+            be.push_back({&p, 3 * (rfc + rfr), (num >= 0) ? (num + 1) / 2 : num / 2, band(rfc),
+                          (96 * rfr + psy) - (96 * rfc + psx)});
+        };
+        for (const goc::core::BirdFlock& f : *birds_) {
+            add(f.lead);
+            if (f.has_a) add(f.a);
+            if (f.has_b) add(f.b);
+        }
+        std::sort(be.begin(), be.end(), [](const BirdEnt& a, const BirdEnt& b) {
+            if (a.band != b.band) return a.band < b.band;
+            return a.dw < b.dw;
+        });
+        for (const BirdEnt& e : be) draw_bird(fb, rcam, *e.p, e.a3, e.a4, flip);
     }
 
     // No building icons and no vehicle blips on the street render (user
@@ -1233,48 +1348,55 @@ void IsoView::draw_projectile(Framebuffer& fb, const Camera& cam,
         draw_prop_sprite(fb, cam, idx, ax, ay);
 }
 
-// Fire/scorch decal. The original's subtype-4 decal objects blit
-// `map+0x7F0[typeIdx] + 24*frame(obj+0xF)` at authored per-object offsets
-// (obj+0x18/+0x1C — the Damage.dat section-A tables) with the frame byte
-// CLAMP-advanced by 0x51DAB0 (fire grows, then holds). Which section-A row
-// belongs to which appearance template is unrecovered, so the recode draws
-// one frameset-0 flame at the burning cell's diamond centre; the frame walks
-// a band per damage state (works_state 1 smoulder / 2 fire / 3 blazing —
-// fire IS a works phase) and flickers on the view timebase.
-void IsoView::draw_fire_decal(Framebuffer& fb, const Camera& cam,
-                              const goc::core::Cell& cell, int a3, int a4,
-                              bool flip) const {
-    const std::vector<goc::assets::DamageFrame>& frames = *damage_->frames();
-    int lo = 4, hi = 9;                        // default: open flame
-    switch (cell.works_state & 7) {
-        case 1: lo = 0; hi = 3; break;         // smoulder: small licks
-        case 2: lo = 4; hi = 9; break;         // on fire
-        case 3: lo = 8; hi = 13; break;        // blazing
-        default: break;
-    }
-    hi = std::min<int>(hi, static_cast<int>(frames.size()) - 1);
-    if (hi < lo) return;
-    const std::uint64_t seed =
-        static_cast<std::uint64_t>(cell.fine_col) * 7u + cell.fine_row * 13u;
-    const std::size_t fi = static_cast<std::size_t>(
-        lo + (anim_tick_ / 6 + seed) % static_cast<std::uint64_t>(hi - lo + 1));
-    const goc::assets::DamageFrame& f = frames[fi];
+// 0x5C8F80 for a subtype-6 part: the shared anchor (as draw_projectile), the
+// default bias +0x35 (flipped -0x48, +128 re-seat = 56), then `y += dword +0x1C` (both flips),
+// the (col+row) stagger; the generic body: record +0x0C (20), row +0x11, facing
+// +0x0E (+0x10 flipped), part = frame +0x0F.
+void IsoView::draw_bird(Framebuffer& fb, const Camera& cam, const goc::core::BirdPart& p,
+                        int a3, int a4, bool flip) const {
+    if (!furniture_->valid_type(goc::core::BirdSystem::kModel)) return;
+    const goc::assets::FurnitureType& rec = furniture_->type(goc::core::BirdSystem::kModel);
+    if (p.model_row >= rec.details.size()) return;
+    const goc::assets::FurnitureDetail& dd = rec.details[p.model_row];
+    const std::uint8_t facing = flip ? p.facing_flip : p.facing;
+    if (facing >= dd.size() || p.frame >= dd[facing].parts.size()) return;
+    const int sx = flip ? 96 - p.sub_x : p.sub_x;
+    const int sy = flip ? 96 - p.sub_y : p.sub_y;
+    const int ax = 32 * a3 + sx + sy;
+    const int ay = 32 * (a4 - 2) + ((sy - sx) >> 1) + (flip ? 56 : 53) + p.wobble -
+                   16 * (a3 & 1);
+    for (std::uint16_t idx : dd[facing].parts[p.frame])
+        draw_prop_sprite(fb, cam, idx, ax, ay);
+}
+
+// 0x5C8F80's subtype-4 arm for one decal particle (0x51D1A0's 0x30 object).
+// Anchor (5.1, the decompile): x = 32*e5 + subX + subY (flipped
+// 32*e5 + 192 - subX - subY) + the particle's +0x18; y0 = 32*(e6 - 2) + ((subY - subX) >> 1) (flipped
+// 32*(e6 + 2) + ((subX - subY) >> 1)); the 2 / 3 / 4 bias is +0x19 / -0x67 (+0x2D / -0x57 for the sprite
+// word 31); y = y0 + bias - 16*((col + row) & 1) - the particle's +0x1C. The bank is map+0x7F0 + 8*type
+// (byte 0 = frame count, +4 = the descriptors, 24 bytes each, words 0..5 copied from the .dat header by
+// 0x728580), the descriptor is the frame +0xF, placed by 5.2: left = X + xoff - ((wsel ? wsel : w) >> 1),
+// top = Y + yoff + h - ybase. The recode's coordinates carry the +128 re-seat the other content arms use
+// (the flipped y0 is 32*(e6 - 2) + 128 + ...), so the flipped bias reads -0x67 + 128 / -0x57 + 128.
+void IsoView::draw_flame_decal(Framebuffer& fb, const Camera& cam, const FlameDecal& d, int a3,
+                               int a4, int stagger, bool flip) const {
+    const auto& sets = damage_->framesets();
+    if (d.type < 0 || static_cast<std::size_t>(d.type) >= sets.size()) return;
+    const std::vector<goc::assets::DamageFrame>& frames = sets[static_cast<std::size_t>(d.type)];
+    if (d.frame < 0 || static_cast<std::size_t>(d.frame) >= frames.size()) return;
+    const goc::assets::DamageFrame& f = frames[static_cast<std::size_t>(d.frame)];
     if (f.tile.w <= 0 || f.tile.h <= 0) return;
-    // Flame base on the cell's ground diamond centre (prop-anchor convention:
-    // x = 32*a3 + subX + subY at sub 48/48), lifted up the facade by the
-    // stack height so the fire licks the building body rather than hiding
-    // behind the southern neighbour's wall (the original anchors decals at
-    // authored facade offsets — Damage.dat section A — whose per-template
-    // keying is unrecovered).
-    const int levels = static_cast<int>(cell.levels.size());
-    const int lift = 16 + 24 * std::max(0, levels - 1);
-    const int ax = 32 * a3 + 96;
-    const int ay = 32 * (a4 - 2) + (flip ? 56 : 53) - 16 * (a3 & 1) - lift;
+    const int sx = flip ? 96 - d.sub_x : d.sub_x;
+    const int sy = flip ? 96 - d.sub_y : d.sub_y;
+    const int bias = (d.type == 31) ? (flip ? -87 + 128 : 45) : (flip ? -103 + 128 : 25);
+    const int ax = 32 * a3 + sx + sy + d.xoff;
+    const int ay = 32 * (a4 - 2) + ((sy - sx) >> 1) + bias - 16 * stagger - d.yoff;
+    const int sel = (f.f8 != 0) ? f.f8 : f.w;
+    const int ix = ax + f.hot_x - (sel >> 1);
+    const int iy = ay + f.hot_y + f.h - f.fa;
     float fx, fy;
-    cam.world_to_screen(static_cast<float>(ax - f.tile.w / 2),
-                        static_cast<float>(ay - f.tile.h),
-                        static_cast<float>(fb.w), static_cast<float>(fb.h),
-                        fx, fy);
+    cam.world_to_screen(static_cast<float>(ix), static_cast<float>(iy),
+                        static_cast<float>(fb.w), static_cast<float>(fb.h), fx, fy);
     fb.blit_scaled(f.tile, fx, fy, cam.zoom());
 }
 
@@ -1752,6 +1874,17 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
                             static_cast<float>(fb.w), static_cast<float>(fb.h), fx, fy);
         fb.blit_scaled(s.tile, fx, fy, cam.zoom());
         drew = true;
+        // 0x5CC720 f.187-f.190 / f.440-f.454 - an alive man not in custody (+0x24 &
+        // 0x38000000 == 0) appends the blitted descriptor's box, clipped to the frame.
+        if (pick_sink_ && e.alive && !e.custody && !e.falling && !e.burning &&
+            e.raw_tag >= 0x0F && e.raw_tag <= 0x24) {
+            const float z = cam.zoom();
+            const int x0 = std::max(0, static_cast<int>(std::floor(fx)));
+            const int y0 = std::max(0, static_cast<int>(std::floor(fy)));
+            const int x1 = std::min(fb.w, static_cast<int>(std::floor(fx + s.tile.w * z)));
+            const int y1 = std::min(fb.h, static_cast<int>(std::floor(fy + s.tile.h * z)));
+            if (x1 > x0 && y1 > y0) pick_sink_->push_back({x0, y0, x1 - x0, y1 - y0, &e});
+        }
     }
     // No gang-id diamond: retail never draws 6id.spr (read once for
     // the first-run checksum, 0x5946E0); gang men carry only the marker-bank
@@ -1866,23 +1999,20 @@ bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
         return true;
     }
     // Aux overlays (spec §4: sub_5C8F80 vehicle kinds 8/9/10/13/14 draw
-    // rec.aux[i].subs[facing].parts[phase] on top). 9d: a road
-    // vehicle's phase is its part state (0x6153F0; drawn only while > 0,
-    // pass 2 - retail inits every part to -1, so a closed part is
-    // hidden). The rail kinds keep the anim-frame wrap (their phase writers
-    // are unread).
+    // rec.aux[i].subs[facing].parts[phase] on top). 9d: a vehicle's
+    // phase is its part state (0x6153F0; drawn only while > 0, pass 2 -
+    // retail inits every part to -1, so a closed part is hidden). C: no
+    // frame-based arm for any kind (0x5C8F80: part i < 0x6151F0's count, phase =
+    // 0x6153F0(i), skipped at <= 0): the rail kinds carry the loaded PCORE block (count 0 in all
+    // ten stock scenes), so they draw no part, where the recode wrapped e.frame over the phases.
     for (std::size_t ai = 0; ai < rec.aux.size(); ++ai) {
         const goc::assets::FurnitureAux& aux = rec.aux[ai];
         if (facing >= aux.subs.size()) continue;
         const goc::assets::FurnitureAuxSub& sub = aux.subs[facing];
         if (sub.parts.empty()) continue;
-        std::size_t phase = e.frame % sub.parts.size();
-        if (goc::core::aux_vehicle(e)) {
-            const int ph = goc::core::aux_phase(e, ai);
-            if (ph <= 0 || static_cast<std::size_t>(ph) >= sub.parts.size()) continue;
-            phase = static_cast<std::size_t>(ph);
-        }
-        for (std::uint16_t idx : sub.parts[phase])
+        const int ph = goc::core::aux_phase(e, ai);
+        if (ph <= 0 || static_cast<std::size_t>(ph) >= sub.parts.size()) continue;
+        for (std::uint16_t idx : sub.parts[static_cast<std::size_t>(ph)])
             draw_prop_sprite(fb, cam, idx, ax, ay);
     }
     return true;

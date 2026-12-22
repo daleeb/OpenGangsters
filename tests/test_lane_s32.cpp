@@ -351,13 +351,18 @@ GOC_TEST(s32_kill_pursuit_runs) {
     EXPECT(hunter != SIZE_MAX);
     if (hunter == SIZE_MAX) return;
     // A civilian standing on the street 15 to 30 cells from the hunter's walkable spot.
-    w->debug_run_ticks(2);
+    // Merge 55 re-stage: the civilians now start Inside and the director lets them out one a tick
+    // (chains: none is on the street at tick 2, 10 are at tick 10), so
+    // the rig runs until the first one stands on the street (capped) instead of a fixed 2 ticks.
     std::size_t target = SIZE_MAX;
-    for (std::size_t i = 0; i < all.size() && target == SIZE_MAX; ++i) {
-        const Entity& e = all[i];
-        if (e.kind != EntityKind::Person || !e.alive || e.raw_tag != 16 || e.id == 0) continue;
-        if (!w->movement().walkable(e.fine_col, e.fine_row)) continue;
-        target = i;
+    for (int t = 0; t < 400 && target == SIZE_MAX; ++t) {
+        w->debug_run_ticks(t == 0 ? 2 : 1);
+        for (std::size_t i = 0; i < all.size() && target == SIZE_MAX; ++i) {
+            const Entity& e = all[i];
+            if (e.kind != EntityKind::Person || !e.alive || e.raw_tag != 16 || e.id == 0) continue;
+            if (!w->movement().walkable(e.fine_col, e.fine_row)) continue;
+            target = i;
+        }
     }
     EXPECT(target != SIZE_MAX);
     if (target == SIZE_MAX) return;

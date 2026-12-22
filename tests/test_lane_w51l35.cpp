@@ -228,8 +228,12 @@ GOC_TEST(w51_548_cry_frame_gate_latch_and_rearm) {
     // is set anyway, so walking the camera onto him later does not replay.
     ents_of(*w)[v].falling = false;
     (void)svc.update(*w, lis, 0.05);
+    // RE-PIN (0x6A5E10 / 0x6A7B50: the owner list is the 20 x 20 window): "out of earshot"
+    // is 8 cells down the diagonal - inside the window, beyond the def's 1070 px - where the node
+    // exists, the request is culled and the latch is set. Was: 100000 px away, which is now no
+    // node at all (the row never runs, so nothing latches).
     SoundListener far = lis;
-    far.x += 100000.0f;
+    far.x += 1536.0f;
     ents_of(*w)[v].falling = true;
     ents_of(*w)[v].frame = 0;
     EXPECT_EQ(run_updates(svc, *w, far, 2).count, 0);
@@ -296,13 +300,15 @@ GOC_TEST(w51_549_train_slot0_oneshots_are_keyed_slot1_is_not) {
         const int st = w->rail().train_state();
         for (const AudioEvent& ev : svc.update(*w, lis, 0.05)) {
             if (ev.type == AudioEvent::Type::Clip && (ev.sample == 17 || ev.sample == 18)) {
-                if (ev.voice_key == ((static_cast<std::uint32_t>(train) + 1u) << 2)) {
+                // RE-PIN: the voice key is the board node's id, ((owner + 1) << 4) | (kind << 2) | slot
+                // (was ((owner + 1) << 2)); every board voice is stoppable (0x4017AD), slot 1 included.
+                if (ev.voice_key == ((static_cast<std::uint32_t>(train) + 1u) << 4)) {
                     ++keyed17;
                     started.push_back(ev.voice_key);
                 }
             }
             if (ev.type == AudioEvent::Type::Clip && ev.sample == 16) {
-                if (ev.voice_key == 0) ++unkeyed16; else ++keyed16;
+                if ((ev.voice_key & 3u) == 1u) ++unkeyed16; else ++keyed16;   // slot 1 / not slot 1
             }
             if (ev.type == AudioEvent::Type::StopVoice) {
                 if (st != goc::core::RailSystem::kDwell) ++stops_in_motion;

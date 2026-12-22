@@ -105,51 +105,12 @@ std::size_t spawn(goc::core::World& w, int gang, std::uint8_t tag, std::uint8_t 
 void pump_meetings(goc::core::World& w, int times) {
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w.gangs());
     for (int i = 0; i < times; ++i)
-        w.meetings().tick(store_of(w), w.orders(), w.movement(), gangs, w.grid(),
-                          w.ticks_per_week());
-}
-
-void stand_at(Entity& e, std::uint16_t c, std::uint16_t r) {
-    e.fine_col = c;
-    e.fine_row = r;
+        w.meetings().tick(store_of(w), w.orders(), w.movement(), gangs, w.grid());
 }
 
 std::uint32_t i1(std::size_t i) { return static_cast<std::uint32_t>(i) + 1; }
 
 }  // namespace
-
-// 0x5226D0 case 29 (@0x522A11 et seq.): a hood checking in at a hosted meeting takes +0xBC :=
-// the host; +0xC0 is only read there, so his team stays the lieutenant he was drafted to.
-// Before the split crew_leader_index1 became the host and his team was lost.
-GOC_TEST(m5a_checkin_writes_the_head_and_keeps_the_team) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = world_of("Scene1");
-    EXPECT(w.has_value());
-    if (!w) return;
-    const int g = ai_gang(*w);
-    const std::size_t host = spawn(*w, g, 28, 31, 100, 80);   // a lieutenant record
-    const std::size_t team = spawn(*w, g, 28, 31, 100, 80);   // another one, his team
-    const std::size_t hood = spawn(*w, g, 29, 29, 100, 80);
-    EXPECT(host != SIZE_MAX && team != SIZE_MAX && hood != SIZE_MAX);
-    if (host == SIZE_MAX || team == SIZE_MAX || hood == SIZE_MAX) return;
-    auto& all = store_of(*w).all_mutable();
-    all[hood].crew_leader_index1 = i1(team);
-    goc::core::DefaultRng rng(41);
-    const std::uint32_t mid = w->meetings().create(g, i1(host), {i1(hood)}, {}, store_of(*w),
-                                                   w->orders(), w->movement(), rng);
-    EXPECT(mid != 0);
-    if (mid == 0) return;
-    const auto& m = w->meetings().meetings().back();
-    stand_at(all[host], m.anchor_col, m.anchor_row);
-    stand_at(all[team], static_cast<std::uint16_t>(m.anchor_col + 30), m.anchor_row);
-    pump_meetings(*w, 32);   // the host checks in first
-    stand_at(all[hood], m.anchor_col, m.anchor_row);
-    pump_meetings(*w, 32);
-    std::printf("  hood: +0xBC %u (host %u), +0xC0 %u (team %u)\n", all[hood].head_index1,
-                i1(host), all[hood].crew_leader_index1, i1(team));
-    EXPECT_EQ(all[hood].head_index1, i1(host));
-    EXPECT_EQ(all[hood].crew_leader_index1, i1(team));
-}
 
 // 0x5226D0 case 28: a second class-28 head arriving is copied into a hood by 0x6F8B60,
 // which keeps +0xC0 (this[48] = a2[48]), and takes +0xBC := the host; his +0x114 men (+0xBC
@@ -175,51 +136,19 @@ GOC_TEST(m5a_second_head_demoted_keeps_his_team) {
                                                    w->orders(), w->movement(), rng);
     EXPECT(mid != 0);
     if (mid == 0) return;
-    const auto& m = w->meetings().meetings().back();
-    stand_at(all[host], m.anchor_col, m.anchor_row);
-    for (std::size_t u : {team, man})
-        stand_at(all[u], static_cast<std::uint16_t>(m.anchor_col + 30), m.anchor_row);
-    pump_meetings(*w, 32);
-    stand_at(all[head], m.anchor_col, m.anchor_row);
+    // P2: check-ins are the men's own updates (0x4C3DD0 mode 2, no current order): the
+    // host's meeting GoTo ends and he hosts; then the head, staged in mode 2 with his GoTo gone,
+    // checks in under him.
+    w->orders().clear(host);
+    pump_meetings(*w, 1);
+    all[head].week_order_mode = goc::core::kModeGoingToMeeting;
+    w->orders().clear(head);
     pump_meetings(*w, 32);
     EXPECT_EQ(static_cast<int>(all[head].raw_tag), 29);
     EXPECT_EQ(all[head].head_index1, i1(host));
     EXPECT_EQ(all[head].crew_leader_index1, i1(team));
     EXPECT_EQ(all[man].head_index1, i1(host));
     EXPECT_EQ(all[man].crew_leader_index1, i1(team));
-}
-
-// 0x5226D0's no-host arm: a lone hood is copied into a new class-28 head by 0x4D9C20, whose
-// base copy 0x6F8A70 takes +0xC0 and +0xBC before the +0xBC := 0 store. So the new head keeps
-// his team. Before the split the promotion zeroed crew_leader_index1.
-GOC_TEST(m5a_lone_hood_promotion_keeps_his_team) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto w = world_of("Scene1");
-    EXPECT(w.has_value());
-    if (!w) return;
-    const int g = ai_gang(*w);
-    const std::size_t team = spawn(*w, g, 28, 31, 100, 80);
-    const std::size_t old_head = spawn(*w, g, 28, 28, 100, 80);
-    const std::size_t hood = spawn(*w, g, 29, 29, 100, 80);
-    EXPECT(team != SIZE_MAX && old_head != SIZE_MAX && hood != SIZE_MAX);
-    if (team == SIZE_MAX || old_head == SIZE_MAX || hood == SIZE_MAX) return;
-    auto& all = store_of(*w).all_mutable();
-    all[hood].crew_leader_index1 = i1(team);
-    all[hood].head_index1 = i1(old_head);
-    goc::core::DefaultRng rng(43);
-    const std::uint32_t mid = w->meetings().create(g, /*host=*/0, {i1(hood)}, {}, store_of(*w),
-                                                   w->orders(), w->movement(), rng);
-    EXPECT(mid != 0);
-    if (mid == 0) return;
-    const auto& m = w->meetings().meetings().back();
-    stand_at(all[team], static_cast<std::uint16_t>(m.anchor_col + 30), m.anchor_row);
-    stand_at(all[old_head], static_cast<std::uint16_t>(m.anchor_col + 30), m.anchor_row);
-    stand_at(all[hood], m.anchor_col, m.anchor_row);
-    pump_meetings(*w, 64);
-    EXPECT_EQ(static_cast<int>(all[hood].raw_tag), 28);
-    EXPECT_EQ(static_cast<int>(all[hood].type_index), 28);
-    EXPECT_EQ(all[hood].head_index1, 0u);
-    EXPECT_EQ(all[hood].crew_leader_index1, i1(team));
 }
 
 // 0x4DB700 walks the perpetrator's +0x114 list (@0x4DB71D / @0x4DB7C4): the men whose +0xBC

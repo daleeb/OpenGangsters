@@ -22,6 +22,7 @@
 #include "data/codec/dat_codec.h"
 #include "data/xtx/combat_tables.h"
 #include "data/xtx/xtx_tables.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -680,6 +681,7 @@ GOC_TEST(w51_469_torch_throw_plays_row_81_to_its_end) {
     }
     EXPECT(lt != SIZE_MAX);
     if (lt == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(w, lt));
     // A business master near him, with a door.
     const auto& grid = *w.grid();
     int dc = -1, dr = -1, best = 1 << 20;

@@ -107,9 +107,19 @@ const CrimeEvent* h1_find(const JusticeSystem& js, std::uint32_t serial) {
 // LAW2 re-stage (triage 50): the city's juror pool. 0x723FC0 case 4 seats 12 jurors from the
 // pool list city+0x27C (LABEL_31-LABEL_51) and, short of 12, drops the crime "couldn't arrest
 // anoyone" with the refund (LABEL_54); the recode no longer pads the bench with default
-// jurors. A live city always holds the pool; these set-ups get twelve civilians.
-void h1_jury_pool(EntityStore& ents) {
-    for (int i = 0; i < 12; ++i) h1_person(ents, 16, -1);
+// jurors. A live city always holds the pool (the keepers); these set-ups rig twelve.
+
+// A police crime's investigator is a squad head (class 18, +0x70 = police_stats[0]) named
+// by the crime's +0x2C; the squad's weekly (0x7425E0's goal-33 arm) walks the registered squads.
+bool h1_assign(JusticeSystem& js, EntityStore& ents, std::uint32_t serial, int skill,
+               std::vector<goc::core::InvestigationSquadRef>& refs) {
+    if (!js.assign_investigator(serial, skill)) return false;
+    const std::size_t head = h1_person(ents, 18, -1);
+    ents.all_mutable()[head].police_stats[0] = static_cast<std::uint8_t>(skill);
+    for (CrimeEvent& c : js.crimes_mutable())
+        if (c.serial == serial) c.investigator_index1 = i1(head);
+    refs.push_back({i1(head), serial});
+    return true;
 }
 
 }  // namespace
@@ -128,8 +138,8 @@ GOC_TEST(h1_squad_roll_solves_with_a_witness_left) {
     const std::size_t crook = h1_person(ents, 29, 0);
     const std::size_t w0 = h1_person(ents, 16, -1);
     const std::size_t w1 = h1_person(ents, 16, -1);
-    h1_jury_pool(ents);
     JusticeSystem js;
+    js.rig_juror_pool(12);   // The jury pool is the keepers (a live city holds them)
     js.set_crime_table(&*ct);
     CrimeEvent c = h1_crime(js, 26, CrimeState::Pending, crook);
     c.suspicion = 1000;
@@ -137,7 +147,9 @@ GOC_TEST(h1_squad_roll_solves_with_a_witness_left) {
     c.witnesses = {i1(w0), i1(w1)};
     const std::uint32_t serial = c.serial;
     js.crimes_mutable().push_back(c);
-    EXPECT(js.assign_investigator(serial, 255));
+    std::vector<goc::core::InvestigationSquadRef> refs;
+    EXPECT(h1_assign(js, ents, serial, 255, refs));
+    js.set_investigation_squads(refs);
     H1FixedRng rng(0);
     const auto r = js.weekly_tick(ents, nullptr, rng);
     const CrimeEvent* got = h1_find(js, serial);
@@ -182,8 +194,10 @@ GOC_TEST(h1_squad_drops_when_the_window_is_spent) {
     bare.grace = 1;
     const std::uint32_t bare_serial = bare.serial;
     js.crimes_mutable().push_back(bare);
-    EXPECT(js.assign_investigator(serial, 255));
-    EXPECT(js.assign_investigator(bare_serial, 255));
+    std::vector<goc::core::InvestigationSquadRef> refs;
+    EXPECT(h1_assign(js, ents, serial, 255, refs));
+    EXPECT(h1_assign(js, ents, bare_serial, 255, refs));
+    js.set_investigation_squads(refs);
     H1CountingRng rng(0);
     js.weekly_tick(ents, nullptr, rng);
     const CrimeEvent* got = h1_find(js, serial);
@@ -205,7 +219,9 @@ GOC_TEST(h1_squad_drops_when_the_window_is_spent) {
         b2.grace = 1;
         const std::uint32_t s2 = b2.serial;
         js2.crimes_mutable().push_back(b2);
-        EXPECT(js2.assign_investigator(s2, 255));
+        std::vector<goc::core::InvestigationSquadRef> refs2;
+        EXPECT(h1_assign(js2, ents, s2, 255, refs2));
+        js2.set_investigation_squads(refs2);
         H1CountingRng rng2(0);
         js2.weekly_tick(ents, nullptr, rng2);
         EXPECT_EQ(rng.draws - rng2.draws, 1);
@@ -258,8 +274,8 @@ GOC_TEST(h1_solved_waits_for_an_arrest_inside_its_window) {
     const std::size_t lone = h1_person(ents, 29, 1);
     h1_person(ents, 21, -1);   // a judge
     h1_person(ents, 22, -1);   // an attorney
-    h1_jury_pool(ents);
     JusticeSystem js;
+    js.rig_juror_pool(12);   // The jury pool is the keepers (a live city holds them)
     js.set_crime_table(&*ct);
     CrimeEvent c = h1_crime(js, 26, CrimeState::Solved, crook);
     c.suspicion = 100;
@@ -309,8 +325,8 @@ GOC_TEST(h1_squad_solve_of_a_cop_murder_adds_four) {
     ents.all_mutable()[w0].attitude_fear[0] = 255;
     ents.all_mutable()[crook].cop_kills = 0x20 | 3;
     ents.all_mutable()[mate].cop_kills = 30;
-    h1_jury_pool(ents);
     JusticeSystem js;
+    js.rig_juror_pool(12);   // The jury pool is the keepers (a live city holds them)
     js.set_crime_table(&*ct);
     CrimeEvent c = h1_crime(js, 26, CrimeState::Pending, crook);
     c.suspects.push_back(i1(mate));
@@ -320,7 +336,9 @@ GOC_TEST(h1_squad_solve_of_a_cop_murder_adds_four) {
     c.witnesses = {i1(w0)};
     const std::uint32_t serial = c.serial;
     js.crimes_mutable().push_back(c);
-    EXPECT(js.assign_investigator(serial, 100));
+    std::vector<goc::core::InvestigationSquadRef> refs;
+    EXPECT(h1_assign(js, ents, serial, 100, refs));
+    js.set_investigation_squads(refs);
     H1FixedRng rng(0);
     js.weekly_tick(ents, nullptr, rng);
     const CrimeEvent* got = h1_find(js, serial);

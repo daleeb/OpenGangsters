@@ -117,7 +117,8 @@ bool manual_edit_has_keyboard(bool in_menu, int menu_focus_id, const ui::book::B
     if (in_menu) return menu_focus_id != 0;
     return book.open && (ui::book::clipboard_has_keyboard(book) ||
                          ui::book::team_line_has_keyboard(book) ||
-                         ui::book::save_name_has_keyboard(book));
+                         ui::book::save_name_has_keyboard(book) ||
+                         ui::book::setup_has_keyboard(book.setup));
 }
 
 bool manual_key_pressed(const ActionFrame& act, bool edit_has_keyboard) {

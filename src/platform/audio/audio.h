@@ -87,6 +87,10 @@ public:
     static constexpr unsigned voice_handle_gen(int h) { return static_cast<unsigned>(h) >> 8; }
     int play_panned_voice(const SoundBuffer& s, float lgain, float rgain);
     void stop_voice(int handle);
+    // The buffer of that handle still has samples to play (the DirectSound status
+    // 0x733BB0 bit 0). A released one-shot keeps draining here after its instance bit is freed,
+    // and AllocVoice's Play (0x733910, no rewind) must not restart it.
+    bool voice_playing(int handle) const;
 
     // ---- positional voices (SetSoundParams 0x733A10 pan/vol path) ----
     // Looping positional voice (the original's looping DSBuffers: engine
@@ -152,7 +156,8 @@ public:
     // frameTick watches "voice finished" to build the Prev/Cancel/Next
     // buttons, 0x730F80). Replaces whatever narration was playing. Honors
     // the SP_SOUND gate + MIXER_SFX_VOLUME like the one-shot pool.
-    void voice_start(const SoundBuffer& s);
+    // Returns false when no narration started (sound off, no device, unusable WAV).
+    bool voice_start(const SoundBuffer& s);
     bool voice_playing() const;
     void voice_stop();
 

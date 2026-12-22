@@ -15,6 +15,9 @@
 namespace goc::core {
 class World;
 }
+namespace goc::platform {
+struct InputFrame;
+}
 
 namespace goc::game::ui {
 
@@ -27,10 +30,11 @@ struct WeekEnd {
     bool active = false;
     std::uint32_t week = 0;
     double t = 0.0;                 // auto-advance timer (seconds)
-    bool ok = false;                // OK widget clicked (2.17:
+    bool ok = false;                // OK widget (408) released over it (2.17:
                                     // interactive play waits for the
                                     // player; only autoplay soaks keep
                                     // the 9 s auto-advance)
+    bool ret_fired = false;         // RETURN released (0x43DE20)
 };
 
 // The interstitial's inputs for one frame.
@@ -47,28 +51,51 @@ inline bool week_end_advances(const WeekEndInput& in) {
     return in.ok || in.return_key || in.attract_due;
 }
 
+// The window is the MessageWindow of factory type 18 (ctor 0x43DCE0 over 0x4A5480, text +
+// one button by 0x4A5830 mode 0): a 200-wide client, "Week N has ended.", Buttons.spr fr 10 / 11, cap
+// fr 18 (this[17] = 3: no close box, 402 over the whole bar, draggable), pal 245 fill, pal 76 ink.
 class WeekEndWindow final : public Screen {
 public:
-    static constexpr int kW = 240, kH = 78;   // client (design px)
-    static constexpr int kOkId = 408;         // the OK widget
+    static constexpr int kOkId = 408;         // the OK button (0x4A5EE0)
 
     explicit WeekEndWindow(const AppAssets& assets) : assets_(assets) {}
 
     WeekEnd state;
 
-    // Outer top-left: centred, 60 px above the middle.
-    static void origin(const present::Framebuffer& out, int S, int& x,
-                       int& y);
-    // The OK widget (window px).
-    static WidgetRect ok_rect(const present::Framebuffer& out, int S);
+    // Outer top-left (screen px): centred (0x4A6010 / 0x736B90: x down to 4), or where the title drag left it.
+    void origin(const present::Framebuffer& out, int S, int& x, int& y) const;
+    // The OK button (window px).
+    WidgetRect ok_rect(const present::Framebuffer& out, int S) const;
+    // Client size (design px) for the current text and art.
+    void client_size(int& cw, int& ch) const;
 
+    // 0x43DE20 (vt+0x0C), one frame: RETURN held = the face down + the UI click once per arm, released =
+    // advance; LMB on 408 latches, released over 408 = advance (not while hovered elsewhere); the title
+    // drags. Returns true on a frame the UI click (0x40745A -> 0x739130) plays.
+    bool update(const FrameContext& fc, const platform::InputFrame& in, bool text_focus);
+
+    // Created at the front by 0x65FA00 L230 (type 18, afterSlot -1), no grab (1c).
+    bool is_up() const override { return state.active; }
     void layout(const FrameContext& fc) override;
     void draw(FrameContext& fc) override;
     int hit(const FrameContext& fc, float x, float y) const override;
     bool click(FrameContext& fc, float x, float y) override;
 
 private:
+    struct Geo { int x = 0, y = 0, cw = 0, ch = 0, bx = 0, by = 0; };
+    Geo geo(int sw, int sh) const;
+    int code_at(int S, const present::Framebuffer& fb, float x, float y) const;
+    void reset_latches();
+
     const AppAssets& assets_;
+    bool placed_ = false;
+    int px_ = 0, py_ = 0;                 // dragged outer position (design px)
+    bool face_down_ = false;              // +0x118 bit 0x80
+    bool ret_latch_ = false;              // +388
+    bool pressed_ = false;                // +392
+    int latched_code_ = 0;                // +0xD4
+    bool dragging_ = false;
+    int last_x_ = 0, last_y_ = 0;
 };
 
 // ---- PRE-WEEK PLANNING plaque (world layer, top-centre): the week line +
@@ -100,6 +127,7 @@ public:
     // The begin-week hotspot (window px).
     WidgetRect button_rect(const present::Framebuffer& out) const;
 
+    bool is_up() const override { return up(); }
     void layout(const FrameContext& fc) override;
     void draw(FrameContext& fc) override;
     int hit(const FrameContext& fc, float x, float y) const override;

@@ -85,7 +85,13 @@ struct Rig {
             }
     }
     bool usable() const { return ok && book.assets.winicons_bank && hq_col >= 0; }
-    goc::game::FrameContext frame() { return {fb, cam, 1, sel}; }
+    // 0x5C6010 reads the compose's hit-rect list; the rig composes so it holds what the
+    // view drew for the world and camera as they stand now.
+    goc::game::FrameContext frame() {
+        goc::game::FrameContext fc{fb, cam, 1, sel};
+        street.build_pick(fc);
+        return fc;
+    }
     const std::vector<Entity>& all() const { return book.world.entities().all(); }
     std::size_t member(int tag, std::size_t skip = 0) const {
         const int h = book.human();
@@ -446,14 +452,23 @@ GOC_TEST(w51_392_marked_civilian_is_a_target_unmarked_beeps_0x70C6D0) {
 
 // ---- -----------------------------------------------------------------------------
 
-GOC_TEST(w51_434_guard_hand_on_a_stand_order_and_the_one_update_flee_gap) {
-    if (!w37_install_present()) {
-        std::puts("  (skipped: no install)");
-        return;
-    }
+// Merge 195: 0x4C3DD0's idle arm gives every orderless class 28 / 31 man of the
+// city a walk-home order and a 0x296 draw, so the world's draws and crowds differ from before and the
+// one staged flee (the threat one row south) can now meet a blocked cell and take the walk-goal
+// ending (0x5D2740), not the straight run's end this test pins (L2339 / L2345). The
+// staging therefore tries the four sides the threat can stand on, each in a fresh world, and pins
+// the one-update gap on the first side whose flee ends as the straight run.
+namespace {
+struct W434Run {
+    bool straight = false;   // the flee never took the walk goal
+    bool saw_gap = false;
+    bool hand_after = false;
+};
+
+bool w434_attempt(int dc, int dr) {
     auto w = w37_scene1();
     EXPECT(w.has_value());
-    if (!w) return;
+    if (!w) return true;
     wire_app_people_bank(*w);
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     std::size_t civ = SIZE_MAX, thr = SIZE_MAX;
@@ -466,7 +481,7 @@ GOC_TEST(w51_434_guard_hand_on_a_stand_order_and_the_one_update_flee_gap) {
         if (civ != SIZE_MAX && thr != SIZE_MAX) break;
     }
     EXPECT(civ != SIZE_MAX && thr != SIZE_MAX);
-    if (civ == SIZE_MAX || thr == SIZE_MAX) return;
+    if (civ == SIZE_MAX || thr == SIZE_MAX) return true;
     auto& orders = const_cast<goc::core::OrderSystem&>(w->orders());
     auto* q = const_cast<goc::core::OrderQueue*>(orders.queue(civ));
     Order o;
@@ -489,26 +504,43 @@ GOC_TEST(w51_434_guard_hand_on_a_stand_order_and_the_one_update_flee_gap) {
     // the hand again.
     o.kind = OrderKind::Stand;
     q->replace_current(o);
-    all[thr].fine_col = all[civ].fine_col;
-    all[thr].fine_row = static_cast<std::uint16_t>(all[civ].fine_row + 1);
+    all[thr].fine_col = static_cast<std::uint16_t>(all[civ].fine_col + dc);
+    all[thr].fine_row = static_cast<std::uint16_t>(all[civ].fine_row + dr);
     w->reanchor_systems();
     EXPECT(orders.start_flee(civ, thr, const_cast<goc::core::EntityStore&>(w->entities()),
                              w->movement()));
     EXPECT(!goc::game::ui::guard_hand(*w, civ));
-    bool saw_gap = false, hand_after = false;
+    W434Run run;
+    run.straight = true;
     for (int t = 0; t < 600; ++t) {
         w->debug_run_ticks(1);
+        if (all[civ].flee_walk) run.straight = false;
         if (all[civ].flee_from1 != 0) continue;
         if (orders.stand_hand_gap(civ)) {
-            saw_gap = true;
+            run.saw_gap = true;
             EXPECT(!goc::game::ui::guard_hand(*w, civ));
-        } else if (saw_gap) {
-            hand_after = goc::game::ui::guard_hand(*w, civ);
+        } else if (run.saw_gap) {
+            run.hand_after = goc::game::ui::guard_hand(*w, civ);
             break;
         }
     }
-    EXPECT(saw_gap);
-    EXPECT(hand_after);
+    if (!run.straight) return false;   // the walk-goal ending: try the next side
+    EXPECT(run.saw_gap);
+    EXPECT(run.hand_after);
+    return true;
+}
+}  // namespace
+
+GOC_TEST(w51_434_guard_hand_on_a_stand_order_and_the_one_update_flee_gap) {
+    if (!w37_install_present()) {
+        std::puts("  (skipped: no install)");
+        return;
+    }
+    static const int kSides[4][2] = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}};
+    bool pinned = false;
+    for (const auto& sd : kSides)
+        if (w434_attempt(sd[0], sd[1])) { pinned = true; break; }
+    EXPECT(pinned);
 }
 
 // ---- -----------------------------------------------------------------------------
@@ -734,4 +766,59 @@ GOC_TEST(w51_393_routed_leg_stop_clamps_across_the_cell_edge_0x5D2740) {
     EXPECT(!left);
     EXPECT(p.fine_col == 95 && p.fine_row == 51 && p.sub_x == 91);
     mv.cancel_goto(pi);
+}
+
+GOC_TEST(ext_tag_list_specialists_then_ordered_heads_68C450) {
+    Rig r("ext_tags");
+    if (!r.usable()) { std::puts("  SKIP: no scene"); return; }
+    auto& w = r.book.world;
+    const int h = r.book.human();
+    const auto tabs = goc::core::command_tabs(w, h);
+    EXPECT(h >= 0 && !tabs.empty());
+    if (h < 0 || tabs.empty()) return;
+    const auto& gang = w.gangs()[static_cast<std::size_t>(h)];
+    const auto a = gang.accountant_index1, b = gang.attorney_index1;
+    const auto lt = static_cast<std::uint32_t>(tabs.front() + 1);
+    const auto boss = w.designated_boss_index1(static_cast<std::size_t>(h));
+    EXPECT(a && b && boss);
+    if (!a || !b || !boss) return;
+    Order o;
+    o.kind = OrderKind::Stand;
+    for (const auto id : {boss, lt, b, a}) w.orders().assign(id - 1, o);
+    goc::game::ui::WatchWindows ww{w, r.book.assets, *r.book.wq, r.book.session->view};
+    EXPECT(ww.open_tag_list(1));
+    const auto& ids = ww.tags.row_ent;
+    EXPECT(ids.size() >= 3);
+    if (ids.size() < 3) return;
+    EXPECT_EQ(ids[0], a);
+    EXPECT_EQ(ids[1], b);
+    EXPECT_EQ(ids[2], lt);
+    EXPECT(std::find(ids.begin(), ids.end(), boss) == ids.end());
+    ww.tags.mode = 0;
+    ww.populate_tags();
+    EXPECT(ids.size() >= 6);
+    if (ids.size() < 6) return;
+    EXPECT(ids[0] == a && ids[1] == a && ids[2] == b && ids[3] == b);
+    EXPECT(ids[4] == lt && ids[5] == lt);
+    // Two +0x1C0 appends in reverse store order. +0x114 is independent.
+    auto& people = w.entities_mutable().all_mutable();
+    std::vector<std::size_t> heads;
+    for (std::size_t i = 0; i < people.size() && heads.size() < 2; ++i)
+        if (people[i].gang == h && people[i].raw_tag == 29 && people[i].alive &&
+            !people[i].delisted && !people[i].detached) heads.push_back(i);
+    EXPECT_EQ(heads.size(), 2u);
+    if (heads.size() < 2) return;
+    for (auto i : {heads[1], heads[0]}) {
+        people[i].raw_tag = 28;
+        people[i].type_index = 28;
+        people[i].crew_leader_index1 = lt;
+        people[i].head_index1 = 0;
+        w.remake_person(i, 28);
+        w.orders().assign(i, o);
+    }
+    ww.tags.mode = 1;
+    ww.populate_tags();
+    const auto first = std::find(ids.begin(), ids.end(), heads[1] + 1);
+    const auto second = std::find(ids.begin(), ids.end(), heads[0] + 1);
+    EXPECT(second != ids.end() && first < second);
 }

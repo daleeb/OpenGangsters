@@ -560,3 +560,101 @@ GOC_TEST(r10_sim13_leaving_lieutenant_banks_his_box) {
     EXPECT_EQ(static_cast<long long>(w->gangs()[1].cash - cash0), 800LL);
     EXPECT_EQ(static_cast<long long>(w->gangs()[1].ledger.illegal_income - ill0), 800LL);
 }
+
+// (round 11): the accepted targeted offer (0x4CF0A0,
+// @0x4CF4A2-@0x4CF4DD) calls vt+0x100 on the recruiter and on the recruit: 0x462B10 (L37) pushes
+// the walk back to where he stood, Stop(0, 300, a4) and the walk to a spiral spot beside the
+// recruit over it. So each man walks to his spot, stands 300 (goal 12: faces a4, the loop's
+// draws) and walks back; a4 is the recruit for both calls (the recruit's own Stop
+// targets himself).
+GOC_TEST(fightgroup_goal12_recruit_offer_walk_stand_walk_back_462B10) {
+    auto w = r10_scene1();
+    if (!w) { std::printf("  (skipped: no install)\n"); return; }
+    auto& all = r10_all(*w);
+    std::size_t rec = SIZE_MAX;
+    for (int outdoor = 1; outdoor >= 0 && rec == SIZE_MAX; --outdoor)
+        for (std::size_t i = 0; i < all.size() && rec == SIZE_MAX; ++i) {
+            const Entity& e = all[i];
+            if (e.kind == EntityKind::Person && e.alive && e.gang == 1 && e.raw_tag == 29 &&
+                !e.arrested && !e.custody &&
+                (!outdoor || w->movement().walkable(e.fine_col, e.fine_row)))
+                rec = i;
+        }
+    const std::vector<std::size_t> tv = r10_hoods(*w, 2, 1);
+    EXPECT(rec != SIZE_MAX);
+    EXPECT_EQ(tv.size(), 1u);
+    if (rec == SIZE_MAX || tv.empty()) return;
+    const std::size_t t = tv[0];
+    all[rec].intelligence = 255;
+    all[t].loyalty = 0;
+    all[t].settled = true;
+    all[t].fine_col = all[rec].fine_col;
+    all[t].fine_row = all[rec].fine_row;
+    all[t].sub_x = all[rec].sub_x;
+    all[t].sub_y = all[rec].sub_y;
+    w->orders().clear(t);
+    goc::core::Order o;
+    o.kind = goc::core::OrderKind::Recruit;
+    o.target_index1 = static_cast<std::uint32_t>(t) + 1;
+    o.target_id = all[t].id;
+    w->orders().clear(rec);
+    w->orders().assign(rec, o);
+    const int c0 = all[rec].fine_col, r0 = all[rec].fine_row;
+    const std::uint32_t t1 = static_cast<std::uint32_t>(t) + 1;
+    bool pushed = false;
+    for (int k = 0; k < 2000 && !pushed; ++k) {
+        w->debug_run_ticks(1);
+        const goc::core::OrderQueue* q = w->orders().queue(t);
+        pushed = q && q->has_current() && q->current()->kind == goc::core::OrderKind::GoTo;
+    }
+    EXPECT(pushed);
+    if (!pushed) return;
+    for (const std::size_t m : {rec, t}) {
+        const goc::core::OrderQueue* q = w->orders().queue(m);
+        EXPECT(q != nullptr && q->has_current());
+        if (!q || !q->has_current()) return;
+        EXPECT(q->current()->kind == goc::core::OrderKind::GoTo);
+        EXPECT(q->pending().size() >= 2u);
+        if (q->pending().size() < 2u) return;
+        const goc::core::Order& st = q->pending()[0];
+        EXPECT(st.kind == goc::core::OrderKind::Stand);
+        EXPECT_EQ(st.money, 300);
+        EXPECT((st.flags & goc::core::kOrderStop12Stand) != 0u);
+        EXPECT_EQ(st.target_index1, t1);
+        EXPECT(q->pending()[1].kind == goc::core::OrderKind::GoTo);
+    }
+    // The recruiter walks, stands out the Stop (count 300 at the speed), and walks back.
+    int count0 = -1, stood = 0;
+    bool stop_on = false, stop_off = false;
+    for (int k = 0; k < 6000 && !stop_off; ++k) {
+        w->debug_run_ticks(1);
+        int c = 0;
+        std::uint32_t tg = 0;
+        const bool on = w->orders().stop12_of(rec, c, tg);
+        if (on && !stop_on) {
+            stop_on = true;
+            count0 = c;
+            EXPECT_EQ(tg, t1);
+        }
+        if (on) ++stood;
+        if (stop_on && !on) stop_off = true;
+    }
+    std::printf("  recruiter's Stop: count at its start %d, %d ticks, popped %d\n", count0, stood,
+                stop_off ? 1 : 0);
+    EXPECT(stop_on);
+    EXPECT(count0 > 250 && count0 <= 300);
+    EXPECT(stood >= 100);
+    EXPECT(stop_off);
+    for (int k = 0; k < 4000; ++k) {
+        const goc::core::OrderQueue* q = w->orders().queue(rec);
+        if (q && !q->has_current()) break;
+        w->debug_run_ticks(1);
+    }
+    const goc::core::OrderQueue* q = w->orders().queue(rec);
+    EXPECT(q && !q->has_current());
+    const Entity& r = w->entities().all()[rec];
+    std::printf("  recruiter: start (%d,%d), end (%d,%d), queue %d\n", c0, r0, static_cast<int>(r.fine_col),
+                static_cast<int>(r.fine_row), q && q->has_current() ? 1 : 0);
+    EXPECT(std::abs(static_cast<int>(r.fine_col) - c0) <= 3);
+    EXPECT(std::abs(static_cast<int>(r.fine_row) - r0) <= 3);
+}

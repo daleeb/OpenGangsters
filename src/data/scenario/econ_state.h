@@ -36,6 +36,7 @@ struct EconRecord {
     int stolen = 0;           // fence lane flag (+0x4F, $2/unit)
     int cfeit = 0;            // launder lane flag (+0x50, $10/unit)
     int group = 0;            // 0 commercial .. 7 interactive residential
+    int clothes = 0;          // +0x41 Clothes: the occupier's outfit class (0x53D690)
     // -- live state --
     std::int32_t city_capacity = 0;   // current CC (drifts weekly)
     std::int32_t cc_min = 0, cc_max = 0;
@@ -43,6 +44,10 @@ struct EconRecord {
     std::int32_t float_max = 0;
     std::int32_t setup_cost = 0;
     std::array<std::uint16_t, 4> owned_per_gang{};  // market-share inputs
+    // +0x78 + 2g, the cells of this record whose racket (cell vt+0xB0, +0x30) is
+    // gang g's command, recounted by the weekly census 0x669390 (the "spillover" of the old
+    // spec); read by the legend's All / Protected counts 0x543630.
+    std::array<std::uint16_t, 4> racket_per_gang{};
     std::int8_t cc_trend_state = 0, cc_last_delta = 0;
 };
 
@@ -67,7 +72,7 @@ struct IllegalRecord {
     int union_flag = 0;
     int capacity = 0;        // production stock cap unit
     std::array<std::uint16_t, 4> owned_per_gang{};
-    std::array<std::uint16_t, 4> owner_spill{};
+    std::array<std::uint16_t, 4> racket_per_gang{};   // +0x5E + 2g (0x669390)
     int setup_cost = 0;
     std::int32_t number_present = 0;  // units of 1/64 business
     int liquor = 0, stolen = 0, counterfeit = 0, supplier = 0, consumer = 0;

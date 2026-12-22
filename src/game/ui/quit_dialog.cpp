@@ -87,15 +87,29 @@ void QuitDialogWindow::place() {
 void QuitDialogWindow::raise() {
     if (active_) return;   // 0x738EB0: 0x62ED40(17), never a second one
     active_ = true;
-    held_ = 0;
+    suspended_ = false;
+    modal_ = true;
+    face_yes_ = face_no_ = false;
+    ret_latch_ = false;
+    latched_code_ = 0;
     pressed_ = false;
     dragging_ = false;
     place();
 }
 
+void QuitDialogWindow::set_suspended(bool on) {
+    if (!active_ || on == suspended_) return;
+    suspended_ = on;
+    if (!on) modal_ = false;   // 0x738C50: back on layer 0, the grab long consumed
+}
+
 void QuitDialogWindow::close() {
     active_ = false;
-    held_ = 0;
+    suspended_ = false;
+    modal_ = false;
+    face_yes_ = face_no_ = false;
+    ret_latch_ = false;
+    latched_code_ = 0;
     pressed_ = false;
     dragging_ = false;
 }
@@ -117,23 +131,43 @@ int QuitDialogWindow::code_at(int S, float x, float y) const {
     return 9;
 }
 
-void QuitDialogWindow::pointer(const FrameContext& fc,
-                               const platform::InputFrame& in) {
-    if (!active_) return;
-    const int S = std::max(1, fc.wnd_scale);
-    if (in.clicked) {
-        const int code = code_at(S, in.click_x, in.click_y);
-        if (code == 400) {   // 0x4A5E60
+void QuitDialogWindow::update(const FrameContext& fc, const platform::InputFrame& in,
+                              bool text_focus, bool over_clock) {
+    if (!active()) return;
+    face_yes_ = face_no_ = false;   // the pressed faces drop every frame
+    if (!text_focus) {              // L33
+        if (in.enter_held) {
+            ret_latch_ = true;
+            face_yes_ = true;
+        } else if (ret_latch_) {    // the release is the Yes
+            ret_latch_ = false;
+            confirm();              // close + the fade-out (step 10) + the exit
+            return;
+        }
+        if (in.escape_held) {       // tested after Return, so a release plus Esc is Yes
             close();
             return;
         }
-        if (code == 402) {   // 0x7360C0
+    }
+    pointer_part(fc, in, over_clock);
+}
+
+void QuitDialogWindow::pointer_part(const FrameContext& fc, const platform::InputFrame& in,
+                                    bool over_clock) {
+    if (!active()) return;
+    const int S = std::max(1, fc.wnd_scale);
+    const int live = code_at(S, in.mouse_x, in.mouse_y);
+    // 0x7368C0: with LMB held the hit code is frozen at the last LMB-up frame's; the press
+    // frame itself freezes the code under the click (the recode's click carries its own position).
+    if (in.clicked) {
+        latched_code_ = code_at(S, in.click_x, in.click_y);
+        if (latched_code_ == 402) {   // 0x7360C0: the title drag starts on the press
             dragging_ = true;
             last_x_ = static_cast<int>(in.click_x) / S;
             last_y_ = static_cast<int>(in.click_y) / S;
         }
-        if (code != 0) pressed_ = true;
-        held_ = (code == kYesId || code == kNoId) ? code : 0;
+    } else if (!in.lmb_down) {
+        latched_code_ = live;
     }
     if (dragging_) {
         if (in.lmb_down) {
@@ -148,13 +182,25 @@ void QuitDialogWindow::pointer(const FrameContext& fc,
             dragging_ = false;
         }
     }
-    if (pressed_ && !in.lmb_down) {
+    // L51: nothing below runs unless the dialog is the hovered window this frame (the clock beats it,
+    // 0x62D850); +0x188 keeps its value.
+    const bool hovered = !over_clock && live != 0;
+    if (!hovered) return;
+    if (in.lmb_down || in.clicked) {   // (a click without LMB held is a same-frame press+release)
+        if (latched_code_ == 400) {    // 0x4A5E60: the box closes
+            close();
+            return;
+        }
+        if (latched_code_ == kYesId) face_yes_ = true;
+        if (latched_code_ == kNoId) face_no_ = true;
+        pressed_ = true;
+    }
+    if (!in.lmb_down && pressed_) {
         pressed_ = false;
-        held_ = 0;
-        const int code = code_at(S, in.mouse_x, in.mouse_y);
-        if (code == kYesId) {
+        face_yes_ = face_no_ = false;
+        if (live == kYesId) {
             confirm();
-        } else if (code == kNoId) {
+        } else if (live == kNoId) {
             close();
         }
     }
@@ -170,7 +216,7 @@ void QuitDialogWindow::layout(const FrameContext& fc) {
 }
 
 void QuitDialogWindow::draw(FrameContext& fc) {
-    if (!active_) return;
+    if (!active()) return;
     present::Framebuffer& out = fc.fb;
     const int S = std::max(1, fc.wnd_scale);
     const int x = geo_.x * S, y = geo_.y * S;
@@ -198,13 +244,13 @@ void QuitDialogWindow::draw(FrameContext& fc) {
                 draw_sprite_scaled(out, s, cx + bx * S, cy + geo_.btn_y * S,
                                    s.w * S, s.h * S);
         };
-        put(kFaceYes + (held_ == kYesId ? 1 : 0), geo_.yes_x);
-        put(kFaceNo + (held_ == kNoId ? 1 : 0), geo_.no_x);
+        put(kFaceYes + (face_yes_ ? 1 : 0), geo_.yes_x);
+        put(kFaceNo + (face_no_ ? 1 : 0), geo_.no_x);
     }
 }
 
 int QuitDialogWindow::hit(const FrameContext& fc, float x, float y) const {
-    if (!active_) return -1;
+    if (!active()) return -1;
     switch (code_at(std::max(1, fc.wnd_scale), x, y)) {
         case 400:
         case kYesId:

@@ -145,7 +145,9 @@ GOC_TEST(pt8_constables_walk_with_the_gun_out) {
     int guard = 0, samples = 0, police_samples = 0, bad_set = 0, bad_anim = 0;
     int longgun_walk = 0, longgun_stand = 0, pistol_walk = 0, after_rollover = 0;
     int stale_authored = 0, stand_on_walk = 0;
-    while ((w->week() < 1 || after_rollover < 20) && ++guard < 200000) {
+    // merge 65 re-stage: no load-time patrols (retail 0x44D4F0; street duty from the 0x56D5E0 formers):
+    // the formers take the pool from its head (long guns first), so run on until a pistol man walks.
+    while ((w->week() < 1 || after_rollover < 20 || (pistol_walk == 0 && w->week() < 30)) && ++guard < 200000) {
         w->advance(0.25);
         if ((guard % 40) != 0) continue;
         ++samples;

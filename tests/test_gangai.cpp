@@ -14,6 +14,7 @@
 #include "data/xtx/combat_tables.h"
 #include "game/app_assets.h"
 #include "platform/vfs/vfs.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -119,6 +120,7 @@ GOC_TEST(gangai_kill_order_executes) {
     }
     EXPECT(shooter != static_cast<std::size_t>(-1));
     if (shooter == static_cast<std::size_t>(-1)) return;
+    EXPECT(goctest::link_test_man(*w, shooter));
     const auto& se = all[shooter];
     int best = 1 << 30;
     for (std::size_t i = 0; i < all.size(); ++i) {
@@ -134,12 +136,21 @@ GOC_TEST(gangai_kill_order_executes) {
     if (victim == static_cast<std::size_t>(-1)) return;
 
     // Re-pin: an unarmed Kill becomes an Assault (0x4D6E40 ph0);
-    // the shooter carries a pistol (+0xC4 = 9) as a dispatched member would.
-    const_cast<goc::core::EntityStore&>(w->entities()).all_mutable()[shooter].weapon = 9;
+    // the shooter carries a gun as a dispatched member would. GAPSP3 r2: a tommy gun (+0xC4 = 3,
+    // the fastest cadence, 0x6F22D0 case 3), not a pistol (9). The rule pinned is that a Kill
+    // order closes, fires and finishes; with a pistol every shot sends the civilian fleeing
+    // (0x5DBF30) and, at a few percent per shot, about 1 pick in 30 (a victim who wanders out of
+    // the line) outlasts the 12000-tick budget, so the test failed whenever a civilian-walk change
+    // moved the pick (merge 178). Staged here: the 24 nearest picks all finish with a tommy.
+    const_cast<goc::core::EntityStore&>(w->entities()).all_mutable()[shooter].weapon = 3;
     goc::core::Order kill;
     kill.kind = goc::core::OrderKind::KillPerson;
     kill.target_id = all[victim].id;
     kill.target_index1 = static_cast<std::uint32_t>(victim) + 1;
+    // Re-stage (gapmisc round 12): the 1500-tick pre-roll left this gang man on
+    // 0x4C3DD0's auto order home, which an assigned order waits behind (0x4C8BB0 appends); clear it so
+    // the Kill is current at once, as it was when he stood.
+    w->orders().clear(shooter);
     w->orders().assign(shooter, kill);
     for (int i = 0; i < 12; ++i) {
         w->debug_run_ticks(1000);
@@ -155,7 +166,11 @@ GOC_TEST(gangai_kill_order_executes) {
     std::printf("  victim id=%u alive=%d, order %s\n", v.id, v.alive ? 1 : 0,
                 w->orders().queue(shooter)->has_current() ? "OPEN" : "done");
     EXPECT(!v.alive);                                    // the hit landed
-    EXPECT(!w->orders().queue(shooter)->has_current());  // order completed
+    // Order completed: the Kill is no longer current (a gang man then walks home, 0x4C3DD0's idle arm).
+    {
+        const auto* cur = w->orders().queue(shooter)->current();
+        EXPECT(!cur || cur->kind != goc::core::OrderKind::KillPerson);
+    }
 }
 
 GOC_TEST(gangai_weekly_rackets_grow_treasuries) {

@@ -2,7 +2,9 @@
 #include "core/sim/person_identity.h"
 #include "game/ui/book/hire_page.h"
 #include "game/ui/book/diplomacy_page.h"
+#include "game/ui/book/piece_hit.h"
 #include "game/ui/book/strip_hit.h"
+#include "game/ui/retail_text_break.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -31,6 +33,9 @@ constexpr short kTabY6[5] = {6, 58, 110, 162, 214};
 constexpr short kTabY8[5] = {4, 68, 134, 199, 264};
 constexpr short kTabX6 = 5, kTabX8 = 2;
 constexpr B kBColumn{243, 44, 307, 51};       // +864 fr32, id 708 Map / Gangsters
+// offsTab 2 item 0 under the 708 record (0x5FC220: 640
+// 0x7A6650 / 0x7A6668 (17, 38), 800 0x7AB340 / 0x7AB358 (20, 51)).
+constexpr B kBColumnItem0{260, 82, 327, 102};
 constexpr B kBPanelSnitch{46, 142, 70, 183};  // +554 Diplomacy1 fr2
 constexpr B kBPanelBack{46, 142, 56, 176};    // +204 Diplomacy1 fr0
 constexpr B kBPanelFront{46, 142, 70, 183};   // +198 Diplomacy1 fr1
@@ -81,14 +86,41 @@ WidgetRect btn_rect(const PageSpace& ps, const B& b, int w6, int h6) {
 // Tab k's art is colour k's (the hat bands red / green / blue /
 // orange, fr 1 + k / 6 + k), so it names the live gang of colour row k, city+0x214[g] == k
 // (the clipboard's strips and list 13 + k key the same way); -1 = none. Was: gang slot k, so
-// in an Orange game the red tab opened the player. REDUCTION: the writer of the page's
-// per-tab leader table +17084 (read by 0x750D70 / 0x751820 / 0x686A90) is not in the corpus;
-// the tab art is the evidence.
+// in an Orange game the red tab opened the player. 0x74EDA0 writes the
+// per-tab leader table +17084 and disables state 2 only (falling is state 1).
+// The writer is 0x74EDA0 (run by 0x5FD8A0 at every planning entry / session start):
+// +17084[k] = 0x666B10(city, k) = the command (slot 0x1FC + 4v) of the first slot v whose colour
+// byte (+0x214) is k, and +17104 + k = 2 (a grey, unswitchable tab) when that command's life
+// state is "dead" (1.1; a burning man is state 4 and stays live). The Organizer exists
+// only between weeks, so the snapshot is the live value. A slot with no command (the recode
+// zeroes an eliminated gang's, CHOICE: retail keeps the old command in its slot) keeps
+// the old rule: live while the gang is active.
+struct TabCmd {
+    int gang = -1;            // the slot v, -1 = no gang of that colour
+    std::uint32_t cmd1 = 0;   // the command's entity index + 1 (0 = none)
+    bool dead = false;        // +17104 + k == 2
+};
+TabCmd tab_cmd(const core::World& w, int tab) {
+    TabCmd t;
+    for (std::size_t g = 0; g < w.gangs().size() && g < 4; ++g) {
+        if ((w.gangs()[g].colour_index & 3) != tab) continue;
+        t.gang = static_cast<int>(g);
+        t.cmd1 = w.gang_slot_command_index1(g);
+        if (t.cmd1 != 0 && t.cmd1 <= w.entities().all().size()) {
+            const core::Entity& e = w.entities().all()[t.cmd1 - 1];
+            t.dead = !e.alive && !e.burning && !e.falling;
+        } else {
+            t.dead = !w.gangs()[g].active;
+        }
+        break;
+    }
+    return t;
+}
+// Tab k names the gang of colour row k when its command
+// lives; -1 = grey.
 int gang_of_tab(const core::World& w, int tab) {
-    for (std::size_t g = 0; g < w.gangs().size() && g < 4; ++g)
-        if (w.gangs()[g].active && (w.gangs()[g].colour_index & 3) == tab)
-            return static_cast<int>(g);
-    return -1;
+    const TabCmd t = tab_cmd(w, tab);
+    return t.gang >= 0 && !t.dead ? t.gang : -1;
 }
 }  // namespace
 
@@ -146,32 +178,52 @@ void DiplomacyPage::layout(const PageSpace& ps, WidgetList& wl) const {
     BookState& st = bx_.st;
     const core::World& world = bx_.app.world;
     const std::size_t human = human_gang_slot(world);
-    const std::vector<std::size_t> rivals = rival_rows();
     // 709-713: the gang tabs (Red, Green, Blue, Orange; 713 Unattached has no
-    // recode list). 0x5ECBA0 L165: picks the gang, leaves the snitch.
+    // recode list). 0x5ECBA0: picks the gang, leaves the snitch (book+17756 = -1) and
+    // shows the card again (book+17080 = 1).
     for (int i = 0; i < 4; ++i) {
         const int g = gang_of_tab(world, i);
         if (g < 0) continue;
         wl.add(kDiploTabId0 + i, tab_rect(ps, kBGangTabs, i), [this, g] {
             bx_.st.dip_gang = g;
+            bx_.st.dip_unattached = false;
             bx_.st.dip_snitch = -1;
-            bx_.st.dip_offer = -1;
+            bx_.st.dip_card_shown = true;
             bx_.cues.play(UiCue::Click);
         });
     }
-    // 714-716: the Snitch tabs.
-    for (int i = 0; i < static_cast<int>(rivals.size()); ++i)
-        wl.add(kDiploSnitchTabId0 + i, tab_rect(ps, kBSnitchTabs, i), [this, i] {
-            bx_.st.dip_snitch = i;
-            bx_.st.dip_gang = -1;
-            bx_.st.dip_offer = -1;
+    // 713 Unattached (0x5ECBA0; +17108 = 2 on the buildings tray, 0x5ECBA0):
+    // the people tray's list 17 (0x751140: cat 3, sub 6), no card.
+    if (st.dip_tray == 0)
+        wl.add(kDiploTabId0 + 4, tab_rect(ps, kBGangTabs, 4), [this] {
+            bx_.st.dip_unattached = true;
+            bx_.st.dip_snitch = -1;
             bx_.cues.play(UiCue::Click);
         });
+    // 714-716: the Snitch tabs. The strip hit 0x62ACA0 answers 714 + k for a live tab and
+    // 11 (a swallowed click, no action) for a state-2 one. 0x5ECBA0: only a tab other
+    // than the selected one acts: the click cue, the card hidden (the gang tab index kept), the
+    // snitch chosen, his offer text (0x751370), the left clipboard list off.
+    for (int k = 0; k < 3; ++k) {
+        if (st.dip_tab_state[static_cast<std::size_t>(k)] == 2) {
+            wl.add(kDiploSnitchTabId0 + k, tab_rect(ps, kBSnitchTabs, k));
+            continue;
+        }
+        wl.add(kDiploSnitchTabId0 + k, tab_rect(ps, kBSnitchTabs, k), [this, k] {
+            BookState& s = bx_.st;
+            if (s.dip_snitch == k) return;
+            bx_.cues.play(UiCue::Click);
+            s.dip_card_shown = false;
+            s.dip_snitch = k;
+            snitch_text(s, bx_.app.world, bx_.app.assets);
+        });
+    }
     // 708: Map / Gangsters.
-    wl.add(kDiploListId,
-           ps.hi ? WidgetRect{ps.BX(kBColumn) + static_cast<int>(20 * ps.s),
-                              ps.BY(kBColumn) + static_cast<int>(51 * ps.s), ps.W(34), ps.W(34)}
-                 : WidgetRect{ps.BX(kBColumn) + 17, ps.BY(kBColumn) + 38, ps.W(34), ps.W(34)},
+    // / 0x62ACA0: the fr32 plate, then the inclusive box of fr33's size at
+    // offsTab 2 item 0 (640 260..296 x 82..118, 800 327..371 x 102..146).
+    const StripHit col_hit{ps, book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_dp), kBColumn,
+                           32, 33};
+    wl.add(kDiploListId, col_hit.item(kBColumnItem0),
            [this] {
                // 0x5ECBA0: 708 (and the corner 165) swap the right page, and
                // coming back from the map opens card +17660.
@@ -182,12 +234,17 @@ void DiplomacyPage::layout(const PageSpace& ps, WidgetList& wl) const {
                if (!ls.dip_list && ls.dip_card < 0 && !card_rows().empty()) ls.dip_card = 0;
                bx_.cues.play(UiCue::Click);
            });
-    if (st.dip_gang >= 0 && static_cast<std::size_t>(st.dip_gang) != human) {
+    if (!st.dip_unattached && st.dip_gang >= 0 && st.dip_card_shown && st.dip_snitch < 0 &&
+        static_cast<std::size_t>(st.dip_gang) != human) {
         const auto g = static_cast<std::size_t>(st.dip_gang);
         // 100-104: Alliance / Peace / Cease Fire / Aggression / War
         // (0x750D70; cmd 45, World::set_player_stance).
         for (int s5 = 0; s5 < 5; ++s5)
-            wl.add(kDiploStanceId0 + s5, btn_rect(ps, kBBtn[s5], 38, 35), [this, g, s5] {
+            add_piece(wl, kDiploStanceId0 + s5,
+                      piece_box(ps, book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_dp),
+                                kBBtn[s5], 17 + static_cast<std::size_t>(s5),
+                                btn_rect(ps, kBBtn[s5], 38, 35)),
+                      [this, g, s5] {
                 const core::World& w = bx_.app.world;
                 bx_.app.cmd.set_stance({static_cast<std::uint32_t>(human_gang_slot(w)),
                                         static_cast<std::uint32_t>(g), s5});
@@ -195,32 +252,43 @@ void DiplomacyPage::layout(const PageSpace& ps, WidgetList& wl) const {
             });
     }
     if (st.dip_snitch >= 0) {
-        // The snitch's five "Information on <gang>" buttons, tips 472-476; the
-        // recode's purchase is per rival.
-        for (const std::size_t g : rivals) {
-            if (g >= 5) continue;
-            wl.add(kDiploOfferId0 + static_cast<int>(g),
-                   btn_rect(ps, kBBtn[g], 38, 35), [this, g] {
-                       bx_.st.dip_offer = static_cast<int>(g);
-                       bx_.cues.play(UiCue::Click);
-                   });
+        // 100-104 with a snitch selected (0x5ECBA0 -> 0x750D70): the click cue plays at
+        // once, then the toggle flips (0x750D70) unless k is the buyer's own colour row
+        // (L27: 0x403463 = city+0x214[human]), and the offer is re-quoted (0x751370).
+        // RESIDUAL: a colour row with no gang (a game without all four colours) would read a null
+        // table entry in retail; here it is refused like the own colour.
+        for (int k = 0; k < 5; ++k)
+            add_piece(wl, kDiploStanceId0 + k,
+                      piece_box(ps, book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_dp), kBBtn[k],
+                                17 + static_cast<std::size_t>(k), btn_rect(ps, kBBtn[k], 38, 35)),
+                      [this, k, human] {
+                BookState& s = bx_.st;
+                bx_.cues.play(UiCue::Click);
+                if (k < 4) {
+                    const int gid = bx_.app.world.gang_of_colour_row(k);
+                    if (gid < 0 || static_cast<std::size_t>(gid) == human) return;
+                }
+                s.dip_toggle[static_cast<std::size_t>(k)] = !s.dip_toggle[static_cast<std::size_t>(k)];
+                snitch_text(s, bx_.app.world, bx_.app.assets);
+            });
+        // The money clip (0x4785D0): Accept 116 only while the offer is shown and its
+        // cash test passed (state 2 draws fr 103 and has no hit). The press latches (0x5ECBA0
+        // cue, state 1); the purchase runs at the release over the same id (track()).
+        // 117 Reject has no widget (+17761 is 2 from 0x74E8D0 and never written: it draws fr 106,
+        // dead). The clip plate itself swallows a click (0x592C60 answers 10).
+        // (merge 55): the pieces are hit on their fr0 faces (0x592C60 L53 / L59 -> 0x62A6C0):
+        // Accept LL fr101, the plate LL fr97 answering 10.
+        if (st.dip_clip) {
+            const auto& llb = book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_ll);
+            if (st.dip_accept != 2)
+                add_piece(wl, kDiploAcceptId,
+                          piece_box(ps, llb, kBClipAccept, 101, btn_rect(ps, kBClipAccept, 26, 25)), [this] {
+                    bx_.cues.play(UiCue::Click);
+                    bx_.st.dip_latch = kDiploAcceptId;
+                    bx_.st.dip_accept = 1;
+                });
+            add_piece(wl, 10, piece_box(ps, llb, kBClip, 97, btn_rect(ps, kBClip, 110, 86)));
         }
-    }
-    if (st.dip_offer >= 0) {
-        const auto g = static_cast<std::size_t>(st.dip_offer);
-        wl.add(kDiploAcceptId, btn_rect(ps, kBClipAccept, 26, 25), [this, g] {
-            const core::World& w = bx_.app.world;
-            const CmdResult r = bx_.app.cmd.snitch_buy(
-                {static_cast<std::uint32_t>(human_gang_slot(w)),
-                 static_cast<std::uint32_t>(g)});
-            bx_.st.diplo_status =
-                r.ok ? "\"I know " + std::to_string(r.amount) + " of " +
-                           w.gangs()[g].name + "'s hoods...\""
-                     : r.reason;
-            bx_.cues.play(r.ok ? UiCue::Message : UiCue::Invalid);
-            if (r.ok) bx_.st.dip_offer = -1;
-        });
-        // No widget for 117 Reject: 0x5ECBA0 has no arm for it (B24, user decision).
     }
     // The left list (the +5088 panel in its page-14 branch); tabs 714-716 close it.
     if (st.dip_snitch < 0 && st.dip_gang >= 0) {
@@ -279,22 +347,26 @@ void DiplomacyPage::layout_cards(const PageSpace& ps, WidgetList& wl) const {
             bx_.cues.play(UiCue::Click);
         });
     }
+    // 0x592EE0 L33 / L36 test the Hoods table's own records (+2354 / +2368: SP_Resources
+    // fr7 / fr10, whatever face is drawn): hot spot and frame size, masked.
+    const auto& spb = book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_spres);
+    const auto& llb = book_bank(bx_.app.assets, ps.hi, bx_.app.assets.mg_ll);
     if (st.dip_scroll > 0)
-        wl.add(kCardUpId, WidgetRect{ps.BX(kCardUp), ps.BY(kCardUp), ps.W(20), ps.W(30)}, [this] {
+        add_piece(wl, kCardUpId, piece_box(ps, spb, kCardUp, 7, WidgetRect{ps.BX(kCardUp), ps.BY(kCardUp), ps.W(20), ps.W(30)}), [this] {
             BookState& c = bx_.st;
             c.dip_card = -1;
             c.dip_scroll = std::max(0, c.dip_scroll - 4);
             bx_.cues.play(UiCue::Click);
         });
     if (n - st.dip_scroll > 4)
-        wl.add(kCardDownId, WidgetRect{ps.BX(kCardDown), ps.BY(kCardDown), ps.W(20), ps.W(30)}, [this] {
+        add_piece(wl, kCardDownId, piece_box(ps, spb, kCardDown, 10, WidgetRect{ps.BX(kCardDown), ps.BY(kCardDown), ps.W(20), ps.W(30)}), [this] {
             BookState& c = bx_.st;
             c.dip_card = -1;
             c.dip_scroll += 4;
             bx_.cues.play(UiCue::Click);
         });
     if (st.dip_card >= 0)
-        wl.add(kCardDeselId, WidgetRect{ps.BX(kCardDesel), ps.BY(kCardDesel), ps.W(23), ps.W(21)}, [this] {
+        add_piece(wl, kCardDeselId, piece_box(ps, llb, kCardDesel, 21, WidgetRect{ps.BX(kCardDesel), ps.BY(kCardDesel), ps.W(23), ps.W(21)}), [this] {
             bx_.st.dip_card = -1;
             bx_.cues.play(UiCue::Click);
         });
@@ -312,7 +384,7 @@ void DiplomacyPage::layout_cards(const PageSpace& ps, WidgetList& wl) const {
             bx_.cues.play(UiCue::Click);
         });
     }
-    wl.add(kHpCloseId, WidgetRect{ps.BX(kBHpCorner), ps.BY(kBHpCorner), ps.W(22), ps.W(21)}, [this] {
+    add_piece(wl, kHpCloseId, piece_box(ps, llb, kBHpCorner, 62, WidgetRect{ps.BX(kBHpCorner), ps.BY(kBHpCorner), ps.W(22), ps.W(21)}), [this] {
         BookState& c = bx_.st;
         c.dip_list = true;
         c.right_mode = BookRight::Map;
@@ -379,7 +451,9 @@ void DiplomacyPage::draw_cards(const BookPaint& p, float mx, float my) const {
     }
     p.put_hotB(a.mg_ll1, 53, kBHpNotepad);
     const auto arrow = [&](const B& b, std::size_t fr) {
-        const bool h = st.lmb && point_in_rect(mx, my, ps.BX(b), ps.BY(b), ps.W(20), ps.W(30));
+        const bool h = st.lmb && piece_box(ps, book_bank(a, ps.hi, a.mg_spres), b, fr,
+                                           {ps.BX(b), ps.BY(b), ps.W(20), ps.W(30)})
+                                       .over(mx, my);
         p.put_hotB(a.mg_spres, h ? fr + 1 : fr, b);
     };
     if (st.dip_scroll > 0) arrow(kCardUp, 7);
@@ -418,74 +492,143 @@ void DiplomacyPage::draw(const BookPaint& p, float mx_, float my_) const {
                  ps.oy + static_cast<int>(static_cast<float>(y) * ps.s), true);
     };
     for (int i = 0; i < 5; ++i) {
+        // 0x4785D0: the state bytes +17104..+17108, the selected tab lit while no
+        // snitch is selected. Tab 4's state is 2 on the buildings tray.
         const int g = i < 4 ? gang_of_tab(world, i) : -1;
-        if (g < 0) item(kBGangTabs, i, 6 + static_cast<std::size_t>(i));
-        else if (st.dip_gang == g) item(kBGangTabs, i, 1 + static_cast<std::size_t>(i));
+        const bool grey = i < 4 ? g < 0 : st.dip_tray == 1;
+        const bool lit = st.dip_snitch < 0 && (i < 4 ? (!st.dip_unattached && st.dip_gang == g && g >= 0)
+                                                    : st.dip_unattached);
+        if (lit) item(kBGangTabs, i, 1 + static_cast<std::size_t>(i));
+        else if (grey) item(kBGangTabs, i, 6 + static_cast<std::size_t>(i));
     }
-    const std::vector<std::size_t> rivals = rival_rows();
+    // 0x4785D0 fL57-L63 / 0x629B10: the strip states are the tab bytes (+17704..), the selected
+    // snitch forced to 1: frame 39 + k lit, 42 + k covered (state 2), nothing for state 0.
     p.put_hotB(a.mg_dp, 35, kBSnitchTabs);
     for (int i = 0; i < 3; ++i) {
-        if (i >= static_cast<int>(rivals.size())) item(kBSnitchTabs, i, 42 + static_cast<std::size_t>(i));
-        else if (st.dip_snitch == i) item(kBSnitchTabs, i, 39 + static_cast<std::size_t>(i));
+        const int state = st.dip_snitch == i ? 1 : st.dip_tab_state[static_cast<std::size_t>(i)];
+        if (state == 1) item(kBSnitchTabs, i, 39 + static_cast<std::size_t>(i));
+        else if (state == 2) item(kBSnitchTabs, i, 42 + static_cast<std::size_t>(i));
     }
     p.put_hotB(a.mg_dp, 32, kBColumn);
     if (st.dip_list) {
-        const int x = ps.hi ? kBColumn.x8 + 20 : kBColumn.x6 + 17;
-        const int y = ps.hi ? kBColumn.y8 + 51 : kBColumn.y6 + 38;
+        const int x = ps.hi ? kBColumnItem0.x8 : kBColumnItem0.x6;
+        const int y = ps.hi ? kBColumnItem0.y8 : kBColumnItem0.y6;
         p.put_at(a.mg_dp, 33, ps.ox + static_cast<int>(static_cast<float>(x) * ps.s),
                  ps.oy + static_cast<int>(static_cast<float>(y) * ps.s), true);
     }
     p.put_hotB(a.mg_ll1, 29, ui::kBCardPlate);
     // ---- the gang: the boss's card, the five settings, both sides' marks ----
-    if (st.dip_gang >= 0 && static_cast<std::size_t>(st.dip_gang) < world.gangs().size()) {
+    if (!st.dip_unattached && st.dip_gang >= 0 && st.dip_card_shown &&
+        static_cast<std::size_t>(st.dip_gang) < world.gangs().size()) {
         const auto g = static_cast<std::size_t>(st.dip_gang);
         const core::GangDef& gd = world.gangs()[g];
         p.textB(kBBanner, gd.name, ink);
         const auto& all = world.entities().all();
-        for (std::size_t i = 0; i < all.size(); ++i) {
-            if (all[i].gang != static_cast<int>(g) || all[i].raw_tag != 31 || !all[i].alive)
-                continue;
-            if (const assets::Sprite* pt = portrait_ ? portrait_(i) : nullptr)
+        // (0x750E00): the person is the tab's command (+17084[tab]), alive or
+        // not, printed by his own getters (forename, "\"nick\"" ALWAYS, surname); without a
+        // command (the CHOICE above) the first living tag-31 as before.
+        std::size_t who = SIZE_MAX;
+        const std::uint32_t cmd1 = world.gang_slot_command_index1(g);
+        if (cmd1 != 0 && cmd1 <= all.size() && all[cmd1 - 1].gang == static_cast<int>(g)) {
+            who = cmd1 - 1;
+        } else {
+            for (std::size_t i = 0; i < all.size(); ++i)
+                if (all[i].gang == static_cast<int>(g) && all[i].raw_tag == 31 && all[i].alive) {
+                    who = i;
+                    break;
+                }
+        }
+        if (who != SIZE_MAX) {
+            if (const assets::Sprite* pt = portrait_ ? portrait_(who) : nullptr)
                 draw_sprite_scaled(out, *pt, ps.BX(kBPort), ps.BY(kBPort), ps.W(64), ps.W(64));
+            // 0x4785D0: the arrested piece (bank 0 fr 28) before the paperclip.
+            if (all[who].arrested) p.put_hotB(a.mg_ll, 28, kBPort);
             p.put_hotB(a.mg_ll1, 23, kBPin);
-            if (a.names_dat) {
+            std::string fore, nick, sur;
+            if (cmd1 != 0 && who == cmd1 - 1) {
+                (void)world.command_name_triple(g, cmd1, fore, nick, sur);
+            } else if (a.names_dat) {
                 core::PersonName pn;   // T1: retail's getters (person_identity.h)
-                (void)core::person_name_parts(&*a.names_dat, all[i], pn);
-                p.textB(kBName[0], pn.first, ink);
-                if (!pn.nick.empty()) p.textB(kBName[1], "'" + pn.nick + "'", ink);
-                if (!pn.sur.empty()) p.textB(kBName[2], pn.sur, ink);
+                (void)core::person_name_parts(&*a.names_dat, all[who], pn);
+                fore = pn.first;
+                nick = pn.nick;
+                sur = pn.sur;
             }
-            break;
+            p.textB(kBName[0], fore, ink);
+            p.textB(kBName[1], "\"" + nick + "\"", ink);
+            p.textB(kBName[2], sur, ink);
         }
         p.put_hotB(a.mg_dp1, 0, kBPanelBack);
         p.put_hotB(a.mg_dp1, 1, kBPanelFront);
         for (int s5 = 0; s5 < 5; ++s5)
             p.put_hotB(a.mg_dp, 17 + static_cast<std::size_t>(s5), kBBtn[s5]);
         if (g != human) {
-            const int mine = human < 4 ? std::clamp<int>(world.gangs()[human].stance[g], 0, 4) : 2;
+            // (0x4785D0): the own mark reads the local gang's PENDING row
+            // toward the shown gang (0x74EF10: byte[city+0x210 + 0x4BF + code]; the byte
+            // 0x74EF40 / cmd 45 writes), the rival mark the rival's CURRENT row toward the local
+            // gang (0x74EF70: byte[tabGang + 0x4BB + code]) - a live read, no lagged snapshot.
+            // The rival frame is 11 + the TAB (the colour row, gang_of_tab's inverse), not the slot.
+            const int mine =
+                human < 4 && g < 4 ? std::clamp<int>(world.gangs()[human].pending_stance[g], 0, 4) : 2;
             p.put_hotB(a.mg_dp, 16, kBOwnMark[mine]);
-            const int theirs = std::clamp(world.rival_stance_lagged(g, human), 0, 4);
-            p.put_hotB(a.mg_dp, 11 + std::min<std::size_t>(g, 3), kBTheirMark[theirs]);
+            const int theirs =
+                human < 4 && g < 4 ? std::clamp<int>(world.gangs()[g].stance[human], 0, 4) : 2;
+            p.put_hotB(a.mg_dp, 11 + static_cast<std::size_t>(world.gangs()[g].colour_index & 3),
+                       kBTheirMark[theirs]);
         }
         clipboard_diplomacy_draw(bx_, p, mx_, my_);
     }
-    // ---- a snitch: "Information on" the gangs he can sell ----
-    if (st.dip_snitch >= 0) {
+    // ---- a snitch (0x4785D0 fL64-L100): the card, the five buttons, the toggled marks, the
+    // snitch's portrait / name, the speech plate ----
+    if (st.dip_snitch >= 0 && st.dip_snitch < 3 &&
+        st.dip_tab_spy[static_cast<std::size_t>(st.dip_snitch)] != 0) {
+        const std::size_t spy = st.dip_tab_spy[static_cast<std::size_t>(st.dip_snitch)] - 1;
+        p.put_hotB(a.mg_dp1, 0, kBPanelBack);
         p.put_hotB(a.mg_dp1, 2, kBPanelSnitch);
-        for (int i = 0; i < 5; ++i) {
-            const bool sold = std::find(rivals.begin(), rivals.end(),
-                                        static_cast<std::size_t>(i)) != rivals.end();
-            p.put_hotB(a.mg_dp, 22 + 2 * static_cast<std::size_t>(i) + (sold ? 0 : 1), kBBtn[i]);
-            if (st.dip_offer == i)
-                p.put_hotB(a.mg_dp, 11 + std::min<std::size_t>(static_cast<std::size_t>(i), 4),
-                           kBTheirMark[i]);
+        // Buttons +566..: bank 24 fr 22 + 2k + state; the states book+17769.. are never written
+        // (0x74E8D0 zeroes them), so the frames are always 22 / 24 / 26 / 28 / 30.
+        for (int k = 0; k < 5; ++k) {
+            p.put_hotB(a.mg_dp, 22 + 2 * static_cast<std::size_t>(k), kBBtn[k]);
+            if (st.dip_toggle[static_cast<std::size_t>(k)])
+                p.put_hotB(a.mg_dp, 11 + static_cast<std::size_t>(k), kBTheirMark[k]);
+        }
+        const auto& all = world.entities().all();
+        if (spy < all.size()) {
+            if (const assets::Sprite* pt = portrait_ ? portrait_(spy) : nullptr)
+                draw_sprite_scaled(out, *pt, ps.BX(kBPort), ps.BY(kBPort), ps.W(64), ps.W(64));
+            p.put_hotB(a.mg_ll1, 23, kBPin);
+            const Rgba c21 = a.pal ? (*a.pal)[21] : ink;   // the text records' byte 8 = 21
+            if (a.names_dat) {
+                core::PersonName pn;
+                (void)core::person_name_parts(&*a.names_dat, all[spy], pn);
+                p.textB(kBName[0], pn.first, c21);   // +60 forename, +80 surname
+                p.textB(kBName[1], pn.sur, c21);
+            }
+        }
+        p.put_hotB(a.mg_dp1, 3, kBList);   // the plate +944
+        // The seven speech rows (0x751370): 0x6A3910 at the record width over the
+        // page font; rows at 640 y 304 / 317 / 330 / 343 / 356 / 369 / 381 (the last pitch is 12),
+        // at 800 y 351 + 16 i.
+        if (a.ui_font) {
+            const SprFont& base = *a.ui_font;
+            const SprFont& wf = (ps.hi && base.hires()) ? *base.hires() : base;
+            const Rgba c21 = a.pal ? (*a.pal)[21] : ink;
+            const auto lines = snitch_lines(wf, st.dip_text, ps.hi ? kRowW8 : kRowW6);
+            static constexpr short kY6[7] = {304, 317, 330, 343, 356, 369, 381};
+            for (int i = 0; i < kRows; ++i)
+                if (!lines[static_cast<std::size_t>(i)].empty())
+                    p.textB(B{kBRow0.x6, kY6[i], kBRow0.x8,
+                              static_cast<short>(kBRow0.y8 + kRowPitch8 * i)},
+                            lines[static_cast<std::size_t>(i)], c21);
         }
     }
 }
 
 void DiplomacyPage::draw_right(const BookPaint& p) const {
     const BookState& st = bx_.st;
-    if (st.left_mode != BookLeft::Diplomacy || st.dip_offer < 0) return;
+    // 0x478C90: the clip draws on the right page while a snitch is selected and the
+    // offer is shown (book+17768); the Accept frame is 101 + its state, Reject always fr 106.
+    if (st.left_mode != BookLeft::Diplomacy || st.dip_snitch < 0 || !st.dip_clip) return;
     const core::World& world = bx_.app.world;
     const AppAssets& a = bx_.app.assets;
     const PageSpace& ps = p.ps;
@@ -493,16 +636,158 @@ void DiplomacyPage::draw_right(const BookPaint& p) const {
     p.put_hotB(a.mg_ll, 97, kBClip);
     p.put_hotB(a.mg_lwr1, 0, kBClipBills);
     p.put_hotB(a.mg_ll1, 27, kBClipTop);
-    p.put_hotB(a.mg_ll, world.snitch_available(human) ? 101u : 103u, kBClipAccept);
-    // Reject's art stays, as in 0x4785D0 L117: its state byte +17761 has no writer
-    // and 0x5ECBA0 has no arm for the id, so it draws and does nothing.
-    p.put_hotB(a.mg_ll, 104, kBClipReject);
+    p.put_hotB(a.mg_ll, 101u + st.dip_accept, kBClipAccept);
+    // Reject: its state byte +17761 is 2 from 0x74E8D0 (fL88) and has no writer
+    // (grep), and 0x5ECBA0 has no arm for the id: it always draws the disabled fr 106.
+    p.put_hotB(a.mg_ll, 106, kBClipReject);
     if (const auto& d = p.bk(a.mg_ll1))
         draw_digits(p.out, *d, 5, ps.BX(kBClipOffer), ps.BY(kBClipOffer), ps.W(84), ps.W(19),
-                    world.snitch_quote(human, static_cast<std::size_t>(st.dip_offer)), true, ps.s);
+                    st.dip_price, true, ps.s);
     if (const auto& d = p.bk(a.mg_lwr1))
         draw_digits(p.out, *d, 1, ps.BX(kBClipCash), ps.BY(kBClipCash), ps.W(85), ps.W(21),
                     world.gangs()[human].cash, true, ps.s);
+}
+
+// 0x751230 (thunk 0x401F2D), the tab fill: walk the city's snitches in list order; a spent
+// one (+0x9A) is skipped; the k-th other gets tab state 0 and table entry k. It never writes a 2 and
+// never clears an entry, so a tab not refilled keeps its old state and pointer (a snitch dead
+// mid-week keeps his entry: retail then reads a freed object, here his entity stays - the only
+// well-defined analogue). A 4th unspent snitch would overrun retail's table into +17707 / +17756;
+// the keeper 0x6633F0 tops the city up to three and every stock scenario authors three.
+void snitch_fill_tabs(BookState& st, const core::World& w) {
+    const auto& all = w.entities().all();
+    std::size_t k = 0;
+    for (const core::SpyPatrol::Spy& s : w.spy_patrol().spies()) {
+        if (s.entity_index >= all.size() || !all[s.entity_index].alive || s.b9a != 0) continue;
+        if (k >= st.dip_tab_spy.size()) break;
+        st.dip_tab_state[k] = 0;
+        st.dip_tab_spy[k] = s.entity_index + 1;
+        ++k;
+    }
+}
+
+namespace {
+// The command's surname (the table +17084 entry's vt+0x74 = 0x6DE970 = this + 2050). The
+// table's writer is the; its reading here is the command of the gang whose colour row is k.
+std::string command_surname(const core::World& w, int gid) {
+    return gid < 0 ? std::string{} : w.command_surname(static_cast<std::size_t>(gid));
+}
+}  // namespace
+
+// 0x751370. The text, then (0x40627B / 0x6A3910 at draw) the rows; the price, the clip state.
+void snitch_text(BookState& st, const core::World& w, const AppAssets& a) {
+    if (st.dip_snitch < 0 || st.dip_snitch > 2) return;
+    const std::uint32_t tab = st.dip_tab_spy[static_cast<std::size_t>(st.dip_snitch)];
+    if (tab == 0) return;
+    const std::uint32_t spy = tab - 1;
+    const std::size_t human = human_gang_slot(w);
+    // L80: "%s %s" of the snitch's forename (vt+0x70) and surname (vt+0x74).
+    std::string name;
+    if (a.names_dat && spy < w.entities().all().size()) {
+        core::PersonName pn;
+        (void)core::person_name_parts(&*a.names_dat, w.entities().all()[spy], pn);
+        name = pn.first + " " + pn.sur;
+    } else {
+        name = " ";
+    }
+    int n = 0;
+    for (const bool t : st.dip_toggle) n += t ? 1 : 0;
+    std::string src;
+    int price = 0;
+    if (n == 0) {
+        src = name + " asks which gangs you want information on.";
+    } else {
+        // the count (0x405B00 = Spy::count[gid], the book-build snapshot) and price
+        // (0x407F27 = 0x631F40, summed) of each set toggle: gang k = colour row k's gang, 4 = hoods.
+        std::array<int, 5> cnt{};
+        std::array<int, 5> gid{-1, -1, -1, -1, 4};
+        for (std::size_t k = 0; k < 5; ++k) {
+            if (!st.dip_toggle[k]) continue;
+            if (k < 4) gid[k] = w.gang_of_colour_row(static_cast<int>(k));
+            if (gid[k] < 0) continue;
+            cnt[k] = w.snitch_count(spy, static_cast<std::size_t>(gid[k]));
+            price += w.snitch_price(spy, static_cast<std::size_t>(gid[k]), human);
+        }
+        src = "I know ";   // L121
+        int left = n;
+        for (std::size_t k = 0; k < 4; ++k) {   // k order
+            if (!st.dip_toggle[k]) continue;
+            const std::string gname = command_surname(w, gid[k]);
+            if (cnt[k] == 1) src += "1 of " + gname + "'s hoods";
+            else if (cnt[k] > 1) src += std::to_string(cnt[k]) + " of " + gname + "'s hoods";
+            else src += "nothing of " + gname + "'s hoods";
+            --left;
+            if (left == 0) {   // the last toggle: "." and out of the gang loop (the word 0x7C116C)
+                src += ".";
+                break;
+            }
+            src += left == 1 ? " and " : ", ";
+        }
+        if (st.dip_toggle[4]) {
+            if (cnt[4] == 1) src += "1 available hood.";
+            else if (cnt[4] > 1) src += std::to_string(cnt[4]) + " available hoods.";
+            else src += "no available hoods.";
+        }
+    }
+    st.dip_text = src;
+    // a priced offer shows the clip (Accept 0, or 2 when the cash is short); a free one
+    // removes it, and nothing can be bought (the "reveal-all" case).
+    if (price != 0) {
+        st.dip_accept = w.gangs()[human].cash < price ? 2 : 0;
+        st.dip_clip = true;
+    } else {
+        st.dip_clip = false;
+    }
+    st.dip_price = price;
+}
+
+std::array<std::string, 7> snitch_lines(const SprFont& font, const std::string& text, int width) {
+    std::array<std::string, 7> rows;
+    std::size_t start = 0, end = 0, n = 0;
+    while (n < rows.size() && ui::retail_break_6a3910(font, text, width, start, end)) {
+        rows[n++] = text.substr(start, end - start);
+        start = end;
+    }
+    return rows;
+}
+
+// 0x5E4500 case 0xE: the latched Accept (+17112 = &+17760). Off the id the state byte drops back
+// to 0 and the latch clears; the release over 116 clears the state and runs 0x751820 (thunk
+// 0x409110): the purchase, then book+17080 = 1 (the card returns, the gang tab kept), +17756 = -1,
+// the clip removed, every tab state 2. The toggles and the price word stay.
+void DiplomacyPage::track(const PageSpace& ps, float mx, float my, bool lmb) {
+    BookState& st = bx_.st;
+    if (st.dip_latch == 0) return;
+    if (!st.open || st.left_mode != BookLeft::Diplomacy || st.dip_snitch < 0 || !st.dip_clip) {
+        st.dip_latch = 0;
+        return;
+    }
+    WidgetList hit;
+    layout(ps, hit);
+    const Widget* h = hit.at(mx, my);
+    if (!h || h->id != st.dip_latch) {
+        if (st.dip_accept == 1) st.dip_accept = 0;
+        st.dip_latch = 0;
+        return;
+    }
+    if (lmb) return;
+    st.dip_latch = 0;
+    st.dip_accept = 0;
+    const core::World& w = bx_.app.world;
+    SnitchBuyCmd c;
+    c.gang = static_cast<std::uint32_t>(human_gang_slot(w));
+    c.table[0] = st.dip_tab_spy[0];
+    c.table[1] = st.dip_tab_spy[1];
+    c.table[2] = st.dip_tab_spy[2];
+    c.spy_entity = st.dip_tab_spy[static_cast<std::size_t>(st.dip_snitch)] - 1;
+    for (std::size_t k = 0; k < 5; ++k)
+        if (st.dip_toggle[k]) c.mask = static_cast<std::uint8_t>(c.mask | (1u << k));
+    c.price = st.dip_price;
+    (void)bx_.app.cmd.snitch_buy(c);
+    st.dip_card_shown = true;
+    st.dip_snitch = -1;
+    st.dip_clip = false;
+    st.dip_tab_state = {2, 2, 2};
 }
 
 }  // namespace goc::game::ui::book

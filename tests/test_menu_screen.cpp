@@ -70,7 +70,6 @@ struct Rig {
     goc::game::DisplayModes display;
     std::vector<goc::game::HofRecord> hof;
     int hof_highlight = -1;
-    bool session_live = false;
     std::unique_ptr<goc::game::ui::MenuScreen> menu;
     goc::present::Framebuffer fb;
     goc::present::Camera cam;
@@ -97,13 +96,12 @@ struct Rig {
     void build_menu() {
         menu = std::make_unique<goc::game::ui::MenuScreen>(
             *ctx, catalog, transitions, display, shared_audio(), cues, hof,
-            hof_highlight, session_live);
+            hof_highlight);
         menu->hooks.quit = [this] { ++quits; };
         menu->hooks.start = [this](const std::string& p) {
             ++starts;
             last_pick = p;
         };
-        menu->hooks.resume = [this](bool) { ++resumes; };
     }
     FrameContext frame() { return FrameContext{fb, cam, 2, sel}; }
     // One menu frame: timers, layout, input.
@@ -166,7 +164,8 @@ GOC_TEST(menu_screen_main_layout_and_widget_list) {
     Rig r("layout");
     r.step({});
     EXPECT(r.menu->state.page == MenuPage::Main);
-    EXPECT_EQ(r.menu->items().size(), std::size_t{8});
+    // + the inert MMX badge decor (0x635480 @0x6354C2, frame 10).
+    EXPECT_EQ(r.menu->items().size(), std::size_t{9});
     const MenuWidget* ng = r.item(kIdNewGame);
     EXPECT(ng != nullptr);
     if (ng) {
@@ -180,7 +179,7 @@ GOC_TEST(menu_screen_main_layout_and_widget_list) {
     EXPECT(mp != nullptr && !mp->enabled && mp->widget == -1);
     std::size_t enabled = 0;
     for (const MenuWidget& w : r.menu->items()) {
-        if (!w.enabled) continue;
+        if (!w.enabled || w.decor) continue;   // The windowless badge
         EXPECT(w.widget == static_cast<int>(enabled));
         EXPECT_EQ(r.menu->widgets().widgets()[enabled].id, w.id);
         ++enabled;
@@ -215,7 +214,7 @@ GOC_TEST(menu_screen_click_routes_and_swaps_at_black) {
 
 // (retail-exact): the COLD main page ignores ESC and Quit quits at
 // once — retail 0x63C090 page 1 (+0x1A0C): sound, fade 10, pending mode 1,
-// no confirm. With a session live ESC on Main resumes it (flip).
+// no confirm. ESC never resumes anything (the shell reads no Escape).
 GOC_TEST(menu_screen_escape_and_quit_no_confirm) {
     Rig r("esc");
     r.step({});
@@ -231,10 +230,13 @@ GOC_TEST(menu_screen_escape_and_quit_no_confirm) {
     EXPECT_EQ(r.quits, 0);                 // the fade-10 ramp runs first
     r.settle();
     EXPECT_EQ(r.quits, 1);
-    r.session_live = true;   // read live by the menu
+    // Re-pin: retail has no warm session to resume (every quit ends it, 0x72C570) and the
+    // shell reads no Escape (0x63C090 / 0x63BD00 / 0x69F1E0): the old tail pinned ESC on Main
+    // resuming a live session (resumes == 1); now ESC changes nothing, before or after Quit.
     r.step(esc);
     r.settle();
-    EXPECT_EQ(r.resumes, 1);
+    EXPECT(r.menu->state.page == MenuPage::Main);
+    EXPECT_EQ(r.resumes, 0);
 }
 
 // Change Details: the name edit takes text AT the caret (13-char limit,
@@ -250,7 +252,7 @@ GOC_TEST(menu_screen_name_edit_and_cancel_restore) {
     r.settle();
     EXPECT(r.menu->state.page == MenuPage::ChangeDetails);
     const std::string first0 = r.menu->state.first;
-    r.click_page(250, 237);   // First Name edit (240,228,160,18)
+    r.click_page(280, 236);   // First Name edit (272,228,96,16; 0x636EF0)
     EXPECT_EQ(r.menu->state.focus_id, static_cast<int>(kIdEditFirst));
     goc::platform::InputFrame t;
     t.text = "Zq";
@@ -347,8 +349,9 @@ GOC_TEST(menu_catalog_slot_ext_order_and_labels) {
     const goc::game::MenuCatalog& c = r.catalog;
     EXPECT_EQ(c.display_name("new:random"),
               std::string("NEW CITY  (random map)"));
-    EXPECT_EQ(c.display_name("save:NoSuchSlot.011"),
-              std::string("[SAVE] NoSuchSlot (original)"));
+    // (0x6399B0 L72): a slot row is "[date] - name" from the scan; a token the scan did not
+    // list falls back to its file name.
+    EXPECT_EQ(c.display_name("save:NoSuchSlot.011"), std::string("NoSuchSlot.011"));
     EXPECT_EQ(c.display_name("gocsave:never.gocsave"),
               std::string("never.gocsave"));
     EXPECT_EQ(c.display_name("tutorial:NoSuchTut"),
@@ -356,8 +359,12 @@ GOC_TEST(menu_catalog_slot_ext_order_and_labels) {
     // Page 7 lists authored scenarios only.
     for (const std::string& s : c.scen_entries)
         EXPECT(s.rfind("save:", 0) != 0 && s.rfind("new:", 0) != 0);
-    for (const std::string& s : c.save_entries)
-        EXPECT(s.rfind("save:", 0) == 0);
+    // Page 10: one packed row per found slot (0x648C40), at most 12, in slot order.
+    EXPECT(c.load_slots.size() <= 12 && c.load_slots.size() == c.load_entries.size());
+    for (std::size_t i = 0; i < c.load_slots.size(); ++i) {
+        EXPECT(c.load_entries[i] == c.load_slots[i].token());
+        EXPECT(i == 0 || c.load_slots[i - 1].slot < c.load_slots[i].slot);
+    }
 }
 
 // The pixels of one page at 640x480 (the 640 rung maps page px 1:1), with

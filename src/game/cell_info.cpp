@@ -85,6 +85,9 @@ std::optional<CellInfo> make_cell_info(const CityGrid& grid,
         }
         case 2:
         case 4: {
+            // The grid-only info has no persons; the known pages
+            // (WorldQueries::premises_body_lines) print the world's 0x524720 count.
+            info.security_text = security_label(0);
             // Building family: the HQ offices + special buildings carry a
             // baked premises instance whose illegal type names the card.
             if (cell->premises && cell->premises->ill_type <= 14) {
@@ -137,7 +140,7 @@ std::optional<CellInfo> make_cell_info(const CityGrid& grid,
     } else {
         info.value = has_kind ? econ[cell->biz_kind].setup_cost : 0;  // fallback
     }
-    info.security = 0;  // runtime-only; 0 at load is faithful
+    info.security = 0;  // grid-only; the card pages print World::cell_security_524720
     info.security_text = security_label(info.security);
     return info;
 }

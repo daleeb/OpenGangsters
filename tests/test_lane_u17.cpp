@@ -165,6 +165,8 @@ GOC_TEST(u17_savename_backspace_makes_accept_live_on_the_page) {
             w.on_release();   // Accept acts at the release
             break;
         }
+    v.track(ps, 0.0f, 0.0f, false);   // Two vault updates under the busy plate
+    v.track(ps, 0.0f, 0.0f, false);
     EXPECT(saved == bk::SaveLoadPage::named_slot_path(" ", slot));
 }
 
@@ -346,14 +348,14 @@ GOC_TEST(u17_watch_band_reads_retail_line) {
     EXPECT(band.find("queued") == std::string::npos);
     if (named && !n.first.empty())
         EXPECT(band == std::string("Killing ") + n.first[0] + "." + n.sur);
-    r.ent(hood).squad_leader1 = static_cast<std::uint32_t>(lt) + 1;
+    r.ent(hood).head_index1 = static_cast<std::uint32_t>(lt) + 1;
     EXPECT(r.wq->order_band_text(hood) == band);
     // Collect protection: the verb alone.
     goc::core::Order col;
     col.kind = goc::core::OrderKind::CollectProtection;
     col.dest_col = all[lt].fine_col;
     col.dest_row = all[lt].fine_row;
-    r.ent(hood).squad_leader1 = 0;
+    r.ent(hood).head_index1 = 0;
     r.world.orders().assign(hood, col);
     EXPECT(r.wq->order_band_text(hood) == "Collect protection");
     // The title's marker: a wanted, free local man; a space otherwise.

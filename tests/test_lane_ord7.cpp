@@ -22,6 +22,7 @@
 #include "core/move/reporter_patrol.h"
 #include "core/orders/group_time.h"
 #include "core/police/witness.h"
+#include "core/sim/save_state.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
 #include "game/sim_commands.h"
@@ -204,7 +205,16 @@ GOC_TEST(ord7_ord1_donate_calms_chief_and_press_not_the_men) {
     const int g = goc::game::human_gang_idx(*w);
     EXPECT(g >= 0);
     if (g < 0) return;
-    const std::size_t donor = ord7_person(*w, g, 29);
+    // (lane people2): the done path books a Donate on the donor's +0xC0
+    // (0x4C5D70 @0x4C5E74-@0x4C5E83) and on nobody without one, so the donor is a team man (the
+    // retail order book plans for teams); the first raw-29 man of Scene1 is on no team.
+    std::size_t donor = SIZE_MAX;
+    for (std::size_t i = 0; i < w->entities().all().size() && donor == SIZE_MAX; ++i) {
+        const Entity& m = w->entities().all()[i];
+        if (m.kind == EntityKind::Person && m.alive && m.gang == g && m.raw_tag == 29 &&
+            w->orders().own_team_link(static_cast<std::uint32_t>(i) + 1) != 0)
+            donor = i;
+    }
     Cell* c = ord7_civil_business(*w);
     EXPECT(donor != SIZE_MAX && c != nullptr);
     if (donor == SIZE_MAX || !c) return;
@@ -226,6 +236,9 @@ GOC_TEST(ord7_ord1_donate_calms_chief_and_press_not_the_men) {
     o.dest_col = c->fine_col;
     o.dest_row = c->fine_row;
     o.money = 1000;
+    // (lane teamsched): a booked Donate is the 0x48F860 schedule record (+0x0C 0x20, L83);
+    // 0x4C5D70 books it on +0xC0 only with that bit.
+    o.flags |= goc::core::kOrderReport;
     w->debug_set_gang_cash(static_cast<std::size_t>(g), 50000);
     ord7_run(*w, donor, o, 3000);
     // Nothing settles before the rollover's report.
@@ -239,6 +252,122 @@ GOC_TEST(ord7_ord1_donate_calms_chief_and_press_not_the_men) {
         EXPECT_EQ(static_cast<int>(all[rep].attitude_hostility[static_cast<std::size_t>(g)]), 200);
     EXPECT_EQ(static_cast<int>(all[donor].suspicion), 200);
     EXPECT_EQ(static_cast<int>(c->land_value), std::min(255, lv0 + 16));
+}
+
+// r15 (0x4C8BB0 0x4CE040 ph3): the hand writes crime.txt row +0 into the
+// order's +8; the Donate's countdown drops by tickScale each tick after the arrival and the done
+// bit / booking come only when it is spent; the countdown rides the save (GOCS v273).
+GOC_TEST(ord7_teamsched15_donate_counts_row0_down_then_books) {
+    auto w = ord7_scene1();
+    if (!w) { std::printf("  (skipped: no install)\n"); return; }
+    const int g = goc::game::human_gang_idx(*w);
+    EXPECT(g >= 0);
+    if (g < 0) return;
+    std::size_t donor = SIZE_MAX;
+    for (std::size_t i = 0; i < w->entities().all().size() && donor == SIZE_MAX; ++i) {
+        const Entity& m = w->entities().all()[i];
+        if (m.kind == EntityKind::Person && m.alive && m.gang == g && m.raw_tag == 29 &&
+            w->orders().own_team_link(static_cast<std::uint32_t>(i) + 1) != 0)
+            donor = i;
+    }
+    Cell* c = ord7_civil_business(*w);
+    EXPECT(donor != SIZE_MAX && c != nullptr);
+    if (donor == SIZE_MAX || !c) return;
+    EXPECT(ord7_park_near(*w, donor, c->fine_col, c->fine_row));
+    Order o;
+    o.kind = OrderKind::DeliverMoney;
+    o.dest_col = c->fine_col;
+    o.dest_row = c->fine_row;
+    o.money = 1000;
+    o.flags |= goc::core::kOrderReport;
+    w->orders().clear(donor);
+    w->orders().assign(donor, o);
+    const int t0 = w->orders().queue(donor)->current()->timer;
+    EXPECT(t0 > 0);
+    EXPECT_EQ(t0, static_cast<int>(w->orders().hand_timer(OrderKind::DeliverMoney)));
+    int prev = -1, ph3 = 0;
+    for (int t = 0; t < 3000 && w->orders().queue(donor)->has_current(); ++t) {
+        w->debug_run_ticks(1);
+        const Order* cur = w->orders().queue(donor)->current();
+        if (cur && cur->phase() == 3) {
+            if (prev >= 0 && cur->timer > 0 && prev > 0)
+                // the exec runs on the person-update cadence: a step is 0 or one tickScale
+                EXPECT(prev - static_cast<int>(cur->timer) == 0 ||
+                       prev - static_cast<int>(cur->timer) == w->orders().tick_scale());
+            prev = cur->timer;
+            ++ph3;
+            if (ph3 == 3) {   // mid-countdown: the timer survives a save
+                namespace fs2 = std::filesystem;
+                const fs2::path p = goctest::temp_fixture("goc_teamsched15_donate");
+                EXPECT(goc::core::save_world_state(*w, "Scene1", p.string()));
+                auto w2 = ord7_scene1();
+                EXPECT(w2 != nullptr);
+                if (w2) {
+                    EXPECT(goc::core::load_world_state(*w2, "Scene1", p.string()));
+                    const Order* c2 = w2->orders().queue(donor)->current();
+                    EXPECT(c2 != nullptr);
+                    if (c2) EXPECT_EQ(static_cast<int>(c2->timer), static_cast<int>(cur->timer));
+                }
+            }
+        }
+    }
+    EXPECT(ph3 >= t0 / std::max(1, w->orders().tick_scale()) - 1);   // not booked on arrival
+}
+
+// r17 (0x4CE040 phases 1 / 2): the arrival is phase 1 (0x4C56E0 walk-in, phase 2;),
+// the next update is phase 2 (phase 3 + the entry 0x665A90) and only then the
+// countdown runs. With the order's bit 8 (the card's Wait) set, phase 1 clears it and holds him
+// (0x4DC130) instead of walking in.
+GOC_TEST(ord7_teamsched17_donate_walks_in_through_phase_2_before_the_countdown) {
+    for (int variant = 0; variant < 2; ++variant) {
+        auto w = ord7_scene1();
+        if (!w) { std::printf("  (skipped: no install)\n"); return; }
+        const int g = goc::game::human_gang_idx(*w);
+        EXPECT(g >= 0);
+        if (g < 0) return;
+        std::size_t donor = SIZE_MAX;
+        for (std::size_t i = 0; i < w->entities().all().size() && donor == SIZE_MAX; ++i) {
+            const Entity& m = w->entities().all()[i];
+            if (m.kind == EntityKind::Person && m.alive && m.gang == g && m.raw_tag == 29 &&
+                w->orders().own_team_link(static_cast<std::uint32_t>(i) + 1) != 0)
+                donor = i;
+        }
+        Cell* c = ord7_civil_business(*w);
+        EXPECT(donor != SIZE_MAX && c != nullptr);
+        if (donor == SIZE_MAX || !c) return;
+        EXPECT(ord7_park_near(*w, donor, c->fine_col, c->fine_row));
+        Order o;
+        o.kind = OrderKind::DeliverMoney;
+        o.dest_col = c->fine_col;
+        o.dest_row = c->fine_row;
+        o.money = 1000;
+        o.flags |= goc::core::kOrderReport;
+        if (variant == 1) o.flags |= goc::core::kOrderNoDistract;
+        w->orders().clear(donor);
+        w->orders().assign(donor, o);
+        bool saw2 = false, saw3 = false, three_before_two = false, wait_cleared = false;
+        for (int t = 0; t < 3000 && w->orders().queue(donor)->has_current(); ++t) {
+            w->debug_run_ticks(1);
+            for (const Order* cur : {w->orders().queue(donor)->current()}) {
+                if (!cur || cur->kind != OrderKind::DeliverMoney) continue;
+                if (cur->phase() == 2) saw2 = true;
+                if (cur->phase() == 3) {
+                    if (!saw2) three_before_two = true;
+                    saw3 = true;
+                }
+                if (variant == 1 && (cur->flags & goc::core::kOrderNoDistract) == 0)
+                    wait_cleared = true;
+            }
+            if (saw3) break;
+        }
+        EXPECT(!three_before_two);
+        if (variant == 0) {
+            EXPECT(saw2);
+            EXPECT(saw3);
+        } else {
+            EXPECT(wait_cleared || w->orders().queue(donor)->has_current() == false);
+        }
+    }
 }
 
 // The Bribe card's "With $X" = the target's vt+0x64 quote toward the human gang.

@@ -399,6 +399,21 @@ GOC_TEST(s10_gang_leader_is_not_a_building_defender) {
         EXPECT(w.has_value());
         if (!w) return;
         w->scheduler().set_speed_level(0);
+        // Re-stage (teamsched round 7): the hunter is picked before the first
+        // tick. That tick runs the AI's opening commit, which now hands each row record straight
+        // to its man (0x48FF60 -> 0x4C8BB0; 0x495C00 makes him a class-28 head) instead of
+        // mustering, so the first gang-2 hood after it is another man. He is then freed of the
+        // week work, squad and team car (0x49C530 -> +0x154) the commit gave him.
+        std::size_t att = SIZE_MAX;
+        {
+            const auto& all0 = w->entities().all();
+            for (std::size_t i = 0; i < all0.size(); ++i)
+                if (all0[i].kind == EntityKind::Person && all0[i].alive && all0[i].gang == 2 &&
+                    all0[i].on_map() && all0[i].raw_tag == 29) {
+                    att = i;
+                    break;
+                }
+        }
         w->advance(w->scheduler().tick_seconds());   // the order system's world is set
         if (burn != 0) w->debug_burn_rng(burn * 5);
         auto& all = people_of(*w);
@@ -406,13 +421,12 @@ GOC_TEST(s10_gang_leader_is_not_a_building_defender) {
         const std::uint32_t acct1 = w->gangs()[0].accountant_index1;
         EXPECT(boss1 != 0 && acct1 != 0);
         if (boss1 == 0 || acct1 == 0) return;
-        std::size_t att = all.size();
-        for (std::size_t i = 0; i < all.size(); ++i)
-            if (all[i].kind == EntityKind::Person && all[i].alive && all[i].gang == 2 &&
-                all[i].on_map() && all[i].raw_tag == 29) {
-                att = i;
-                break;
-            }
+        if (att == SIZE_MAX) att = all.size();
+        if (att < all.size()) {
+            w->orders().clear(att);
+            all[att].car_slot1 = 0;
+            all[att].head_index1 = 0;
+        }
         EXPECT(att < all.size());
         if (att >= all.size()) return;
         // The street nearest the accountant's building.
@@ -433,6 +447,7 @@ GOC_TEST(s10_gang_leader_is_not_a_building_defender) {
         if (!placed) return;
         all[att].weapon = 9;       // a pistol: the Kill stays a Kill (0x4D6E40 ph0)
         all[att].firearms = 255;   // he wins most rounds, so the head defender falls
+        all[att].raw_tag = 28;   // A: the Kill search runs on a head only (0x5DF4C0)
         // Re-pin: one of g2 has just seen the accountant. Unseen, a
         // Kill on a gang's man indoors now ends at the door (0x5DE990: the
         // pursuit goes straight in only for the cases of); this test
@@ -465,11 +480,17 @@ GOC_TEST(s10_gang_leader_is_not_a_building_defender) {
     EXPECT(defenders_down > 0);
 }
 
-// 0x4D6E40's approach-fail: a Kill whose walk to the target gives up ends, and
-// fails. (52,77) is a walkable cell of Scene1 no route reaches (the soak's
-// "walk gave up" cell); before the fix the leg was ordered again every time it
-// gave up and the order never ended.
-GOC_TEST(s10_kill_ends_when_the_walk_gives_up) {
+// / re-pin (was s10_kill_ends_when_the_walk_gives_up):
+// a gang hunter's Kill whose walk to the target cannot arrive does NOT end. 0x4D6E40 holds no
+// give-up counter, and its goal 6 (0x5DF4C0) orders the failed walk again (LABEL_158
+// LABEL_81); the order ends on the target's state, the strike, or the
+// weekly reset 0x460300 (deleted unreported). (52,77) is a walkable cell of Scene1 no
+// route reaches. The old pin's "ended after 9 ticks" was the AI muster staging's check-in
+// (MeetingSystem::check_in clears the arrival's queue): the hood was a team man summoned to his
+// team's rendezvous (mode 3 at tick 8 in a staging run), and the Kill the test handed him was
+// wiped, not given up; without the staging it never ended, as retail's goal 6 never gives up.
+// The Kill also starts on his first exec: 0x4D6E40 phase 0 arms it (gun code 9 -> phase 1).
+GOC_TEST(s10_gang_kill_keeps_on_when_the_walk_gives_up) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = scene1();
     EXPECT(w.has_value());
@@ -481,12 +502,23 @@ GOC_TEST(s10_kill_ends_when_the_walk_gives_up) {
     std::size_t att = all.size(), tgt = all.size();
     for (std::size_t i = 0; i < all.size(); ++i) {
         const Entity& e = all[i];
-        if (e.kind != EntityKind::Person || !e.alive || !e.on_map() || e.raw_tag != 29) continue;
-        if (e.gang == 2 && att == all.size()) att = i;
-        if (e.gang == 3 && tgt == all.size()) tgt = i;
+        if (e.kind != EntityKind::Person || !e.alive || !e.on_map()) continue;
+        if (e.gang == 3 && e.raw_tag == 29 && tgt == all.size()) tgt = i;
+        // The hunter: an AI man out of every meeting and squad. At Scene1's opening turn every
+        // hood left is a seat walking to his team record's meeting (0x4DC340: the record and
+        // his +0x114 men), who leaves list A with his head's check-in; the direct rows' heads (0x495C00 ->
+        // 0x4D9C20, class 28) went straight to their jobs. One such head is handed the Kill
+        // over his row order.
+        if ((e.gang != 1 && e.gang != 2) || e.raw_tag != 28 || e.type_index != 28) continue;
+        if (e.squad_leader1 != 0 || !e.squad.empty() ||
+            e.week_order_mode == goc::core::kModeGoingToMeeting ||
+            e.week_order_mode == goc::core::kModeAtMeeting)
+            continue;
+        if (att == all.size()) att = i;
     }
     EXPECT(att < all.size() && tgt < all.size());
     if (att >= all.size() || tgt >= all.size()) return;
+    EXPECT(goctest::link_test_man(*w, att));
     // The hunter on the street by his own door; the target on the cell.
     bool placed = false;
     for (int r = 1; r <= 4 && !placed; ++r)
@@ -501,7 +533,12 @@ GOC_TEST(s10_kill_ends_when_the_walk_gives_up) {
             }
     EXPECT(placed);
     all[att].weapon = 9;
+    all[att].raw_tag = 28;   // A: the Kill search runs on a head only (0x5DF4C0)
     w->orders().clear(tgt);
+    // P2 re-stage (lane teamsched r5): a hood no longer checks in himself; he leaves
+    // list A with his head's check-in and goes out with the head's squad at the release. The
+    // target is taken off his meeting as a record maker does (0x522570, vt+4), so he stands.
+    (void)w->meetings().leave_522570(static_cast<std::uint32_t>(tgt) + 1, w->entities_mutable());
     all[tgt].fine_col = 52;
     all[tgt].fine_row = 77;
     all[tgt].sub_x = all[tgt].sub_y = 48;
@@ -511,17 +548,28 @@ GOC_TEST(s10_kill_ends_when_the_walk_gives_up) {
     o.target_index1 = static_cast<std::uint32_t>(tgt) + 1;
     o.target_id = all[tgt].id;
     w->orders().set_order(att, o);
-    int t = 0;
+    const std::uint32_t week0 = w->week();
+    int t = 0, armed_at = -1;
     bool live = true;
-    for (; t < 20000 && live; ++t) {
+    // The city goes on round him (he may be shot in the street): the watch ends when he falls.
+    // The recode's old approach-fail completion gave up after 600 stalled execs; he outlives
+    // that many times over in every run.
+    bool hunter_alive = true;
+    for (; t < 20000 && live && hunter_alive && w->week() == week0; ++t) {
         w->advance(w->scheduler().tick_seconds());
+        hunter_alive = w->entities().all()[att].alive;
+        if (!hunter_alive) break;
         const auto* q = w->orders().queue(att);
         live = q && q->current() && q->current()->kind == OrderKind::KillPerson;
+        if (live && armed_at < 0 && q->current()->phase() != 0) armed_at = t;
+        if (live) EXPECT(q->current()->phase() != 4);
     }
-    std::printf("  Kill on a man no route reaches: ended after %d ticks\n", t);
-    EXPECT(!live);
+    std::printf("  Kill on a man no route reaches: live %d after %d ticks (hunter alive %d, armed "
+                "at tick %d)\n", live ? 1 : 0, t, hunter_alive ? 1 : 0, armed_at);
+    EXPECT(live);   // never given up while he stood
+    EXPECT(t >= 4000);
+    EXPECT(armed_at >= 0 && armed_at < 4);
     EXPECT(w->entities().all()[tgt].alive);
-    EXPECT(w->entities().all()[att].alive);
 }
 
 // S24 (replaces s10_ai_recruits_roll_on_retails_scale on main's ruling: its subject, the
@@ -611,13 +659,13 @@ GOC_TEST(s14_ai_quota_lieutenants_sit_out_the_week_binding) {
             if (all[i].raw_tag == 28) ++tag28;
             const auto* q = w->orders().queue(i);
             if (q && q->has_current()) {
-                bool wave_team = false;
-                for (const auto& m : w->meetings().meetings()) {
-                    if (m.host_index1 != i + 1 || m.captured.empty()) continue;
-                    wave_team = true;
-                    for (const auto& c : m.captured)
-                        if (c.order.kind != OrderKind::Recruit) wave_team = false;
-                }
+                // Re-stage (teamsched round 7): the recruit wave's records reach
+                // the quota team straight through 0x48FF60 -> 0x4C8BB0 (@0x6D5480; no meeting), so
+                // his queue holds Recruiting orders only. Was: read off the weekly muster he led
+                // (its captured orders; round 6's re-stage read its leader).
+                bool wave_team = q->current()->kind == OrderKind::Recruit;
+                for (const auto& o : q->pending())
+                    if (o.kind != OrderKind::Recruit) wave_team = false;
                 if (!wave_team) ++with_order;
             }
             if (std::find(free_men.begin(), free_men.end(), i) != free_men.end()) ++in_free;
@@ -724,6 +772,10 @@ GOC_TEST(s10_chase_ends_when_the_walk_gives_up) {
             }
     EXPECT(placed);
     w->orders().clear(tgt);
+    // P2 re-stage (lane teamsched r5): a hood no longer checks in himself; he leaves
+    // list A with his head's check-in and goes out with the head's squad at the release. The
+    // target is taken off his meeting as a record maker does (0x522570, vt+4), so he stands.
+    (void)w->meetings().leave_522570(static_cast<std::uint32_t>(tgt) + 1, w->entities_mutable());
     all[tgt].fine_col = 52;
     all[tgt].fine_row = 77;
     all[tgt].sub_x = all[tgt].sub_y = 48;
@@ -979,6 +1031,7 @@ IndoorKill indoor_kill(World& w, int hunter_gang, std::uint32_t target1, bool se
     if (!placed) return out;
     all[att].weapon = 9;        // a pistol: the Kill stays a Kill (0x4D6E40 ph0)
     all[att].firearms = 255;    // he wins most rounds, so a fight shows
+    all[att].raw_tag = 28;   // A: the Kill search runs on a head only (0x5DF4C0)
     for (Entity& e : all) e.seen_cooldown = {};
     if (seen && hunter_gang >= 0 && hunter_gang < 4)
         all[target1 - 1].seen_cooldown[static_cast<std::size_t>(hunter_gang)] = 166;

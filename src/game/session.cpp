@@ -41,16 +41,66 @@ namespace {
 int scene_economy_pct(const core::World& w) {
     return w.econ_state() ? w.econ_state()->strength_pct : 100;
 }
-// / RESAVE-13: the garage rule a refused scenario file is rebuilt under, once: the other
+// The garage rule a refused scenario file is rebuilt under, once: the other
 // one. The first boot follows the file's stamp. A pre-v119 stamp on a new-rule body (a restamped
 // file) retries the current rule. A v119+ stamp on a staged body retries the staged rule: a
 // pre-v119 game continued in a v119+ session keeps the staged store it booted with, and that
 // session's saves carry its own stamp (the writer stamps kVersion), so a 1.2 (v108) game re-saved
 // by 1.3 is a v161 file holding the staged store. A real file loads on the first pass.
-std::uint32_t retry_garage_stamp(std::uint32_t file_version) {
-    return file_version < core::World::kExactScenarioGarageStamp
+// `first` is the stamp the first boot used (first_garage_stamp).
+std::uint32_t retry_garage_stamp(std::uint32_t first) {
+    return first < core::World::kExactScenarioGarageStamp
                ? 0
                : core::World::kStagedScenarioGarageStamp;
+}
+// The stamp a scenario file's first boot uses. A v193+ file names the rule its
+// store was built under (SaveGenIdentity::garage_staged); an older one follows its own stamp.
+std::uint32_t first_garage_stamp(const core::SaveGenIdentity& gi) {
+    return gi.has_garage_rule && gi.garage_staged ? core::World::kStagedScenarioGarageStamp
+                                                  : gi.version;
+}
+// A pre-v193 scenario file of v119+ that loaded on the first pass may still
+// hold the other rule's store (a 1.2 game re-saved by 1.3 stamps 161; Scene10's staged and exact
+// stores are equal in count and differ in 13 entities, so nothing refuses). The loader counts the
+// garage vehicles that disagree with the store it booted (World::last_load_garage_mismatch): 0
+// under the rule the file was built with. A file that disagrees is loaded once under the other
+// rule and kept there only when that fits strictly better, else reloaded as it was.
+// `load(stamp)` rebuilds the scene under a boot stamp and loads the file; `cur` is the stamp the
+// last load used.
+template <typename LoadFn>
+bool settle_garage_rule(core::World& w, const core::SaveGenIdentity& gi, std::uint32_t cur,
+                        LoadFn load) {
+    if (gi.has_garage_rule || gi.version < core::World::kExactScenarioGarageStamp) return true;
+    const int m1 = w.last_load_garage_mismatch();
+    if (m1 <= 0) return true;
+    const std::uint32_t other =
+        w.scenario_garage_staged() ? 0 : core::World::kStagedScenarioGarageStamp;
+    const bool l2 = load(other);
+    if (l2 && w.last_load_garage_mismatch() < m1) return true;
+    return load(cur);
+}
+
+// The 1.3 release and the first builds both stamped v161.
+// Also accept a downgraded fixture with the newer traffic layout. Each
+// attempt rebuilds the whole scene before reading any positional records.
+template <typename LoadFn>
+bool load_scenario_layout(core::World& w, const core::SaveGenIdentity& gi,
+                          bool& scene_ok, LoadFn load) {
+    const auto attempt = [&](bool full_traffic) {
+        const auto boot = [&](std::uint32_t stamp) {
+            w.set_scenario_boot_stamp(stamp, full_traffic);
+            return load();
+        };
+        auto stamp = first_garage_stamp(gi);
+        if (!boot(stamp)) {
+            if (!scene_ok || !gi.version || gi.has_garage_rule) return false;
+            stamp = retry_garage_stamp(stamp);
+            if (!boot(stamp)) return false;
+        }
+        return settle_garage_rule(w, gi, stamp, boot);
+    };
+    if (attempt(gi.full_traffic)) return true;
+    return scene_ok && gi.version <= 161 && gi.full_traffic && attempt(false);
 }
 }  // namespace
 
@@ -65,6 +115,11 @@ void Session::inject_tables() {
     if (assets_.actions) world_.set_actions_table(&*assets_.actions);
     if (assets_.combat) world_.set_combat_tables(&*assets_.combat);
     if (assets_.crime_table) world_.set_crime_table(&*assets_.crime_table);
+    // VehicleScript.vs is process-wide in retail (city+0x2590, read once at start): keep a copy that
+    // outlives this Session (a World or a later Session may still drive with it).
+    static std::optional<data::VehicleScriptTable> process_scripts;
+    if (assets_.vehicle_scripts && !process_scripts) process_scripts = *assets_.vehicle_scripts;
+    if (process_scripts) core::TrafficSystem::default_vehicle_scripts() = &*process_scripts;
     if (assets_.game_constants) world_.set_constants(&*assets_.game_constants);
     if (assets_.suspicion_table) world_.set_suspicion_table(&*assets_.suspicion_table);
     if (assets_.cart_table) world_.set_cart_table(&*assets_.cart_table);
@@ -77,6 +132,7 @@ void Session::inject_tables() {
     // Police roster formers read the Economics.xtx guard/patrol/post
     // quota columns; without the table they fall back to civic defaults.
     world_.set_economics_table(assets_.econ ? &*assets_.econ : nullptr);
+    world_.set_illegal_economics_table(assets_.illegal_econ ? &*assets_.illegal_econ : nullptr);
     if (!assets_.anim_shapes.empty()) world_.set_anim_shapes(assets_.anim_shapes);
     // The 0x666CC0 appearance tables — the in-game
     // portrait catalog dword_7C0018 (Interface\640\Heads.dat; the shipped
@@ -140,6 +196,8 @@ void Session::rebuild_view(const std::string& name) {
     view->set_cutaway(true);
     view->set_entities(&world_.entities());
     view->set_projectiles(&world_.fire().projectiles());
+    view->set_fire_visuals(&world_.fire().fire_visuals());
+    view->set_birds(&world_.birds().flocks());
     // The +3 kerb drop reads the movement system's section-11
     // quadrant masks (same plane 0x606450 consults).
     view->set_walk_quadrants(world_.movement().walk_quad_rows().data());
@@ -164,7 +222,24 @@ void Session::rebuild_view(const std::string& name) {
                     g.hq_col, g.hq_row, g.human ? " (human)" : "");
 }
 
+// The engine's one code path is the retail one, always fed by the real tables
+// (0x650EE0 / 0x654C50 read each raw; no table-absent arm exists). A missing sim table
+// stops the start and names the file on DL1's banner / log.txt line. Retail has no
+// message for a non-economics table (it would crash or read garbage): DL1's reporting
+// extended. The loader's .txt / .xtx twin acceptance is unchanged (the table loaded or
+// it did not).
+bool Session::require_sim_tables() {
+    data_fail_file_.clear();
+    const std::string missing = assets_.first_missing_sim_table();
+    if (missing.empty()) return true;
+    std::fprintf(stderr, "[app] %s could not be read: the game needs it (no tables-less game)\n",
+                 missing.c_str());
+    data_fail_file_ = missing;
+    return false;
+}
+
 bool Session::load_scene(const std::string& name) {
+    if (!require_sim_tables()) return false;
     // "save:<file>" entries load original savegames; "tutorial:<stem>"
     // entries load Tutorials\<stem>.dat (save-dialect containers,
     // 18_scenario_files §5.4). The dialect is sniffed per stream below,
@@ -306,7 +381,7 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
                              int ai_difficulty,
                              const std::string& player_name,
                              const core::SaveGenIdentity* ident) {
-    data_fail_file_.clear();
+    if (!require_sim_tables()) return false;
     auto data_dir = vfs_.resolve("Data");
     if (!data_dir) {
         std::fprintf(stderr, "[app] new-game: no Data dir\n");
@@ -343,9 +418,18 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     std::vector<std::string> ver_pool, hor_pool;
     core::load_street_pools(data_dir->string(), ver_pool, hor_pool);
     core::CityGenParams params;
+    params.debug_before_spy_pick = world_.debug_before_spy_pick;
     params.width = cfg_.new_game_w;
     params.height = cfg_.new_game_h;
     params.seed = seed ? seed : 1u;
+    // Separate the generator from the container version. A re-save must
+    // reproduce the original grid and store before applying the new tails.
+    core::SaveGenIdentity recipe;
+    if (ident && ident->generator_stamp) {
+        recipe = *ident;
+        recipe.version = ident->generator_stamp;
+        ident = &recipe;
+    }
     const bool own_inputs = ident && ident->present && ident->has_session;
     params.difficulty =
         std::clamp(own_inputs ? ident->gen_economy : difficulty, 0, 2);
@@ -369,9 +453,45 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     params.generator_pre_v105 = ident && core::regen_pre_v105(*ident);
     // (GOCS v139): a pre-v139 save's roster has the old CharGen draw order and mapping.
     params.generator_pre_v139 = ident && core::regen_pre_v139(*ident);
+    // W51L29 (GOCS v165): a pre-v165 save's city has the old band tail, roster +0x20 and gang name.
+    params.generator_pre_v165 = ident && core::regen_pre_v165(*ident);
     // PT12 (GOCS v108): a pre-v108 save's department is the old 200 with two
     // sergeants.
     params.generator_pre_v108 = ident && core::regen_pre_v108(*ident);
+    // (GOCS v196): a pre-v196 save's city had no F.B.I. agent roll.
+    params.generator_pre_v196 = ident && core::regen_pre_v196(*ident);
+    // Lane gapcity (GOCS v204): a pre-v204 save's parks and civics are the old builders'.
+    params.generator_pre_v204 = ident && core::regen_pre_v204(*ident);
+    // Lane people2 (GOCS v215): a pre-v215 save's city has the old civilian count, and its
+    // bootstrap kept the generator's constable row, quartet and pairs.
+    params.generator_pre_v215 = ident && core::regen_pre_v215(*ident);
+    world_.set_generated_pre_v215(params.generator_pre_v215);
+    // (lane simrest, GOCS v254 placeholder): a pre-v254 save's warehouse
+    // blocks are the old shed / yard stand-in.
+    params.generator_pre_v254 = ident && core::regen_pre_v254(*ident);
+    // CITYGEN-PREMIUM-0x54E450 (lane simrest round 4, GOCS v258 placeholder): a pre-v258 save's
+    // premium corner blocks are the old stand-in.
+    params.generator_pre_v258 = ident && core::regen_pre_v258(*ident);
+    // (lane simrest round 5, GOCS v259 placeholder): a pre-v259 save's city
+    // has the old class-24 records (civic anchors, keepers as props) and no keeper init.
+    params.generator_pre_v259 = ident && core::regen_pre_v259(*ident);
+    // B-KITCHEN-BUILDERS (lane simrest round 6, GOCS v272 placeholder): a pre-v272 save's
+    // mixed blocks are the stand-in and its kitchens the stand-in phase.
+    params.generator_pre_v272 = ident && core::regen_pre_v272(*ident);
+    // B-KITCHEN-BUILDERS / (lane simrest round 8, GOCS v276 placeholder): a pre-v276
+    // save's generated kitchens made no M occupier record.
+    params.generator_pre_v276 = ident && core::regen_pre_v276(*ident);
+    // (lane simrest round 9, GOCS v277 placeholder): a pre-v277 save's city has the old
+    // shop rolls and the step-28 occupier fixup.
+    params.generator_pre_v277 = ident && core::regen_pre_v277(*ident);
+    params.generator_pre_v288 = ident && ident->version && ident->version < 288;
+    params.generator_pre_v301 = ident && ident->version && ident->version < 301;
+    params.generator_pre_v299 = ident && ident->version && ident->version < 299;
+    params.generator_pre_v294 = ident && ident->version && ident->version < 294;
+    world_.set_generated_pre_v288(params.generator_pre_v288);
+    world_.set_generated_pre_v259(params.generator_pre_v259);
+    // (GOCS v238): a pre-v238 save's bootstrap had no bird draws.
+    world_.set_generated_pre_v238(ident && core::regen_pre_v238(*ident));
     if (ident && ident->version >= 88) {
         params.leader.first = ident->leader_first;
         params.leader.nick = ident->leader_nick;
@@ -475,25 +595,28 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
                               std::move(result->gangs),
                               std::move(result->entities),
                               result->victory, garage_seed,
-                              &result->civic_door, &result->fbi_zeal) ||
+                              &result->civic_door, &result->fbi_zeal,
+                              &result->fbi_pool, &result->press_orgs,
+                              std::move(result->name_grids),
+                              result->boot ? &*result->boot : nullptr) ||
         !world_.grid()) {
         std::fprintf(stderr, "[app] new-game: world install failed\n");
         return false;
     }
-    // U1: the generator's street names reach the grid —
-    // the 0x60C590 street composer needs them; generated sessions
-    // previously fell back to the "Block (c,r)" coordinate form on
-    // every location line. (Session lifecycle; World has no non-const
-    // grid accessor — the install belongs in World::load_generated,
-    // a sim-lane follow-up.)
-    const_cast<core::CityGrid*>(world_.grid())
-        ->set_street_names(std::move(result->street_ver),
-                           std::move(result->street_hor));
+    if (params.generator_pre_v301)
+        world_.set_city_generator_stamp(static_cast<std::uint16_t>(ident->version));
+    // Legacy cities finish their names inside generate_city.
+    if (!result->boot)
+        const_cast<core::CityGrid*>(world_.grid())
+            ->set_street_names(std::move(result->street_ver), std::move(result->street_hor));
     cmd_.set_economy_strength({ui::kEconomyPct[params.difficulty]});
     // The session AI-difficulty byte = the SAME value generation just
     // rolled the personality bands with (the two must agree —
     // the old post-generation settings read let them diverge).
     cmd_.set_opponents_ai({params.ai_difficulty});
+    // 0x654C50's last step (@0x6565C3, `0x43B370(stats)`) samples the finished city,
+    // economy strength included, as the ring's first frame.
+    world_.push_setup_stats_frame();
     const std::string title =
         "New City #" + std::to_string(params.seed);
     rebuild_view(title);
@@ -567,6 +690,7 @@ bool Session::reload_from_save(const std::string& spath,
     // also names its own knobs, for either kind of scene.
     core::SaveGenIdentity gi;
     core::peek_generation_identity(spath, &gi);
+    bool ok;
     if (sscene.rfind("New City #", 0) == 0) {
         const auto seed = static_cast<std::uint32_t>(
             std::strtoul(sscene.c_str() + 10, nullptr, 10));
@@ -574,13 +698,14 @@ bool Session::reload_from_save(const std::string& spath,
         if (rebuilt) *rebuilt = seed != 0;
         scene_ok =
             seed != 0 && generate_scene(seed, gen_diff, opp, player, &gi);
+        ok = scene_ok && core::load_world_state(world_, scene_name, spath, &sv);
     } else {
         if (rebuilt) *rebuilt = true;
-        world_.set_scenario_boot_stamp(gi.version);   // The garage rule the file was written under
-        scene_ok = load_scene(sscene);
+        ok = load_scenario_layout(world_, gi, scene_ok, [&] {
+            scene_ok = load_scene(sscene);
+            return scene_ok && core::load_world_state(world_, scene_name, spath, &sv);
+        });
     }
-    bool ok =
-        scene_ok && core::load_world_state(world_, scene_name, spath, &sv);
     // Merge 36: a "New City" file stamped below v80 whose body holds the v80 roster (a
     // restamped file) refuses the merged regeneration; retry with the v80 generator. A real
     // pre-v80 file loads on the first pass and never reaches this.
@@ -592,16 +717,6 @@ bool Session::reload_from_save(const std::string& spath,
         scene_ok = generate_scene(seed, gen_diff, opp, player, &gi80);
         ok = scene_ok && core::load_world_state(world_, scene_name, spath, &sv);
         if (ok) core::rebuild_territory_planes(*world_.grid(), human_gang_idx(world_));
-    }
-    // A scenario file stamped below v119 loads under the staged garage rule it was
-    // written with; a RESTAMPED file (a new-rule body under an old stamp) refuses it, so it is
-    // rebuilt once under the current rule. A real old file loads on the first pass.
-    // RESAVE-13: and a v119+ file refused under the current rule is rebuilt once under the
-    // staged one (retry_garage_stamp).
-    if (!ok && scene_ok && sscene.rfind("New City #", 0) != 0 && gi.version != 0) {
-        world_.set_scenario_boot_stamp(retry_garage_stamp(gi.version));
-        scene_ok = load_scene(sscene);
-        ok = scene_ok && core::load_world_state(world_, scene_name, spath, &sv);
     }
     if (scene_ok) {
         // Applied even when the snapshot itself refused (exotic: the
@@ -753,16 +868,19 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
     const std::uint32_t builds0 = world_builds_;
     const bool generated = sscene.rfind("New City #", 0) == 0;
     bool scene_ok = false;
+    bool loaded;
     if (generated) {
         const auto seed = static_cast<std::uint32_t>(
             std::strtoul(sscene.c_str() + 10, nullptr, 10));
         scene_ok = seed != 0 &&
                    generate_scene(seed, economy, opponents, leader, &gi);
+        loaded = scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
     } else {
-        world_.set_scenario_boot_stamp(gi.version);   // The garage rule the file was written under
-        scene_ok = load_scene(sscene);
+        loaded = load_scenario_layout(world_, gi, scene_ok, [&] {
+            scene_ok = load_scene(sscene);
+            return scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
+        });
     }
-    bool loaded = scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
     // Merge 36: as reload_from_save, a sub-v80 stamp on a v80-roster body retries the v80
     // generator once (a restamped file; a real pre-v80 file loads on the first pass).
     if (!loaded && scene_ok && generated && core::regen_pre_v93(gi)) {
@@ -771,12 +889,6 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
         core::SaveGenIdentity gi80 = gi;
         gi80.version = core::current_save_version();   // G2B: the current generator
         scene_ok = generate_scene(seed, economy, opponents, leader, &gi80);
-        loaded = scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
-    }
-    if (!loaded && scene_ok && !generated && gi.version != 0) {
-        // / RESAVE-13: once under the other garage rule (retry_garage_stamp).
-        world_.set_scenario_boot_stamp(retry_garage_stamp(gi.version));
-        scene_ok = load_scene(sscene);
         loaded = scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
     }
     if (loaded) {
@@ -808,7 +920,8 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
     // half of one) and the session that was live is gone; the caller is
     // told, so nothing offers to continue it.
     res.rebuilt = world_builds_ != builds0;
-    if (generated && !scene_ok) res.data_fail_file = data_fail_file_;
+    if ((generated || !data_fail_file_.empty()) && !scene_ok)
+        res.data_fail_file = data_fail_file_;   // (a missing sim table too)
     if (scene_ok && world_.grid() && sgw != 0 &&
         (sgw != world_.grid()->width() || sgh != world_.grid()->height())) {
         // F2 (formalized deviation of record): retail

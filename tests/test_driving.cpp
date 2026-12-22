@@ -87,6 +87,31 @@ std::size_t binding_violations(const goc::core::EntityStore& entities) {
 }
 
 // Find a live gang member (field-unit tags) standing on the map.
+// Re-stage helper: the gangster's travel 0x4C5810 boards only his own +0x154, a 0x160
+// team-class field (class 28 / 31) that 0x49C530 deals from his team's +0x220. The picked man
+// is made a class-28 head holding the nearest of the gang cars on his list (the car the old
+// proximity pick took).
+void w51_483_give_slot(std::vector<goc::core::Entity>& all, std::size_t person) {
+    goc::core::Entity& p = all[person];
+    if (p.raw_tag == 29) {
+        p.raw_tag = 28;
+        p.type_index = 28;
+    }
+    int best = 1 << 20;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const goc::core::Entity& v = all[i];
+        if (v.kind != goc::core::EntityKind::Vehicle || !v.alive || v.gang != p.gang ||
+            v.car_holder1 != static_cast<std::uint32_t>(person) + 1 || v.driver_index1 != 0)
+            continue;
+        const int d = std::max(std::abs(static_cast<int>(v.fine_col) - p.fine_col),
+                               std::abs(static_cast<int>(v.fine_row) - p.fine_row));
+        if (d < best) {
+            best = d;
+            p.car_slot1 = static_cast<std::uint32_t>(i) + 1;
+        }
+    }
+}
+
 std::size_t find_gang_unit(const goc::core::EntityStore& entities, int gang) {
     const auto& all = entities.all();
     for (std::size_t i = 0; i < all.size(); ++i) {
@@ -137,6 +162,13 @@ std::size_t misparked(const goc::core::World& w, bool print = false) {
     for (const auto& e : w.entities().all()) {
         if (e.kind != goc::core::EntityKind::Vehicle || e.raw_tag != 13)
             continue;
+        // The formers only issue one car per actual squad (0x576B30,
+        // 0x576F50). Unissued slots at the station have no kerb pose.
+        if (!e.alive && ((e.id >> 24) == 0xFAu || (e.id >> 24) == 0xFBu)) {
+            EXPECT_EQ(e.driver_index1, 0u);
+            EXPECT(!e.aboard && !e.vehicle_index1);
+            continue;
+        }
         if (e.driver_index1 != 0) continue;   // driven / reserved
         if (goc::core::DrivingSystem::ambient_traffic(e, *w.grid()))
             continue;   // the ambient traffic drives itself (0x53B0A0)
@@ -243,6 +275,11 @@ GOC_TEST(driving_board_alight_round_trip) {
     for (auto& v : w->entities_mutable().all_mutable())
         if (v.kind == goc::core::EntityKind::Vehicle && v.gang == gang)
             v.car_holder1 = static_cast<std::uint32_t>(person) + 1;
+    w51_483_give_slot(w->entities_mutable().all_mutable(), person);
+    // Round 19: the car drives on the mover, which steps a gang car only from a list 0x6D7AD0 walks;
+    // the test's man (a hood made class 28) heads no list, so the cars go back on the garage +0x19C.
+    for (auto& v : w->entities_mutable().all_mutable())
+        if (v.kind == goc::core::EntityKind::Vehicle && v.gang == gang) v.car_holder1 = 0;
 
     // Confirm the staged garage exists (>= 2 gang cars seeded at the HQ).
     std::size_t garage = 0;
@@ -279,7 +316,7 @@ GOC_TEST(driving_board_alight_round_trip) {
     std::uint32_t seen_car1 = 0;
     int aboard_ticks = 0;
     std::uint32_t start_pos = 0, moved_px = 0;
-    int board_col = -1, board_row = -1;
+    int board_col = -1, board_row = -1, followed = 0;
     for (int t = 0; t < 12000; ++t) {
         w->debug_run_ticks(1);
         const auto& p = all[person];
@@ -289,16 +326,19 @@ GOC_TEST(driving_board_alight_round_trip) {
             if (p.vehicle_index1 != 0) {
                 seen_car1 = p.vehicle_index1;
                 const auto& car = all[seen_car1 - 1];
-                // (main's approval 2026-11-19): the hidden
-                // rider keeps the cell he boarded at. Goal 10's phase 2 (0x460AE0)
-                // writes no Pos, and the car's setPos 0x615E80 -> 0x7125C0 moves the
-                // car alone; phase 3 sets him at the car (checked below).
+                // (teamsched r24, reverses): in phase 2 the rider's
+                // own update copies the car's Pos onto his (0x4C3DD0 case 2), so
+                // once the car is 5+ cells from the cell he boarded at he is at the car.
                 if (board_col < 0) {
                     board_col = p.fine_col;
                     board_row = p.fine_row;
                 }
-                EXPECT(static_cast<int>(p.fine_col) == board_col);
-                EXPECT(static_cast<int>(p.fine_row) == board_row);
+                if (std::max(std::abs(static_cast<int>(car.fine_col) - board_col),
+                             std::abs(static_cast<int>(car.fine_row) - board_row)) >= 5) {
+                    ++followed;
+                    EXPECT(p.fine_col == car.fine_col);
+                    EXPECT(p.fine_row == car.fine_row);
+                }
                 const std::uint32_t pos =
                     (static_cast<std::uint32_t>(car.fine_col) << 16) |
                     car.fine_row;
@@ -317,6 +357,7 @@ GOC_TEST(driving_board_alight_round_trip) {
     EXPECT(w->driving().journeys_started >= 1);
     EXPECT(went_aboard);       // the person actually rode hidden
     EXPECT(drove);             // the car moved with the rider aboard
+    EXPECT(followed > 0);      // ...and his Pos went with it
     EXPECT(p.alive);           // round trip preserves the person
     EXPECT(!p.aboard);         // ...and they got out
     EXPECT(p.on_map());        // visible again at the kerb
@@ -499,6 +540,11 @@ GOC_TEST(driving_parked_cars_hold_kerb_pose) {
         for (auto& v : w->entities_mutable().all_mutable())
             if (v.kind == goc::core::EntityKind::Vehicle && v.gang == g)
                 v.car_holder1 = static_cast<std::uint32_t>(unit) + 1;
+        w51_483_give_slot(w->entities_mutable().all_mutable(), unit);
+        // Round 19: the car drives on the mover, which steps a gang car only from a list 0x6D7AD0 walks;
+        // the test's man (a hood made class 28) heads no list, so the cars go back on the garage +0x19C.
+        for (auto& v : w->entities_mutable().all_mutable())
+            if (v.kind == goc::core::EntityKind::Vehicle && v.gang == g) v.car_holder1 = 0;
         int dc = -1, dr = -1;
         for (std::size_t o = 0; o < w->gangs().size(); ++o) {
             const auto& gd = w->gangs()[o];
@@ -524,7 +570,7 @@ GOC_TEST(driving_parked_cars_hold_kerb_pose) {
     EXPECT_EQ(misparked(*w, /*print=*/true), 0u);
 }
 
-GOC_TEST(driving_aborted_journey_parks_legal) {
+GOC_TEST(driving_aborted_journey_car_drives_on_to_its_target) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = load_world("Scene1");
     EXPECT(w.has_value());
@@ -563,6 +609,11 @@ GOC_TEST(driving_aborted_journey_parks_legal) {
     for (auto& v : all)
         if (v.kind == goc::core::EntityKind::Vehicle && v.gang == gang)
             v.car_holder1 = static_cast<std::uint32_t>(person) + 1;
+    w51_483_give_slot(all, person);
+    // Round 19: the car drives on the mover, which steps a gang car only from a list 0x6D7AD0 walks;
+    // the test's man (a hood made class 28) heads no list, so the cars go back on the garage +0x19C.
+    for (auto& v : all)
+        if (v.kind == goc::core::EntityKind::Vehicle && v.gang == gang) v.car_holder1 = 0;
     int dest_c = -1, dest_r = -1;
     for (std::size_t g = 0; g < w->gangs().size(); ++g) {
         const auto& gd = w->gangs()[g];
@@ -593,15 +644,25 @@ GOC_TEST(driving_aborted_journey_parks_legal) {
     EXPECT(car1 != 0);
     if (car1 == 0) return;
     all[person].alive = false;   // rider dies at the wheel
-    w->debug_run_ticks(64);      // abort path runs, car parks
+    // Round 19 (re-staged from the recode's abort snap): 0x611300 drops the dead rider from
+    // the car's rider list and the car drives on to its +0x12C on the mover, where it parks (the
+    // riderless trip ends with 0x6121F0 case 2).
+    const auto& ts = w->traffic();
+    std::size_t k = SIZE_MAX;
+    for (std::size_t q = 0; q < ts.vehicle_count(); ++q)
+        if (ts.car_entity(q) == car1 - 1) k = q;
+    EXPECT(k != SIZE_MAX);
+    if (k == SIZE_MAX) return;
+    for (int t = 0; t < 20000 && w->driving().active_journeys() != 0; ++t) w->debug_run_ticks(1);
     const auto& car = all[car1 - 1];
-    std::printf("  abort: car at (%u,%u) sub=(%d,%d) facing=%u legal=%d\n",
-                car.fine_col, car.fine_row, car.sub_x, car.sub_y, car.facing,
-                legal_park_pose(*w, car) ? 1 : 0);
+    const auto& m = ts.car_mover(k);
+    std::printf("  abort: car at (%u,%u) target (%u,%u) journeys %zu\n", car.fine_col, car.fine_row,
+                m.target.col, m.target.row, w->driving().active_journeys());
     EXPECT_EQ(car.driver_index1, 0u);
-    EXPECT(legal_park_pose(*w, car));
     EXPECT_EQ(w->driving().active_journeys(), 0u);
-    EXPECT_EQ(misparked(*w), 0u);
+    EXPECT_EQ(static_cast<int>(car.fine_col), static_cast<int>(m.target.col));
+    EXPECT_EQ(static_cast<int>(car.fine_row), static_cast<int>(m.target.row));
+    EXPECT(!m.nodes.empty() && m.nodes.front().kind == 2);
 }
 
 // ---- the 0x4BFE00 walk-vs-drive gate -------------
@@ -773,6 +834,7 @@ GOC_TEST(driving_city14_cross_river_and_built_target_gate) {
     if (car == static_cast<std::size_t>(-1)) return;
     // KIT1 (GOCS v109, 0x4C5810 / 0x49C530): the test car is on the walker's own list.
     all[car].car_holder1 = static_cast<std::uint32_t>(person) + 1;
+    w51_483_give_slot(all, person);   // The test car is his +0x154
 
     // A bridge column (straight, an avenue bridge) gives both banks a walk
     // and drive link: scan for a straight lane cell pair either side.

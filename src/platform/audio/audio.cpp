@@ -229,6 +229,14 @@ void AudioSystem::stop_voice(int handle) {
     SDL_ClearAudioStream(static_cast<SDL_AudioStream*>(voices_[slot]));
 }
 
+bool AudioSystem::voice_playing(int handle) const {
+    if (handle < 0) return false;
+    const int slot = voice_handle_slot(handle);
+    if (slot >= kVoices || !voices_[slot] || voice_gen_[slot] != voice_handle_gen(handle))
+        return false;
+    return SDL_GetAudioStreamQueued(static_cast<SDL_AudioStream*>(voices_[slot])) > 0;
+}
+
 void AudioSystem::play_panned(const SoundBuffer& s, float lgain, float rgain) {
     (void)play_panned_voice(s, lgain, rgain);
 }
@@ -450,23 +458,28 @@ void AudioSystem::bark_stop() {
     bark_ = nullptr;
 }
 
-void AudioSystem::voice_start(const SoundBuffer& s) {
+bool AudioSystem::voice_start(const SoundBuffer& s) {
     voice_stop();
-    if (!valid_ || !s.valid() || !sfx_enabled_) return;
+    // 0x7301E0 writes the narration handle only on success (L161); every
+    // failure exit (stage +0x1C == 0 = sound off / no device; unusable WAV,)
+    // returns 0 and leaves the handle at -1, which the menu never builds
+    // the page-18 buttons from (0x63BD00).
+    if (!valid_ || !s.valid() || !sfx_enabled_) return false;
     SDL_AudioSpec spec{};
     spec.format = SDL_AUDIO_S16LE;
     spec.channels = s.channels;
     spec.freq = s.freq;
     SDL_AudioStream* st = SDL_CreateAudioStream(&spec, nullptr);
-    if (!st) return;
+    if (!st) return false;
     if (!SDL_BindAudioStream(device_, st)) {
         SDL_DestroyAudioStream(st);
-        return;
+        return false;
     }
     SDL_SetAudioStreamGain(st, sfx_gain());
     SDL_PutAudioStreamData(st, s.pcm.data(), static_cast<int>(s.pcm.size()));
     SDL_FlushAudioStream(st);
     narration_ = st;
+    return true;
 }
 
 bool AudioSystem::voice_playing() const {
@@ -531,6 +544,7 @@ void AudioSystem::play(const SoundBuffer&, float, VoiceGroup) {}
 void AudioSystem::play_panned(const SoundBuffer&, float, float) {}
 int AudioSystem::play_panned_voice(const SoundBuffer&, float, float) { return -1; }
 void AudioSystem::stop_voice(int) {}
+bool AudioSystem::voice_playing(int) const { return false; }
 void AudioSystem::stop_oneshots(VoiceGroup) {}
 int AudioSystem::loop_start(const SoundBuffer&, float, float) { return -1; }
 void AudioSystem::loop_set(int, float, float, float) {}
@@ -547,7 +561,7 @@ void AudioSystem::set_suspended(bool on) { suspended_ = on; }
 void AudioSystem::reel_start(const SoundBuffer& s) { reel_mirror_ = s.valid() && sfx_enabled_; }
 bool AudioSystem::reel_playing() const { return reel_mirror_; }
 void AudioSystem::reel_stop() { reel_mirror_ = false; }
-void AudioSystem::voice_start(const SoundBuffer&) {}
+bool AudioSystem::voice_start(const SoundBuffer&) { return false; }
 void AudioSystem::bark_start(const SoundBuffer&) {}
 void AudioSystem::bark_stop() {}
 bool AudioSystem::voice_playing() const { return false; }

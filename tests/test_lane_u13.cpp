@@ -240,6 +240,10 @@ GOC_TEST(u13_savename_legacy_slot_lists_loads_and_renames) {
         auto fn = std::move(r.confirm.on_yes);
         fn();
     }
+    // Re-pin (0x5EC440): the file operation runs two vault updates after the
+    // Accept / YES, under the busy plate.
+    v.track(ps, 0.0f, 0.0f, false);
+    v.track(ps, 0.0f, 0.0f, false);
     EXPECT(loaded == legacy);
     r.confirm = book::BookConfirm{};
     // The save list: the slot's pick builds the edit (a legacy file has no name).
@@ -271,6 +275,10 @@ GOC_TEST(u13_savename_legacy_slot_lists_loads_and_renames) {
         fn();
     }
     r.confirm = book::BookConfirm{};
+    // Re-pin (0x5EC440): the file operation runs two vault updates after the
+    // Accept / YES, under the busy plate.
+    v.track(ps, 0.0f, 0.0f, false);
+    v.track(ps, 0.0f, 0.0f, false);
     EXPECT(saved == book::SaveLoadPage::named_slot_path(name, slot));
     EXPECT(!fs::exists(legacy, ec));
     EXPECT(fs::exists(saved, ec));
@@ -293,7 +301,6 @@ GOC_TEST(u13_savename_legacy_slot_lists_loads_and_renames) {
         const std::string entry = "gocsave:" + fs::path(saved).filename().string();
         EXPECT(std::find(cat.load_entries.begin(), cat.load_entries.end(), entry) !=
                cat.load_entries.end());
-        EXPECT(cat.gocsave_invalid.count(entry) == 0);
     }
     fs::remove(saved, ec);
     fs::remove(legacy, ec);

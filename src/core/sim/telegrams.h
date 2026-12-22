@@ -6,6 +6,10 @@
 // events that fired the retail thunks 0x401F3C/0x409070/…) push raw events
 // into this feed; World::run_telegram_builders composes them per retail,
 // applying the mute gate at build time.
+// Producer table: UnderAttack = the shot rolls (0x425880 / 0x516860 / 0x6F7490 code 4) through
+// 0x4C9A60 / 0x6F1DD0's stimulus gates (class 28 / 29 / 31 only, never the boss); Dead =
+// 0x6D9C20 / 0x496FF0 (the Die) and the fall's end 0x5D2740 / 0x6F22D0; Fight = 0x4C9A60 case 0,
+// 0x4CA9D0 and 0x6F66E0 (the street look), no order exec.
 //
 // SP note: retail keeps one inbox per gang and every builder
 // gates on the REPORTER's gang colour row (game+0x214[gang]); in SP all
@@ -176,6 +180,23 @@ public:
         for (auto& list : live_) list.clear();
         retired_.clear();
     }
+    // GAPBOOK: MessageInbox_WeeklyPurge 0x482450, run by the weekly rollover 0x65FA00 on the
+    // four gang inboxes city+0x24D4[g] (step 9, @0x65FBB9-@0x65FBE7, after the block heat and
+    // the +0x2EC4 list, before the week-complete box). It deletes every record of the four
+    // category lists (+0x08 / +0x28 / +0x48 / +0x68, counts +0x14 / +0x34 / +0x54 / +0x74),
+    // zeroes the unread bytes +0x88..+0x8B, the Override latch +0xA4 and the shown-record
+    // slots +0xBC..+0xCC, and sets the master mute +0x90 to (inbox != the player's,
+    // city+0x24D0): the player's own Override goes off. The live lists empty here;
+    // purge_mark() is the last id the purge took (a composed record at or under it was
+    // deleted with its list and never reaches the reader) and purges() counts the purges,
+    // so the reader clears its own copy once per purge (MsgReader::weekly_purge).
+    void weekly_purge() {
+        for (auto& list : live_) list.clear();
+        purge_mark_ = next_id_;
+        ++purges_;
+    }
+    std::uint32_t purge_mark() const { return purge_mark_; }
+    std::uint32_t purges() const { return purges_; }
 
 private:
     // Undrained (headless) runs stay bounded, like composed().
@@ -191,6 +212,8 @@ private:
     std::vector<std::uint32_t> retired_;
     std::uint32_t next_serial_ = 0;
     std::uint32_t next_id_ = 0;
+    std::uint32_t purge_mark_ = 0;
+    std::uint32_t purges_ = 0;
 };
 
 }  // namespace goc::core

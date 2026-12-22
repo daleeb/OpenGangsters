@@ -8,7 +8,24 @@
 #include <vector>
 
 namespace goc::core {
+
 namespace {
+// The active shop keeper hook (ShopKeeperScope); null = the pre-v277 order.
+thread_local const std::function<void(Cell&)>* g_shop_keeper = nullptr;
+}  // namespace
+
+ShopKeeperScope::ShopKeeperScope(const std::function<void(Cell&)>* hook) : prev_(g_shop_keeper) {
+    g_shop_keeper = (hook && *hook) ? hook : nullptr;
+}
+ShopKeeperScope::~ShopKeeperScope() { g_shop_keeper = prev_; }
+
+namespace {
+
+// (lane gapcity round 3): the recode stores a block's cells row-major
+// (sub = 5*sy + sx); retail's block holds its 25 cell pointers column-major (slot k: sx = k / 5,
+// sy = k % 5) and its per-block walks step that array in order. The k-th cell of retail's walk is
+// recode sub 5 * (k % 5) + k / 5.
+inline int retail_walk_sub(int k) { return 5 * (k % 5) + k / 5; }
 
 // Churn-mask master test (§3.1): unlinked type-3/9 only. Type-5 (HQ-family)
 // cells are NOT processed by the block churn — never money-ticked, never
@@ -80,7 +97,7 @@ void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer, bool fresh = 
     c.racket_level = 0;
     c.runner_gang = -1;
     c.runner_entity = 0;
-    c.occupied = 0;
+    c.occupied = 0;  c.occ_phase_set = 0;
     c.closed_weeks = inherited_timer;
     // Each new Lot of the churn demolition 0x550A70 and of the raze 0x557AF0 takes
     // vt+0xD8(1), the vacant flag (forced on a Lot by 0x5274F0 anyway).
@@ -103,6 +120,8 @@ void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer, bool fresh = 
         c.occ_crime[g] = 0;   // The M ctor 0x5A1580 zero
     }
     c.occ_tip_marks = 0;   // S40: the keeper's +0x24 marks die with him (0x5A1580)
+    c.occ_bribed = 0;      // econ2: +0x24 bits 16..19 die with him too (0x5A1580)
+    c.occ_juror_mark = 0;  // Bits 24..26 too
     c.biz_backlog = 0;
     // (055/00550A70.txt): the new Lot is a COPY
     // of the old cell (0x527A20 -> 0x61FEC0, the 0x7264F0 deep copy of the
@@ -163,6 +182,8 @@ void fresh_unknown(Cell& c) {
 
 // §5.1 business master init (sub_6268D0 sim fields; the caller rolls the
 // appearance when a registry is supplied — vt+0x1C(3, kind, 2, 2) order).
+// Inside a ShopKeeperScope the init rolls nothing and the caller runs finish_master
+// after the look (retail: look, keeper, rand(0x1A3), rand(0x1A5)).
 void init_master(CityGrid& grid, data::EconState& st, Cell& c, int kind,
                  IRng& rng) {
     c.type = 3;
@@ -177,9 +198,14 @@ void init_master(CityGrid& grid, data::EconState& st, Cell& c, int kind,
     c.order_flags = static_cast<std::uint16_t>(c.order_flags | 0x100);
     auto& rec = st.records[static_cast<std::size_t>(kind)];
     rec.number_present += 64;                       // the build-side mutation
-    const int aux = static_cast<int>(rng.next_u32() % 81u) + 10;   // rand(0x1A3)
-    c.biz_till = aux * rec.float_max / 100;
-    c.biz_size = static_cast<std::uint8_t>(rng.next_u32() % 41u + 80);  // rand(0x1A5)
+    if (g_shop_keeper) {
+        c.biz_till = 0;      // 0x626520: +0x48 := 0, +0x4C := 100 until finish_master
+        c.biz_size = 100;
+    } else {
+        const int aux = static_cast<int>(rng.next_u32() % 81u) + 10;   // rand(0x1A3)
+        c.biz_till = aux * rec.float_max / 100;
+        c.biz_size = static_cast<std::uint8_t>(rng.next_u32() % 41u + 80);  // rand(0x1A5)
+    }
     c.biz_trend = 1;                                // ResetMoneyState +0x50 = 1
     c.biz_profit = 0;
     c.biz_weeks_owned = 0;
@@ -198,6 +224,19 @@ void init_master(CityGrid& grid, data::EconState& st, Cell& c, int kind,
     for (int g = 0; g < 4; ++g)
         c.occ_crime[g] = keeper_crime_baseline(grid, c, g, 0, 0);
     grid.log_churn(grid.cell_index_of(c));
+}
+
+// The rest of 0x6268D0 / 0x58E9A0 after the look (vt+28): the keeper (new M, vt+12 =
+// 0x5A2CD0, vt+0xAC; the hook), then rand(0x1A3) % 81 + 10 (the till, a pct of the row's float
+// max) and rand(0x1A5) % 41 + 80 (the size) - the type-9 estate rolls neither. A no-op outside
+// a ShopKeeperScope (init_master rolled them already, the pre-v277 order).
+void finish_master(data::EconState& st, Cell& c, int kind, IRng& rng) {
+    if (!g_shop_keeper) return;
+    (*g_shop_keeper)(c);
+    if (c.type == 9) return;
+    const int aux = static_cast<int>(rng.next_u32() % 81u) + 10;   // rand(0x1A3)
+    c.biz_size = static_cast<std::uint8_t>(rng.next_u32() % 41u + 80);  // rand(0x1A5)
+    c.biz_till = aux * st.records[static_cast<std::size_t>(kind)].float_max / 100;
 }
 
 // "bought land never develops" is the churn's test on the Lot it
@@ -316,6 +355,7 @@ bool build_large(CityGrid& grid, data::EconState& st, std::size_t blk,
             else
                 generate_level_stack(m, 3, mkind, 2, 2, nullptr, *reg, rng);
         }
+        finish_master(st, m, mkind, rng);   // The keeper and the rolls, after the look
         for (int a = 1; a <= 3; ++a)
             for (int b = 1; b <= 3; ++b) {
                 if (a == 2 && b == 2 && !(ma == 2 && mb == 2)) continue;
@@ -368,6 +408,7 @@ bool build_large(CityGrid& grid, data::EconState& st, std::size_t blk,
         init_master(grid, st, m, mkind, rng);
         if (synth)
             generate_level_stack(m, 3, mkind, mid, attic, nullptr, *reg, rng);
+        finish_master(st, m, mkind, rng);
         const auto part_at = [&](int pos, const RingLook& lk) {
             Cell& c = cell_at(kRing[pos & 7][0], kRing[pos & 7][1]);
             c.type = 3;
@@ -644,6 +685,7 @@ Cell* place_line(CityGrid& grid, data::EconState& st, std::size_t blk, int code,
     Cell& m = first ? *p[0] : *p[1];
     init_master(grid, st, m, kind, rng);
     if (synth) generate_level_stack(m, 3, kind, 2, flip, nullptr, *reg, rng);
+    finish_master(st, m, kind, rng);
     if (first) {
         make_part(grid, *p[1], m, kind);
         if (synth) generate_level_stack(*p[1], 11, cat2, 2, flip, nullptr, *reg, rng);
@@ -682,6 +724,7 @@ Cell* place_landmark(CityGrid& grid, data::EconState& st, std::size_t blk, int k
     const int flip = static_cast<int>(rng.next_u32() & 1u);
     init_master(grid, st, m, kind, rng);
     if (synth) generate_level_stack(m, 3, kind, 2, flip, nullptr, *reg, rng);
+    finish_master(st, m, kind, rng);
     for (int a = 1; a <= 3; ++a)
         for (int b = 1; b <= 3; ++b) {
             Cell& c = grid.cell_at_slot(blk, 5 * b + a);
@@ -714,6 +757,17 @@ int measure_lot_run(CityGrid& grid, std::size_t blk, int a, int b) {
 
 }  // namespace
 
+// 0x54F6B0 (thunk 0x40228E, called from 0x5511A0 @0x551311): the business-kind
+// pick by block zone (lane gapcity: the address was uncited). Zone 1/2/3/39 ->
+// game[630] (our group 7), 10 -> game[626] (our group 4: the section stores
+// groups 3 / 4 swapped, econ_state.cpp), 4 / 7 / 9 -> the fixed industrial
+// anchors 142 / 139 / 124 with size cap 9, 11..14 / 15..18 -> rand(0x21) % the
+// group count, 49 / 50 / 55 -> anchors 31 / 67 / 68; the walk tests
+// (CC << 15) / (NP + 32) > 0x8000, size (+0x40) <= cap, LVMin (+0x36) <= block
+// LV <= LVMax (+0x37) and the inner-3x3 duplicate (vt+0x20 == 3, vt+0x12C ==
+// the unwrapped position byte, vt+0xB8 == 0); the position wraps at
+// count[0] + count[1]; no hit returns that same sum (empty land). The
+// default arm reads uninitialised locals in retail (no zone reaches it).
 int pick_business_kind(const CityGrid& grid, const data::EconState& st,
                        std::size_t blk, int max_size, IRng& rng) {
     const std::uint32_t zone = grid.block_zone(blk);
@@ -800,6 +854,7 @@ bool build_business_on_lot(CityGrid& grid, data::EconState& st, std::size_t ci,
     if (reg && reg->valid())
         generate_level_stack(c, /*structural_type=*/3, kind, /*middles=*/2,
                              /*attic=*/2, /*master=*/nullptr, *reg, rng);
+    finish_master(st, c, kind, rng);   // The keeper and the rolls, after the look
     // Order-build works stanza (0x556110, 17_lot_dev §4.10): the setup-time
     // weeks go into the WORKS counter (+0x35), state 4 (new construction),
     // funded, pool 0 — +0x34 stays 0 (the old closed_weeks clamp-26 was an
@@ -969,10 +1024,13 @@ bool build_warehouse_order(CityGrid& grid, data::EconState& st, std::size_t ci, 
 // the look 0x401384(stack, 7, sub, 2, 2, 0)), type 7, vt+0xC4(weeks = the charity row's
 // Set up Time, record city[628] + sub, +56), pool 0 (0x55F650) and the works stanza.
 // The cell itself is handed back. Not ported: 0x726610(7, sub)'s re-stamp (as the
-// size-1 build), the soup kitchen's (sub 0) tag-15 occupier record (the recode keeps
-// no type-7 occupier), +0x48 := 999 (no recode field) and the block-keyed 0x40694C.
+// size-1 build), +0x48 := 999 (written, saved, never read) and the block-keyed 0x40694C.
+// B-KITCHEN-BUILDERS (GOCS v276 placeholder): the soup kitchen's (sub 0) tag-15
+// occupier record is `keeper` (0x55E8B0, after the look): the keeper init's draws and
+// the class-15 install, whose 0x525710 arm clears the racket / known bits / nibbles first.
 bool build_charity_order(CityGrid& grid, data::EconState& st, std::size_t ci, int sub,
-                         IRng& rng, const AppearanceRegistry* reg) {
+                         IRng& rng, const AppearanceRegistry* reg,
+                         const std::function<void(Cell&)>& keeper) {
     auto& cells = grid.cells_mutable();
     if (ci >= cells.size() || cells[ci].type != 1) return false;   // @0x556238: a Lot
     const int row = static_cast<int>(st.group_starts[5]) + sub;
@@ -989,10 +1047,14 @@ bool build_charity_order(CityGrid& grid, data::EconState& st, std::size_t ci, in
     c.master_col = 0xFFFF;
     c.master_row = 0xFFFF;
     c.civic_kind = static_cast<std::uint8_t>(sub);
-    c.occupied = 0;
+    c.occupied = 0;  c.occ_phase_set = 0;
     c.closed_weeks = 0;
     fresh_works(c);
     if (reg && reg->valid()) generate_level_stack(c, 7, sub, 2, 2, nullptr, *reg, rng);
+    if (sub == 0 && keeper) {
+        keeper(c);
+        keeper_install_clears_racket(grid, c);   // 0x525710's class-15 arm (L587)
+    }
     order_works(c, weeks);
     grid.log_churn(grid.cell_index_of(c));
     return true;
@@ -1098,15 +1160,18 @@ bool demolish_for_shutdown(CityGrid& grid, data::EconState& st, std::size_t ci,
     const bool biz_family = m.type == 3 || m.type == 9;
     if (!biz_family && m.type != 6 && m.type != 7) return false;
 
-    // NP -= 64 (floor guard) for the business family; the type-6/7 civic
-    // compounds carry no modelled NP row (0x557AF0's whole-type-mask arm —
-    // documented reduction, header note).
-    if (biz_family) {
-        const int kind = (m.type == 9) ? static_cast<int>(st.group_starts[7])
-                                       : m.biz_kind;
-        if (kind >= 0 && static_cast<std::size_t>(kind) < st.records.size()) {
-            auto& np = st.records[static_cast<std::size_t>(kind)].number_present;
+    // 0x557AF0,1003-1013: one debit per raze, even for a nine-cell
+    // warehouse. Charity keys the sub-kind before any tile is replaced.
+    const int kind = m.type == 6 ? static_cast<int>(st.group_starts[4])
+                   : m.type == 7 ? static_cast<int>(st.group_starts[5]) +
+                                         grid.charity_subkind(m.fine_col, m.fine_row)
+                   : m.type == 9 ? static_cast<int>(st.group_starts[7]) : m.biz_kind;
+    if (kind >= 0 && static_cast<std::size_t>(kind) < st.records.size()) {
+        auto& np = st.records[static_cast<std::size_t>(kind)].number_present;
+        if (biz_family) {
             if (np >= 64) np -= 64;
+        } else {
+            np = np < 96 ? 32 : np - 64;
         }
     }
 
@@ -1140,7 +1205,10 @@ bool demolish_for_shutdown(CityGrid& grid, data::EconState& st, std::size_t ci,
     for (int sub = 0; sub < 25; ++sub) {
         Cell& c = grid.cell_at_slot(blk, sub);
         if (&c == &m) continue;
-        if (c.master_col == m.fine_col && c.master_row == m.fine_row)
+        // 0x557AF0 marks every type-6 tile in this block. The
+        // charity arm marks only the pressed cell.
+        if ((m.type == 6 && c.type == 6) ||
+            (biz_family && c.master_col == m.fine_col && c.master_row == m.fine_row))
             raze(c);
     }
     raze(m);
@@ -1150,11 +1218,7 @@ bool demolish_for_shutdown(CityGrid& grid, data::EconState& st, std::size_t ci,
 bool raze_premises_cell(CityGrid& grid, std::size_t ci, int keep_gang) {
     auto& cells = grid.cells_mutable();
     if (ci >= cells.size() || cells[ci].type != 2 || cells[ci].premises) return false;
-    // Only a cell the session converted (World::install_illegal logs it); the
-    // scenario's baked type-2 cells keep the recode's old raid handling.
-    const auto& log = grid.churn_log();
-    if (std::find(log.begin(), log.end(), static_cast<std::uint32_t>(ci)) == log.end())
-        return false;
+    // 0x557AF0,283-292: GetType selects this arm regardless of origin.
     Cell& c = cells[ci];
     // S41: the 0x557AF0 tail this CHOICE models - the premises cell's vt+0xF0
     // (0x6ED390) ends 0x527900 = vt+0xAC(0) (0x6EC830 -> 0x525710's null arm: the host's and
@@ -1191,7 +1255,10 @@ ChurnStats weekly_lot_churn(CityGrid& grid, data::EconState& st, IRng& rng,
         // after the first build in the block the rebuilt mask drops the
         // center-Lot exception, so slot 12 becomes processable the same week.
         bool built = false;
-        for (int sub = 0; sub < 25; ++sub) {
+        // Retail's walk (0x5511A0: outer v28 += 5 = sx, inner k = sy)
+        // visits the cells column-major, so the develops' draws come in that order.
+        for (int k = 0; k < 25; ++k) {
+            const int sub = retail_walk_sub(k);
             Cell& c = grid.cell_at_slot(blk, sub);
             const int a = sub / 5, b = sub % 5;
             if (c.type == 1 && (sub != 12 || built)) {
@@ -1229,6 +1296,7 @@ ChurnStats weekly_lot_churn(CityGrid& grid, data::EconState& st, IRng& rng,
                     if (synth)
                         generate_level_stack(c, 3, kind, /*middles=*/2,
                                              /*attic=*/2, nullptr, *reg, rng);
+                    finish_master(st, c, kind, rng);
                     recolor_zone(grid, blk, rng);
                     ++out.develops;
                 } else if (sz == 3 && corner) {

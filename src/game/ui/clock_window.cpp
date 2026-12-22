@@ -14,6 +14,7 @@
 namespace goc::game::ui {
 
 void ClockWindow::draw(FrameContext& fc) {
+    if (!state.shown) return;
     const auto& clock_bank = assets_.clock_bank;
     const auto& clock_btns = assets_.clock_btns;
     if (!clock_bank || clock_bank->size() < 50 || !clock_btns ||
@@ -101,7 +102,7 @@ void ClockWindow::draw(FrameContext& fc) {
 // selection and popped building chips under the clock.
 bool ClockWindow::mask_hit(std::size_t frame, float mx, float my) const {
     const auto& clock_btns = assets_.clock_btns;
-    if (!clock_btns || frame >= clock_btns->size()) return false;
+    if (!state.shown || !clock_btns || frame >= clock_btns->size()) return false;
     const goc::assets::Sprite& s = (*clock_btns)[frame];
     if (s.w <= 0 || s.h <= 0) return false;
     const int scale = state.scale;

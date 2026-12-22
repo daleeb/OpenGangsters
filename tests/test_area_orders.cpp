@@ -243,6 +243,69 @@ GOC_TEST(sweep17_extort_works_the_cell_area) {
 
 // 0x4D9280: a Patrol leg target lies in a set block of blob A and is
 // walkable.
+// 0x748830 0x4D9280. The centre (48,48)
+// fails the last quadrant. Check the exact retry and axis draws.
+GOC_TEST(ext5_patrol_point_rejects_roads_and_repicks_first_quadrant) {
+    if (!install_present()) return;
+    auto w = world_of("Scene1");
+    EXPECT(w.has_value());
+    if (!w) return;
+    w->debug_tick_orders();
+    auto& mv = w->movement();
+    const auto& grid = *w->grid();
+    struct Draws : goc::core::IRng {
+        std::vector<std::uint32_t> values;
+        std::size_t n = 0;
+        void seed(std::uint32_t) override { n = 0; }
+        std::uint32_t next_u32() override {
+            const auto i = n++;
+            return i < values.size() ? values[i] : 0;
+        }
+    } rng;
+    const Cell* pavement = nullptr;
+    const Cell* rejected = nullptr;
+    for (const auto& c : grid.cells()) {
+        if (c.type || !(c.attr & 1u) || c.shape == 54 || c.shape >= 94) continue;
+        for (int dy = 0; dy < 5 && !rejected; ++dy)
+            for (int dx = 0; dx < 5 && !rejected; ++dx) {
+                const auto* other = grid.at(c.fine_col / 5 * 5 + dx, c.fine_row / 5 * 5 + dy);
+                if (other && !other->type && !(other->attr & 1u) &&
+                    mv.walkable(other->fine_col, other->fine_row)) {
+                    pavement = &c;
+                    rejected = other;
+                }
+            }
+        if (rejected) break;
+    }
+    EXPECT(pavement && rejected);
+    if (!pavement || !rejected) return;
+    std::uint8_t table[376]{};
+    table[4 * pavement->shape + 1] = 1;
+    table[4 * pavement->shape + 2] = 1;
+    mv.set_walk_quadrants(table, sizeof(table));
+    const unsigned x = pavement->fine_col, y = pavement->fine_row;
+    rng.values = {x / 5, y / 5, rejected->fine_col % 5u, rejected->fine_row % 5u,
+                  x % 5, y % 5, 17, 23};
+    Order o;
+    o.kind = OrderKind::Patrol;
+    o.area.resize(static_cast<std::uint16_t>(grid.width()), static_cast<std::uint16_t>(grid.height()));
+    o.area.set(x / 5, y / 5);
+    goc::core::MovementSystem::SpotRing point;
+    int col = -1, row = -1;
+    EXPECT(w->orders().random_area_point(o, mv, rng, col, row, &point));
+    EXPECT_EQ(col, static_cast<int>(x));
+    EXPECT_EQ(row, static_cast<int>(y));
+    EXPECT_EQ(rng.n, 8u);
+    EXPECT_EQ(point.sx, 23);
+    EXPECT_EQ(point.sy, 77);
+    table[4 * pavement->shape + 3] = 1;
+    mv.set_walk_quadrants(table, sizeof(table));
+    EXPECT(mv.pavement_point(col, row, rng, point));
+    EXPECT_EQ(point.sx, 48);
+    EXPECT_EQ(point.sy, 48);
+    EXPECT_EQ(rng.n, 8u);
+}
+
 GOC_TEST(sweep17_patrol_random_area_point) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = world_of("Scene1");

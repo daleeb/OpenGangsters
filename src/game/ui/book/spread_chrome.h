@@ -32,8 +32,9 @@ namespace goc::game::ui::book {
 // wsprintf("%s \"%s\" %s<newline>%s", vt+0x70(15) forename 0x461A90, vt+0x12C nickname
 // 0x461AF0 (+0x70), vt+0x74(15) surname 0x461AC0, +352 the team name) - the
 // arguments are pushed by the three calls in turn (the 0x284 vtable 0x77E848
-// slots 28 / 75 / 29). The recode's names: person_name_parts. Reduction: an
-// unset team name prints an empty second line (retail passes the +352 pointer).
+// slots 28 / 75 / 29). The recode's names: person_name_parts. An
+// unset team name prints an empty second line: wsprintfA prints a NULL %s as "" (user32 wvsprintfA
+// @0x100BC37F-0x100BC383), so this is retail's text, not a reduction.
 std::string roster_tab_tip(const BookContext& bx, std::size_t ent);
 // U17: its anchor, the panel's +260 / +264 from 0x62A940's offsTab case 0 for
 // the roster strip record (gang table +1632: 640 0x7A6120 (11,41), 800 0x7AAE10
@@ -56,12 +57,6 @@ void roster_tab_anchor(const AppAssets& a, const PageSpace& ps, int i, int& x, i
 int confirm_button_frame(int buttons);   // -1 = the YES / NO pair
 WidgetRect confirm_single_rect(const PageSpace& ps, const AppAssets& a,
                                int buttons);
-// Ghost art switch (identity MED): true = the dragged
-// person's composed portrait under the cursor (this build's choice —
-// unambiguous, matches the recode's portrait language); false = the
-// byte-true Sprites.spr frame drag.ghost_frame (fr 0 for person codes, a
-// 68x22 beige chrome plate whose on-screen look retail never showed).
-[[maybe_unused]] inline constexpr bool kDragGhostPortrait = true;
 
 // Widget ids: the retail tab / bookmark / roster ids; recode ids for the
 // confirm buttons and the curls' context-return slot.
@@ -70,6 +65,8 @@ inline constexpr int kRosterId0 = 709;
 inline constexpr int kBmPoolId = 739, kBmVehId = 740, kBmWpnId = 741;
 inline constexpr int kHitStreetsId = 400;
 inline constexpr int kCurlId = 172;
+// / 313: the swallowing plates of the roster and bookmark strips (0x62A940 / 0x62ACA0: 10).
+inline constexpr int kRosterPlateId = 0x2310, kBmPlateId = 0x2311;
 inline constexpr int kCfYesId = 0x2300, kCfNoId = 0x2301, kCfOkId = 0x2302;
 
 // The help pass's verdict on a book click (the click chain's help slot).
@@ -114,8 +111,10 @@ public:
     Slot confirm() const { return {*this, &SpreadChrome::layout_confirm}; }
     // The two top tab strips (right 704-707 first, then left 700-703).
     Slot tabs() const { return {*this, &SpreadChrome::layout_tabs}; }
-    // The spine bookmarks, the curls (the planning gate ahead of the
-    // context return) and the roster spine tabs.
+    // The two corner curls (the planning gate ahead of the context return): tested before every
+    // page and the tab strips (0x58F100).
+    Slot curls() const { return {*this, &SpreadChrome::layout_curls}; }
+    // The spine bookmarks and the roster spine tabs.
     Slot tail() const { return {*this, &SpreadChrome::layout_tail}; }
 
     // The help slot of the click chain (the popup dismiss, the "?" pad,
@@ -133,6 +132,8 @@ public:
     void draw_spread(const BookPaint& p) const;
     void draw_spine(const BookPaint& p) const;
     void draw_confirm(const BookPaint& p) const;
+    // The one-button box's release (0x4A6060).
+    void confirm_track(const PageSpace& ps, float mx, float my, bool lmb) const;
     void draw_curl_hint(const BookPaint& p, float mx, float my) const;
     // U15: post the curl / roster-tab hover to the book's Tooltip clock
     // (book_state tip_post) ahead of the page draws.
@@ -143,6 +144,7 @@ private:
     std::function<bool(int)> report_enabled_;
     void layout_confirm(const PageSpace& ps, WidgetList& wl) const;
     void layout_tabs(const PageSpace& ps, WidgetList& wl) const;
+    void layout_curls(const PageSpace& ps, WidgetList& wl) const;
     void layout_tail(const PageSpace& ps, WidgetList& wl) const;
 
     const BookContext& bx_;

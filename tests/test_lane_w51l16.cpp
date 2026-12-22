@@ -18,6 +18,7 @@
 #include "data/xtx/combat_tables.h"
 #include "data/xtx/gen_tables.h"
 #include "game/world_queries.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -66,6 +67,9 @@ std::size_t find_gangster(goc::core::World& w, std::size_t skip = SIZE_MAX) {
                 if (all[i].raw_tag != tag) continue;
                 if (outdoor && !mv.walkable(all[i].fine_col, all[i].fine_row))
                     continue;
+                // Stage this field man with an employer. The gang number alone
+                // does not put a Scene1 extra on the 0x663EF0 walk.
+                if (!goctest::link_test_man(w, i)) continue;
                 return i;
             }
         }
@@ -97,6 +101,8 @@ GOC_TEST(w51_049_kidnap_custody_moves_no_money) {
     const int vg = (all[thug].gang + 1) % 4;
     const int mg = all[thug].gang;
     all[vict].gang = vg;
+    all[vict].raw_tag = 26;   // lane squads r13: retail never kidnaps a civilian (0x7803C0 has no vt+0x130)
+    all[vict].type_index = 26;
     auto& mv = w.movement();
     bool placed = false;
     for (int r = 1; r <= 4 && !placed; ++r)
@@ -125,7 +131,7 @@ GOC_TEST(w51_049_kidnap_custody_moves_no_money) {
     for (int t = 0; t < 6000 && w.orders().queue(thug)->has_current(); ++t)
         w.debug_run_ticks(1);
     EXPECT_EQ(w.orders().abductions().size(), 1u);
-    EXPECT(w.orders().abductions()[0].held);
+    EXPECT(!w.orders().abductions().empty() && w.orders().abductions()[0].held);
     const auto& vg1 = w.gangs()[static_cast<std::size_t>(vg)];
     const auto& mg1 = w.gangs()[static_cast<std::size_t>(mg)];
     EXPECT_EQ(vg1.cash, vcash0);
@@ -251,9 +257,11 @@ void donate_press_case(bool live_org, int& org_before, int& org_after, int& staf
     const int g = goc::game::human_gang_idx(w);
     auto& all = const_cast<goc::core::EntityStore&>(w.entities()).all_mutable();
     std::size_t donor = SIZE_MAX;
+    // merge 63 re-stage: 0x4C5D70 books Buy / Donate on the buyer's team link
     for (std::size_t i = 0; i < all.size(); ++i)
         if (all[i].kind == EntityKind::Person && all[i].alive && all[i].gang == g &&
-            all[i].raw_tag == 29) { donor = i; break; }
+            all[i].raw_tag == 29 &&
+            w.orders().own_team_link(static_cast<std::uint32_t>(i) + 1) != 0) { donor = i; break; }
     goc::core::Cell* c = nullptr;
     for (auto& x : const_cast<goc::core::CityGrid*>(w.grid())->cells_mutable()) {
         if (x.type != 3 || !x.is_business() || x.runner_gang >= 0 || x.racket_gang >= 0) continue;
@@ -298,6 +306,7 @@ void donate_press_case(bool live_org, int& org_before, int& org_after, int& staf
     EXPECT(placed);
     Order o;
     o.kind = OrderKind::DeliverMoney;
+    o.flags = goc::core::kOrderReport;   // 0x48F860 L83 0x20 (0x4C5D70)
     o.dest_col = c->fine_col;
     o.dest_row = c->fine_row;
     o.money = 1000;
@@ -337,7 +346,7 @@ GOC_TEST(w51_055_donate_calms_live_org_and_its_staff) {
 }
 // A squad member whose walk to the leader ends short is parked, not dropped
 // (0x6F22D0 @0x6F61D2-@0x6F6250: Stop(1, 0), order kind := 4): he stays on the leader's
-// list on a Stand, so the squad counts as gathered and the leader is released.
+// list on a Stand.
 GOC_TEST(w51_052_member_short_of_leader_is_parked) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto wo = scene1_world();
@@ -425,14 +434,21 @@ GOC_TEST(w51_052_member_short_of_leader_is_parked) {
                            static_cast<std::uint32_t>(stranded) + 1},
                           ents);
     int t = 0;
-    while (t < 3000 && !all[lead].squad_released) { w.debug_run_ticks(1); ++t; }
-    EXPECT(all[lead].squad_released);
+    // Merge 147 (teamsched r13) retired the recode's gather hold and squad_released with it; the
+    // retail rule left is the member's own park (0x6F22D0 @0x6F61D2-@0x6F6250), seen as his Stand.
+    const auto parked = [&] {
+        const auto* q = w.orders().queue(stranded);
+        return q && q->has_current() && q->current()->kind == OrderKind::Stand;
+    };
+    while (t < 3000 && !parked()) { w.debug_run_ticks(1); ++t; }
+    EXPECT(parked());
     EXPECT_EQ(all[lead].squad.size(), 2u);
     EXPECT_EQ(all[stranded].squad_leader1, static_cast<std::uint32_t>(lead) + 1);
     const auto* fq = w.orders().queue(stranded);
     EXPECT(fq && fq->has_current() && fq->current()->kind == OrderKind::Stand);
-    w.debug_run_ticks(300);   // post-release: he stays parked, listed, on his Stand
+    // He stays on the leader's list after the leader's order runs on. (The old pin that his Stand
+    // is still current 300 ticks later went with squad_released / the gather hold, merge 147; how
+    // long retail's Stand(kind 4) lives past the park is not read: open question.)
+    w.debug_run_ticks(300);
     EXPECT_EQ(all[stranded].squad_leader1, static_cast<std::uint32_t>(lead) + 1);
-    fq = w.orders().queue(stranded);
-    EXPECT(fq && fq->has_current() && fq->current()->kind == OrderKind::Stand);
 }

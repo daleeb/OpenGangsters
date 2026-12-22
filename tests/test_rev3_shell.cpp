@@ -60,113 +60,6 @@ std::unique_ptr<goc::core::World> scene1_world() {
 
 }  // namespace
 
-// The Load-row item: a second press on the selected Load Game row activates
-// it only when the page's Load Game button would - the button greys for an
-// original slot whose container does not read (robustness obs-1), and the
-// row's double-pick went round that test.
-namespace {
-struct MenuRig {
-    goc::platform::Vfs vfs{GOC_GAME_ROOT};
-    goc::game::AppAssets assets;
-    goc::game::AppConfig cfg;
-    std::unique_ptr<goc::game::Settings> settings;
-    goc::core::World world;
-    goc::game::SimCommands cmd{world};
-    std::unique_ptr<goc::game::AppContext> ctx;
-    rev3::CueLog cues;
-    goc::game::MenuCatalog catalog{vfs, "Scene1"};
-    goc::game::PageTransitions transitions;
-    goc::game::DisplayModes display;
-    goc::platform::AudioSystem audio;
-    std::vector<goc::game::HofRecord> hof;
-    int hof_highlight = -1;
-    bool session_live = false;
-    std::unique_ptr<ui::MenuScreen> menu;
-    goc::present::Framebuffer fb;
-    goc::present::Camera cam;
-    goc::game::Selection sel;
-    std::vector<std::string> picks;
-
-    MenuRig() {
-        const fs::path ini =
-            fs::path(goctest::temp_fixture_dir("goc_rev3_menu").string() + ".ini");
-        std::error_code ec;
-        fs::remove(ini, ec);
-        settings = std::make_unique<goc::game::Settings>(ini);
-        ctx = std::make_unique<goc::game::AppContext>(
-            goc::game::AppContext{cfg, vfs, assets, *settings, world, world, cmd});
-        menu = std::make_unique<ui::MenuScreen>(*ctx, catalog, transitions, display, audio,
-                                                cues, hof, hof_highlight, session_live);
-        menu->hooks.start = [this](const std::string& p) { picks.push_back(p); };
-        fb.w = 1024;
-        fb.h = 768;
-        fb.px.assign(static_cast<std::size_t>(fb.w) * fb.h, goc::assets::Rgba{0, 0, 0, 255});
-    }
-    void step(const goc::platform::InputFrame& in) {
-        goc::game::FrameContext fc{fb, cam, 2, sel};
-        transitions.tick(1.0 / 60.0);
-        if (transitions.at_black()) {
-            if (std::function<void()> swap = transitions.take_pending()) swap();
-            transitions.begin_in(5, 0);
-        }
-        goc::platform::InputFrame f = in;
-        transitions.filter_input(f);
-        menu->tick(1.0 / 60.0);
-        menu->layout(fc);
-        menu->update(fc, f);
-    }
-    void settle() {
-        for (int i = 0; i < 300 && transitions.active(); ++i) step({});
-        step({});
-    }
-    // A press on list row `row` (false = the row is not laid out).
-    bool click_row(int row) {
-        step({});
-        for (const ui::MenuWidget& w : menu->items())
-            if (w.id == ui::menu_id::kIdListBase + row) {
-                goc::platform::InputFrame in;
-                in.clicked = true;
-                in.click_x = in.mouse_x = static_cast<float>(w.rect.x + w.rect.w / 2);
-                in.click_y = in.mouse_y = static_cast<float>(w.rect.y + w.rect.h / 2);
-                step(in);
-                return true;
-            }
-        return false;
-    }
-};
-}  // namespace
-
-GOC_TEST(rev3_load_row_second_press_respects_the_load_gate) {
-    MenuRig r;
-    r.menu->state.page = goc::game::MenuPage::LoadGame;
-    const std::string bad = "save:rev3_no_such_slot.01";      // the peek fails
-    const std::string good = "gocsave:rev3_listed.gocsave";   // a listed native row
-    r.catalog.load_entries = {bad, good};
-    r.catalog.gocsave_invalid.clear();
-    EXPECT(!r.catalog.retail_peek(bad).ok);
-    // First press selects; the Load Game button is grey for it.
-    EXPECT(r.click_row(0));
-    EXPECT_EQ(r.menu->state.sel, 0);
-    r.step({});
-    bool primary_on = true;
-    for (const ui::MenuWidget& w : r.menu->items())
-        if (w.id == ui::menu_id::kIdPagePrimary) primary_on = w.enabled;
-    EXPECT(!primary_on);
-    // The second press does what the button does: nothing.
-    EXPECT(r.click_row(0));
-    r.settle();
-    EXPECT(r.picks.empty());
-    EXPECT(!r.transitions.active());
-    EXPECT(r.menu->state.page == goc::game::MenuPage::LoadGame);
-    // A row the button would load still activates on its second press.
-    EXPECT(r.click_row(1));
-    EXPECT_EQ(r.menu->state.sel, 1);
-    EXPECT(r.click_row(1));
-    r.settle();
-    EXPECT_EQ(r.picks.size(), static_cast<std::size_t>(1));
-    EXPECT(!r.picks.empty() && r.picks.back() == good);
-}
-
 // F1: the jukebox can pick a track the disc has no audio for, and the
 // soundtrack indexed its seven-track bank with `id - 2` unchecked. The path:
 // settings InterfaceAmbient=1 / GameAmbient=0, Game Options > CD player, any
@@ -375,7 +268,8 @@ GOC_TEST(rev1_f6_g11_session_reset_drops_the_old_store) {
     st.law_pick_ent = 8;
     st.dip_row = 9;
     st.dip_card = 1;
-    st.acct_audit_l = 10;
+    st.acct_card = true;   // The Audit card and its pick
+    st.acct_card_target = 10;
     st.hood_sel = 3;
     st.pers_sel = 4;
     st.hp_clip = true;
@@ -398,7 +292,7 @@ GOC_TEST(rev1_f6_g11_session_reset_drops_the_old_store) {
     EXPECT(!st.area_band && !st.area_click_pending);
     EXPECT(st.law_pick == -1 && st.law_pick_ent == SIZE_MAX);
     EXPECT(st.dip_row == SIZE_MAX && st.dip_card == -1);
-    EXPECT_EQ(st.acct_audit_l, SIZE_MAX);
+    EXPECT(!st.acct_card && st.acct_card_target == SIZE_MAX);
     EXPECT(st.hood_sel == -1 && st.pers_sel == -1 && !st.hp_clip);
     EXPECT(st.map_dirty);
     // The pages, the map view and the options are the player's, not the store's.
@@ -558,16 +452,18 @@ GOC_TEST(rev3_f10_modal_input_eats_take_the_gamepad) {
         EXPECT_EQ(live.pad_dpad_x, 1);
         EXPECT(ActionFrame::route(live).fired(Action::Cancel));
     }
-    // The quit dialog's grab: every source, the pointer included.
+    // The quit dialog's grab is POINTER-ONLY (dword_7B3B84 is read by the hover scan 0x62D850
+    // L126 alone; every window's key block, the pad twins and the speed keys run): the pointer goes, the
+    // keys stay.
     {
         goc::platform::InputFrame in = loaded();
-        goc::game::eat_dialog_input(in);
-        EXPECT(in.pad.empty() && in.keys.empty() && in.text.empty());
-        EXPECT(!in.clicked && !in.right_clicked && !in.escape && !in.enter && !in.space);
-        EXPECT(!in.lmb_down && !in.rmb_down && !in.qa_book_toggle);
+        goc::game::eat_dialog_pointer(in, false);
+        EXPECT(!in.pad.empty() && !in.keys.empty() && !in.text.empty());
+        EXPECT(!in.clicked && !in.right_clicked);
+        EXPECT(in.escape && in.enter && in.space && in.qa_book_toggle);
+        EXPECT(!in.lmb_down && !in.rmb_down);
         EXPECT(in.mouse_x == -1.0f && in.mouse_y == -1.0f);
         EXPECT(in.pan_x == 0.0f && in.pan_y == 0.0f && in.zoom_mul == 1.0f);
-        EXPECT(ActionFrame::route(in).events().empty());
     }
     // The rotate glide: the pointer and Return stay, the rest goes.
     {

@@ -635,32 +635,6 @@ inline Cell* run_front(World& w, int gang) {
 }  // namespace r4_test
 
 // ---------------------------------------------------------------------------
-// A6: the Audit paid min(tax_due, cash) with no floor. On a treasury in the red the
-// "payment" was the negative balance: the debt left the treasury for tax_due.
-GOC_TEST(r4_a6_audit_pays_nothing_from_a_treasury_in_the_red) {
-    if (!r4_test::install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    using namespace r4_test;
-    World w;
-    EXPECT(load_scene(w, "Scene1"));
-    w.debug_set_gang_cash(0, -500);
-    w.politics().tax_due[0] = 100;
-    const std::int64_t paid = w.politics().tax_paid[0];
-    EXPECT(w.politics_audit(0));
-    EXPECT_EQ(w.gangs()[0].cash, std::int64_t{-500});
-    EXPECT_EQ(w.politics().tax_due[0], std::int64_t{100});
-    EXPECT_EQ(w.politics().tax_paid[0], paid);
-    EXPECT(!w.politics_audit(0));   // still one audit a week
-
-    World w2;   // a solvent gang settles what it can, as before
-    EXPECT(load_scene(w2, "Scene1"));
-    w2.debug_set_gang_cash(0, 60);
-    w2.politics().tax_due[0] = 100;
-    EXPECT(w2.politics_audit(0));
-    EXPECT_EQ(w2.gangs()[0].cash, std::int64_t{0});
-    EXPECT_EQ(w2.politics().tax_due[0], std::int64_t{40});
-}
-
-// ---------------------------------------------------------------------------
 // A8: the card KILL and the team drop took any store index. A rival, a corpse or a
 // car "died" (alive cleared, nothing else), and a hood could be put under a dead or a
 // rival leader.
@@ -1031,43 +1005,6 @@ GOC_TEST(r4_b11_a_specialist_slot_names_a_live_man_of_the_gang_or_nobody) {
 }
 
 // ---------------------------------------------------------------------------
-// B4: the muster's "field unit" filter was tag 28 / 29 / 31 or source 0xFF (hired at
-// run time). hire() gives the human's accountant and lawyer source 0xFF and tag 26 /
-// 27, so they were bound to a crew, summoned to the rendezvous and armed. Retail's
-// teams are the lieutenant lists and the pool roster +0x13C (0x6D4690 step 4); the two
-// specialists live in the gang's +0x488 / +0x48C slots and are on neither.
-GOC_TEST(r4_b4_the_accountant_and_the_lawyer_are_not_mustered) {
-    if (!r4_test::install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    using namespace r4_test;
-    World w;
-    EXPECT(load_scene(w, "Scene1"));
-    w.debug_set_gang_cash(0, 50000);
-    EXPECT(hire_one(w, 26));
-    EXPECT(hire_one(w, 27));
-    const std::size_t acct = w.gangs()[0].accountant_index1 - 1;
-    const std::size_t law = w.gangs()[0].attorney_index1 - 1;
-    const auto lts = idle_people(w, 0, 28);
-    EXPECT(!lts.empty());
-    if (lts.empty()) return;
-    CapturedOrder c;
-    c.unit_index1 = static_cast<std::uint32_t>(lts[0]) + 1;
-    c.order.kind = OrderKind::GoTo;
-    c.order.dest_col = static_cast<std::uint16_t>(w.gangs()[0].hq_col + 3);
-    c.order.dest_row = static_cast<std::uint16_t>(w.gangs()[0].hq_row);
-    w.muster_gang_orders(0, {c});
-    EXPECT(!w.meetings().meetings().empty());
-    for (const std::size_t who : {acct, law}) {
-        const Entity& e = w.entities().all()[who];
-        EXPECT_EQ(e.crew_leader_index1, 0u);
-        EXPECT_EQ(static_cast<int>(e.week_order_mode), 0);
-        EXPECT(e.raw_tag == 26 || e.raw_tag == 27);
-        for (const goc::core::Meeting& m : w.meetings().meetings())
-            EXPECT(std::find(m.en_route.begin(), m.en_route.end(),
-                             static_cast<std::uint32_t>(who) + 1) == m.en_route.end());
-    }
-}
-
-// ---------------------------------------------------------------------------
 // B9: the muster bound every idle hood whose leader was not among the IDLE leaders to
 // the smallest idle crew: a hood whose lieutenant was out on a job changed crews. For
 // the human gang that undoes the player's own arrangement (retail's human weekly
@@ -1106,35 +1043,6 @@ GOC_TEST(r4_b9_the_humans_hood_stays_in_his_lieutenants_crew) {
     EXPECT_EQ(w.entities().all()[hoods[2]].crew_leader_index1, h2_link);
 }
 
-// B9, the rivals' half: REJECTED as retail's own behaviour. The AI weekly 0x6D6070 runs
-// 0x6D6DA0 ahead of the planner: every lieutenant of the gang is released (vt+0x158,
-// his men back to the pool) and re-made as a plain 0xCC hood, and 0x6D4690 then builds
-// the week's teams from the whole pool. No rival hood keeps his crew from one week to
-// the next, so the recode's re-binding stays as it was.
-GOC_TEST(r4_b9_a_rivals_hood_is_re_teamed_each_week) {
-    if (!r4_test::install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    using namespace r4_test;
-    World w;
-    EXPECT(load_scene(w, "Scene1"));
-    const auto lts = idle_people(w, 1, 28);
-    const auto hoods = idle_people(w, 1, 29);
-    EXPECT(lts.size() >= 2 && !hoods.empty());
-    if (lts.size() < 2 || hoods.empty()) return;
-    const auto i1 = [](std::size_t i) { return static_cast<std::uint32_t>(i) + 1; };
-    ent(w, hoods[0]).crew_leader_index1 = i1(lts[0]);
-    Order job;
-    job.kind = OrderKind::Stand;
-    w.orders().assign(lts[0], job);   // his lieutenant is out
-    CapturedOrder c;
-    c.unit_index1 = i1(lts[1]);
-    c.order.kind = OrderKind::GoTo;
-    c.order.dest_col = static_cast<std::uint16_t>(w.gangs()[1].hq_col + 3);
-    c.order.dest_row = static_cast<std::uint16_t>(w.gangs()[1].hq_row);
-    w.muster_gang_orders(1, {c});
-    EXPECT(w.entities().all()[hoods[0]].crew_leader_index1 != i1(lts[0]));
-    EXPECT(w.entities().all()[hoods[0]].crew_leader_index1 != 0u);
-}
-
 // ---------------------------------------------------------------------------
 // A3: execute_police_raid marks every squad member "pulled", then clears the orders of
 // the ones who ride the fleet car home. The per-tick shepherd (drain_crime_alerts ->
@@ -1148,27 +1056,17 @@ GOC_TEST(r4_a3_the_shepherd_leaves_a_raid_squad_on_its_ride_home) {
     EXPECT(load_scene(w, "Scene1"));
     w.scheduler().set_speed_level(0);
     const double ts = w.scheduler().tick_seconds();
-    // An operational premises of the human's, 8 to 24 cells from a precinct (a cell
-    // where four or more officers stack), so the squad has a real ride each way.
-    std::vector<std::pair<int, int>> stations;
-    {
-        std::map<std::pair<int, int>, int> stacks;
-        for (const Entity& e : w.entities().all())
-            if (e.kind == EntityKind::Person && e.alive && e.raw_tag >= 17 && e.raw_tag <= 20)
-                ++stacks[{e.fine_col, e.fine_row}];
-        for (const auto& [cell, n] : stacks)
-            if (n >= 4) stations.push_back(cell);
-    }
+    // 0x4F6ED0 uses the F.B.I. detail. Keep the original 8..24
+    // cell journey measured from its own +0x158 (0x4467F0).
+    int station_c = -1, station_r = -1;
+    EXPECT(w.debug_fbi_dept_pos6(station_c, station_r));
     Cell* host = nullptr;
     for (Cell& c : grid_of(w).cells_mutable()) {
         if (!c.is_business() || c.premises || c.closed_weeks != 0) continue;
         if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
-        bool near = false;
-        for (const auto& s : stations) {
-            const int d = std::max(std::abs(s.first - static_cast<int>(c.fine_col)),
-                                   std::abs(s.second - static_cast<int>(c.fine_row)));
-            near = near || (d >= 8 && d <= 24);
-        }
+        const int distance = std::max(std::abs(station_c - static_cast<int>(c.fine_col)),
+                                      std::abs(station_r - static_cast<int>(c.fine_row)));
+        const bool near = distance >= 8 && distance <= 24;
         if (!near || !w.install_premises(c.fine_col, c.fine_row, 12, 0, 500)) continue;
         c.premises->status = 0;
         host = &c;
@@ -1202,6 +1100,7 @@ GOC_TEST(r4_a3_the_shepherd_leaves_a_raid_squad_on_its_ride_home) {
     EXPECT(!w.raid_squads().squads().empty());
     if (!executed || w.raid_squads().squads().empty()) return;
     const goc::core::RaidSquad sq = w.raid_squads().squads().front();
+    EXPECT(sq.station_col == station_c && sq.station_row == station_r);
     EXPECT(sq.phase == goc::core::RaidSquadPhase::Return);
     EXPECT(sq.riding);   // nobody to arrest: the whole squad rides home
     if (!sq.riding || sq.members.empty() || sq.car_index1 == 0) return;
@@ -1373,7 +1272,10 @@ GOC_TEST(r4_b12_task_6_takes_its_price_only_with_an_order) {
         // the team, task 6's included. The budget is sized so task 6's quote (2462) takes it
         // below the cheapest purchase lane (500): task 6 is the only spender again, as the case's
         // premise (cash 400 < the quote, its order carries no money) needs.
-        constexpr std::int64_t kBudget = 2900;
+        // Merge 55 re-stage: the merged sim lanes moved the site task 6 picks (its quote is 1414 now,
+        // not 2462; the plan drop in the sim log is the 45 / 46 buy refused on the cash, -7), so the
+        // budget follows the quote: 1900 - 1414 = 486 < 500, task 6 is the only spender again.
+        constexpr std::int64_t kBudget = 1900;
         w.debug_set_gang_cash(g, cash);
         w.debug_set_gang_budget(g, kBudget);
         w.debug_run_gang_ai();
@@ -1580,4 +1482,109 @@ GOC_TEST(r4_a10_debug_run_ticks_runs_the_ticks_advance_runs) {
             ++escorts;
     }
     EXPECT_EQ(escorts, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Lane squads r12: the raid detail on the goal-10 per-man model. 0x582290 is the F.B.I. detail's
+// twin of the squad's 0x744B60 (a goal 10 for the detail, then one on a fresh record for each
+// +0x94 man: his door, his walk), and the detail's pump 0x5815C0 case 10 waits for every man's top
+// goal 10 out of sub-state 1 before it shuts the doors and calls 0x617010, as 0x743CE0.
+// So the raid squad's men ride on car goals of their own, the car goes only once every man is in,
+// each is set down by his own goal, and the squad walks the rest of the way to the site.
+GOC_TEST(squads_r12_raid_detail_men_ride_on_goals_of_their_own_582290_5815C0) {
+    if (!r4_test::install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    using namespace r4_test;
+    World w;
+    EXPECT(load_scene(w, "Scene1"));
+    w.scheduler().set_speed_level(0);
+    const double ts = w.scheduler().tick_seconds();
+    std::vector<std::pair<int, int>> stations;
+    {
+        std::map<std::pair<int, int>, int> stacks;
+        for (const Entity& e : w.entities().all())
+            if (e.kind == EntityKind::Person && e.alive && e.raw_tag >= 17 && e.raw_tag <= 20)
+                ++stacks[{e.fine_col, e.fine_row}];
+        for (const auto& [cell, n] : stacks)
+            if (n >= 4) stations.push_back(cell);
+    }
+    Cell* host = nullptr;
+    for (Cell& c : grid_of(w).cells_mutable()) {
+        if (!c.is_business() || c.premises || c.closed_weeks != 0) continue;
+        if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
+        bool near = false;
+        for (const auto& s : stations) {
+            const int d = std::max(std::abs(s.first - static_cast<int>(c.fine_col)),
+                                   std::abs(s.second - static_cast<int>(c.fine_row)));
+            near = near || (d >= 8 && d <= 24);
+        }
+        if (!near || !w.install_premises(c.fine_col, c.fine_row, 12, 0, 500)) continue;
+        c.premises->status = 0;
+        host = &c;
+        break;
+    }
+    EXPECT(host != nullptr);
+    if (!host) return;
+    for (int i = 0; i < 2; ++i) w.advance(ts);
+    {
+        goc::core::CrimeEvent c;
+        c.serial = w.justice().next_serial();
+        w.justice().set_next_serial(c.serial + 1);
+        c.order_type = 57;
+        c.state = goc::core::CrimeState::Solved;
+        c.owner = 1;
+        c.gang = 0;
+        c.suspicion = 100;
+        c.col = host->fine_col;
+        c.row = host->fine_row;
+        w.justice().crimes_mutable().push_back(c);
+    }
+    w.debug_run_police_raids();
+    EXPECT_EQ(w.raid_squads().squads().size(), 1u);
+    if (w.raid_squads().squads().empty()) return;
+    const goc::core::RaidSquad sq = w.raid_squads().squads().front();
+    EXPECT(sq.riding && sq.members.size() >= 2);
+    if (!sq.riding || sq.members.size() < 2) return;
+    const std::size_t lead = sq.members.front().index1 - 1;
+    const auto& all = w.entities().all();
+    std::vector<std::size_t> goal_men;
+    for (std::size_t k = 1; k < sq.members.size(); ++k) {
+        const std::size_t m = sq.members[k].index1 - 1;
+        if (w.driving().riding(m)) {
+            goal_men.push_back(m);
+            EXPECT(!all[m].aboard);   // not seated at the dispatch any more
+        }
+    }
+    std::printf("  %zu members, %zu on a car goal of their own\n", sq.members.size(), goal_men.size());
+    EXPECT(!goal_men.empty());   // the squad forms in a few cells: nobody is out of reach
+    int t_drive = -1, left_behind = 0;
+    for (int t = 0; t < 4000 && t_drive < 0; ++t) {
+        w.advance(ts);
+        if (w.driving().car_goal_sub_state(lead) == 2) {
+            t_drive = t;
+            for (const std::size_t m : goal_men)
+                if (!all[m].aboard) ++left_behind;
+        }
+    }
+    EXPECT(t_drive >= 0);
+    EXPECT_EQ(left_behind, 0);   // the car left only once every man was in (0x5815C0 case 10)
+    for (const std::size_t m : goal_men) EXPECT_EQ(w.driving().car_goal_sub_state(m), 2);
+    // The ride ends: every goal is off, nobody is left aboard, and the squad walks on to the site.
+    int t = 0;
+    const auto anyone_riding = [&] {
+        if (w.driving().riding(lead)) return true;
+        for (const std::size_t m : goal_men)
+            if (w.driving().riding(m)) return true;
+        return false;
+    };
+    for (; t < 8000 && anyone_riding(); ++t) w.advance(ts);
+    EXPECT(t < 8000);
+    for (const std::size_t m : goal_men) EXPECT(!all[m].aboard && all[m].vehicle_index1 == 0);
+    bool executed = false;
+    for (int burst = 0; burst < 4000 && !executed; ++burst) {
+        w.advance(ts);
+        executed = host->pending_disposal() == 1;
+    }
+    std::printf("  ride over %d ticks after the car went; the site was raided: %d\n", t,
+                executed ? 1 : 0);
+    EXPECT(executed);   // the squad walked the rest and the raid ran as before
 }

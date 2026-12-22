@@ -1,6 +1,8 @@
 #include "game/session_tick.h"
 
+#include <algorithm>
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -17,6 +19,7 @@
 #include "game/sim_commands.h"
 #include "game/sound_director.h"
 #include "game/ui/book/book_state.h"
+#include "game/ui/book/diplomacy_page.h"
 #include "game/ui/book/saveload_page.h"
 #include "game/ui/msg_reader.h"
 #include "game/ui/street_overlays.h"
@@ -29,9 +32,56 @@ namespace goc::game {
 
 using core::sanitize_save_stem;
 
+// Reverses the presentation choice of 2026-12-04.
+// Return to the normal draw / present / input loop between whole ticks.
+// The tick schedule is still 0x729DD0: one 400 ms wall window,
+// including the idle tail after the week latch, then one Sleep(5).
+void FastWindow::step(core::World& world, double dt, core::FrameClock& clock) {
+    using core::Scheduler;
+    constexpr double slice = 0.031;   // leave ~2 ms for drawing and input
+    double now = clock.now();
+    if (end_ >= 0.0 && now >= end_) {
+        next_ = end_ + Scheduler::kRetailFastSleepSeconds;
+        end_ = -1.0;
+    }
+    clock.resume_burst = end_ >= 0.0;
+    if (world.scheduler().paused() ||
+        (!clock.resume_burst && !world.scheduler().fast_path_ready())) {
+        *this = {};
+        world.advance(dt, &clock);
+        return;
+    }
+    if (!clock.resume_burst) {
+        if (now < next_) {
+            clock.sleep_until(next_);
+            now = clock.now();
+        }
+        end_ = now + Scheduler::kRetailFastWindowSeconds;
+        idle_ = false;
+    }
+    clock.window_seconds = std::min(slice, end_ - now);
+    if (idle_) {
+        // 0x663EF0 L124: no next-week work during the rest of this window.
+        clock.sleep_until(now + clock.window_seconds);
+    } else {
+        const auto week = world.week();
+        world.advance(dt, &clock);
+        idle_ = world.week() != week;
+    }
+    // A long final tick can overrun the window. Count the gap from its end.
+    now = clock.now();
+    if (now >= end_) {
+        next_ = now + Scheduler::kRetailFastSleepSeconds;
+        end_ = -1.0;
+    }
+}
+
 // (the bodies moved verbatim from the frame driver; the locals
 // alias the shell's objects under run()'s historical names.)
-std::uint32_t SessionTick::step(double dt, double& perf_sim, bool fast_path) {
+std::uint32_t SessionTick::step(double dt, double& perf_sim, bool fast_path,
+                                const present::Camera* cam,
+                                const present::Framebuffer* fb,
+                                std::function<void()> before_tick) {
     const core::World& world = app_.world;
     core::World& sim_world = app_.sim_world;
     const std::uint32_t week_before = world.week();
@@ -43,21 +93,34 @@ std::uint32_t SessionTick::step(double dt, double& perf_sim, bool fast_path) {
     // the session at the outcome (0x72C570): no tick follows it.
     if (world.outcome() != core::Outcome::None) return week_before;
     const auto sim_t0 = std::chrono::steady_clock::now();
-    // Frame driver: the one owner-side sim step. At speed 10
-    // the World bursts ticks for Scheduler::kFastPathWindowSeconds of this
-    // frame (retail's 400 ms busy window of 0x729DD0, mapped onto the
-    // single-threaded frame: the sim takes the window, then the frame draws
-    // and presents); the clock is read only on that path.
+    // The paced pass and the per-tick speed keys,
+    // sound and telegram inserts use the same clock at every speed.
     if (fast_path) {
-        core::FastPathClock clock;
-        clock.now = [] {
-            return std::chrono::duration<double>(
-                       std::chrono::steady_clock::now().time_since_epoch())
+        using Clock = std::chrono::steady_clock;
+        const auto now_s = [] {
+            return std::chrono::duration<double>(Clock::now().time_since_epoch())
                 .count();
         };
-        clock.window_seconds = core::Scheduler::kFastPathWindowSeconds;
-        sim_world.advance(dt, &clock);
+        wall_clock_frame_ = true;
+        core::FrameClock clock;
+        clock.now = now_s;
+        clock.sleep_until = [now_s](double until) {
+            const double d = until - now_s();
+            if (d > 0.0)
+                std::this_thread::sleep_for(std::chrono::duration<double>(d));
+        };
+        if (cam != nullptr && fb != nullptr)
+            clock.after_tick = [this, cam, fb] {
+                sound_feed(*cam, *fb, 0.0);
+                telegram_feed();
+            };
+        else
+            clock.after_tick = [this] { telegram_feed(); };
+        clock.before_tick = std::move(before_tick);
+        fast_window_.step(sim_world, dt, clock);
     } else {
+        fast_window_ = {};
+        wall_clock_frame_ = false;
         sim_world.advance(dt);
     }
     perf_sim += std::chrono::duration<double>(
@@ -90,6 +153,11 @@ void SessionTick::rollover(std::uint32_t week_before) {
         // management ctor 0x5FC8F0 at every entry, whose 0x594EA0 zeroes the
         // section sub-pages (+0x3B90..): no carry-over between papers.
         clip.news_sub = {};
+        clip.pers_tab = 0;   // 0x5FC8F0 L67 on the week's re-created panel
+        clip.pers_card_tab = -1;   // GU27: and +14084 := 1 (L75): the rebuild fills
+        clip.pers_dirty = true;
+        // 0x5FD8A0 L85 -> 0x751230, the week's book build refills the snitch tabs.
+        ui::book::snitch_fill_tabs(clip, world);
         // No autosave here. Retail's weekly save is the management screen's exit
         // (0x5E4500 state 4-6: the Begin YES 0x5EE440 and the Ctrl+Q quit, both ahead of the
         // leave), so it is written at Begin / on the quit chord (write_weekly_autosave, called
@@ -125,6 +193,7 @@ void SessionTick::rollover(std::uint32_t week_before) {
                 week_end.week = r.week;
                 week_end.t = 0.0;
                 week_end.ok = false;
+                week_end.ret_fired = false;
             }
         }
     }
@@ -171,6 +240,15 @@ void SessionTick::sound_feed(const present::Camera& cam,
     const core::World& world = app_.world;
     core::World& sim_world = app_.sim_world;
     SoundDirector& snd = snd_;
+    if (wall_clock_frame_) {
+        // The drains run per tick; the sound service's dt is the wall time
+        // since the previous drain.
+        const double t = std::chrono::duration<double>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+        dt = last_drain_ >= 0.0 ? t - last_drain_ : dt;
+        last_drain_ = t;
+    }
     SoundListener lis;
     lis.x = cam.x();
     lis.y = cam.y();
@@ -182,6 +260,14 @@ void SessionTick::sound_feed(const present::Camera& cam,
     lis.paused = world.scheduler().paused();
     // The week-complete latch (+0x16E8) holds the street's sound (0x709380).
     lis.hold = week_end_.active;
+    // The Rooftop / City Plan frame's listener (0x754E30, 0x4EC770
+    // -> 0x6A6D60, whose a4 zoom flag is 0).
+    if (map_listener_) {
+        lis.x = map_fx_;
+        lis.y = map_fy_;
+        lis.zoom = 1.0f;
+        lis.map_view = true;
+    }
     // Frame driver: SoundEventService::update drains the order
     // system's audio-feedback + exchange feeds (World&).
     // No music follows combat (jukebox +3 / +4 are
@@ -209,12 +295,21 @@ void SessionTick::telegram_feed() {
     // World::run_telegram_builders. The retail body template
     // "%s: %s\n%s: %s\n%s: %s" = From / Location / Message;
     // the title slot carries the Message line (toast text).
-    for (const core::Telegram& t : cmd.take_telegrams())
+    // GAPBOOK: the weekly purge 0x482450 (rollover 0x65FA00 step 9) first; a record the
+    // purge deleted with its list (id <= the mark) never reaches the reader.
+    if (cmd.telegram_purges() != msg_reader.purges_seen) {
+        msg_reader.weekly_purge();
+        msg_reader.purges_seen = cmd.telegram_purges();
+    }
+    const std::uint32_t purge_mark = cmd.telegram_purge_mark();
+    for (const core::Telegram& t : cmd.take_telegrams()) {
+        if (t.id <= purge_mark) continue;
         msg_reader.enqueue(t.type, t.message,
-                      "From: " + t.from + "\nLocation: " +
-                          t.location + "\nMessage: " +
-                          t.message,
-                      t.cell_c, t.cell_r, false, t.id);
+                           "From: " + t.from + "\nLocation: " + t.location +
+                               "\nMessage: " + t.message,
+                           t.cell_c, t.cell_r, false, t.id, t.pos_c, t.pos_r, t.sub_x,
+                           t.sub_y);
+    }
     // The records the feed's insert removed
     // (a far duplicate replaced, a 10-per-category eviction) leave
     // the reader too. Drained AFTER the adds: a record inserted

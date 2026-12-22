@@ -16,40 +16,26 @@ namespace goc::game::ui::book {
 using assets::Rgba;
 
 std::string ObjectivesPage::briefing() const {
-    const core::VictoryInfo& vic = bx_.app.world.victory();
     // The briefing tail is the session description city[8630] only (Session::load_scene:
     // the manifest text of a scenario, the section-25 string of a tutorial / loaded save, none for
     // a New City) - no manifest fallback, no invented text (0x704E30).
     const std::optional<std::string>& desc = bx_.app.world.description();
+    // Verbatim, "XXX" included - 0x704E30 appends the stored text with no
+    // search, replace or excision (the substitution / excision is retired).
     std::string brief = desc ? *desc : std::string();
-    // Retail data ships the authored placeholder "XXX" where a
-    // victory target belongs ("...control XXX blocks.", Tutorial1/2 §25)
-    // and never substitutes it. Fix at DISPLAY time — the data stays
-    // retail-authentic on disk. Adjudicated against the authored blocks:
-    // every tutorial/scene .dat is type 0 with target_blocks 0 (probe over
-    // all §25 blocks), and a type-0 game has NO territory win (§3.3/§3.7 —
-    // elimination only), so when no real target exists the dead
-    // "..., or ... control XXX blocks" clause is excised instead of printing
-    // a number the engine would never score.
-    if (vic.target_blocks > 0) {
-        const std::string tgt = std::to_string(vic.target_blocks);
-        for (std::size_t xp = brief.find("XXX"); xp != std::string::npos;
-             xp = brief.find("XXX", xp + tgt.size()))
-            brief.replace(xp, 3, tgt);
-    } else {
-        static const std::string kDeadClause =
-            ", or be the first Gang Leader to control XXX blocks";
-        const std::size_t dp = brief.find(kDeadClause);
-        if (dp != std::string::npos) brief.erase(dp, kDeadClause.size());
-    }
     return brief;
 }
 
 void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
                              int max_y) const {
+    content(p.ps, &p, x0, y0, wrap_w, max_y);
+}
+
+int ObjectivesPage::content(const PageSpace& ps, const BookPaint* paint, int x0, int y0,
+                            int wrap_w, int max_y) const {
     const core::World& world = bx_.app.world;
     const auto& ui_font = bx_.app.assets.ui_font;
-    const PageSpace& ps = p.ps;
+
     // The strings carry no colour code before the standings: all
     // default ink, and no "OBJECTIVES" caption (no such string in the exe).
     const Rgba kInk = bx_.inks.ink;
@@ -65,7 +51,7 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
             const std::string trial = line.empty() ? word : line + " " + word;
             if (ui_font->text_width(trial, ps.ts) > ps.W(wrap_w) &&
                 !line.empty()) {
-                if (oy <= max_y) p.text(x0, oy, line, ink);
+                if (paint && oy <= max_y) paint->text(x0, oy, line, ink);
                 oy += 13;
                 line = word;
             } else {
@@ -73,7 +59,7 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
             }
         }
         if (!line.empty()) {
-            if (oy <= max_y) p.text(x0, oy, line, ink);
+            if (paint && oy <= max_y) paint->text(x0, oy, line, ink);
             oy += 13;
         }
         oy += 5;
@@ -117,8 +103,21 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
     }
     // Standings: value per gang by type; eliminated gangs skipped ((flags &
     // 0x38000000) == 0x10000000 in the original = the recode's !active).
-    // The power rating is the graphs' percent series (0x440390:
-    // the 0x6608E0 share), printed `%i%%`; the money formula was not it.
+    // 0x704E30 prints `this[3884 / 3924 / 3964 + 8g + frames - 1]` of the
+    // HUD object, which 0x440390 (run again by 0x5FD8A0 whenever the book opens)
+    // fills from the stats ring: type 0 / 3 the 0x440390 power share (the remainder
+    // walk makes the four sum to 100), type 1 field 1 (territory), type 2 field 0 (the wealth
+    // rating). All of them are the NEWEST ring frame (index stats[200] - 1): the setup sample
+    // (0x654C50 @0x6565C3 / 0x450F80 @0x456AE3) before the first rollover, the rollover's
+    // 0x43B370 sample after. Never the live treasury, claims or 0x6608E0 share. A frame is a
+    // history entry with a series (gang_power non-empty, the Graphs page's test).
+    // (No frame at all only on a pre-1.3 GOCS save made before its first rollover: 0.)
+    const core::WeekStat* frame = nullptr;
+    for (auto it = world.history().rbegin(); it != world.history().rend(); ++it)
+        if (!it->gang_power.empty()) {
+            frame = &*it;
+            break;
+        }
     struct Standing {
         std::size_t g;
         long long v;
@@ -127,24 +126,14 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
     for (std::size_t g = 0; g < world.gangs().size(); ++g) {
         if (!world.gangs()[g].active) continue;
         long long v = 0;
-        if (vic.type == 1) {
-            v = world.grid() ? world.grid()->claimed_blocks(static_cast<int>(g))
-                             : 0;
-        } else if (vic.type == 2) {
-            // (lane PAY1): 0x704E30 case 2 prints this[3924 + 8g +
-            // frames - 1], which 0x440390 copies from the stats ring's field 0
-            // = 0x6DD2A0 (0x43B370): the wealth rating the win checks, as of the last
-            // rollover (World::history's last sample, push_week_stat). It was the live
-            // treasury. CHOICE: before the first rollover (no frame; retail would read
-            // the slot below the column) the live rating stands in.
-            v = world.gang_wealth_rating(g);
-            for (auto it = world.history().rbegin(); it != world.history().rend(); ++it)
-                if (g < it->gang_assets.size()) {
-                    v = it->gang_assets[g];
-                    break;
-                }
-        } else {
-            v = world.power_share(g);
+        if (frame) {
+            if (vic.type == 1) {
+                if (g < frame->gang_territory.size()) v = frame->gang_territory[g];
+            } else if (vic.type == 2) {
+                if (g < frame->gang_assets.size()) v = frame->gang_assets[g];
+            } else {
+                if (g < frame->gang_power.size()) v = frame->gang_power[g];
+            }
         }
         rows.push_back({g, v});
     }
@@ -170,14 +159,14 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
             name = first + " \"" + nick + "\" " + sur;
         const Rgba ink =
             pal ? (*pal)[present::kGangTextPalIndex[gd.colour_index & 3]] : kInk;
-        p.text(x0, oy, name, ink);
-        if (ui_font) {
+        if (paint) paint->text(x0, oy, name, ink);
+        if (paint && ui_font) {
             const int tab = ps.hi ? static_cast<int>(224 * ps.s) : ps.W(224);
             const std::string val = ": " + std::to_string(r.v) +
                                     (vic.type == 0 || vic.type == 3 ? "%" : "");
-            ui_font->draw(p.out,
+            ui_font->draw(paint->out,
                           ps.X(x0) + std::max(ui_font->text_width(name, ps.ts), tab),
-                          ps.Y(oy) + p.text_dy(), val, ink, ps.ts);
+                          ps.Y(oy) + paint->text_dy(), val, ink, ps.ts);
         }
         oy += 15;
     }
@@ -199,6 +188,7 @@ void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
         }
         if (!seg.empty()) para(seg, kTailInk);
     }
+    return oy - y0;
 }
 
 }  // namespace goc::game::ui::book

@@ -151,12 +151,13 @@ GOC_TEST(rev3_r6_g9_roster_tabs_are_live_only_where_drawn) {
     // Where the strip is drawn the tabs are there, one per row, and select.
     book::set_pages(r.st, r.confirm, ui::BookLeft::Gang, ui::BookRight::Map);
     r.st.roster_sel = 0;
-    EXPECT_EQ(tabs(), static_cast<int>(r.st.roster.size()));
+    // All eight tabs are laid out (0x62A940 n = 8), occupied or not.
+    EXPECT_EQ(tabs(), 8);
     r.screen->click(s.fc, tab_x, tab_y(2));
     EXPECT_EQ(r.st.roster_sel, 2);
     book::ResourcesPage::enter_weapons(r.st, r.confirm);
     EXPECT(r.st.left_mode == ui::BookLeft::Resources);
-    EXPECT_EQ(tabs(), static_cast<int>(r.st.roster.size()));
+    EXPECT_EQ(tabs(), 8);
     r.screen->click(s.fc, tab_x, tab_y(1));
     EXPECT_EQ(r.st.roster_sel, 1);
 }
@@ -646,16 +647,15 @@ GOC_TEST(rev3_r6_leaving_the_book_shuts_the_clipboard) {
         book::clipboard_open(r.bx());
         return r.st.cb.open && r.st.cb.focus;
     };
-    // The fold-corner close of the gang / map spread.
+    // Re-pin: the gang / map spread has no fold-corner close any more (the curls are
+    // Help and "Hit the streets!"); the Esc path below is the leave.
     EXPECT(open_clipboard());
-    EXPECT(press(r.screen->chrome.tail(), ps, book::kCurlId));
-    EXPECT(!r.st.open);
-    EXPECT(!r.st.cb.open && !r.st.cb.focus);
-    // Esc on the bare book (outside planning).
-    EXPECT(open_clipboard());
-    EXPECT(!r.world.planning());
-    EXPECT(r.screen->cancel(goc::game::ModalLayer::Book));
-    EXPECT(!r.st.open);
+    EXPECT(!press(r.screen->chrome.curls(), ps, book::kCurlId));
+    EXPECT(r.st.open);
+    EXPECT(r.st.cb.open && r.st.cb.focus);
+    // (the Esc close of the bare book is gone - byte 8FCC11 has no reader on layer 1.)
+    r.st.open = false;
+    book::clipboard_close(r.bx());
     EXPECT(!r.st.cb.open && !r.st.cb.focus);
     // The book up again: the section keys work from the first frame.
     r.st.open = true;
@@ -670,7 +670,7 @@ GOC_TEST(rev3_r6_leaving_the_book_shuts_the_clipboard) {
     // stays (it lies over the accountant page too).
     EXPECT(open_clipboard());
     book::set_pages(r.st, r.confirm, ui::BookLeft::Accountant, ui::BookRight::Map);
-    EXPECT(press(r.screen->chrome.tail(), ps, book::kCurlId));
-    EXPECT(r.st.open && r.st.left_mode == ui::BookLeft::Gang);
+    EXPECT(!press(r.screen->chrome.curls(), ps, book::kCurlId));   // No return curl
+    EXPECT(r.st.open && r.st.left_mode == ui::BookLeft::Accountant);
     EXPECT(r.st.cb.open);
 }

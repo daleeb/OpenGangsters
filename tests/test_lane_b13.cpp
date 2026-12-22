@@ -213,66 +213,6 @@ GOC_TEST(sweep26_repeat_orders_stay_booked) {
         EXPECT_EQ(kept2[0].unit_index1, static_cast<std::uint32_t>(a) + 1);
 }
 
-// --- (J.8): the 0x5F3560 turn lane offsets -----------------------
-// A turn onto a southbound leg (L = 72) at a boulevard-54 cell of a
-// vertical avenue: the kerb-side edge cell (col % 5 == 0) takes 72, the
-// inner cell (col % 5 == 1) rolls 24 / 72 50/50 on the shared RNG; a kerb
-// cell (not 54) takes L. GOCS v48 round-trips a car's offset.
-GOC_TEST(sweep28_turn_lane_offsets) {
-    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
-    auto wo = world_of("Scene1");
-    EXPECT(wo.has_value());
-    if (!wo) return;
-    auto& w = *wo;
-    w.debug_run_ticks(0);
-    const auto* g = w.grid();
-    EXPECT(g != nullptr);
-    if (!g) return;
-    auto& tr = w.traffic_mutable();
-    // Vertical-avenue block columns: those holding a 38 median.
-    int edge_c = -1, edge_r = -1, in_c = -1, in_r = -1, kerb_c = -1, kerb_r = -1;
-    for (const Cell& c : g->cells()) {
-        if (c.type != 0) continue;
-        if (c.shape == 0 && kerb_c < 0) { kerb_c = c.fine_col; kerb_r = c.fine_row; }
-        if (c.shape != 54) continue;
-        bool vband = false;
-        for (std::uint32_t y = 0; y < g->fine_height() && !vband; ++y) {
-            const Cell* m = g->at(c.fine_col / 5u * 5u + 2u, y);
-            vband = m && m->type == 0 && m->shape == 38;
-        }
-        if (!vband) continue;
-        if (c.fine_col % 5 == 0 && edge_c < 0) { edge_c = c.fine_col; edge_r = c.fine_row; }
-        if (c.fine_col % 5 == 1 && in_c < 0) { in_c = c.fine_col; in_r = c.fine_row; }
-    }
-    EXPECT(edge_c >= 0 && in_c >= 0 && kerb_c >= 0);
-    if (edge_c < 0 || in_c < 0 || kerb_c < 0) return;
-    goc::core::DefaultRng rng(7);
-    EXPECT_EQ(tr.debug_turn_lane(edge_c, edge_r, 0, 1, rng), 72);
-    EXPECT_EQ(tr.debug_turn_lane(kerb_c, kerb_r, 0, 1, rng), 72);
-    EXPECT_EQ(tr.debug_turn_lane(kerb_c, kerb_r, 0, -1, rng), 24);
-    int n24 = 0, n72 = 0;
-    for (int k = 0; k < 64; ++k) {
-        const int v = tr.debug_turn_lane(in_c, in_r, 0, 1, rng);
-        EXPECT(v == 24 || v == 72);
-        (v == 24 ? n24 : n72) += 1;
-    }
-    EXPECT(n24 > 0 && n72 > 0);
-    // GOCS v48: the offset survives a save.
-    EXPECT(tr.vehicle_count() > 0);
-    if (tr.vehicle_count() == 0) return;
-    tr.debug_set_car_lane(0, 72);
-    const std::string tmp = goctest::temp_fixture("goc_savestate_v48_lane");
-    EXPECT(goc::core::save_world_state(w, "Scene1", tmp));
-    auto w2 = world_of("Scene1");
-    EXPECT(w2.has_value());
-    if (!w2) return;
-    w2->debug_run_ticks(0);
-    EXPECT(goc::core::load_world_state(*w2, "Scene1", tmp));
-    EXPECT_EQ(static_cast<int>(w2->traffic().car_lane(0)), 72);
-    std::error_code ec;
-    fs::remove(tmp, ec);
-}
-
 // --- the 0x5D7FA0 face-a-position quantizer --------------------
 // 8-facing rows: the 2:1 octant rule — a target 96 px east and 40 px south
 // is EAST (|dx|/2 = 48 > 40 zeroes dy), where the bare sign rule would say

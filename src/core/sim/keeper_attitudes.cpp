@@ -39,8 +39,12 @@ std::uint8_t keeper_crime_baseline(const CityGrid& grid, const Cell& c, int g, s
 }
 
 void priest_opinion_spread(const Entity& priest, CityGrid& grid) {
-    const int ax = priest.anchor_col;   // movsx word [esi+70h]
-    const int ay = priest.anchor_row;   // movsx word [esi+72h]
+    // movsx word [esi+70h] / [esi+72h]
+    opinion_spread(priest.anchor_col, priest.anchor_row, priest.attitude_hostility, grid);
+}
+
+void opinion_spread(int ax, int ay, const std::array<std::uint8_t, 4>& hostility,
+                    CityGrid& grid) {
     const int w = static_cast<int>(grid.fine_width());
     const int h = static_cast<int>(grid.fine_height());
     for (int dx = -50; dx <= 50; ++dx) {
@@ -54,7 +58,7 @@ void priest_opinion_spread(const Entity& priest, CityGrid& grid) {
             if (type <= 0 || type >= 11) continue;
             if (!is_own_master(*c) || !keeper_is_class15(*c)) continue;
             for (std::size_t g = 0; g < 4; ++g) {
-                const int d = (static_cast<int>(priest.attitude_hostility[g]) -
+                const int d = (static_cast<int>(hostility[g]) -
                                static_cast<int>(c->occ_hostility[g])) / 10;
                 add_saturating(c->occ_hostility[g], d);
             }

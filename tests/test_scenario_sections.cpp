@@ -379,8 +379,10 @@ GOC_TEST(scensec_scene1_traffic_stock_in_world) {
     }
     EXPECT_EQ(el, 64u);       // the el-train fleet
     EXPECT_EQ(train, 1u);     // the street train master
-    EXPECT_EQ(civ, 80u);      // the tag-12 vans
-    EXPECT_EQ(cars, 70u);     // typed cars (adopted by road traffic)
+    // 0x450F80 trims 80 vans + 70 cars to T = 111 (21 vans, 18 cars
+    // dropped from the list heads); the parse itself still holds 80 / 70.
+    EXPECT_EQ(civ, 59u);      // the tag-12 vans
+    EXPECT_EQ(cars, 52u);     // typed cars (adopted by road traffic)
 
     // Map-coupled extras mirrored onto the grid.
     EXPECT_EQ(w.grid()->street_names_vertical().size(), 41u);

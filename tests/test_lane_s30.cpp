@@ -83,9 +83,11 @@ GOC_TEST(s30_donate_without_an_amount_pays_the_corner_lot_quote) {
     if (!w) return;
     auto& all = w->entities_mutable().all_mutable();
     std::size_t thug = SIZE_MAX;
+    // merge 63 re-stage: 0x4C5D70 books Buy / Donate on the buyer's team link
     for (std::size_t i = 0; i < all.size() && thug == SIZE_MAX; ++i)
         if (all[i].kind == EntityKind::Person && all[i].alive && all[i].raw_tag == 29 &&
-            all[i].gang >= 0 && all[i].gang <= 3)
+            all[i].gang >= 0 && all[i].gang <= 3 &&
+            w->orders().own_team_link(static_cast<std::uint32_t>(i) + 1) != 0)
             thug = i;
     EXPECT(thug != SIZE_MAX);
     if (thug == SIZE_MAX) return;
@@ -105,6 +107,7 @@ GOC_TEST(s30_donate_without_an_amount_pays_the_corner_lot_quote) {
     const int lv0 = dest->land_value;   // the settle's goodwill adds 16 afterwards
     goc::core::Order d;
     d.kind = goc::core::OrderKind::DeliverMoney;
+    d.flags = goc::core::kOrderReport;   // 0x48F860 L83 0x20 (0x4C5D70)
     d.dest_col = dest->fine_col;
     d.dest_row = dest->fine_row;
     d.money = 0;

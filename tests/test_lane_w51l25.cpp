@@ -287,7 +287,7 @@ GOC_TEST(w51l25_held_list_round_trips_the_save) {
     auto& all = l25_people(*w);
     all[st.men[7]].held_list = true;
     all[st.men[8]].held_list = true;
-    const std::string tmp = (fs::temp_directory_path() / "w51l25_held.goc").string();
+    const std::string tmp = goctest::temp_fixture("w51l25_held");
     EXPECT(goc::core::save_world_state(*w, "Scene1", tmp));
     auto fresh = l25_scene("Scene1");
     EXPECT(fresh.has_value());

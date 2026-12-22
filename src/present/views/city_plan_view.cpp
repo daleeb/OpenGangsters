@@ -13,7 +13,8 @@
 //    disputed). The view-request grids 4 / 2 / 1+mode 7 / 1 (the
 //    job card's selection, site mask, protection ramp and eligibility;)
 //    light a block when any of its 25 cells is set, with the
-//    bit-1 co-gate on 2 and every layer arm; 0x1000 has no recode source.
+//    bit-1 co-gate on 2 and every layer arm. Employ Police supplies 0x1000
+//    (0x4EE5B0, no bit-1 gate, as 0x756FE0).
 //  * the 0x40 event icons (0x4EE5B0 @0x4EFB84-0x4EFC3C):
 //    for every in-map block the 25 slots block+0..+0x60 (column-major) are
 //    walked, each cell's vt+0x28 event byte (0x61F7E0, Cell::event_flags)
@@ -298,10 +299,12 @@ void CityPlanView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             // bit 4, the selection -> 0xBC (overrides bit 8).
             if ((f.layers & kLayerSelection) && on(f.sel))
                 tint = RooftopView::kTintSelection;
-            // bit 2, the site mask -> 0xB7, bit-1 gated. (
-            // 0x1000 -> 0xD6 has no recode source.)
+            // bit 2, the site mask -> 0xB7, bit-1 gated.
             if (tint < 0 && (f.layers & kLayerSites) && on(f.sites) && gate)
                 tint = RooftopView::kTintSites;
+            // 0x1000 (+0x1C4) -> 0xD6, no bit-1 gate (police2).
+            if (tint < 0 && (f.layers & kLayerEmployPolice) && on(f.emp))
+                tint = RooftopView::kTintEmployPolice;
             // bit 1 + eligible + mode 7 + bit 4 -> v110[block+0x79+g]
             // (= ramp[level + 1]).
             if (tint < 0 && bit1 && on(f.elig) &&

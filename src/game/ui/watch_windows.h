@@ -50,6 +50,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/entity/person_class.h"
 #include "game/app_assets.h"
 #include "game/ui/double_click.h"
 #include "game/ui/screen.h"
@@ -76,6 +77,10 @@ namespace goc::game::ui {
 std::string watch_title_mark(const core::World& w, const core::Entity& e);
 
 struct WatchWin {
+    // A type-6 window is its own z node (0x62CC00). `key` names the instance for the window
+    // stack (never 0: key 0 is the tag list); `z` is its open / raise stamp (screen.h next_open_stamp).
+    std::uint32_t key = 0;
+    std::uint64_t z = 0;
     std::uint32_t ent_index1 = 0;
     float x = 0.0f, y = 0.0f;     // outer top-left (screen px)
     int cw = 124, ch = 263;       // client size (design px)
@@ -138,14 +143,15 @@ struct WatchWin {
 // (gang+0x108); create 0x68DD00 auto-sizes it to its listbox (width + 3,
 // height = list + one TagButtons frame + 4). Rows (mode 1, 0x68C450): one
 // per living local-gang character WITH an order: name + order text; mode 0
-// (0x68D330) two rows each. No rows -> "No current orders." The two
+// (0x68D330) two rows per specialist or lieutenant, one per head.
+// No rows -> "No current orders." The two
 // TagButtons tabs on the client foot (left fr (mode==0), right fr
 // 3-(mode==0); 0x68DF50 / 0x68E010) switch mode 1 / 0 (408 / 409); a row
 // press opens that character's watch window (0x68E7C0 -> 0x752820). The
 // list re-populates as orders change (0x68EB00; the recode rebuilds per
-// frame). Recode reductions: the walk order is the boss first, then entity
-// order (retail: boss +0x488, second +0x48C, the lieutenant list +0xFC
-// with each one's hood chain); the padding run / colour chars of the row
+// frame). The accountant and lawyer precede the lieutenants and their
+// heads. Mode 1 includes each ordered head's +0x114 men. REDUCTION:
+// the padding run / colour chars of the row
 // format are not drawn; the title is the Tooltips caption; it shares the
 // watch windows' screen slot (drawn and asked first).
 struct TagList {
@@ -173,7 +179,10 @@ public:
                  const std::unique_ptr<present::IsoView>& view)
         : world_(world), assets_(assets), wq_(wq), view_(view) {}
 
-    std::vector<WatchWin> wins;    // index order = back .. front
+    // The TRACKED ARRAY of the world panel (0x752820 scans it, the recycle at
+    // rotates its OLDEST entry to the end): creation / recycle order, NOT the z order. The
+    // z order is the window stack's (one entry per window); standalone, `z` stamps order the windows.
+    std::vector<WatchWin> wins;
     // 100 'd': centre the main view on the watched person.
     std::function<void(std::uint32_t)> locate;
     // 102..104 send sub-command 14 / 15 / 16 for man (entity
@@ -231,9 +240,16 @@ public:
     // `man` (entity index; test-pinned): his own index, or the car
     // of this[86] (0x4A9DA0: a 28 himself, a 29 his +0xBC, a 31 himself when
     // his own +0xC0 head, else his +0xBC) while that man rides in it
-    // (goal (10, 2), 0x4A9380).
+    // (goal (10, 2), 0x4A9380). `cmd` = the gangs' command objects (the class-30 test).
     static std::size_t follow_target(const std::vector<core::Entity>& all,
-                                     std::size_t man);
+                                     std::size_t man, const core::GangCommands* cmd = nullptr);
+    // 0x4A9DA0's this[86] for the watched man `man` (entity index + 1;
+    // 0 = none), by his CLASS byte (person_class): 28 himself, 29 his +0xBC, 31 himself when his
+    // +0xC0 is himself else his +0xBC, the command (30) and the rest none. test-pinned.
+    static std::uint32_t commanded_index1(const std::vector<core::Entity>& all, std::size_t man,
+                                          const core::GangCommands* cmd);
+    // The four gangs' command objects (World::designated_boss_index1).
+    static core::GangCommands gang_commands(const core::World& world);
     // The mini map's camera (rooftop map px, 20 per cell) for the
     // follow target `at` in a view of vw x vh (the client less the strip,
     // vt+0x6C): 0x4A9380, 20 * cell + sub / 5 - view / 2 (C integer
@@ -329,10 +345,18 @@ public:
     // a strip slot fires its action, a double click on the client centres
     // Any hit raises.
     bool click(FrameContext& fc, float x, float y) override;
+    // One z entry per window (and key 0 for the tag list while it is open).
+    bool multi_instance() const override { return true; }
+    void z_instances(std::vector<ZInstance>& out) const override;
+    void draw_instance(FrameContext& fc, std::uint32_t key) override;
+    int hit_instance(const FrameContext& fc, std::uint32_t key, float x, float y) const override;
+    bool click_instance(FrameContext& fc, std::uint32_t key, float x, float y) override;
+    void on_raised(std::uint32_t key, std::uint64_t stamp) override;
     // The cursor frame 0x735F80 maps the hit to (402 -> 11, 1/4 -> 14, 2/3 -> 15, 5/6 ->
     // 12, 7/8 -> 13, 9 -> 10, 11 -> 9, 100..131 / 400 / 401 -> 8); while a move / resize is held
     // the latched code. -1 = the point misses every window.
     int hit(const FrameContext& fc, float x, float y) const override;
+    int help_id_at(const FrameContext& fc, float x, float y) const override;   // GAPBOOK
     // dword_7B3B7C: a move / resize holds the input lock (no raise, press or tooltip elsewhere).
     bool locked() const {
         for (const WatchWin& w : wins)
@@ -350,6 +374,9 @@ public:
     void layout(WatchWin& w, int S);
 
 private:
+    std::size_t index_of(std::uint32_t key) const;
+    std::vector<std::size_t> front_to_back() const;   // `wins` indices, newest z first
+    void clamp_to_framebuffer(const present::Framebuffer& fbr, int S);
     void draw_mini_map(present::Framebuffer& fbr, int S, WatchWin& w,
                        const core::Entity& at, const core::Entity& watched,
                        int cx0, int my0, int clip_b);
@@ -370,6 +397,8 @@ private:
     // The right button held since a press on a watch window
     // (route_right).
     bool right_held_ = false;
+    std::uint32_t next_key_ = 1;   // The instance serial
+    std::uint64_t tags_z_ = 0;     // the tag list's open / raise stamp
 
     const core::World& world_;
     const AppAssets& assets_;

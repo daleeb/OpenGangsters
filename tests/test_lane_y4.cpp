@@ -236,10 +236,26 @@ GOC_TEST(y4_pre_v93_generator_keeps_the_lane_berth) {
     goc::core::CityGenParams p;
     p.seed = 7;
     p.generator_pre_v93 = true;
+    // gapcity re-pin: both cities on the pre-v204 generator. A pre-v93 save is a pre-v204
+    // save, and the v93 arm it is compared with is the v93..v203 generator's; on the v204
+    // builders (0x54AE60(mask) / 0x554070 parks, 0x553840.. civics, GOCS v204) seed 7's
+    // lanes by the HQs differ and the two berth searches happen to agree for every gang.
+    p.generator_pre_v204 = true;
+    // reds153 re-pin (merge 149, 0x54D850 mixed blocks): likewise on the pre-v272 generator (a
+    // pre-v93 save is a pre-v272 save too); on the v272 builders seed 7's lanes by the HQs differ
+    // again and the two berth searches agree for every gang.
+    p.generator_pre_v272 = true;
+    // merge-168 re-pin (0x6268D0 / 0x58E9A0 shop keepers, GOCS v277): likewise on the pre-v277
+    // generator; on the v277 builders the keepers' draws move seed 7's lanes and the two berth
+    // searches agree for every gang.
+    p.generator_pre_v277 = true;
     World w0;
     if (!y4_install(w0, p)) { std::printf("  (skipped: no install)\n"); return; }
     goc::core::CityGenParams p1;
     p1.seed = 7;
+    p1.generator_pre_v204 = true;
+    p1.generator_pre_v272 = true;
+    p1.generator_pre_v277 = true;
     World w1;
     EXPECT(y4_install(w1, p1));
     int moved = 0, cars = 0;

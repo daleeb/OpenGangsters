@@ -108,7 +108,8 @@ enum class CmdId : std::uint16_t {
     RunForOffice = 0x1009,
     WithdrawCampaign = 0x100A,
     SetEvadeTax = 0x100B,    // accountant
-    Audit = 0x100C,          // accountant
+    // 0x100C retired (retail's Audit is the accountant's order 0x24, booked
+    // by the job card through IssueOrder; the levy settle it ran had no retail basis).
     SnitchBuy = 0x100D,
     SetPrisonerAction = 0x100E,
     SetPrisonerCursor = 0x1018,
@@ -118,6 +119,10 @@ enum class CmdId : std::uint16_t {
     // Retail writes the person from the UI (single player, no net command).
     WatchScatterMark = 0x101A,
     WatchScatterClear = 0x101B,
+    // The Employed Police card's 'm' (0x686B90 single-player arm ->
+    // 0x686CA0 -> 0x75D6E0; payload StopUnitCmd {gang, unit = the officer's entity index}).
+    // Retail runs it from the UI (no net command in single player).
+    PayrollDismiss = 0x101C,
     SetGangColour = 0x100F,  // Change Details colour (session start / reload)
     ToggleGenMute = 0x1010,  // reader second toggle row (inbox+146..151)
     SetEconomyStrength = 0x1011,
@@ -191,6 +196,20 @@ struct ArmedOrderCmd {            // F1-F4 armed click (id by order kind)
     core::Order order;
 };
 struct StopUnitCmd { std::uint32_t gang = 0, unit = 0; };
+// (teamsched round 8): the street selection's group verbs, as retail nets
+// them (0x487EF0 messages 10-13 carry the verb's order and the list, 18 the list alone; each
+// handler 0x4891A0 / 0x489300 / 0x489470 / 0x4895E0 / 0x4898F0 ends in 0x6DA370). `men` are the
+// listed men's entity indices in list order. They ride the same ids as the per-man ArmedOrderCmd /
+// StopUnitCmd records (GOCL v4); a v1-v3 log's per-man records replay through their old verbs.
+struct StreetGroupCmd {
+    std::uint32_t gang = 0;
+    std::vector<std::uint32_t> men;
+    core::Order order;
+};
+struct StreetStopCmd {
+    std::uint32_t gang = 0;
+    std::vector<std::uint32_t> men;
+};
 struct PlanRemoveCmd { std::uint32_t gang = 0, entry = 0; };
 struct SetPayCmd { std::uint32_t unit = 0; std::int32_t wage = 0; };
 struct SetManagerWageCmd { std::uint32_t unit = 0; std::int32_t wage = 0; };
@@ -214,7 +233,16 @@ struct BribeOfficialCmd {
     std::uint32_t official_index1 = 0;   // the job card's named person, 0 none
 };
 struct SetEvadeTaxCmd { std::uint32_t gang = 0; bool on = false; };
-struct SnitchBuyCmd { std::uint32_t gang = 0, target = 0; };
+// The 0x751820 purchase: the buyer, the selected snitch's entity index, the toggle mask
+// (bits 0..3 colour rows, bit 4 the available hoods), the offer's price and the tab table (entity
+// index + 1 per tab, 0 none). GOCL version 2 (was {gang, target}).
+struct SnitchBuyCmd {
+    std::uint32_t gang = 0;
+    std::uint32_t spy_entity = 0;
+    std::uint8_t mask = 0;
+    std::int32_t price = 0;
+    std::uint32_t table[3] = {0, 0, 0};
+};
 struct SetPrisonerCursorCmd { std::uint32_t abduction = 0; std::int32_t delta = 0; };
 struct SetPrisonerActionCmd {
     std::uint32_t abduction = 0;
@@ -279,6 +307,10 @@ public:
     // (so a later duplicate is no longer suppressed by a record the player
     // already threw away).
     void erase_telegram(std::uint32_t id);
+    // GAPBOOK: the feed's weekly purge (0x482450 at the rollover 0x65FA00 step 9): how many
+    // purges ran, and the last record id the latest one deleted.
+    std::uint32_t telegram_purges() const;
+    std::uint32_t telegram_purge_mark() const;
 
     // ---- orders --------------------------------------------------------------
     // ONE planning-vs-live routing (the order book's tray, the building
@@ -289,6 +321,17 @@ public:
     // ArmedOrder_StopSelection (End): drop every order now (+ the unit's
     // booked plan rows during the halt).
     CmdResult stop_unit(const StopUnitCmd& c);
+    // (teamsched round 8): the street verbs Kill / Assault / Tail / Go to
+    // (0x70C780 / 0x70CB40 / 0x70CF00 / 0x70D2F0 -> 0x6DA370): the list goes to
+    // World::street_group_order (grouped by head, one 0x6DA6D0 dispatch each). Fires the verb's
+    // id (10-13 by the order's kind); ok when a head took the order. During the planning halt
+    // each listed man books the order into the week plan (the recode's routing, as
+    // issue_armed_order; retail's 0x6DA6D0 is not reached from the plan).
+    CmdResult street_group_order(const StreetGroupCmd& c);
+    // The street stop 0x70D680: kind 0, flags 2 | 0x10 | 0x100, the place the ctor's (-1, -1)
+    // (0x566900 -> 0x606340), through 0x6DA370 (id 18). During the planning halt each man's
+    // booked rows and queue are dropped (stop_unit's routing).
+    CmdResult street_stop(const StreetStopCmd& c);
     // The street dispatch's acknowledgement, 0x6DA6D0,
     // once per crew head after the verb's per-man issue (0x6DA370 groups the
     // list by head). `kind` is the verb's order kind (Kill's refused
@@ -358,7 +401,7 @@ public:
     CmdResult run_for_office(const GangCmd& c);
     CmdResult withdraw_campaign(const GangCmd& c);
     CmdResult set_evade_tax(const SetEvadeTaxCmd& c);
-    CmdResult audit(const GangCmd& c);
+    CmdResult payroll_dismiss(const StopUnitCmd& c);   // (0x686CA0)
     // amount = names revealed.
     CmdResult snitch_buy(const SnitchBuyCmd& c);
     CmdResult set_prisoner_action(const SetPrisonerActionCmd& c);

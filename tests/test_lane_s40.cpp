@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/economy/lot_churn.h"
+#include "core/fire/appearance_gen.h"
 #include "core/map/city_grid.h"
 #include "core/orders/orders.h"
 #include "core/rng/rng.h"
@@ -206,10 +207,29 @@ GOC_TEST(s40_warehouse_setup_builds_the_inner_block) {
         }
     const Cell& an = slot_of(*w, blk, 1, 1);
     EXPECT_EQ(static_cast<int>(an.runner_gang), g);
+    // 0x525710 case 6 appends the installed anchor only (@0x52645D).
+    w->flush_cell_installs();
+    const auto& warehouses = w->gang_lists(g).cells[goc::core::kCellList23C].v;
+    EXPECT(!warehouses.empty());
+    if (!warehouses.empty()) EXPECT_EQ(warehouses.back(), w->grid()->cell_index_of(an));
+    EXPECT_EQ(std::count_if(warehouses.begin(), warehouses.end(),
+                            [blk](std::uint32_t i) { return i / 25 == blk; }), 1);
     // S43: 0x4CD2E0's first tick (@0x4CD6AC 0x52D330).
     EXPECT_EQ(an.works_pool, 900u - 900u / static_cast<std::uint32_t>(weeks > 0 ? weeks : 1));
     EXPECT_EQ(w->grid()->block_zone(blk), 10u);
     EXPECT_EQ(w->econ_state()->records[g4s].number_present, np0 + 64);
+    // 0x557AF0: any tile takes the whole warehouse, one debit.
+    auto& grid = *const_cast<goc::core::CityGrid*>(w->grid());
+    auto& econ = *const_cast<goc::data::EconState*>(w->econ_state());
+    EXPECT(goc::core::demolish_for_shutdown(grid, econ, blk * 25 + 12, g));
+    EXPECT_EQ(econ.records[g4s].number_present, std::max(32, static_cast<int>(np0)));
+    for (int x = 1; x <= 3; ++x)
+        for (int y = 1; y <= 3; ++y) {
+            const Cell& lot = slot_of(*w, blk, x, y);
+            EXPECT_EQ(lot.type, 1);
+            EXPECT_EQ(lot.closed_weeks, 4);
+            EXPECT_EQ(lot.runner_gang, g);
+        }
 }
 
 // 0x556110 case 7: the Lot becomes a type-7 cell of the order's sub-kind (1 = church)
@@ -233,6 +253,21 @@ GOC_TEST(s40_charity_setup_builds_the_charity_cell) {
     const Cell& c = slot_of(*w, blk, 1, 1);
     EXPECT_EQ(static_cast<int>(c.type), 7);
     EXPECT_EQ(w->grid()->charity_subkind(c.fine_col, c.fine_row), 1);
+    // 0x525710 case 7 (@0x526474), then verify the two fields that
+    // 0x726610(7,1) writes again at 0x557931.
+    w->flush_cell_installs();
+    const auto& charities = w->gang_lists(g).cells[goc::core::kCellList25C].v;
+    EXPECT(!charities.empty());
+    if (!charities.empty()) EXPECT_EQ(charities.back(), w->grid()->cell_index_of(c));
+    const auto& bank = w->fire().registry(*w->grid());
+    EXPECT(bank.valid() && bank.type_starts.size() > 7);
+    if (bank.valid() && bank.type_starts.size() > 7) {
+        const auto idx = static_cast<std::size_t>(bank.type_starts[7]) + 1;
+        EXPECT_EQ(c.word_0c, idx);
+        EXPECT(idx < bank.templates.size() && !c.levels.empty());
+        if (idx < bank.templates.size() && !c.levels.empty())
+            EXPECT_EQ(c.levels.front(), bank.templates[idx].base);
+    }
     // S43: 0x4CD2E0's first tick (@0x4CD6F8 0x55F270): pool / count paid once at the
     // settle; a one-week row completes there (state 0, pool 0).
     EXPECT_EQ(static_cast<int>(c.works_state), (weeks > 0 ? weeks : 1) > 1 ? 4 : 0);
@@ -242,6 +277,18 @@ GOC_TEST(s40_charity_setup_builds_the_charity_cell) {
     const std::uint32_t z = w->grid()->block_zone(blk);
     EXPECT(z >= 15 && z <= 18);
     EXPECT_EQ(static_cast<int>(slot_of(*w, blk, 2, 1).type), 1);   // one cell only
+    // 0x557AF0: charity subtype, floor 32, adjacent charity untouched.
+    auto& grid = *const_cast<goc::core::CityGrid*>(w->grid());
+    auto& econ = *const_cast<goc::data::EconState*>(w->econ_state());
+    auto& adjacent = grid.cell_at_slot(blk, 7);
+    adjacent.type = 7;
+    adjacent.civic_kind = 1;
+    econ.records[row].number_present = 128;
+    EXPECT(goc::core::demolish_for_shutdown(grid, econ, grid.cell_index_of(c), g));
+    EXPECT_EQ(econ.records[row].number_present, 64);
+    EXPECT_EQ(adjacent.type, 7);
+    EXPECT(goc::core::demolish_for_shutdown(grid, econ, grid.cell_index_of(adjacent), g));
+    EXPECT_EQ(econ.records[row].number_present, 32);
 }
 
 // 0x556110's switch has no mode 9 arm (default: return 0), so the settle fails and
@@ -544,7 +591,7 @@ GOC_TEST(s40_v79_tip_marks_round_trip) {
     if (ci == SIZE_MAX) return;
     g.cells_mutable()[ci].occ_tip_marks = 0xA;
     const std::string path =
-        (std::filesystem::temp_directory_path() / "s40_v79.gocs").string();
+        goctest::temp_fixture("s40_v79");
     EXPECT(goc::core::save_world_state(w, "Scene1", path));
     auto ow2 = scene1();
     EXPECT(ow2.has_value());

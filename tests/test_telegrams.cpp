@@ -22,6 +22,7 @@
 
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -385,6 +386,7 @@ GOC_TEST(telegram_order_reports_lifecycle) {
     const std::size_t m = find_member(*w, static_cast<int>(hg), true);
     EXPECT(m != SIZE_MAX);
     if (m == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(*w, m));
 
     w->debug_run_ticks(2);
     drain(*w);
@@ -484,18 +486,38 @@ GOC_TEST(telegram_seen_rival_site_scan) {
     // pure-hash roll is deterministic per (id, cell, week)).
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     int placed = 0;
+    std::vector<std::size_t> staged;
     for (std::size_t i = 0; i < all.size() && placed < 3; ++i) {
         auto& e = all[i];
         if (e.kind != goc::core::EntityKind::Person || !e.alive || e.custody)
             continue;
         if (e.gang < 0 || e.gang == static_cast<int>(hg)) continue;
         if (e.raw_tag != 28 && e.raw_tag != 29 && e.raw_tag != 31) continue;
+        EXPECT(goctest::link_test_man(*w, i));
         e.fine_col = static_cast<std::uint16_t>(site->fine_col);
         e.fine_row = static_cast<std::uint16_t>(site->fine_row);
         e.stealth = 0;
         ++placed;
+        staged.push_back(i);
     }
     EXPECT(placed > 0);
+    // 0x6F22D0 @0x6F2559-@0x6F2597: the cell-change broadcast is the man's own MOVE STEP changing his cell
+    // inside his update, not a position write (round 11, the per-actor update): each man is sent to a street
+    // cell beside the site, so his first step crosses a cell within radius 1 of the keeper.
+    {
+        int nc = -1, nr = -1;
+        for (int d = 1; d <= 3 && nc < 0; ++d)
+            for (int dy = -d; dy <= d && nc < 0; ++dy)
+                for (int dx = -d; dx <= d && nc < 0; ++dx) {
+                    const int c = static_cast<int>(site->fine_col) + dx, r = static_cast<int>(site->fine_row) + dy;
+                    if (c >= 0 && r >= 0 && w->movement().walkable(c, r)) { nc = c; nr = r; }
+                }
+        EXPECT(nc >= 0);
+        for (const std::size_t i : staged) {
+            w->movement().ensure_agent(i);
+            (void)w->movement().order_goto(i, nc, nr);
+        }
+    }
     // The entry broadcast only fills the keeper's mailbox; the
     // keeper's 64-heavy-tick boundary (128 ticks) delivers it.
     w->debug_run_ticks(132);
@@ -517,6 +539,7 @@ GOC_TEST(telegram_seen_rival_site_scan) {
     // A human member standing on the same site is NOT a sighting.
     const std::size_t own = find_member(*w, static_cast<int>(hg), true);
     if (own != SIZE_MAX) {
+        EXPECT(goctest::link_test_man(*w, own));
         all[own].fine_col = static_cast<std::uint16_t>(site->fine_col);
         all[own].fine_row = static_cast<std::uint16_t>(site->fine_row);
         all[own].stealth = 0;
@@ -592,6 +615,13 @@ GOC_TEST(telegram_seen_rival_gate_is_a_byte_ai9) {
         all[i].fine_col = static_cast<std::uint16_t>(site->fine_col);
         all[i].stealth = 0;
     }
+    // Round 13 (keeper phase = the keeper's own +0x44 byte): the entry broadcast fires only when a man's own move
+    // step changes his cell (0x6F22D0 @0x6F2559-@0x6F2597), and the men teleported here moved by their orders'
+    // luck, which the keepers' new phases (and the new list order) shuffled. The retail rule under test is the
+    // gate, so each man's tail reports the move (vt+0x88 code 9) and the keeper's next look (<= 64 passes) sees it.
+    auto& gangs_mut = const_cast<std::vector<goc::core::GangDef>&>(w->gangs());
+    for (std::size_t i : movers)
+        w->witnesses().gangster_tail(i, true, const_cast<goc::core::EntityStore&>(w->entities()), *grid, gangs_mut);
     w->debug_run_ticks(132);
     EXPECT(sightings() >= 1);
 }

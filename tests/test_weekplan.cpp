@@ -92,8 +92,7 @@ void pump_meetings(goc::core::World& w, int times) {
     auto& ents = const_cast<goc::core::EntityStore&>(w.entities());
     auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(w.gangs());
     for (int i = 0; i < times; ++i)
-        w.meetings().tick(ents, w.orders(), w.movement(), gangs, w.grid(),
-                          w.ticks_per_week());
+        w.meetings().tick(ents, w.orders(), w.movement(), gangs, w.grid());
 }
 
 }  // namespace
@@ -168,7 +167,7 @@ GOC_TEST(weekplan_hold_commit_release_into_orders) {
     all[hd].fine_row = all[lt].fine_row;
     all[hd].crew_leader_index1 = static_cast<std::uint32_t>(lt) + 1;
 
-    w->set_ticks_per_week(64);   // watchdog = max(60, tpw/4) for the muster
+    w->set_ticks_per_week(64);
     w->enter_planning();
     EXPECT(w->planning());
 
@@ -197,21 +196,14 @@ GOC_TEST(weekplan_hold_commit_release_into_orders) {
     EXPECT_EQ(plan.count_for(static_cast<std::uint32_t>(hd) + 1), 1);
 
     // Commit: plan cleared, phase Working, the muster releases the booked
-    // orders. Park the crew at the ACTUAL anchor (create() anchors at the
-    // host's cell but may nudge it clear of the roadway) ->
-    // instant check-in, whose queue clear means the released orders land
-    // as each attendee's CURRENT order; any far-away roster stragglers
-    // bound to the crew fall to the watchdog finish.
+    // orders as each attendee's CURRENT order once the leader has checked in.
     w->begin_working_week();
     EXPECT(!w->planning());
     EXPECT(w->week_plan(static_cast<std::size_t>(hg)).empty());
-    for (const goc::core::Meeting& m : w->meetings().meetings()) {
-        if (m.gang != hg) continue;
-        for (std::size_t u : {lt, hd}) {
-            all[u].fine_col = m.anchor_col;
-            all[u].fine_row = m.anchor_row;
-        }
-    }
+    // P2: the lieutenant checks in once his meeting GoTo has gone (0x4C3DD0 mode 2).
+    for (const goc::core::Meeting& m : w->meetings().meetings())
+        if (m.gang == hg && !m.en_route.empty() && m.en_route.back() == lt + 1)
+            w->orders().clear(lt);
     pump_meetings(*w, 120);
     const int releases = w->meetings().releases;
     const auto scan = [&](std::size_t u, goc::core::OrderKind k) {
@@ -228,9 +220,11 @@ GOC_TEST(weekplan_hold_commit_release_into_orders) {
     EXPECT(lt_got_patrol);
 }
 
-// The AI gangs plan their week INSIDE the halted window: when the rollover
-// parks the sim, the AI planners have already run — their crews hold
-// mustered meetings / booked orders before the player commits.
+// The AI gangs' week: the rollover's World_cleanup_week 0x663A00 (step 34) deletes every
+// +0x2A8 meeting, so none survives into the halted window; the week planners (the AI think
+// 0x6D6070) run at the window's end, Begin (0x7669D0, WK1), and their crews then hold
+// mustered meetings / handed orders. P3 re-pin (lane teamsched r4): the in-window
+// evidence was the previous week's meetings, which only the recode kept past the rollover.
 GOC_TEST(weekplan_ai_plans_in_window) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = load_world("Scene1");
@@ -241,33 +235,33 @@ GOC_TEST(weekplan_ai_plans_in_window) {
     w->scheduler().set_speed_level(4);
     advance_to_week(*w, 1, 400);
     EXPECT(w->planning());
-
-    int ai_meetings = 0;
-    for (const goc::core::Meeting& m : w->meetings().meetings())
-        if (m.gang >= 0 && !w->gangs()[static_cast<std::size_t>(m.gang)].human)
-            ++ai_meetings;
-    int ai_ordered = 0;
-    const auto& all = w->entities().all();
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        const goc::core::Entity& e = all[i];
-        if (e.kind != goc::core::EntityKind::Person || !e.alive) continue;
-        if (e.gang < 0 ||
-            static_cast<std::size_t>(e.gang) >= w->gangs().size())
-            continue;
-        const goc::core::GangDef& gd =
-            w->gangs()[static_cast<std::size_t>(e.gang)];
-        if (gd.human || !gd.active) continue;
-        const auto* q = w->orders().queue(i);
-        if (q && q->has_current()) ++ai_ordered;
-    }
-    std::printf("  in-window AI evidence: %d meetings, %d ordered units\n",
-                ai_meetings, ai_ordered);
-    EXPECT(ai_meetings + ai_ordered > 0);
-
-    // The player commit releases the human side only; the sim resumes and
-    // the AI crews walk their (already planned) week.
+    const auto ai_evidence = [&](int& meetings, int& ordered) {
+        meetings = ordered = 0;
+        for (const goc::core::Meeting& m : w->meetings().meetings())
+            if (m.gang >= 0 && !w->gangs()[static_cast<std::size_t>(m.gang)].human)
+                ++meetings;
+        const auto& all = w->entities().all();
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const goc::core::Entity& e = all[i];
+            if (e.kind != goc::core::EntityKind::Person || !e.alive) continue;
+            if (e.gang < 0 || static_cast<std::size_t>(e.gang) >= w->gangs().size()) continue;
+            const goc::core::GangDef& gd = w->gangs()[static_cast<std::size_t>(e.gang)];
+            if (gd.human || !gd.active) continue;
+            const auto* q = w->orders().queue(i);
+            if (q && q->has_current()) ++ordered;
+        }
+    };
+    int in_meetings = 0, in_ordered = 0;
+    ai_evidence(in_meetings, in_ordered);
+    EXPECT_EQ(in_meetings, 0);   // 0x663A00: no meeting outlives the rollover
+    // The player commit runs the week planners; the AI crews then hold their week.
     w->begin_working_week();
     EXPECT(!w->planning());
+    int ai_meetings = 0, ai_ordered = 0;
+    ai_evidence(ai_meetings, ai_ordered);
+    std::printf("  in-window AI meetings %d; after Begin: %d meetings, %d ordered units\n",
+                in_meetings, ai_meetings, ai_ordered);
+    EXPECT(ai_meetings + ai_ordered > 0);
 }
 
 // R1 — the session-boot planning stage (Level_InitSession 0x72BA90:

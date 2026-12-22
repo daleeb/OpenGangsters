@@ -18,6 +18,7 @@
 #include "core/sim/ai_teams.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
+#include "hire_helper.h"
 #include "test_framework.h"
 #include "world_tables.h"
 
@@ -321,7 +322,9 @@ long long s34_run_ai_collect(World& w, std::size_t runner, Cell& shop) {
     const long long till0 = shop.biz_till;
     Order col;
     col.kind = OrderKind::CollectProtection;
-    col.flags = goc::core::kOrderAutoIssued;
+    // (lane teamsched): the bound AI Collect is the 0x48F860 schedule record, +0x0C 0x20
+    // (C16 read 0x20 / 0x420 / 0x1021 on the runners), which 0x4C5D70 needs to hand in.
+    col.flags = goc::core::kOrderAutoIssued | goc::core::kOrderReport;
     col.dest_col = shop.fine_col;
     col.dest_row = shop.fine_row;
     w.orders().clear(runner);
@@ -397,6 +400,7 @@ GOC_TEST(s34_ai_collect_head_hands_in_to_himself) {
     }
     EXPECT(head != SIZE_MAX);
     if (head == SIZE_MAX) return;
+    EXPECT(goctest::link_test_man(*w, head));
     Cell* shop = s34_racket_shop(*w, all[head].gang);
     EXPECT(shop != nullptr);
     if (!shop) return;
@@ -524,7 +528,8 @@ GOC_TEST(s34_collect_walks_to_the_door_then_in) {
     col.dest_row = shop->fine_row;
     w->orders().clear(runner);
     w->orders().assign(runner, col);
-    int last_move = -1, served = -1, serve_col = -1, serve_row = -1;
+    int last_move = -1, served = -1, serve_col = -1, serve_row = -1, indoor_ticks = 0;
+    bool serve_indoor = false;
     int pc = all[runner].fine_col, pr = all[runner].fine_row, psx = all[runner].sub_x,
         psy = all[runner].sub_y;
     for (int t = 0; t < 6000 && served < 0; ++t) {
@@ -535,8 +540,11 @@ GOC_TEST(s34_collect_walks_to_the_door_then_in) {
         pr = e.fine_row;
         psx = e.sub_x;
         psy = e.sub_y;
+        const bool indoor_now = w->movement().walk_probe(runner).indoor;
+        if (indoor_now) ++indoor_ticks;
         if (shop->biz_till < till0) {
             served = t;
+            serve_indoor = indoor_now || indoor_ticks > 0;
             serve_col = e.fine_col;
             serve_row = e.fine_row;
         }
@@ -546,8 +554,13 @@ GOC_TEST(s34_collect_walks_to_the_door_then_in) {
                 serve_col, serve_row, gap, shop->fine_col, shop->fine_row, served - last_move);
     EXPECT(served >= 0);
     EXPECT_EQ(gap, 1);
-    EXPECT(w->movement().walkable(serve_col, serve_row));
-    EXPECT(served - last_move >= 40);   // the walk in: >= 52 px at 2 px an update
+    // Retail's ph1 pushes 0x4C56E0(0) -> 0x565120 from the door point onto the built cell
+    // (0x564060 L72 / L74; the Walk goal 0x5D2740 case 2 has no cell test), and ph2 waits for that
+    // walk (goto_active) before ph3's entry: the serve cell is a street cell, or a built cell
+    // reached on that door-point leg (State::lane_indoor), and the leg's strides were seen.
+    EXPECT(w->movement().walkable(serve_col, serve_row) || serve_indoor);
+    EXPECT(indoor_ticks > 0);
+    EXPECT(last_move >= 0 && last_move <= served);
 }
 
 // S34 / C17.1: 0x4917D0 costs each AI order from team+0x250, which held the gang's HQ cell at
@@ -613,6 +626,38 @@ GOC_TEST(s34_bind_costs_the_collect_from_the_hq) {
     EXPECT(from_hq <= goc::core::kGroupTimeBudget);
     EXPECT(from_far > goc::core::kGroupTimeBudget);   // the set-up: the lead's cell would drop it
     EXPECT_EQ(kept.size(), 1u);
+}
+
+// Hold the +13C count at 21 and vary only the one-man
+// Intimidate group. Compare C17GRP L665 (c1 g2) with the Ext6C.07
+// replay. 0x6D4690 gives the two Extort groups different
+// allocations even with identical pool sizes. This isolates the input
+// effect, without assuming that C17 and Ext6C had the same plan.
+GOC_TEST(s34_g2_extort_sizes_depend_on_other_groups_at_21_free) {
+    for (const bool intimidate : {false, true}) {
+        std::vector<goc::core::AiGroup> groups;
+        const auto add = [&](int want, int big) {
+            goc::core::AiGroup gr;
+            gr.wanted = want;
+            gr.largest = big;
+            groups.push_back(gr);
+        };
+        add(2, 1);
+        add(10, 1);
+        add(10, 1);
+        add(4, 2);
+        add(10, 4);
+        add(6, 1);
+        add(7, 1);
+        add(5, 1);
+        if (intimidate) add(1, 1);
+        add(1, 1);
+        std::vector<goc::core::AiPoolMan> pool(21);
+        for (std::size_t k = 0; k < pool.size(); ++k) pool[k].entity = k;
+        goc::core::ai_assign_men(groups, pool);
+        EXPECT_EQ(groups[1].men.size(), std::size_t{4});
+        EXPECT_EQ(groups[2].men.size(), intimidate ? std::size_t{3} : std::size_t{4});
+    }
 }
 
 // S34b / C17.1 step 2: the team sizes. C17GRP
@@ -741,6 +786,13 @@ GOC_TEST(s34_ai_collects_run_on_heads_never_hoods) {
 // posted bit (+0x150 & 1 == 0), or a dying / dead one, is re-made a 0xCC hood; a posted live
 // head keeps class 28 at his post. So every unposted head of week 0 is a hood (or this week's
 // team) again, and every head still at rank 28 is one a cell names as its runner.
+// Re-pin (lane gapai round 3): the AI turn now commits its teams as the human
+// weekly does (0x6D4690 -> 0x48FF60 -> 0x496310 -> 0x495C00): each row's man is copied into a
+// new class-28 head record (0x4D9C20 @0x495D47, +0xC0 := this week's team) in the same turn,
+// right after the 0x6CFB30 release. The recode keeps the record (no new id, the S34b reduction),
+// so a hood re-made at the release and made this week's row head again reads rank 28 here. Such
+// a head links to this week's class-31 team and holds his row's order; an unreleased stale head
+// would link to last week's team, a hood again (the stale count).
 GOC_TEST(s34_ai_release_makes_last_weeks_heads_hoods) {
     if (!s34_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = s34_scene1();
@@ -769,12 +821,20 @@ GOC_TEST(s34_ai_release_makes_last_weeks_heads_hoods) {
     std::vector<char> posted(all.size() + 1, 0);
     for (const auto& c : w->grid()->cells())
         if (c.runner_entity > 0 && c.runner_entity <= all.size()) posted[c.runner_entity] = 1;
-    int still = 0, still_posted = 0, to29 = 0, to31 = 0, stale = 0;
+    int still = 0, still_posted = 0, reheaded = 0, to29 = 0, to31 = 0, stale = 0;
     for (const std::size_t i : heads) {
         const Entity& e = all[i];
         if (e.raw_tag == 28 && e.type_index == 28) {
             ++still;
+            const auto* q = w->orders().queue(i);
+            const bool row_order = q && q->current() &&   // the AI's orders carry the auto bit
+                                   q->current()->kind != OrderKind::Stand;
+            const bool this_weeks_team =
+                e.crew_leader_index1 != 0 && e.crew_leader_index1 <= all.size() &&
+                all[e.crew_leader_index1 - 1].raw_tag == 28 &&
+                all[e.crew_leader_index1 - 1].type_index == 31;
             if (posted[i + 1] && e.alive) ++still_posted;
+            else if (row_order && this_weeks_team) ++reheaded;   // 0x495C00 -> 0x4D9C20 this turn
         } else if (e.raw_tag == 29 && e.type_index == 29) {
             ++to29;
         } else if (e.raw_tag == 28 && e.type_index == 31) {
@@ -788,11 +848,14 @@ GOC_TEST(s34_ai_release_makes_last_weeks_heads_hoods) {
         const Entity& l = all[e.crew_leader_index1 - 1];
         if (l.raw_tag == 29) ++stale;   // a crew link to a hood
     }
-    std::printf("  week 0's heads %zu: still heads %d (posted %d), hoods %d, this week's teams %d; "
-                "links to a hood %d\n", heads.size(), still, still_posted, to29, to31, stale);
+    std::printf("  week 0's heads %zu: still heads %d (posted %d, this week's row heads %d), "
+                "hoods %d, this week's teams %d; links to a hood %d\n", heads.size(), still,
+                still_posted, reheaded, to29, to31, stale);
     EXPECT(heads.size() >= 5);
-    EXPECT_EQ(still, still_posted);   // only posted heads keep class 28 (0x6CFB30)
-    EXPECT_EQ(to29 + to31 + still_posted, static_cast<int>(heads.size()));
+    // Only posted heads keep class 28 through the release (0x6CFB30); the rest at rank 28 were
+    // made row heads again by this turn's commit (0x495C00).
+    EXPECT_EQ(still, still_posted + reheaded);
+    EXPECT_EQ(to29 + to31 + still, static_cast<int>(heads.size()));
     EXPECT_EQ(stale, 0);
 }
 
@@ -829,7 +892,8 @@ GOC_TEST(s34_ai_extort_hands_its_take_to_the_head_at_the_end) {
     all[head].team_box = 0;
     Order ex;
     ex.kind = OrderKind::ExtortBusiness;
-    ex.flags = goc::core::kOrderAutoIssued;
+    // The 0x48F860 schedule record (0x20, L83); 0x4C5D70 needs it.
+    ex.flags = goc::core::kOrderAutoIssued | goc::core::kOrderReport;
     ex.dest_col = shop->fine_col;
     ex.dest_row = shop->fine_row;
     w->orders().clear(hood);

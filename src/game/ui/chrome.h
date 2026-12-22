@@ -32,7 +32,7 @@ int chrome_hit(int S, int x, int y, float mx, float my);
 // The chrome alone (0x736FA0): no client fill and no title, for a
 // window that paints its own client (a full-screen view keeps the world).
 void draw_chrome_frame(present::Framebuffer& out, const AppAssets& assets,
-                       int S, int x, int y, int cw, int ch);
+                       int S, int x, int y, int cw, int ch, int cap = 17);
 // The title centred between the cap and the right border (0x736FA0,
 // align mode 0), in `ink` (the 0x7388B0 renderer's colour argument).
 void draw_chrome_title_centred(present::Framebuffer& out,

@@ -10,6 +10,8 @@
 #include "core/map/city_grid.h"
 #include "game/cell_info.h"
 #include "game/frame_context.h"
+#include "game/input_router.h"
+#include "platform/sdl/sdl_platform.h"
 #include "game/ui/book_layout.h"
 #include "game/ui/book_map.h"
 #include "present/camera/camera.h"
@@ -197,7 +199,9 @@ GOC_TEST(w51l45_clipboard_search_is_retails) {
     cb.search.clear();
     cb.sel = -1;
     book::clipboard_type(bx, "Smith, J", false);
-    EXPECT_EQ(cb.sel, -1);
+    // (0x5FAAF0): message 9 runs per key, so "Smith" has already selected row 0
+    // and the failing "," / " " / "J" prefixes leave the selection where it was.
+    EXPECT_EQ(cb.sel, 0);
 }
 
 // 0x50E000: the mode-3 mark is class 16 + the witness mark (or class 23 + the
@@ -330,6 +334,8 @@ GOC_TEST(w51l45_savename_illegal_chars_insert_and_save_fails) {
     book::save_name_type(r.st, "a?b");
     EXPECT_EQ(r.st.save_name, std::string("a?b"));
     rev3::press(v, ps, book::kVaultAcceptId);
+    v.track(ps, 0.0f, 0.0f, false);   // Two vault updates under the busy plate
+    v.track(ps, 0.0f, 0.0f, false);
     EXPECT_EQ(writes, 0);
     EXPECT(r.confirm.active && r.confirm.text == book::kOptSaveFailed);
     EXPECT_EQ(r.st.slot_sel, -1);
@@ -426,4 +432,71 @@ GOC_TEST(w51l45_rooftop_road_press_keeps_chip_and_latch_survives_timeout) {
     EXPECT_EQ(r.st.biz_open_fc, chip_fc);
     EXPECT_EQ(r.st.biz_open_fr, chip_fr);
     EXPECT(!lb.active);
+}
+
+GOC_TEST(ext_options_objectives_type14_704E30) {
+    rev3::BookRig r("ext_objectives");
+    if (!r.load()) { std::puts("  SKIP: no scene"); return; }
+    auto& page = r.screen->saveload;
+    r.st.open = true;
+    r.st.saveload = true;
+    for (int width : {640, 800}) {
+        const auto ps = goc::game::ui::page_space(width, width * 3 / 4);
+        r.st.opt.objectives = true;
+        r.world.set_description(std::string("Brief."));
+        goc::game::ui::WidgetList compact;
+        page.layout(ps, compact);
+        const auto* small_ok = rev3::find_widget(compact, 408);
+        const auto* small_close = rev3::find_widget(compact, 400);
+        EXPECT(small_ok && small_close);
+        if (!small_ok || !small_close) return;
+        std::string long_text;
+        for (int n = 0; n < 15; ++n) long_text += "Briefing line.\n";
+        r.world.set_description(long_text);
+        goc::game::ui::WidgetList wl;
+        page.layout(ps, wl);
+        const auto* ok = rev3::find_widget(wl, 408);
+        const auto* close = rev3::find_widget(wl, 400);
+        EXPECT(ok && close);
+        if (!ok || !close) return;
+        EXPECT(ok->rect.y - close->rect.y > small_ok->rect.y - small_close->rect.y);
+        EXPECT_EQ(close->rect.y, small_close->rect.y);   // 0x738520 leaves y untouched
+        EXPECT(close->rect.y >= ps.oy);
+        const float x = static_cast<float>(ok->rect.x + ok->rect.w / 2);
+        const float y = static_cast<float>(ok->rect.y + ok->rect.h / 2);
+        EXPECT(wl.at(x, y) == ok);
+        ok->on_click();
+        EXPECT(r.st.opt.objectives && r.st.opt.latch == 408);
+        page.track(ps, x, y, false);
+        EXPECT(!r.st.opt.objectives);
+        r.st.opt.objectives = true;
+        close->on_click();
+        EXPECT(!r.st.opt.objectives);
+
+        r.st.opt.objectives = true;
+        r.world.set_description(long_text + long_text + long_text);
+        goc::game::ui::WidgetList huge;
+        page.layout(ps, huge);
+        const auto* far_ok = rev3::find_widget(huge, 408);
+        const auto* fixed = rev3::find_widget(huge, 400);
+        EXPECT(far_ok && fixed);
+        if (!far_ok || !fixed) return;
+        EXPECT_EQ(fixed->rect.y, small_close->rect.y);
+        EXPECT(far_ok->rect.y > ps.Y(480));
+        goc::present::Framebuffer fb;
+        fb.w = width;
+        fb.h = width * 3 / 4;
+        fb.px.resize(static_cast<std::size_t>(fb.w) * fb.h);
+        goc::present::Camera cam;
+        goc::game::Selection sel;
+        goc::game::FrameContext fc{fb, cam, 1, sel};
+        for (bool held : {true, false}) {
+            goc::platform::InputFrame in;
+            in.enter_held = held;
+            auto act = goc::game::ActionFrame::route(in);
+            r.screen->key_input(fc, act, in, false);
+            EXPECT_EQ(r.st.opt.objectives_enter, held);
+            EXPECT_EQ(r.st.opt.objectives, held);
+        }
+    }
 }

@@ -239,6 +239,9 @@ GOC_TEST(w1_assets_bribes_the_hostile_priest_on_its_turf) {
     shop->occ_hostility[g] = 250;
     shop->occ_fear[g] = 0;   // (250 + 256) >> 1 = 253 > 3 * 5 + 140
     EXPECT_EQ(w->debug_ai_keeper_tolerance(g), 1);
+    // econ2 re-pin ((2)): an org that wins the pick is now bribed (0x4B3C50,
+    // the class-35 price 0x702F30), so the orgs are calmed here to keep the pin on the priests.
+    for (auto& org : w->newspaper_orgs_mutable()) org.hostility[g] = 0;
     // The priests: all calm, then two hostile, one on the turf.
     auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
     std::vector<std::size_t> priests;
