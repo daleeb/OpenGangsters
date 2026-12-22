@@ -36,7 +36,11 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      # The runner has no sound card: SDL's dummy driver gives the audio tests a
+      # silent device to play into.
       - name: Test (no game data)
+        env:
+          SDL_AUDIO_DRIVER: dummy
         run: ./build/bin/goc_tests
 
       - name: Package
