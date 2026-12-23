@@ -247,8 +247,7 @@ void MenuCatalog::rescan_load_slots() {
         std::error_code ec;
         const auto ft = std::filesystem::last_write_time(p, ec);
         if (ec) return std::string();
-        const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(ft);
-        return platform::short_date(std::chrono::system_clock::to_time_t(sys));
+        return platform::short_date(platform::file_time_to_time_t(ft));
     };
     const std::optional<std::filesystem::path> install = vfs_.resolve("Saved Games");
     for (int i = 0; i < 12; ++i) {
@@ -293,9 +292,7 @@ void MenuCatalog::rescan_continue() {
     const auto t = std::filesystem::last_write_time(continue_target, ec);
     // The time is _findfirst's time_t (1970-based). file_clock's own epoch differs per library:
     // libstdc++ counts from 2174, so a raw count is negative for every real file there.
-    if (ec || std::chrono::system_clock::to_time_t(
-                  std::chrono::clock_cast<std::chrono::system_clock>(t)) <= 0)
-        continue_target.clear();
+    if (ec || platform::file_time_to_time_t(t) <= 0) continue_target.clear();
 }
 
 const std::string& MenuCatalog::load_description(const std::string& token) {

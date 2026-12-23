@@ -87,7 +87,11 @@ struct Curl {
     void* lib = nullptr;
 
     bool load() {
+#if defined(__APPLE__)
+        lib = dlopen("/usr/lib/libcurl.4.dylib", RTLD_NOW | RTLD_LOCAL);   // part of macOS
+#else
         lib = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
+#endif
         if (!lib) return false;
         bool all = true;
         const auto sym = [&](auto& fn, const char* name) {

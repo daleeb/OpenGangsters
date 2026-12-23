@@ -37,6 +37,18 @@ level up; `~/.local/share/OpenGangsters/Gangsters`; `~/GOG Games/Gangsters`, `~/
 You can also start it with `--game-root <folder>`. Saves and settings go to `~/.local/share/OpenGangsters` (or
 `$XDG_DATA_HOME/OpenGangsters`).
 
+### macOS 11 or later (Apple silicon and Intel): test build
+
+Unpack `OpenGangsters-1.4-macos.zip` and open `OpenGangsters.app`. The app is not signed with an Apple Developer ID, so
+macOS blocks it the first time: close the warning, open *System Settings > Privacy & Security*, scroll down to the
+message about OpenGangsters and click *Open Anyway*.
+
+The game's files come from a Windows install, a CrossOver or Wine install, or the GOG.com installer unpacked with
+`innoextract`. OpenGangsters looks in the usual home folders (as on Linux), in CrossOver bottles and in
+`~/Library/Application Support/OpenGangsters/Gangsters`; if the game is in none of them, it asks you to choose the folder
+and remembers it. Saves and settings go to `~/Library/Application Support/OpenGangsters`. The F1 to F12 keys need *fn*
+held down, unless they are set as standard function keys in *System Settings > Keyboard*.
+
 ## Features
 
 - **The original game, faithfully rebuilt.** The simulation, the management book, the street view and the menus follow
@@ -66,7 +78,7 @@ itself.
 
 To change your answer, click the version number at the top left of the main menu. You can also set `UpdateCheck=0`
 (off) or `UpdateCheck=1` (on) in `settings.ini` (in `%APPDATA%\OpenGangsters` on Windows, `~/.local/share/OpenGangsters`
-on Linux). On Linux the check uses the system's libcurl when it is installed; without it, nothing is sent.
+on Linux, `~/Library/Application Support/OpenGangsters` on macOS). On Linux the check uses the system's libcurl when it is installed; without it, nothing is sent.
 
 ## Not included
 
@@ -90,7 +102,8 @@ folder and change the `GameRoot=` line.
 **Where are my saves?** Press Win+R and type `%APPDATA%\OpenGangsters`.
 
 **A game won't start (LOAD FAILED).** The red banner names the data file that could not be read. `log.txt` in the
-saves folder (`%APPDATA%\OpenGangsters` on Windows, `~/.local/share/OpenGangsters` on Linux) has the details: the file
+saves folder (`%APPDATA%\OpenGangsters` on Windows, `~/.local/share/OpenGangsters` on Linux,
+`~/Library/Application Support/OpenGangsters` on macOS) has the details: the file
 names tried and why each failed. The previous run's log is kept as `log.old.txt`. Include it when you report a problem.
 
 **F9 says there is no Manual.pdf.** The manual comes with the GOG.com release of the original game. Put `Manual.pdf` in
@@ -116,6 +129,11 @@ files look for them at the `GOC_GAME_ROOT` CMake cache path, and pass without ru
 
 `-DGOC_FETCH_SDL=OFF` with no SDL3 installed builds a headless variant that opens no window (used for tooling).
 
+### Building the macOS app
+
+On a Mac with Xcode 16 or later, CMake 3.24 or later and Ninja, `bash installer/package_macos.sh` writes
+`dist/OpenGangsters-<version>-macos.zip` with a universal app.
+
 ### Building the setup program
 
 This also needs Inno Setup 6.
@@ -134,7 +152,7 @@ The script:
 
 The wizard's pictures are `installer/images/*.bmp`, made from `installer/sidepanel.jpg` and `installer/cornerimage.jpg`
 by `python installer/make_wizard_images.py` (needs Pillow). Re-run it after changing either picture. The setup and
-shortcut icon `installer/icon.ico` is made from `installer/icon.jpg` by `python installer/make_icon.py`.
+shortcut icon `installer/icon.ico` and the macOS icon `installer/icon.icns` are made from `installer/icon.jpg` by `python installer/make_icon.py`.
 
 ## Source layout
 

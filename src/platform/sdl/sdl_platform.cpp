@@ -1,6 +1,7 @@
 #include "platform/sdl/sdl_platform.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -94,6 +95,47 @@ void show_fatal_error(const std::string& title, const std::string& message) {
 }
 
 #if GOC_HAVE_SDL3
+
+bool ask_yes_no(const std::string& title, const std::string& message,
+                const std::string& yes, const std::string& no) {
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, yes.c_str()},   // macOS: the main button is first
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, no.c_str()},
+    };
+    SDL_MessageBoxData box{};
+    box.flags = SDL_MESSAGEBOX_INFORMATION;
+    box.title = title.c_str();
+    box.message = message.c_str();
+    box.numbuttons = 2;
+    box.buttons = buttons;
+    int hit = 0;
+    return SDL_ShowMessageBox(&box, &hit) && hit == 1;
+}
+
+namespace {
+struct FolderPick {
+    std::string path;
+    std::atomic<bool> done{false};   // SDL may answer from another thread
+};
+void SDLCALL folder_picked(void* user, const char* const* files, int) {
+    auto* pick = static_cast<FolderPick*>(user);
+    if (files && files[0]) pick->path = files[0];
+    if (!files) std::fprintf(stderr, "[app] folder dialog failed: %s\n", SDL_GetError());
+    pick->done.store(true, std::memory_order_release);
+}
+}  // namespace
+
+std::string choose_folder() {
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return {};
+    FolderPick pick;
+    SDL_ShowOpenFolderDialog(folder_picked, &pick, nullptr, nullptr, false);
+    while (!pick.done.load(std::memory_order_acquire)) {
+        SDL_PumpEvents();   // the dialog runs on the event loop
+        SDL_Delay(10);
+    }
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    return pick.path;
+}
 
 struct Texture {
     SDL_Texture* tex = nullptr;
@@ -776,6 +818,9 @@ void Window::destroy(Texture*) {}
 void Window::present_city(Texture*, float, float, float, std::uint8_t, std::uint8_t, std::uint8_t) {}
 void Window::present_frame(int, int, const std::uint8_t*) {}
 bool Window::logical_fit(float&, float&, float&) const { return false; }
+bool ask_yes_no(const std::string&, const std::string&, const std::string&,
+                const std::string&) { return false; }
+std::string choose_folder() { return {}; }
 void Window::set_cursor(int, int, const std::uint8_t*, int, int) {}
 void Window::register_cursor(int, int, int, const std::uint8_t*, int, int) {}
 void Window::select_cursor(int) {}

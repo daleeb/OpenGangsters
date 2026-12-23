@@ -133,8 +133,7 @@ void touch(const std::string& rel, const std::string& body = "x") {
 std::string date_of(const std::string& rel) {
     std::error_code ec;
     const auto ft = fs::last_write_time(rel, ec);
-    const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(ft);
-    return goc::platform::short_date(std::chrono::system_clock::to_time_t(sys));
+    return goc::platform::short_date(goc::platform::file_time_to_time_t(ft));
 }
 
 const goc::game::MenuCatalog::LoadSlot* slot_of(const goc::game::MenuCatalog& c, int slot) {

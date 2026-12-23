@@ -26,6 +26,16 @@ struct DisplayMode {
     int h = 0;
 };
 
+// A message with two buttons. True when the player chose `yes`; false for
+// `no`, for closing the box, and when no box can be shown.
+bool ask_yes_no(const std::string& title, const std::string& message,
+                const std::string& yes, const std::string& no);
+
+// The system's folder dialog (blocks until it closes). The chosen folder in
+// UTF-8, or an empty string when it was cancelled or cannot be shown. Call it
+// from the main thread.
+std::string choose_folder();
+
 // Window presentation modes. BorderlessFullscreen is SDL3's borderless
 // fullscreen-desktop (SDL_SetWindowFullscreen with a NULL fullscreen mode):
 // the window covers the desktop at the desktop resolution, no display mode

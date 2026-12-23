@@ -75,6 +75,10 @@ endif()
 # them, so -Wmissing-field-initializers stays off.
 if(NOT MSVC)
     add_compile_options(-Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+    # No fused multiply-add: Clang fuses a * b + c by default where the CPU has it
+    # (every Apple chip), which rounds differently from the x64 builds, so one
+    # save could play on differently per machine. MSVC and x64 GCC do not fuse.
+    add_compile_options(-ffp-contract=off)
     # GCC 12-13 at -O3 report -Wstringop-overflow inside libstdc++'s vector growth
     # (vector<LaneGoal>::push_back in MovementSystem::lane_route): a known false
     # positive of that pass, not a write past any buffer of ours.

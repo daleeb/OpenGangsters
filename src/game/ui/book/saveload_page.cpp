@@ -370,8 +370,7 @@ std::string SaveLoadPage::slot_date(int i) const {
     if (ec) return std::string();
     // 0x703730: localtime(st_mtime) -> GetDateFormatA(0, 0x80000001 =
     // LOCALE_NOUSEROVERRIDE | DATE_SHORTDATE): the platform layer owns the call (b).
-    const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(ft);
-    return platform::short_date(std::chrono::system_clock::to_time_t(sys));
+    return platform::short_date(platform::file_time_to_time_t(ft));
 }
 
 // 0x402270 -> 0x703A20 then the panel latch: a panel button closes its own

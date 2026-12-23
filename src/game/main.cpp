@@ -15,6 +15,9 @@
 #include "game/instance_guard.h"
 #include "game/run_log.h"
 #include "game/update_check.h"
+#if defined(__APPLE__)
+#include "platform/sdl/sdl_platform.h"
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN   // already set project-wide by CMake
@@ -107,6 +110,26 @@ std::filesystem::path pick_game_root(const std::optional<std::filesystem::path>&
 #endif
     return kDefaultGameRoot;
 }
+
+#if defined(__APPLE__)
+// The Mac app has no setup program to ask for the game's folder, so the app
+// asks when the usual places do not hold it. nullopt: the player chose Quit.
+std::optional<std::filesystem::path> ask_for_game_folder() {
+    namespace g = goc::game;
+    std::string message =
+        "OpenGangsters plays with the files of your own copy of Gangsters: Organised Crime.\n\n"
+        "Choose the folder that holds gangsters.exe and the Graphics folder.";
+    for (;;) {
+        if (!goc::platform::ask_yes_no("Where is Gangsters?", message, "Choose Folder...", "Quit"))
+            return std::nullopt;
+        const std::string picked = goc::platform::choose_folder();
+        if (picked.empty()) continue;   // cancelled: back to the question
+        if (auto root = g::gangsters_dir_in(picked)) return root;
+        message = "That folder does not hold Gangsters: Organised Crime:\n" + picked +
+                  "\n\nChoose the folder that holds gangsters.exe and the Graphics folder.";
+    }
+}
+#endif
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -137,8 +160,15 @@ int main(int argc, char** argv) {
     // exe, the per-user data folder becomes the working directory before
     // anything reads or writes saves\ / settings.ini, and before the
     // instance guard keys on the directory.
-    const std::optional<std::filesystem::path> installed_root =
+    std::optional<std::filesystem::path> installed_root =
         goc::game::read_installed_marker(goc::game::exe_dir());
+#if defined(__APPLE__)
+    // A bundle always runs installed; its folder is kept with the saves.
+    const bool bundled = goc::game::in_app_bundle(goc::game::exe_dir());
+    if (bundled && !installed_root)
+        installed_root = goc::game::read_installed_marker(goc::game::user_data_dir())
+                             .value_or(std::filesystem::path{});
+#endif
     if (installed_root) {
         const std::filesystem::path data = goc::game::user_data_dir();
         std::error_code ec;
@@ -286,6 +316,16 @@ int main(int argc, char** argv) {
         }
     }
     if (!root_from_cli) cfg.game_root = pick_game_root(installed_root);
+#if defined(__APPLE__)
+    if (!root_from_cli && bundled && goc::game::run_log_allowed(cfg) &&
+        !goc::game::looks_like_gangsters(cfg.game_root)) {
+        const auto picked = ask_for_game_folder();
+        if (!picked) return 0;
+        cfg.game_root = *picked;
+        if (!goc::game::write_installed_marker(goc::game::user_data_dir(), *picked))
+            std::fprintf(stderr, "[app] WARNING: could not remember the game folder\n");
+    }
+#endif
     // log.txt beside settings.ini (the working directory settled
     // above), interactive play only; the run's stdout / stderr are copied into
     // it and still reach the terminal (game/run_log.h). GOC_RUN_LOG_STAGE=1

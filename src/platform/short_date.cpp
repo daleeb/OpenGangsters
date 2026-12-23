@@ -1,5 +1,7 @@
 #include "platform/short_date.h"
 
+#include <chrono>
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -11,6 +13,15 @@
 #endif
 
 namespace goc::platform {
+
+std::time_t file_time_to_time_t(std::filesystem::file_time_type t) {
+#if defined(_LIBCPP_VERSION)
+    return std::filesystem::file_time_type::clock::to_time_t(t);
+#else
+    return std::chrono::system_clock::to_time_t(
+        std::chrono::clock_cast<std::chrono::system_clock>(t));
+#endif
+}
 
 std::string short_date(std::time_t t) {
     std::tm tmv{};

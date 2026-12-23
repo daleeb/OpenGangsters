@@ -280,6 +280,12 @@ if(UNIX AND NOT APPLE)
     set_target_properties(OpenGangsters goc_render_scene PROPERTIES
         BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")
 endif()
+# macOS: the same, plus the bundle's Contents/Frameworks.
+if(APPLE)
+    set_target_properties(OpenGangsters goc_render_scene PROPERTIES
+        BUILD_RPATH "@executable_path"
+        INSTALL_RPATH "@executable_path;@executable_path/../Frameworks")
+endif()
 
 # ---- Precompiled headers ---------------------------------------------------
 # Build-speed only (no behaviour change): the STL set for the pure layers, the

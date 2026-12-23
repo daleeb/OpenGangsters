@@ -95,3 +95,39 @@ GOC_TEST(install_paths_marker_file_beside_the_exe) {
     EXPECT(m.has_value() && m->empty());               // installed, folder unknown
     fs::remove_all(dir, ec);
 }
+
+GOC_TEST(install_paths_picked_folder_may_be_the_parent) {
+    const fs::path good = make_fake_install("goc_install_pick", true);
+    std::error_code ec;
+    const fs::path top = goctest::temp_fixture_dir("goc_install_pick_top");
+    fs::remove_all(top, ec);
+    fs::create_directories(top);
+    EXPECT(!goc::game::gangsters_dir_in(top).has_value());
+    EXPECT(!goc::game::gangsters_dir_in(fs::path{}).has_value());
+    EXPECT(goc::game::gangsters_dir_in(good) == good);
+    fs::rename(good, top / "app", ec);                 // innoextract's layout
+    EXPECT(goc::game::gangsters_dir_in(top) == top / "app");
+    fs::rename(top / "app", top / "Gangsters", ec);
+    EXPECT(goc::game::gangsters_dir_in(top) == top / "Gangsters");
+    fs::remove_all(top, ec);
+}
+
+GOC_TEST(install_paths_bundle_and_written_marker) {
+    using goc::game::in_app_bundle;
+    EXPECT(in_app_bundle(fs::path("/Applications/OpenGangsters.app/Contents/MacOS")));
+    EXPECT(!in_app_bundle(fs::path("/home/al/OpenGangsters/build/bin")));
+    EXPECT(!in_app_bundle(fs::path("/x/Contents/MacOS")));
+    EXPECT(!in_app_bundle(fs::path{}));
+
+    const fs::path dir = goctest::temp_fixture_dir("goc_install_write");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    EXPECT(!goc::game::write_installed_marker(dir, fs::path("x")));   // no such folder
+    fs::create_directories(dir);
+    EXPECT(!goc::game::write_installed_marker(dir, fs::path{}));
+    const fs::path root = fs::path(u8"/Users/al/Old Games/J\u00e9u/Gangsters");
+    EXPECT(goc::game::write_installed_marker(dir, root));
+    const auto back = read_installed_marker(dir);
+    EXPECT(back && *back == root);
+    fs::remove_all(dir, ec);
+}

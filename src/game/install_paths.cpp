@@ -16,6 +16,9 @@
 #include <windows.h>
 #include <knownfolders.h>
 #include <shlobj.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <cstdint>
 #endif
 
 namespace goc::game {
@@ -90,6 +93,28 @@ std::optional<fs::path> first_gangsters_dir(const std::vector<fs::path>& candida
     return std::nullopt;
 }
 
+std::optional<fs::path> gangsters_dir_in(const fs::path& picked) {
+    if (picked.empty()) return std::nullopt;
+    return first_gangsters_dir({picked, picked / "Gangsters", picked / "app"});
+}
+
+bool in_app_bundle(const fs::path& exe_dir) {
+    const fs::path contents = exe_dir.parent_path();
+    return exe_dir.filename() == "MacOS" && contents.filename() == "Contents" &&
+           contents.parent_path().extension() == ".app";
+}
+
+bool write_installed_marker(const fs::path& dir, const fs::path& game_root) {
+    if (dir.empty() || game_root.empty()) return false;
+    const std::u8string u = game_root.u8string();
+    std::ofstream f(dir / kInstalledIniName, std::ios::binary | std::ios::trunc);
+    f << "GameRoot=";
+    f.write(reinterpret_cast<const char*>(u.data()), static_cast<std::streamsize>(u.size()));
+    f << "\n";
+    f.close();
+    return !f.fail();
+}
+
 std::optional<fs::path> read_installed_marker(const fs::path& dir) {
     if (dir.empty()) return std::nullopt;
     std::ifstream f(dir / kInstalledIniName, std::ios::binary);
@@ -162,7 +187,15 @@ fs::path user_data_dir() {
 #else
 fs::path exe_dir() {
     std::error_code ec;
+#if defined(__APPLE__)
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);   // asks for the length, NUL included
+    std::string buf(size, '\0');
+    if (size == 0 || _NSGetExecutablePath(buf.data(), &size) != 0) return {};
+    const fs::path p = fs::canonical(fs::path(buf.c_str()), ec);
+#else
     const fs::path p = fs::read_symlink("/proc/self/exe", ec);
+#endif
     return ec ? fs::path{} : p.parent_path();
 }
 
@@ -178,6 +211,9 @@ std::vector<fs::path> registry_game_dirs() {
     if (!exe.empty()) {
         out.push_back(exe / "Gangsters");
         out.push_back(exe.parent_path() / "Gangsters");
+        // <folder>/OpenGangsters.app/Contents/MacOS: the folder holding the app.
+        if (in_app_bundle(exe))
+            out.push_back(exe.parent_path().parent_path().parent_path() / "Gangsters");
     }
     const fs::path data = user_data_dir();
     if (!data.empty()) out.push_back(data / "Gangsters");
@@ -192,6 +228,16 @@ std::vector<fs::path> registry_game_dirs() {
     std::vector<fs::path> prefixes;
     if (const char* wp = std::getenv("WINEPREFIX"); wp && *wp) prefixes.emplace_back(wp);
     if (home && *home) prefixes.push_back(fs::path(home) / ".wine");
+#if defined(__APPLE__)
+    // CrossOver keeps one Wine prefix per bottle.
+    if (home && *home) {
+        std::error_code ec;
+        const fs::path bottles =
+            fs::path(home) / "Library" / "Application Support" / "CrossOver" / "Bottles";
+        for (fs::directory_iterator it(bottles, ec), end; !ec && it != end; it.increment(ec))
+            prefixes.push_back(it->path());
+    }
+#endif
     for (const fs::path& p : prefixes) {
         out.push_back(p / "drive_c" / "Program Files (x86)" / "GOG.com" / "Gangsters");
         out.push_back(p / "drive_c" / "Program Files" / "GOG.com" / "Gangsters");
@@ -201,11 +247,17 @@ std::vector<fs::path> registry_game_dirs() {
 }
 
 fs::path user_data_dir() {
+#if defined(__APPLE__)
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return fs::path(home) / "Library" / "Application Support" / "OpenGangsters";
+    return {};
+#else
     if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg)
         return fs::path(xdg) / "OpenGangsters";
     if (const char* home = std::getenv("HOME"); home && *home)
         return fs::path(home) / ".local" / "share" / "OpenGangsters";
     return {};
+#endif
 }
 #endif
 

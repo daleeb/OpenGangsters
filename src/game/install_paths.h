@@ -41,6 +41,14 @@ bool looks_like_gangsters(const std::filesystem::path& dir);
 std::optional<std::filesystem::path> first_gangsters_dir(
     const std::vector<std::filesystem::path>& candidates);
 
+// The game's folder for a folder the player picked: the pick itself, its
+// Gangsters subfolder, or its app subfolder (where innoextract unpacks the
+// GOG setup). nullopt when none of them holds the game.
+std::optional<std::filesystem::path> gangsters_dir_in(const std::filesystem::path& picked);
+
+// True for the program folder of a macOS bundle (<name>.app/Contents/MacOS).
+bool in_app_bundle(const std::filesystem::path& exe_dir);
+
 // The folder holding the running executable (empty if it cannot be read).
 std::filesystem::path exe_dir();
 
@@ -49,13 +57,20 @@ std::filesystem::path exe_dir();
 std::optional<std::filesystem::path> read_installed_marker(
     const std::filesystem::path& dir);
 
+// Writes installed.ini in `dir` with this GameRoot. The macOS app keeps the
+// folder its player picked in the per-user data folder: a bundle is not
+// writable once macOS has quarantined it. False when it cannot be written.
+bool write_installed_marker(const std::filesystem::path& dir,
+                            const std::filesystem::path& game_root);
+
 // Gangsters folders named by the registry, in the order to try them. Off
 // Windows: $OPENGANGSTERS_GAME_ROOT, a Gangsters folder beside or above the
 // executable or in the per-user data folder, the usual home folders and the
 // Wine prefix ($WINEPREFIX, ~/.wine).
 std::vector<std::filesystem::path> registry_game_dirs();
 
-// %APPDATA%\OpenGangsters; off Windows $XDG_DATA_HOME/OpenGangsters or
+// %APPDATA%\OpenGangsters; on macOS ~/Library/Application Support/
+// OpenGangsters; on Linux $XDG_DATA_HOME/OpenGangsters or
 // ~/.local/share/OpenGangsters (empty if the folder cannot be found).
 std::filesystem::path user_data_dir();
 
