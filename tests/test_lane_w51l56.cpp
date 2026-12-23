@@ -171,6 +171,10 @@ GOC_TEST(w51_372_frame_shot_only_for_qa) {
 GOC_TEST(w51_379_mmx_badge_frame10_at_9_434) {
     Rig r("badge");
     r.step({});
+    // Latched from SP_MMX (default on) and the CPU's MMX bit (0x729EF0, 0x7688E0).
+    EXPECT_EQ(r.menu->state.mmx_badge, goc::game::ui::host_has_mmx());
+    r.menu->state.mmx_badge = true;   // the place is checked on every CPU
+    r.step({});
     const MenuWidget* b = nullptr;
     for (const MenuWidget& w : r.menu->items())
         if (w.decor && w.art_frame == 10) b = &w;
@@ -217,13 +221,13 @@ GOC_TEST(w51_379_badge_latched_not_live) {
     r.click_item(kIdTogMmx);
     EXPECT_EQ(r.settings->get_int("SP_MMX", 1), 0);
     // A second screen in the same process still shows the badge (latched at
-    // the first build, dword_7A45C8).
+    // the first build, dword_7A45C8), on a CPU with MMX.
     Rig r2("latch2");
     r2.step({});
     bool badge = false;
     for (const MenuWidget& w : r2.menu->items())
         if (w.decor && w.art_frame == 10) badge = true;
-    EXPECT(badge);
+    EXPECT_EQ(badge, goc::game::ui::host_has_mmx());
 }
 
 // (0x635480 @0x635857-@0x635927): sizes 0x5D394 / 0x8FF1A.

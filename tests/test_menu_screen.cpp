@@ -164,8 +164,10 @@ GOC_TEST(menu_screen_main_layout_and_widget_list) {
     Rig r("layout");
     r.step({});
     EXPECT(r.menu->state.page == MenuPage::Main);
-    // + the inert MMX badge decor (0x635480 @0x6354C2, frame 10).
-    EXPECT_EQ(r.menu->items().size(), std::size_t{9});
+    // + the inert MMX badge decor (0x635480 @0x6354C2, frame 10), only on a CPU
+    // with MMX (CPUID bit 23, 0x7688E0): an Apple silicon Mac has none.
+    EXPECT_EQ(r.menu->items().size(),
+              std::size_t{8} + (goc::game::ui::host_has_mmx() ? 1u : 0u));
     const MenuWidget* ng = r.item(kIdNewGame);
     EXPECT(ng != nullptr);
     if (ng) {
