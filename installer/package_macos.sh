@@ -31,7 +31,7 @@ cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
       "-DCMAKE_C_FLAGS=-ffile-prefix-map=$root/=" \
       "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$root/=" \
       "-DCMAKE_OBJC_FLAGS=-ffile-prefix-map=$root/="
-cmake --build "$build" --target OpenGangsters
+cmake --build "$build" --target OpenGangsters -- -k 0
 
 name="OpenGangsters-$version-macos"
 stage="$dist/$name"

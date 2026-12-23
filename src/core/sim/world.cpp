@@ -18913,7 +18913,6 @@ void World::ai_recruit(std::size_t g) {
     movement_.set_grid(grid_ ? &*grid_ : nullptr);
     auto& all = entities_.all_mutable();
     std::vector<std::uint32_t> rest;
-    int hired = 0;
     for (const std::uint32_t i1 : list) {
         Entity& e = all[i1 - 1];
         // (0x6D7080): per man, the bill 0x6D3B20 (the gang's lists, the
@@ -18958,7 +18957,6 @@ void World::ai_recruit(std::size_t g) {
         if (employed) funds -= static_cast<std::int16_t>(e.wage);
         ++strength;   // +0x528 (L426)
         ++pool_n;     // +0x45C670's `++this[3]` steps +0x148 (L412 / L424)
-        ++hired;
         sim_log("recruit: g%zu hired tag-%u at (%u,%u) wage %u", g,
                 static_cast<unsigned>(e.raw_tag), e.fine_col, e.fine_row, e.wage);
     }

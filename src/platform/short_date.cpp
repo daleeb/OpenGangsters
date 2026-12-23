@@ -16,7 +16,9 @@ namespace goc::platform {
 
 std::time_t file_time_to_time_t(std::filesystem::file_time_type t) {
 #if defined(_LIBCPP_VERSION)
-    return std::filesystem::file_time_type::clock::to_time_t(t);
+    // libc++'s file clock counts from 1970, as system_clock does.
+    return static_cast<std::time_t>(
+        std::chrono::floor<std::chrono::seconds>(t.time_since_epoch()).count());
 #else
     return std::chrono::system_clock::to_time_t(
         std::chrono::clock_cast<std::chrono::system_clock>(t));

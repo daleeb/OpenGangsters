@@ -4,7 +4,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "core/map/city_grid.h"
@@ -79,6 +82,22 @@ GOC_TEST(w51l45_double_click_pulse_is_one_frame) {
 GOC_TEST(w51l45_slot_date_is_platform_short_date) {
     const std::string s = goc::platform::short_date(std::time_t{86400 * 365});
     EXPECT(!s.empty());
+}
+
+// The file clock's epoch differs by platform (1601 / 2174 / 1970): a file written now is
+// dated now, to within a minute.
+GOC_TEST(w51l45_new_file_is_dated_now) {
+    namespace fs = std::filesystem;
+    const fs::path f = goctest::temp_fixture_dir("goc_file_time_now");
+    std::error_code ec;
+    fs::remove_all(f, ec);
+    { std::ofstream(f) << "x"; }
+    const auto ft = fs::last_write_time(f, ec);
+    EXPECT(!ec);
+    const std::time_t t = goc::platform::file_time_to_time_t(ft);
+    const std::time_t now = std::time(nullptr);
+    EXPECT(t > now - 60 && t < now + 60);
+    fs::remove_all(f, ec);
 }
 
 // 1c / 1b: GetName 0x5268E0 and the chip text 0x754570, by GetType.

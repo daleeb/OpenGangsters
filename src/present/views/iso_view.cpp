@@ -103,9 +103,6 @@ struct RenderProf {
 namespace {
 constexpr int kTileW = 32;   // atlas tile size
 constexpr int kHalfH = 16;
-// Cell anchor stride in iso pixel space: 3 tile columns per cell diagonal step.
-constexpr int kCellX = 96;   // 32 * 3
-constexpr int kCellY = 48;   // vertical distance between (fc+fr) diagonals
 
 }  // namespace
 

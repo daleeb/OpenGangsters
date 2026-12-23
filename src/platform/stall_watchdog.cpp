@@ -23,7 +23,7 @@ std::uint64_t now_ms() {
 
 // Retail constants (0x62EFB8): stall threshold 500 ms, watch phase 200 ms.
 constexpr std::uint64_t kStallMs = 500;
-constexpr std::uint64_t kPhaseMs = 200;
+[[maybe_unused]] constexpr std::uint64_t kPhaseMs = 200;  // the Windows cursor only
 // Detector poll cadence. 100 ms keeps the worst-case detection latency at
 // ~600 ms for a 500 ms threshold and costs one clock read per tick.
 constexpr int kPollMs = 100;
