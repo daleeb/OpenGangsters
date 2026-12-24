@@ -64,11 +64,33 @@ struct DrawEntry {
     }
 };
 
+enum class PlayStream { Native, GeneratedMsvc, ImportedMsvc };
+
 class TracingRng final : public IRng {
 public:
-    explicit TracingRng(std::unique_ptr<IRng> inner) : inner_(std::move(inner)) {}
+    explicit TracingRng(std::unique_ptr<IRng> inner, bool enabled = true)
+        : inner_(std::move(inner)), enabled_(enabled) {}
+    // Keep this object's address stable. The order context retains it
+    // across an original-save overlay and a subsequent GOCS restore.
+    bool uses_msvc() const override { return inner_->uses_msvc(); }
+    bool imported_play() const override { return imported_; }
+    void select_stream(PlayStream stream) {
+        // Update provenance even when an import and a generated city use
+        // identical generators. The stored state word is restored separately.
+        imported_ = stream == PlayStream::ImportedMsvc;
+        const bool use = stream != PlayStream::Native;
+        if (use == uses_msvc()) return;
+        if (use) inner_ = std::make_unique<Msvc1998Rng>();
+        else inner_ = std::make_unique<DefaultRng>(1u);
+    }
+    bool enabled() const { return enabled_; }
+    void enable(bool on) {
+        if (on != enabled_) clear();
+        enabled_ = on;
+    }
     std::uint32_t next_u32() override {
         const std::uint32_t v = inner_->next_u32();
+        if (!enabled_) return v;
         const DrawContext& c = DrawContext::current();
         entries_.push_back({c.actor, c.sys, v});
         return v;
@@ -79,10 +101,11 @@ public:
 
     const std::vector<DrawEntry>& entries() const { return entries_; }
     void clear() { entries_.clear(); }
-    std::unique_ptr<IRng> release_inner() { return std::move(inner_); }
 
 private:
     std::unique_ptr<IRng> inner_;
+    bool enabled_;
+    bool imported_ = false;
     std::vector<DrawEntry> entries_;
 };
 

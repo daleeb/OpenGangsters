@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "core/sim/world.h"
@@ -174,6 +176,9 @@ struct CmdResult {
     // The money the verb moved or quoted / the names it revealed (per
     // command, documented at its declaration); 0 otherwise.
     std::int64_t amount = 0;
+    // Nothing has happened yet. The verb went to the match, which reports the real result
+    // when every PC applies it. `ok` is false, so a caller that stops on a refusal stops here too.
+    bool pending = false;
     // The entity the verb created or acted on (hire verbs: the new member;
     // the panel sack: the manager); SIZE_MAX otherwise.
     std::size_t entity = SIZE_MAX;
@@ -276,6 +281,22 @@ struct SetCareerStampCmd { std::uint32_t stamp = 0; };
 struct SetPlanningEnabledCmd { bool on = false; };
 struct CheatCashCmd { std::uint32_t gang = 0; std::int64_t cash = 0; };
 
+// Every payload a SimCommands method takes (monostate = the payload-free
+// verbs: hire_all_to_pool / begin_working_week / enter_planning).
+using CmdPayload =
+    std::variant<std::monostate, IssueOrderCmd, ArmedOrderCmd, StopUnitCmd,
+                 PlanRemoveCmd, SetPayCmd, SetManagerWageCmd, PromoteCmd,
+                 AssignTeamCmd, DemoteCmd, HireCmd, LieutenantAreaCmd, HireAsMemberCmd,
+                 DismissCmd, KillMemberCmd, GangCmd, BribeOfficialCmd,
+                 SetEvadeTaxCmd, SnitchBuyCmd, SetPrisonerActionCmd, SetPrisonerCursorCmd,
+                 SetStanceCmd, CellCmd, CellGangCmd, BuyArmoryCmd,
+                 ResourceCmd, SetSpeedCmd, SetPausedCmd, SetGangColourCmd,
+                 ToggleGenMuteCmd, SetValueCmd, SetHumanGangNameCmd, SetTeamNameCmd,
+                 SetCareerStampCmd, SetPlanningEnabledCmd, CheatCashCmd,
+                 CellToggleCmd, StreetGroupCmd, StreetStopCmd>;
+
+struct CommandRecord;
+
 class SimCommands {
 public:
     using PostHook = std::function<void(CmdId, const CmdResult&)>;
@@ -294,6 +315,22 @@ public:
     // (The.3 const read views retired the UI reads
     // scheduler() / orders() / movement() through core::World's own const
     // accessors.)
+
+    // The seat (gang index) the next commands are issued for. -1, the default, is this
+    // PC's own gang: single player never sets it. The verbs that name no gang (the hire screen, the
+    // gang's name and colour) act for it, and the log records it.
+    int set_issuer(int gang) { return std::exchange(issuer_, gang); }   // returns the previous one
+    int issuer() const { return issuer_ >= 0 ? issuer_ : w_.local_gang(); }
+
+    // While set, every verb is handed over with its id and payload instead of running (the
+    // match sends it to the host). apply_record still runs verbs. toggle_gen_mute is this PC's own
+    // business and always runs. nullptr, the default, is single player.
+    using Divert = std::function<CmdResult(CmdId, CmdPayload)>;
+    void set_divert(Divert d) { divert_ = std::move(d); }
+    // A match whose players share the clock: this PC may ask for a slower one at any time.
+    void set_shared_clock(bool on) { shared_clock_ = on; }
+    bool shared_clock() const { return shared_clock_; }
+    bool diverting() const { return divert_ && !applying_; }
 
     // -- presentation feed drains: NOT commands (each client consumes its own
     //    sim->UI event feeds locally; no CmdId, no hook) --
@@ -486,6 +523,11 @@ private:
     SoundEventService* snd_;
     PostHook hook_;
     CommandLog* log_ = nullptr;
+    int issuer_ = -1;
+    Divert divert_;
+    bool shared_clock_ = false;
+    bool applying_ = false;   // apply_record is running: verbs act on the world
+    friend CmdResult apply_record(SimCommands& sc, const CommandRecord& r);
 };
 
 }  // namespace goc::game

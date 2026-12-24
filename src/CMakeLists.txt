@@ -157,6 +157,25 @@ if(MSVC)
     target_compile_definitions(libsmacker PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
+# ---- goc_net : multiplayer connections. Knows nothing of the game or the sim. ----
+add_library(goc_net STATIC
+    net/auth.cpp
+    net/gns_transport.cpp
+    net/json.cpp
+    net/lan_discovery.cpp
+    net/memory_transport.cpp
+    net/net_session.cpp
+    net/web_winhttp.cpp)
+target_include_directories(goc_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+if(WIN32)
+    target_link_libraries(goc_net PRIVATE ws2_32 winhttp bcrypt)
+endif()
+target_compile_definitions(goc_net PRIVATE GOC_MULTIPLAYER=$<BOOL:${GOC_MULTIPLAYER}>)
+if(GOC_MULTIPLAYER)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/net/gns.cmake")
+    target_link_libraries(goc_net PRIVATE goc_gns)
+endif()
+
 # ---- goc_game : game-layer glue (cell info panel, menu font, ...) ---------
 # The app shell's extracted modules live here too (FND: goc_tests
 # links them); the game layer is the one layer that may link platform.
@@ -167,6 +186,14 @@ add_library(goc_game STATIC
     game/run_log.cpp
     game/manual.cpp
     game/cell_info.cpp
+    game/mp/compat.cpp
+    game/mp/match.cpp
+    game/mp/match_save.cpp
+    game/mp/mp_front.cpp
+    game/mp/online_list.cpp
+    game/mp/online_room.cpp
+    game/mp/mp_game.cpp
+    game/mp/protocol.cpp
     game/display_modes.cpp
     game/menu_catalog.cpp
     game/page_transitions.cpp
@@ -217,6 +244,10 @@ add_library(goc_game STATIC
     game/ui/chrome.cpp
     game/ui/clock_window.cpp
     game/ui/drag_payload.cpp
+    game/ui/match_panel.cpp
+    game/ui/menu_mp_pages.cpp
+    game/ui/menu_saves_page.cpp
+    game/ui/menu_online_page.cpp
     game/ui/menu_screen.cpp
     game/ui/update_notice.cpp
     game/ui/status_plate.cpp
@@ -236,7 +267,7 @@ add_library(goc_game STATIC
     game/ui/window_stack.cpp
     game/ui/world_strip.cpp)
 target_include_directories(goc_game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(goc_game PUBLIC goc_core goc_present goc_platform goc_util libsmacker)
+target_link_libraries(goc_game PUBLIC goc_core goc_present goc_platform goc_util goc_net libsmacker)
 # The title page's version tag reads the project version (one source for the
 # game and the OpenGangsters setup).
 target_compile_definitions(goc_game PRIVATE GOC_VERSION_STRING="${PROJECT_VERSION}")

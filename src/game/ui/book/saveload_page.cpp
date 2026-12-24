@@ -45,7 +45,7 @@ struct ObjectivesBox {
     WidgetRect frame, close, ok;
 };
 
-ObjectivesBox objectives_box(const PageSpace& ps, const AppAssets& a, const ObjectivesPage& page) {
+ObjectivesBox objectives_box(const PageSpace& ps, const AppAssets& a, const ObjectivesPage& page, bool fix_bugs) {
     const int x = ps.BX(kBOptObjWin);
     const int y = ps.BY(kBOptObjWin);
     const int scale = std::max(1, static_cast<int>(ps.s));
@@ -60,7 +60,8 @@ ObjectivesBox objectives_box(const PageSpace& ps, const AppAssets& a, const Obje
     const int width = ps.hi ? kOptObjWinW * 4 / 5 : kOptObjWinW;
     const int text = ps.W(page.height(ps, width - 16));
     const int step = std::max(1, ps.W(13) / scale);
-    const int ch = bh + 32 + (text + step * scale - 1) / (step * scale) * step;
+    int ch = bh + 32 + (text + step * scale - 1) / (step * scale) * step;
+    if (fix_bugs) ch = std::min(ch, std::max(bh + 32, (ps.Y(476) - y) / scale - 25));
     return {scale, cw, ch, {x, y, (cw + 8) * scale, (ch + 25) * scale},
             {x + 4 * scale, y, 25 * scale, 21 * scale},
             {x + (4 + (cw - bw) / 2) * scale, y + (21 + ch - 4 - bh) * scale,
@@ -397,10 +398,19 @@ void SaveLoadPage::open_panel(OptPanel p) const {
 // 106 / 107 / 108 (on press, 0x5EBCF0): the click-ack, the button lit
 // while its confirm is up, the YES / NO question box (0x406F32 style 4);
 // YES runs the verb through the dialog callback slot +5308.
+// Saving, loading, restarting and a new city are one player's alone.
+void SaveLoadPage::refuse_in_match() const {
+    bx_.confirm = BookConfirm{};
+    bx_.confirm.active = true;
+    bx_.confirm.buttons = 0;
+    bx_.confirm.text = "Not available in a multiplayer game.";
+}
+
 void SaveLoadPage::raise_quit(int id, const char* text,
                               const std::function<void()>* verb) const {
     bx_.cues.play(UiCue::Click);
     bx_.st.opt.quit_lit = id;
+    if (id != kOptQuitGameId && bx_.app.world.multiplayer()) return refuse_in_match();
     bx_.confirm = BookConfirm{};
     bx_.confirm.active = true;
     bx_.confirm.text = text;
@@ -483,6 +493,7 @@ void SaveLoadPage::layout_slots(const PageSpace& ps, WidgetList& wl) const {
         BookState& s = bx_.st;
         const int slot = s.slot_sel;
         if (slot < 0) return;
+        if (bx_.app.world.multiplayer()) return refuse_in_match();
         const auto do_load = [this, slot] {
             // The same in-session reload as the boot chain
             // (scene rebuild + snapshot); foreign-scene slots refuse.
@@ -590,7 +601,7 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
     OptionsState& o = st.opt;
     const AppAssets& a = bx_.app.assets;
     if (o.objectives) {
-        const auto box = objectives_box(ps, a, objectives_);
+        const auto box = objectives_box(ps, a, objectives_, bx_.app.world.fix_original_bugs());
         // 0x4A6060,232-252: close on press, OK on release.
         const auto close = [this] {
             bx_.st.opt.objectives = false;
@@ -841,6 +852,7 @@ void SaveLoadPage::layout(const PageSpace& ps, WidgetList& wl) const {
                     s.objectives_enter = false;
                 } else {
                     options_reset(bx_.st);
+                    s.objectives_scroll = 0;
                     s.objectives = true;
                 }
             };
@@ -927,7 +939,7 @@ void SaveLoadPage::track(const PageSpace& ps, float mx, float my, bool lmb) {
 void SaveLoadPage::draw_objectives(const BookPaint& p) const {
     const PageSpace& ps = p.ps;
     const auto& a = bx_.app.assets;
-    const auto box = objectives_box(ps, a, objectives_);
+    const auto box = objectives_box(ps, a, objectives_, bx_.app.world.fix_original_bugs());
     const auto& r = box.frame;
     // 0x4A5480 L23,35-44: style 2, fill 245. 0x4A5730 calls
     // 0x736FA0 (style 2 -> cap 17), then the client and button.
@@ -944,7 +956,16 @@ void SaveLoadPage::draw_objectives(const BookPaint& p) const {
     const int w6 = ps.hi ? kOptObjWinW * 4 / 5 : kOptObjWinW;
     const int top = static_cast<int>(static_cast<float>(25 * box.scale) / ps.ts);
     const int limit = static_cast<int>(static_cast<float>(ok.y - ps.oy) / ps.ts) - 16;
-    objectives_.draw_at(p, x6 + 8, y6 + top, w6 - 16, limit);
+    int scroll = 0;
+    if (bx_.app.world.fix_original_bugs()) {
+        const int overflow = objectives_.height(ps, w6 - 16) - (limit - y6 - top);
+        if (overflow > 0) {
+            scroll = std::clamp(bx_.st.opt.objectives_scroll, 0, overflow);
+            p.text(x6 + 8, limit + 17, "Up / Down", bx_.inks.ink);
+        }
+        bx_.st.opt.objectives_scroll = scroll;
+    }
+    objectives_.draw_at(p, x6 + 8, y6 + top, w6 - 16, limit, scroll);
 }
 
 // . The vault's records (exe 0x7AA38E.. at 640, 0x7AF07E.. at 800):

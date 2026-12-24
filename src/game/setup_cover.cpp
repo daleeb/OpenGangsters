@@ -732,6 +732,7 @@ const SiteMask* ground_page_plane(const SetupSites& s, int kind) {
         case 0x00: return &s.go_to;
         case 0x0C: return &s.explore;
         case 0x07: return &s.collect;   // S37: page 4 (0x5B1D70 case 4, +0xBC)
+        case 0x12: return &s.extort;    // page 15 (0x5B1D70 case 0xF, +11912 = +0xDC)
         case 0x02: return &s.run;       // S40: page 3 (0x5B1D70 case 3, +0x19C)
         case 0x01: return &s.guard;     // S40: page 8 (0x5B1D70 case 8, +0x1AC)
         default: return nullptr;

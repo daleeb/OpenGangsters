@@ -24,6 +24,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "assets/bmp/bmp.h"
@@ -32,6 +33,9 @@
 #include "game/app_context.h"
 #include "game/hof.h"
 #include "game/menu_flow.h"
+#include "game/mp/match_save.h"
+#include "game/mp/match_setup.h"
+#include "game/mp/online_list.h"
 #include "game/ui/screen.h"
 #include "game/ui/ui_cues.h"
 
@@ -47,6 +51,12 @@ class HeadsCatalog;
 namespace goc::present {
 struct Framebuffer;
 }
+
+namespace goc::game::mp {
+class MpFront;
+struct CityChoice;
+struct PlayerInfo;
+}  // namespace goc::game::mp
 
 namespace goc::game {
 class DisplayModes;
@@ -95,8 +105,19 @@ enum : int {
     kIdResPrev, kIdResNext, kIdWinMode,
     // The list pages' scrollbar track (the arrows reuse
     // kIdScrollUp / kIdScrollDown).
-    kIdScrollTrack,
-    kIdListBase = 100,     // + row index
+    kIdScrollTrack, kIdFixOriginalBugs,
+    // The Multiplayer page and the lobby (each Prev is followed by its Next).
+    kIdEditMpAddress, kIdEditMpSession, kIdMpJoinAddress, kIdMpHost,
+    kIdMpSeat0, kIdMpColour0 = kIdMpSeat0 + 4,
+    kIdMpCityPrev = kIdMpColour0 + 4, kIdMpCityNext, kIdMpEcoPrev, kIdMpEcoNext,
+    kIdMpAiPrev, kIdMpAiNext, kIdMpGoalPrev, kIdMpGoalNext,
+    kIdMpTimePrev, kIdMpTimeNext, kIdMpFirstPrev, kIdMpFirstNext, kIdMpClockPrev, kIdMpClockNext,
+    kIdEditMpMinutes, kIdEditMpChat,
+    kIdMpReach, kIdMpNewCode,
+    kIdEditMpPassword, kIdEditMpAsk, kIdMpSaves,
+    kIdMpInternet, kIdEditSearch, kIdEditCode, kIdMpRefresh, kIdMpFindCode,
+    kIdMpOnlyOpen, kIdMpOnlyMine, kIdMpNoPassword,
+    kIdListBase = 200,     // + row index
 };
 }  // namespace menu_id
 
@@ -157,6 +178,7 @@ struct MenuState {
     bool opt_mouse_rev = false;
     // SP_VSYNC is LIVE — Window::set_vsync consumer
     // (retail wrote the same registry key; the recode row was inert).
+    bool opt_fix_bugs = false, bk_fix_bugs = false;
     bool opt_vsync = true;
     // Hall of Fame: 0 = HoF1 podium (records 0-2), 1 = HoF2 "Top
     // Gangsters" (records 3-10); the Clear are-you-sure row.
@@ -222,6 +244,12 @@ struct MenuState {
     // Window mode at page entry (the fullscreen toggle applies LIVE
     // too); Cancel restores mode first, THEN the windowed size.
     bool bk_win_fs = false;
+    std::string mp_address, mp_session;      // The Multiplayer page's fields
+    std::string mp_minutes, mp_chat;         // the lobby's: the host's own planning time, a line to say
+    std::string mp_password;                 // the host's, while he hosts; never in the settings
+    std::string mp_ask;                      // what a joining player types into the password box
+    mp::OnlineFilter mp_filter;              // The Internet Games page's
+    std::string mp_code;
 };
 
 // The settings summary text 0x63AC90 builds (the 1000-byte buffer): the sentence by
@@ -249,6 +277,8 @@ struct MenuWidget {
     bool text_row = false;   // list row: text on the page art, no face
     bool edit = false;       // text-entry field (sunken box + caret)
     bool swatch = false;     // colour swatch (b/g colour in `tint`)
+    // A text row's columns, each from its canvas x; "" = a padlock. Without any: the label.
+    std::vector<std::pair<int, std::string>> cells;
     bool selected = false;   // pressed-state latch (toggles/swatches)
     assets::Rgba tint{0, 0, 0, 0};   // swatch colour
     const std::string* edit_text = nullptr;  // edit: backing string
@@ -310,8 +340,12 @@ bool host_has_mmx();
 // narration handle exists and has stopped.
 constexpr bool brief_gate(bool voice_live, bool playing) { return voice_live && !playing; }
 
+// The four gang colours of the menu's swatches.
+assets::Rgba gang_swatch(int colour);
+
 class MenuScreen final : public Screen {
 public:
+    ~MenuScreen() override;
     // `hof` / `hof_highlight` = the Hall of Fame records + the newest
     // personal row (read live; the session's scorer owns them);
     MenuScreen(const AppContext& app, MenuCatalog& catalog,
@@ -326,6 +360,8 @@ public:
     // the window-mode toggle): attached once it exists — the headless
     // dumps lay out and draw without one.
     void attach_window(platform::Window& window) { window_ = &window; }
+    // Without it the Multiplayer button stays grey.
+    void attach_multiplayer(mp::MpFront& front) { mp_ = &front; }
 
     // The ICS sprite check of the page-1 build (0x635480); runs on
     // every Main entry and once at boot (the app calls it after the hooks).
@@ -389,6 +425,8 @@ public:
     // 13 chars (0x406AAA arg 5 = 0xD). c is the ANSI (Latin-1) byte.
     static constexpr std::size_t kNameMax = 13;
     static bool name_char_allowed(int field_id, unsigned char c);
+    // Characters an edit field takes: 13, more for the Multiplayer page's address and session name.
+    static std::size_t field_max(int field_id);
     // fe_SaveFaceParts 0x6475D0: a variant counter -> the four parts
     // through the +0xAA8 byte table (counter & 0xFF — counters 256..999
     // alias, E8) and the head's mixed radices (hair = c % H, c /= H; eyes
@@ -446,6 +484,45 @@ private:
     void brief_show_page(int idx);
     void apply_resolution(int w, int h);
     void apply_window_mode(bool fs);
+
+    // (menu_mp_pages.cpp).
+    void mp_tick();
+    void mp_say(const std::string& text, double seconds);
+    MenuWidget& mp_add(int id, int x, int y, int w, int h, const std::string& label, bool enabled);
+    void layout_multiplayer();
+    void layout_lobby();
+    void layout_online();
+    bool activate_online(const MenuWidget& w);
+    void draw_online(present::Framebuffer& fb);
+    const mp::OnlineGame* online_picked() const;
+    void mp_join(const std::string& address);
+    bool activate_mp(const MenuWidget& w);   // false = not one of these pages' controls
+    void draw_mp(present::Framebuffer& fb);
+    const std::vector<mp::CityChoice>& mp_cities();
+    mp::PlayerInfo mp_me() const;
+    mp::MatchRules mp_first_rules();
+    mp::MpFront* mp_ = nullptr;
+    std::vector<mp::CityChoice> mp_cities_;
+    std::uint64_t mp_picked_ = 0;            // the chosen game's id: the list moves under it
+    bool mp_own_time_ = false;               // the host types the planning time
+    std::vector<std::string> mp_talk_;       // the lobby's last chat lines
+    void mp_lobby_typing(const platform::InputFrame& in);
+    void layout_saves();
+    bool activate_saves(const MenuWidget& w);
+    void draw_saves(present::Framebuffer& fb);
+    std::vector<mp::SavedMatch> mp_saved_;   // read when the Multiplayer page opens
+    MenuPage mp_was_page_{};
+    void layout_password_box();
+    void draw_password_box(present::Framebuffer& fb);
+    void close_password_box();
+    void mp_join_with_password();
+    std::string mp_password_try_;
+    bool online_code_asked_ = false;         // Join by Code goes on once the lobby knows the game
+    bool mp_asking_ = false;
+    std::string mp_ask_text_, mp_ask_address_;   // what the host said, and where to try again
+    std::string mp_password_set_;            // the host's password as the game has it
+    std::string online_picked_;              // the same on the Internet Games page
+    std::vector<std::size_t> online_view_;   // the games its search and filters leave
 
     const AppContext& app_;
     MenuCatalog& catalog_;

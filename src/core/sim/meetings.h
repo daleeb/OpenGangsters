@@ -95,7 +95,10 @@ struct Meeting {
 };
 
 class MeetingSystem {
+    bool fix_original_bugs_ = false;
 public:
+    void set_fix_original_bugs(bool enabled) { fix_original_bugs_ = enabled; }
+    bool fix_original_bugs() const { return fix_original_bugs_; }
     // The regroup's unlisted meetings take recode ids above this (retail's carry serial
     // 0; a listed meeting's id is its 0x5214F0 serial + 1).
     static constexpr std::uint32_t kUnlistedIdBase = 0x80000000u;
@@ -236,7 +239,8 @@ private:
     void walk_to_meeting(Meeting& m, std::uint32_t leader1, EntityStore& entities,
                          OrderSystem& orders, MovementSystem& movement, IRng& rng);
     // 0x4DC340: the leader's +0x114 regrouped by their meetings.
-    void regroup_4DC340(std::uint32_t leader1, EntityStore& entities, OrderSystem& orders);
+    void regroup_4DC340(std::uint32_t leader1, EntityStore& entities, OrderSystem& orders,
+                        MovementSystem& movement, IRng& rng);
     std::vector<Meeting> direct_;   // direct_releases()
     // finish's release half: the kept orders to their men (or the host), the squads.
     void release_kept(Meeting& m, std::vector<CapturedOrder>& kept, EntityStore& entities,

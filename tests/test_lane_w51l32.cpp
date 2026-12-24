@@ -246,6 +246,35 @@ GOC_TEST(w51l32_ack_pick_is_8_or_49_51_never_9) {
     for (int id : seen) EXPECT(id == 8 || (id >= 49 && id <= 51));
 }
 
+// In a match a man answers aloud on his own player's PC only.
+GOC_TEST(mp15_03_only_my_own_men_are_heard) {
+    W51Rig r;
+    if (!w51_rig(r)) { std::printf("  (skipped: no install)\n"); return; }
+    const int other = r.all()[r.rival].gang;
+    EXPECT(r.w->set_human_gangs(static_cast<std::uint8_t>((1u << r.hg) | (1u << other))));
+    const auto heard = [&](std::size_t man) {
+        int x = 0, y = 0;
+        SoundEventService::entity_iso_pos(r.all()[man], x, y);
+        r.lis.x = static_cast<float>(x);
+        r.lis.y = static_cast<float>(y);
+        (void)r.step();
+        r.drain();
+        r.w->push_order_bark(static_cast<std::uint32_t>(man), 9);
+        bool yes = false;
+        for (const AudioEvent& e : r.step()) yes |= e.bark_id == 9;
+        r.drain();
+        return yes;
+    };
+    r.w->set_local_gang(r.hg);
+    EXPECT(heard(r.human) && !heard(r.rival));
+    r.w->set_local_gang(other);
+    EXPECT(!heard(r.human) && heard(r.rival));
+    // Everybody else is heard by both, as before.
+    EXPECT(r.w->set_human_gangs(static_cast<std::uint8_t>(1u << r.hg)));
+    r.w->set_local_gang(r.hg);
+    EXPECT(heard(r.rival));
+}
+
 // The ack is once per head, local gang only, nothing while planning.
 GOC_TEST(w51l32_street_ack_once_per_head_local_only) {
     W51Rig r;

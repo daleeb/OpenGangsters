@@ -130,6 +130,14 @@ MenuCatalog::MenuCatalog(const platform::Vfs& vfs,
     if (const data::DataFile f = data::read_data_file(vfs.root(), data::retail_name(0x7B8430, "Data\\Tutorial.txt"));
         f.ok() && !f.text.empty())
         tut_manifest = data::ScenarioManifest::parse(f.text);
+    if (const data::DataFile f = data::read_data_file(vfs.root(), "Data\\ScenarioMultiplayer.txt");
+        f.ok() && !f.text.empty())
+        mp_manifest = data::ScenarioManifest::parse(f.text);
+    if (mp_manifest)
+        for (const data::ScenarioEntry& e : mp_manifest->entries()) {
+            const std::string stem = e.dat_file.substr(0, e.dat_file.find_last_of('.'));
+            if (vfs.resolve("Multiplayer Scenarios/" + stem + ".dat")) mp_entries.push_back(stem);
+        }
     {
         std::vector<std::string> scanned = list_tutorials(vfs);
         if (tut_manifest) {

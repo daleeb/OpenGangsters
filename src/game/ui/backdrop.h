@@ -34,13 +34,10 @@ inline std::string backdrop_name(int rung, bool held) {
 // 0x62F890 @0x62F8A9: the local command (city+0x210) has +0x84 & 0x80
 // (arrested). The local command is the human gang's designated command.
 inline bool backdrop_command_held(const core::World& world) {
-    const auto& gangs = world.gangs();
-    for (std::size_t g = 0; g < gangs.size(); ++g) {
-        if (!gangs[g].human) continue;
-        const std::uint32_t i1 = world.designated_boss_index1(g);
-        return i1 != 0 && world.entities().all()[i1 - 1].arrested;
-    }
-    return false;
+    const int g = world.local_gang();
+    if (g < 0) return false;
+    const std::uint32_t i1 = world.designated_boss_index1(static_cast<std::size_t>(g));
+    return i1 != 0 && world.entities().all()[i1 - 1].arrested;
 }
 
 // Art slot index: [0..2] Loading 640 / 800 / 1024, [3..5] Prison.

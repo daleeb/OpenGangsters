@@ -168,6 +168,11 @@ struct OrderTimeEnv {
     // a type-0 cell with +0x28 bit 0, shape != 54 and a walkable city+0x1220
     // quadrant row. Unset = no cell passes (the snap keeps its input).
     std::function<bool(int, int)> walkable;
+    // Resolve compound parts before counting visits to a block (0x568080).
+    std::function<bool(int, int)> is_anchor;
+    // The player's Extort card selects whole shop footprints. Rival planning
+    // retains the original per-cell price used by its fill and priority calculations.
+    bool extort_by_business = false;
 };
 
 // One team as 0x4917D0 sees it.

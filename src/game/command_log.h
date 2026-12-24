@@ -22,26 +22,11 @@
 #include <cstdint>
 #include <span>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include "game/sim_commands.h"
 
 namespace goc::game {
-
-// Every payload a SimCommands method takes (monostate = the payload-free
-// verbs: hire_all_to_pool / begin_working_week / enter_planning).
-using CmdPayload =
-    std::variant<std::monostate, IssueOrderCmd, ArmedOrderCmd, StopUnitCmd,
-                 PlanRemoveCmd, SetPayCmd, SetManagerWageCmd, PromoteCmd,
-                 AssignTeamCmd, DemoteCmd, HireCmd, LieutenantAreaCmd, HireAsMemberCmd,
-                 DismissCmd, KillMemberCmd, GangCmd, BribeOfficialCmd,
-                 SetEvadeTaxCmd, SnitchBuyCmd, SetPrisonerActionCmd, SetPrisonerCursorCmd,
-                 SetStanceCmd, CellCmd, CellGangCmd, BuyArmoryCmd,
-                 ResourceCmd, SetSpeedCmd, SetPausedCmd, SetGangColourCmd,
-                 ToggleGenMuteCmd, SetValueCmd, SetHumanGangNameCmd, SetTeamNameCmd,
-                 SetCareerStampCmd, SetPlanningEnabledCmd, CheatCashCmd,
-                 CellToggleCmd, StreetGroupCmd, StreetStopCmd>;
 
 // The sim-state key a log is checked by: one FNV-1a fold of the GOCS
 // writer's per-section hashes (debug_save_section_hashes) minus the
@@ -52,6 +37,7 @@ struct CommandRecord {
     std::uint64_t tick = 0;   // World::sim_ticks() when the command ran
     CmdId id{};               // the id the command fired
     CmdPayload payload;
+    std::int8_t seat = -1;    // The issuing gang (GOCL v5; -1 = an older log's one player)
 };
 
 class CommandLog {
@@ -62,7 +48,8 @@ public:
     // SimCommands' recording pair: stage() at a command's entry (tick +
     // payload), commit() at its fire() (the id it fired). A command always
     // fires exactly once, so every staged record commits.
-    void stage(std::uint64_t tick, CmdPayload payload) {
+    void stage(std::uint64_t tick, CmdPayload payload, int seat = -1) {
+        staged_.seat = static_cast<std::int8_t>(seat);
         staged_.tick = tick;
         staged_.payload = std::move(payload);
     }
@@ -84,10 +71,26 @@ private:
     std::vector<CommandRecord> records_;
 };
 
+// One command as a message between PCs: u16 id, u8 payload index, the payload's fields. The
+// tick and the seat travel outside it. decode_command refuses anything but exactly one command.
+std::vector<std::uint8_t> encode_command(CmdId id, const CmdPayload& payload);
+bool decode_command(std::span<const std::uint8_t> bytes, CmdId& id, CmdPayload& payload);
+
 // Run one record through the matching SimCommands method (the CmdId names
 // the method: every id is fired by exactly one). A record whose payload
 // does not match its id refuses with reason "bad payload".
 CmdResult apply_record(SimCommands& sc, const CommandRecord& r);
+
+// Whether the player of gang `seat` may issue `r` on `w` now: the seat is a person still in
+// the match, every gang, man, building, plan row and captive it names is his own, and the verb is a
+// player's (never a session knob, the clock, a cheat or a QA verb: those are the host's or nobody's).
+// Read-only. The verb's own rules (money, team size, phase) still decide whether it succeeds.
+bool seat_may_issue(const core::World& w, int seat, const CommandRecord& r);
+// Whether the verb is one a player may send at all, whoever he is and whatever it names.
+bool player_verb(CmdId id, const CmdPayload& payload);
+// Apply a player's record for `seat` once seat_may_issue passes; refuses with "not yours" and
+// changes nothing otherwise. The record's own seat byte is never trusted.
+CmdResult apply_seat_record(SimCommands& sc, const core::World& w, int seat, const CommandRecord& r);
 
 struct ReplayResult {
     bool ok = false;

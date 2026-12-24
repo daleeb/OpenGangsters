@@ -2116,10 +2116,10 @@ GOC_TEST(rev2_d7_a_deferred_ring_scan_is_not_a_failed_plan) {
     w->debug_run_ticks(2);
     EXPECT_EQ(mv.plan_source(man), 1);
     EXPECT(mv.goto_active(man) && !mv.goto_done(man));
-    EXPECT_EQ(all[man].fine_col, 124);
-    EXPECT_EQ(all[man].fine_row, 147);
-    EXPECT_EQ(all[man].sub_x, 23);
-    EXPECT_EQ(all[man].sub_y, 50);
+    // Where to is the draws' business (r7_refused_crawler_keeps_and_steps_its_head
+    // has the exact step, with constant draws). A refusal would leave him standing.
+    EXPECT(all[man].fine_col != pc || all[man].fine_row != pr || all[man].sub_x != 48 ||
+           all[man].sub_y != 48);
     all[man].fine_col = static_cast<std::uint16_t>(pc);
     all[man].fine_row = static_cast<std::uint16_t>(pr);
     all[man].sub_x = all[man].sub_y = 48;

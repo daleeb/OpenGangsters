@@ -178,17 +178,26 @@ GOC_TEST(ext62_failed_far_leg_still_builds_near_legs) {
     PedRouter router(grid, rc, 0);
     router.drawing(&rng);
     EXPECT(!router.route(10, 15, 16, 23, 0));
-    EXPECT_EQ(rng.n, 50000u + 4u); // (10,20) back to (10,15)
+    // (10,20) back to (10,15), and two for the crossing point: 0x563DB0 unsets
+    // its subs, so 0x607E80 draws both. A draw of 0 gives 18, 18.
+    EXPECT_EQ(rng.n, 50000u + 4u + 2u);
     // 0x564850 pushes the walk and calls 0x565120 for
-    // the connector. Both end at the same point on a straight run.
-    EXPECT_EQ(router.goals().size(), 2u);
-    for (const auto& goal : router.goals()) EXPECT_EQ(goal.y, 20);
+    // the connector. Both end at the crossing point. The connector starts
+    // with a sidestep from the man's 48 to its 18.
+    const auto ends = [&](std::vector<int> rows, std::size_t sidestep) {
+        EXPECT_EQ(router.goals().size(), rows.size());
+        for (std::size_t i = 0; i < router.goals().size() && i < rows.size(); ++i) {
+            const auto& g = router.goals()[i];
+            EXPECT_EQ(g.y, rows[i]);
+            EXPECT_EQ(g.sx, i <= sidestep ? 18 : 48);
+            EXPECT_EQ(g.dx != 0, i == sidestep);
+        }
+    };
+    ends({20, 20, 15}, 2);
     rng.seed(0);
     EXPECT(!router.route(10, 6, 16, 23, 0));
-    EXPECT_EQ(rng.n, 50000u + 7u + 5u); // 20 to 12, then 12 to 6
-    EXPECT_EQ(router.goals().size(), 4u);
-    for (std::size_t i = 0; i < router.goals().size(); ++i)
-        EXPECT_EQ(router.goals()[i].y, i < 2 ? 20 : 12);
+    EXPECT_EQ(rng.n, 50000u + 7u + 5u + 2u); // 20 to 12, then 12 to 6
+    ends({20, 20, 12, 12, 12}, 2);
 }
 
 // A straight pavement run: the crawler walks back from T along x (the

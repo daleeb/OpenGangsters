@@ -11,7 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <optional>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -109,7 +111,7 @@ bool load_scenario_layout(core::World& w, const core::SaveGenIdentity& gi,
 void Session::inject_tables() {
     // dword_902860 == 7, read in the app layer only; logged so a report from a
     // German host can be attributed (a person set on fire dies at once there, as in retail).
-    const bool german = platform::host_is_german();
+    const bool german = rule("HOST_GERMAN", platform::host_is_german() ? 1 : 0) == 1;
     world_.set_host_german(german);
     if (german) core::sim_log("host language: German (0x5DC080 set-on-fire dies at once)");
     if (assets_.actions) world_.set_actions_table(&*assets_.actions);
@@ -238,7 +240,7 @@ bool Session::require_sim_tables() {
     return false;
 }
 
-bool Session::load_scene(const std::string& name) {
+bool Session::load_scene(const std::string& name, const core::SaveGenIdentity* ident) {
     if (!require_sim_tables()) return false;
     // "save:<file>" entries load original savegames; "tutorial:<stem>"
     // entries load Tutorials\<stem>.dat (save-dialect containers,
@@ -261,6 +263,8 @@ bool Session::load_scene(const std::string& name) {
         dat = vfs_.read("Saved Games/" + name.substr(5));
     else if (is_tutorial)
         dat = route("Tutorials\\" + name.substr(9) + ".dat");
+    else if (name.rfind("mp:", 0) == 0)   // The original's own multiplayer cities
+        dat = route("Multiplayer Scenarios\\" + name.substr(3) + ".dat");
     else
         dat = route("Scenarios\\" + name + ".dat");
     if (!dat) { std::fprintf(stderr, "[app] cannot read %s\n", name.c_str()); return false; }
@@ -282,6 +286,8 @@ bool Session::load_scene(const std::string& name) {
                     name.c_str(), dialect_save ? "save" : "scenario");
     inject_tables();
     ++world_builds_;   // The live scene is torn down from here
+    world_.set_fix_original_bugs(ident ? ident->fix_original_bugs :
+        rule("SP_FIX_ORIGINAL_BUGS", 0) == 1);
     if (!world_.load(secs, dialect_save) || !world_.grid()) {
         std::fprintf(stderr, "[app] world load failed for %s\n", name.c_str());
         return false;
@@ -295,12 +301,12 @@ bool Session::load_scene(const std::string& name) {
     // hostility-event window (all-zero in authentic
     // saves), and the section-18 graphs history.
     if (dialect_save) {
-        world_.apply_retail_overlay();
+        world_.apply_retail_overlay(is_save);
         if (is_save) {
             std::string hg;
             long long cash = 0;
             for (const core::GangDef& g : world_.gangs())
-                if (g.human) { hg = g.name; cash = g.cash; break; }
+                if (&g == local_gang_def(world_)) { hg = g.name; cash = g.cash; break; }
             std::printf(
                 "[import] %s: week %u, human gang '%s' $%lld, mayor %d "
                 "(retail runtime overlay incl. ledger/history/RNG; "
@@ -418,9 +424,11 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     std::vector<std::string> ver_pool, hor_pool;
     core::load_street_pools(data_dir->string(), ver_pool, hor_pool);
     core::CityGenParams params;
+    params.fix_original_bugs = ident ? ident->fix_original_bugs :
+        rule("SP_FIX_ORIGINAL_BUGS", 0) == 1;
     params.debug_before_spy_pick = world_.debug_before_spy_pick;
-    params.width = cfg_.new_game_w;
-    params.height = cfg_.new_game_h;
+    params.width = rule("MAP_W", cfg_.new_game_w);
+    params.height = rule("MAP_H", cfg_.new_game_h);
     params.seed = seed ? seed : 1u;
     // Separate the generator from the container version. A re-save must
     // reproduce the original grid and store before applying the new tails.
@@ -506,9 +514,9 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     // The store is the single source of truth — the menu persists every
     // slider change before a game can start.
     params.starting_cash =
-        std::clamp(settings_.get_int("DEFAULT_MONEY", 6000), 3000, 10000);
+        std::clamp(rule("DEFAULT_MONEY", 6000), 3000, 10000);
     params.starting_crew =
-        std::clamp(settings_.get_int("DEFAULT_HOODS", 6), 6, 10);
+        std::clamp(rule("DEFAULT_HOODS", 6), 6, 10);
     if (own_inputs) {   // The writer's own, as its victory block kept them
         params.starting_cash = ident->starting_cash;
         params.starting_crew = ident->starting_hoods;
@@ -550,16 +558,16 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     // the generator's start-business pass (not consumed yet).
     {
         const int gametype =
-            std::clamp(settings_.get_int("DEFAULT_GAMETYPE", 0), 0, 3);
+            std::clamp(rule("DEFAULT_GAMETYPE", 0), 0, 3);
         if (gametype != 0) {
             result->victory.type = gametype;
             result->victory.target_blocks = std::clamp(
-                settings_.get_int("DEFAULT_SGTERRITORY", 100), 100, 500);
+                rule("DEFAULT_SGTERRITORY", 100), 100, 500);
             result->victory.target_assets = std::clamp(
-                settings_.get_int("DEFAULT_SGWEALTH", 100000), 100000,
+                rule("DEFAULT_SGWEALTH", 100000), 100000,
                 500000);
             result->victory.target_weeks = std::clamp(
-                settings_.get_int("DEFAULT_SGPOWER", 20), 20, 100);
+                rule("DEFAULT_SGPOWER", 20), 20, 100);
             std::printf(
                 "[citygen] short game type %d (blocks %d / assets %lld / "
                 "weeks %d)\n",
@@ -568,7 +576,7 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
                 result->victory.target_weeks);
         }
         result->victory.starting_blocks =
-            std::clamp(settings_.get_int("DEFAULT_TERRITORY", 1), 1, 10);
+            std::clamp(rule("DEFAULT_TERRITORY", 1), 1, 10);
     }
     inject_tables();
     std::array<int, 4> ident_garage{};
@@ -590,6 +598,7 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
                 params.starting_crew);
     }
     ++world_builds_;   // The live scene is torn down from here
+    world_.set_fix_original_bugs(params.fix_original_bugs);
     if (!world_.load_generated(std::move(result->grid),
                               std::move(result->econ),
                               std::move(result->gangs),
@@ -679,7 +688,7 @@ bool Session::reload_from_save(const std::string& spath,
     std::string player;
     int colour = -1;
     for (const core::GangDef& g : world_.gangs())
-        if (g.human) {
+        if (&g == local_gang_def(world_)) {
             player = g.name;
             colour = g.colour_index;
             break;
@@ -702,7 +711,7 @@ bool Session::reload_from_save(const std::string& spath,
     } else {
         if (rebuilt) *rebuilt = true;
         ok = load_scenario_layout(world_, gi, scene_ok, [&] {
-            scene_ok = load_scene(sscene);
+            scene_ok = load_scene(sscene, &gi);
             return scene_ok && core::load_world_state(world_, scene_name, spath, &sv);
         });
     }
@@ -769,6 +778,103 @@ bool Session::boot() {
     // on top of the settings default (both boot branches).
     if (cfg_.ai_override >= 0) cmd_.set_opponents_ai({cfg_.ai_override});
     echo_sim_config("boot");
+    return true;
+}
+
+int Session::rule(const char* key, int fallback) const {
+    const auto it = match_rules_.find(key);
+    return it != match_rules_.end() ? it->second : settings_.get_int(key, fallback);
+}
+
+// One starting city on every PC. All that a single-player start takes from the settings, the
+// menu or the PC comes from the setup, and the settings are read again once this returns.
+bool Session::start_match(const mp::MatchSetup& m, int local_seat, std::string& error, const mp::CityCopy* copy) {
+    const std::uint8_t mask = m.human_mask();
+    if (!m.rules.valid() || m.seats.size() != mp::kMaxSeats || local_seat < 0 ||
+        local_seat >= static_cast<int>(mp::kMaxSeats) || !(mask & (1u << local_seat))) {
+        error = "The host sent settings this game cannot use.";
+        return false;
+    }
+    const mp::MatchRules& r = m.rules;
+    match_rules_ = {{"SP_FIX_ORIGINAL_BUGS", r.fix_original_bugs}, {"HOST_GERMAN", r.host_german},
+                    {"MAP_W", r.map_w}, {"MAP_H", r.map_h}, {"DEFAULT_MONEY", r.money},
+                    {"DEFAULT_HOODS", r.hoods}, {"DEFAULT_TERRITORY", r.businesses},
+                    {"DEFAULT_GAMETYPE", r.gametype}, {"DEFAULT_SGTERRITORY", r.sg_territory},
+                    {"DEFAULT_SGWEALTH", r.sg_wealth}, {"DEFAULT_SGPOWER", r.sg_power}};
+    const auto keep_ids = start_ids_;
+    for (std::size_t g = 0; g < start_ids_.size(); ++g) {
+        const mp::Identity& who = m.seats[g].who;
+        start_ids_[g] = {};
+        if (!m.seats[g].human) continue;
+        start_ids_[g].first = who.first;
+        start_ids_[g].nick = who.nick;
+        start_ids_[g].last = who.last;
+        start_ids_[g].female = who.female;
+        start_ids_[g].ethnic = who.ethnic;
+        start_ids_[g].face = who.face;
+    }
+    const bool gen = r.new_city();
+    const mp::Identity& one = m.seats[0].who;
+    world_.set_career_stamp(0);
+    const StartResult res = start_pick(r.city, r.economy, r.ai,
+                                       m.seats[0].human ? leader_initial_name(one.first, one.last)
+                                                        : std::string{});
+    bool ok = res.started;
+    if (!ok) error = "This city could not be opened: " + (r.city_name.empty() ? r.city : r.city_name);
+    if (ok && !world_.set_human_gangs(mask)) {
+        error = "This city has no gang for one of the players.";
+        ok = false;
+    }
+    if (ok) {
+        // A new city names only its first gang from the menu; a scenario has already named all four.
+        if (gen)
+            for (std::size_t g = 1; g < start_ids_.size(); ++g) {
+                const auto& id = start_ids_[g];
+                world_.apply_start_identity(g, id.first, id.nick, id.last, id.female, id.ethnic, id.face);
+            }
+        for (std::size_t g = 0; g < m.seats.size(); ++g)
+            if (m.seats[g].human) world_.set_human_gang_colour(m.seats[g].colour, static_cast<int>(g));
+        world_.set_local_gang(local_seat);
+        world_.set_career_stamp(m.career_stamp);
+        world_.set_planning_enabled(true);
+        world_.scheduler().set_paused(false);
+        world_.enter_planning();
+    }
+    if (ok && copy) ok = put_copy(*copy, mask, local_seat, error);
+    start_ids_ = keep_ids;
+    match_rules_.clear();
+    return ok;
+}
+
+// The match's own city stands; the copy goes over it by the way every saved game is loaded. What the
+// file leaves out (the clock, and the app's switches) comes from the checkpoint.
+bool Session::put_copy(const mp::CityCopy& copy, std::uint8_t mask, int local_seat, std::string& error) {
+    namespace fs = std::filesystem;
+    error = "The host's city could not be opened.";
+    std::error_code ec;
+    fs::path file = fs::temp_directory_path(ec);
+    if (ec) return false;
+    file /= "opengangsters-" + std::to_string(std::random_device{}()) + ".gocsave";
+    core::SaveView camera;
+    const bool ok = copy.at.scene == scene_name && mp::write_file(file, copy.bytes) &&
+                    reload_from_save(file.string(), camera);
+    fs::remove(file, ec);
+    if (!ok || (world_.planning() != copy.at.planning)) {
+        std::printf("[mp] the copied city did not open: scene '%s' here '%s', loaded %d, planning %d (host %d)\n",
+                    copy.at.scene.c_str(), scene_name.c_str(), ok ? 1 : 0, world_.planning() ? 1 : 0, copy.at.planning ? 1 : 0);
+        return false;
+    }
+    // The seats as they were: a gang that is out keeps its player, so the mask is the match's.
+    for (int g = 0; g < static_cast<int>(mp::kMaxSeats); ++g)
+        if (world_.human_gang(g) != (((mask >> g) & 1) != 0)) {
+            std::printf("[mp] the copied city has other players (gang %d)\n", g);
+            return false;
+        }
+    world_.set_local_gang(local_seat);
+    world_.set_planning_enabled(true);
+    world_.scheduler().set_speed_level(copy.at.speed);
+    world_.scheduler().set_paused(copy.at.paused);
+    error.clear();
     return true;
 }
 
@@ -877,7 +983,7 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
         loaded = scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
     } else {
         loaded = load_scenario_layout(world_, gi, scene_ok, [&] {
-            scene_ok = load_scene(sscene);
+            scene_ok = load_scene(sscene, &gi);
             return scene_ok && core::load_world_state(world_, sscene, file, &res.gsv);
         });
     }

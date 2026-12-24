@@ -106,7 +106,7 @@ struct AppAssets {
     // ---- front-end menu pages ----------------------------------------------
     std::optional<assets::Bmp8> menu_bmp, page_scen_bmp, page_load_bmp,
         page_hof_bmp, page_hof2_bmp, page_new_bmp, page_details_bmp,
-        page_options_bmp, page_short_bmp, page_adv_bmp, page_tut_bmp;
+        page_options_bmp, page_short_bmp, page_adv_bmp, page_tut_bmp, page_mp_bmp;
     std::optional<assets::SpriteBank> menu_buttons;
     std::optional<assets::SpriteBank> menu_flags;   // the gang-flag pairs
 

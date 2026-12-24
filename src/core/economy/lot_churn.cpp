@@ -91,8 +91,8 @@ void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer, bool fresh = 
     // the churn's own demolition 0x550A70 and its develops build FRESH cells (0x523FD0;
     // the copy is 0x527A20 / none): known bits and nibbles are 0 (`fresh`, fresh_unknown).
     // (The 0x527CE0 this comment used to cite is the class-swap copy, not this path.)
-    if (c.racket_gang >= 0) conceal_cell_from_gang(c, c.racket_gang);
-    if (c.runner_gang >= 0) conceal_cell_from_gang(c, c.runner_gang);
+    if (!grid.fix_original_bugs() && c.racket_gang >= 0) conceal_cell_from_gang(c, c.racket_gang);
+    if (!grid.fix_original_bugs() && c.runner_gang >= 0) conceal_cell_from_gang(c, c.runner_gang);
     c.racket_gang = -1;
     c.racket_level = 0;
     c.runner_gang = -1;
@@ -247,8 +247,8 @@ void finish_master(data::EconState& st, Cell& c, int kind, IRng& rng) {
 // port kept the Lot's gang binding through the build, so the gang found
 // itself running (and paying for) a business or a warehouse it never set up.
 // The departing owner's knownness bit drops with the binding, as in to_lot.
-void release_land(Cell& c) {
-    if (c.runner_gang >= 0) conceal_cell_from_gang(c, c.runner_gang);
+void release_land(const CityGrid& grid, Cell& c) {
+    if (!grid.fix_original_bugs() && c.runner_gang >= 0) conceal_cell_from_gang(c, c.runner_gang);
     c.runner_gang = -1;
     c.runner_entity = 0;
 }
@@ -293,7 +293,7 @@ bool build_large(CityGrid& grid, data::EconState& st, std::size_t blk,
         for (int a = 1; a <= 3; ++a)
             for (int b = 1; b <= 3; ++b) {
                 Cell& c = cell_at(a, b);
-                release_land(c);
+                release_land(grid, c);
                 if (c.type != 1) to_lot(grid, c, 0);
                 c.closed_weeks = 0;
             }
@@ -330,7 +330,7 @@ bool build_large(CityGrid& grid, data::EconState& st, std::size_t blk,
             Cell& c = cell_at(a, b);
             if (c.type != 1) to_lot(grid, c, 0);
             c.closed_weeks = 0;
-            release_land(c);   // The ring's Lots, whoever holds them
+            release_land(grid, c);   // The ring's Lots, whoever holds them
         }
     const std::uint32_t old_zone = grid.block_zone(blk);
     grid.set_block_zone(blk, 58);
@@ -892,7 +892,7 @@ bool build_legal_order(CityGrid& grid, data::EconState& st, std::size_t ci, int 
         return grid.cell_at_slot(blk, 5 * b + a);
     };
     const auto destroy = [&](Cell& c) {   // vt+0xAC(0), then the cell's dtor
-        release_land(c);
+        release_land(grid, c);
         if (c.type != 1) to_lot(grid, c, 0);
         c.closed_weeks = 0;
     };
@@ -996,7 +996,7 @@ bool build_warehouse_order(CityGrid& grid, data::EconState& st, std::size_t ci, 
     for (int a = 1; a <= 3; ++a)       // retail's column-major walk: col, then row
         for (int b = 1; b <= 3; ++b) {
             Cell& c = grid.cell_at_slot(blk, 5 * b + a);
-            release_land(c);
+            release_land(grid, c);
             if (c.type != 1) to_lot(grid, c, 0);
             c.type = 6;
             c.kind_code = 6;
@@ -1040,7 +1040,7 @@ bool build_charity_order(CityGrid& grid, data::EconState& st, std::size_t ci, in
     const std::uint32_t z = grid.block_zone(blk);
     if (z < 15 || z > 18) grid.set_block_zone(blk, (rng.next_u32() & 3u) + 15u);
     Cell& c = cells[ci];
-    release_land(c);
+    release_land(grid, c);
     c.type = 7;
     c.kind_code = 7;
     c.cls = CellClass::Variant7;
@@ -1104,7 +1104,7 @@ bool churn_line_build(CityGrid& grid, data::EconState& st, std::size_t blk, int 
     // them; the new building is nobody's.
     for (int i = 0; i < 3; ++i) {
         const int* rp = kRingPos[(code + i * dir) & 7];
-        release_land(grid.cell_at_slot(blk, 5 * rp[1] + rp[0]));
+        release_land(grid, grid.cell_at_slot(blk, 5 * rp[1] + rp[0]));
     }
     place_line(grid, st, blk, code, dir, kind, rng, reg);
     // The line's three cells are fresh objects (0x552910 over 0x523FD0).

@@ -135,7 +135,7 @@ bool setup_prefix_search(const std::string& name, const std::vector<SetupRow>& r
 // leaves the view (never below 0). PgUp: the top -= 11, the row := the top, both 0 when negative.
 // The staged type is 0x541F70's re-read of the row (a row past the list stages nothing). CHOICE (named,
 // the same as GU21): the top never goes negative on a list shorter than 11 rows. True when any key acted.
-bool setup_keys(SetupPicker& p, bool down, bool pgdn, bool up, bool pgup);
+bool setup_keys(SetupPicker& p, bool down, bool pgdn, bool up, bool pgup, bool fix_bugs = false);
 // 0x5423C0: tab i (792 + i), when it is not the lit one.
 void setup_tab(SetupPicker& p, int i);
 // 0x5420B0: 174 / 175 page the view by 11, clamped.

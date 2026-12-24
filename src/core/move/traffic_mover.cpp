@@ -1,5 +1,6 @@
 // wiring: see traffic_mover.h.
 #include "core/move/traffic_mover.h"
+#include "core/move/rail.h"
 
 #include <algorithm>
 
@@ -217,9 +218,18 @@ void TrafficMoverWorld::select_car(TrafficSystem& ts, EntityStore& es, IRng& rng
     type_ = &type_of(e0);
 }
 
-void TrafficMoverWorld::tick(TrafficSystem& ts, EntityStore& es, IRng& rng, int scale) {
+void TrafficMoverWorld::tick(TrafficSystem& ts, EntityStore& es, IRng& rng, int scale, RailSystem* trams) {
     scale_ = scale;
-    for (const std::uint32_t k32 : ts.step_order_) step_car(ts, es, rng, k32);
+    // 0x663EF0. On the shared stream the tram list sits
+    // between the gang/police lists and the ambient vans and cars.
+    for (const std::uint32_t k : ts.step_order_) {
+        if (trams && k < ts.cars_.size() && !ts.cars_[k].listed()) {
+            trams->step_trams(es, *ts.grid_, scale, &rng);
+            trams = nullptr;
+        }
+        step_car(ts, es, rng, k);
+    }
+    if (trams) trams->step_trams(es, *ts.grid_, scale, &rng);
     body_ = nullptr;
 }
 

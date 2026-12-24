@@ -339,6 +339,16 @@ goc::game::ui::book::SetupPicker key_picker(int n) {
 
 // Down (byte_8FCCE0): the row + 1 and the chosen flag on; the view's top + 1 only when the row leaves
 // the view (top + 11 <= row); at the end the top is count - 11 and the row stops at the last.
+GOC_TEST(fixes_picker_short_list) {
+    using namespace goc::game::ui::book;
+    SetupPicker p = key_picker(3);
+    for (int i = 0; i < 9; ++i) setup_keys(p, true, false, false, false, true);
+    EXPECT_EQ(p.sel, 2);
+    EXPECT_EQ(p.sel_raw, 2);
+    EXPECT_EQ(p.scroll, 0);
+    EXPECT_EQ(p.kind, 102);
+}
+
 GOC_TEST(gapmisc7_picker_down_key_0x5420B0) {
     using namespace goc::game::ui::book;
     SetupPicker p = key_picker(30);

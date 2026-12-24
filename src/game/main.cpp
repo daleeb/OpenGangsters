@@ -271,6 +271,12 @@ int main(int argc, char** argv) {
             cfg.new_game_h = parse_int(next(), cfg.new_game_h);
         } else if (std::strcmp(a, "--dump-citygen") == 0) {
             if (const char* v = next()) cfg.dump_citygen = v;
+        } else if (std::strcmp(a, "--mp-this-pc") == 0) {
+            cfg.mp_this_pc = true;
+        } else if (std::strcmp(a, "--mp-port") == 0) {
+            cfg.mp_port = std::clamp(parse_int(next(), 0), 0, 65535);
+        } else if (std::strcmp(a, "--mp-lobby") == 0) {
+            if (const char* v = next()) cfg.mp_lobby = v;
         } else if (std::strcmp(a, "--fixed-dt") == 0) {
             // (QA only): constant per-frame dt, e.g. 1/60.
             const char* v = next();

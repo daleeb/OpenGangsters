@@ -24,6 +24,7 @@
 #include "data/scenario/scenario_load.h"
 #include "data/scenario/section15.h"
 #include "test_framework.h"
+#include "world_tables.h"
 
 namespace fs = std::filesystem;
 using goc::data::Bytes;
@@ -437,4 +438,139 @@ GOC_TEST(retailsave_install_slots_parse_or_refuse) {
         }
     }
     std::printf("  install slots: %d seen, %d parsed\n", seen, parsed);
+}
+
+// Captured immediately after the seed install in Ext6B and Ext6C.
+// Use a stock file as a container so the local capture slots are optional.
+GOC_TEST(retailsave_stream_and_midweek_resume) {
+    const auto raw = tutorial_raw(3);
+    if (!raw) return;
+    auto secs = split(*raw);
+    EXPECT(secs.has_value());
+    if (!secs) return;
+    const auto run = [&](std::uint32_t seed, bool imported, std::vector<unsigned> draws) {
+        for (auto& sec : *secs) if (sec.id == 2 && sec.data.size() >= 4)
+            for (int i = 0; i < 4; ++i)
+                sec.data[i] = static_cast<std::uint8_t>(seed >> (i * 8));
+        auto w = std::make_unique<goc::core::World>();
+        EXPECT(w->load(*secs, true));
+        // The first captured draws belong to object construction inside
+        // the load, before the planning screen and the first weekly tick.
+        w->enable_draw_trace(true);
+        w->apply_retail_overlay(imported);
+        EXPECT_EQ(w->imported_play(), imported);
+        if (!imported) w->debug_burn_rng(static_cast<int>(draws.size()));
+        const auto* d = w->draw_trace();
+        EXPECT(d && d->size() >= draws.size());
+        if (d && d->size() >= draws.size())
+            for (std::size_t i = 0; i < draws.size(); ++i)
+                EXPECT_EQ((*d)[i].value, draws[i]);
+        w->enable_draw_trace(false);
+        w->advance(0.25);
+        const std::string path = goctest::temp_fixture("retail_rng_resume");
+        EXPECT(goc::core::save_world_state(*w, "Tutorial3", path));
+        auto restored = std::make_unique<goc::core::World>();
+        EXPECT(restored->load(*secs, true));
+        restored->apply_retail_overlay(!imported);
+        EXPECT(goc::core::load_world_state(*restored, "Tutorial3", path));
+        EXPECT_EQ(restored->imported_play(), imported);
+        EXPECT_EQ(restored->debug_rng_state(), w->debug_rng_state());
+        for (int i = 0; i < 16; ++i) {
+            restored->debug_burn_rng(1);
+            w->debug_burn_rng(1);
+            EXPECT_EQ(restored->debug_rng_state(), w->debug_rng_state());
+        }
+        fs::remove(path);
+    };
+    run(13081, true, {9987,135,1089,5236,27947,29894,24481,13626,24675,20410,4404,14451});
+    run(32059, true, {6425,2591,9607,23956,21908,4174,11872,1564,21251,29229,15489,31168});
+    run(0, true, {38,7719});
+    goc::core::DefaultRng native(32059);
+    run(32059, false, {native.next_u32(), native.next_u32()});
+}
+
+
+GOC_TEST(retailsave_generated_and_imported_streams_have_distinct_movement_rules) {
+    using namespace goc::core;
+    TracingRng stream(std::make_unique<DefaultRng>(1u));
+    stream.select_stream(PlayStream::GeneratedMsvc);
+    stream.seed(32059);
+    EXPECT(stream.uses_msvc());
+    EXPECT(!stream.imported_play());
+    EXPECT_EQ(stream.next_u32(), 6425u);
+    // A change of source with the same generator neither resets the
+    // sequence nor reuses the previous world's movement rules.
+    stream.select_stream(PlayStream::ImportedMsvc);
+    EXPECT(stream.imported_play());
+    EXPECT_EQ(stream.next_u32(), 2591u);
+    stream.select_stream(PlayStream::GeneratedMsvc);
+    EXPECT(!stream.imported_play());
+    EXPECT_EQ(stream.next_u32(), 9607u);
+    stream.select_stream(PlayStream::Native);
+    EXPECT(!stream.uses_msvc());
+    EXPECT(!stream.imported_play());
+}
+
+GOC_TEST(retailsave_backup_preserves_empty_car_slots_and_independent_waits) {
+    using namespace goc::core;
+    const auto raw = tutorial_raw(3);
+    if (!raw) return;
+    const auto secs = split(*raw);
+    EXPECT(secs.has_value());
+    if (!secs) return;
+    auto w = std::make_unique<World>();
+    const bool loaded = w->load(*secs, true);
+    EXPECT(loaded);
+    if (!loaded) return;
+    w->apply_retail_overlay();
+    wire_app_economics_table(*w);
+    auto& force = const_cast<goc::data::ScenarioExtras&>(w->scenario_extras()).force;
+    EXPECT(force.ok);
+    EXPECT_EQ(force.patrol_cars.size(), force.squad_counts[3]);
+    // Keep a hole between two cars and mark the following car distinctly.
+    force.patrol_cars.resize(3);
+    force.patrol_cars[0].emplace();
+    force.patrol_cars[0]->fine_col = 30;
+    force.patrol_cars[0]->fine_row = 40;
+    force.patrol_cars[1].reset();
+    auto& saved = force.patrol_cars[2].emplace();
+    saved.fine_col = 50;
+    saved.fine_row = 60;
+    saved.sub_x = 21;
+    saved.sub_y = 27;
+    w->scheduler().set_speed_level(4);
+    for (int n = 0; n < 12 && !w->debug_backup_squads(); ++n) w->advance(0.03);
+    const auto& squads = w->police_squads().squads(SquadList::Backup);
+    EXPECT(squads.size() >= 3);
+    if (squads.size() < 3) return;
+    EXPECT(squads[0].car_index1 != 0);
+    EXPECT_EQ(squads[1].car_index1, 0u);
+    const auto car1 = squads[2].car_index1;
+    EXPECT(car1 > 0 && car1 <= w->entities().size());
+    if (!car1 || car1 > w->entities().size()) return;
+    const auto& car = w->entities().all()[car1 - 1];
+    EXPECT_EQ(car.fine_col, saved.fine_col);
+    EXPECT_EQ(car.fine_row, saved.fine_row);
+    EXPECT_EQ(car.sub_x, saved.sub_x);
+    EXPECT_EQ(car.sub_y, saved.sub_y);
+
+    const auto cache_index = [&](std::uint32_t head1) {
+        for (std::size_t i = 0; i < w->debug_backup_squads(); ++i)
+            if (w->debug_backup_squad(i).head + 1 == head1) return i;
+        return w->debug_backup_squads();
+    };
+    const auto held = cache_index(squads[0].head_index1);
+    const auto free = cache_index(squads[2].head_index1);
+    EXPECT(held < w->debug_backup_squads() && free < w->debug_backup_squads());
+    if (held >= w->debug_backup_squads() || free >= w->debug_backup_squads()) return;
+    w->debug_set_backup_squad_leg(held, 0, 50, 0, 0);
+    w->debug_set_backup_squad_leg(free, 0, 50, 0, 0);
+    w->orders().push_lead_stop(squads[0].head_index1 - 1, 1);
+    const auto ticks = w->week_progress_ticks();
+    for (int n = 0; n < 6 && w->week_progress_ticks() < ticks + 20; ++n) w->advance(0.03);
+    EXPECT_EQ(w->debug_backup_squad(held).retry, 50u);
+    EXPECT_EQ(w->debug_backup_squad(free).retry, 40u);
+    for (int n = 0; n < 6 && w->week_progress_ticks() < ticks + 40; ++n) w->advance(0.03);
+    EXPECT_EQ(w->debug_backup_squad(held).retry, 40u);
+    EXPECT_EQ(w->debug_backup_squad(free).retry, 30u);
 }

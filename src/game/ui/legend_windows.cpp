@@ -379,7 +379,7 @@ void LegendWindows::sync(unsigned layers, const core::World& world,
         const int run = world.census_run_total(g);
         const int prot = world.census_racket_total(g) - run;
         legend_strip_run(control_.strip, run, prot,
-                         [&](bool retain) { rebuild(control_, world, sh, retain); });
+                         [&](bool retain) { rebuild(control_, world, sh, retain); }, world.fix_original_bugs());
     }
 }
 

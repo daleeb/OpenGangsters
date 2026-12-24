@@ -105,6 +105,11 @@ void BookScreen::key_input(FrameContext& frame, ActionFrame& act,
         // screen, Return lights the first button and fires on release.
         if (clip.saveload && clip.opt.objectives && !typing) {
             auto& o = clip.opt;
+            if (world.fix_original_bugs()) {
+                const int dy = in.key_pgdn_held ? 39 : in.key_pgup_held ? -39 :
+                    in.key_down_held ? 4 : in.key_up_held ? -4 : 0;
+                o.objectives_scroll = std::max(0, o.objectives_scroll + dy);
+            }
             if (in.enter_held) {
                 if (!o.objectives_enter) ui_cues.play(ui::UiCue::Click);
                 o.objectives_enter = true;
@@ -288,7 +293,7 @@ void BookScreen::key_input(FrameContext& frame, ActionFrame& act,
         // book's frame is the update.
         if (clip.setup.open)
             ui::book::setup_keys(clip.setup, in.key_down_held, in.key_pgdn_held, in.key_up_held,
-                                 in.key_pgup_held);
+                                 in.key_pgup_held, world.fix_original_bugs());
         if (typing && ui::book::setup_has_keyboard(clip.setup)) {
             // GAPUI: the Set Up picker's type-ahead box (0x5FAAF0 -> message 9 -> 0x5FF120 case 9 ->
             // 0x541B90; a found row runs 0x541FA0 and 0x542540).

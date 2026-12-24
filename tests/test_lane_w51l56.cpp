@@ -189,6 +189,27 @@ GOC_TEST(w51_379_mmx_badge_frame10_at_9_434) {
 
 // (0x63C090 +1749 / Restore / Cancel): live, SP_MMX written at once,
 // the badge stays latched.
+GOC_TEST(fixes_menu_toggle_persist_cancel_defaults) {
+    Rig r("fixes");
+    r.menu->state.page = MenuPage::AdvancedOptions;
+    r.step({});
+    EXPECT(!r.menu->state.opt_fix_bugs);
+    const auto* t = r.item(kIdFixOriginalBugs);
+    EXPECT(t && t->enabled && t->art_frame == 14);
+    r.click_item(kIdFixOriginalBugs);
+    EXPECT(r.menu->state.opt_fix_bugs);
+    EXPECT_EQ(goc::game::Settings(r.settings->path()).get_int("SP_FIX_ORIGINAL_BUGS", 0), 1);
+    r.click_item(kIdPageCancel);
+    EXPECT(!r.menu->state.opt_fix_bugs);
+    EXPECT_EQ(r.settings->get_int("SP_FIX_ORIGINAL_BUGS", 1), 0);
+    r.menu->state.page = MenuPage::AdvancedOptions;
+    r.step({});
+    r.click_item(kIdFixOriginalBugs);
+    r.click_item(kIdRestoreDefaults);
+    EXPECT(!r.menu->state.opt_fix_bugs);
+    EXPECT_EQ(r.settings->get_int("SP_FIX_ORIGINAL_BUGS", 1), 0);
+}
+
 GOC_TEST(w51_379_mmx_toggle_live_cancel_restore) {
     Rig r("toggle");
     r.menu->state.page = MenuPage::AdvancedOptions;

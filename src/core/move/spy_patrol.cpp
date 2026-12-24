@@ -125,6 +125,21 @@ void SpyPatrol::tick_one(Spy& s, EntityStore& entities, MovementSystem& movement
     }
     CivilianDirector::DoorPoint door;         // 0x6071E0 on the dest
     if (!civ.door_exit(dcol, drow, movement, rng, door)) return;   // phase 0 again
+    if (rng.imported_play() && movement.has_router()) {
+        CivilianDirector::DoorPoint out;
+        const bool indoors = !movement.walkable(e.fine_col, e.fine_row);
+        if (indoors) {
+            if (!civ.door_exit_5c4610(e.fine_col, e.fine_row, movement, rng, out)) return;
+        } else {
+            out = {e.fine_col, e.fine_row, e.sub_x, e.sub_y};
+        }
+        movement.ensure_agent(s.entity_index);
+        if (!movement.order_goto(s.entity_index, door.col, door.row)) return;
+        movement.set_dest_sub(s.entity_index, door.sub_x, door.sub_y);
+        CivilianDirector::push_errand_goals(e, s.entity_index, movement, rng, out, door, indoors);
+        s.phase = 1;
+        return;
+    }
     // Indoors (a spy standing on a building cell) leaves through a door
     // of it first, as the civilian walker does.
     if (!movement.walkable(e.fine_col, e.fine_row)) {

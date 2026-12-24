@@ -61,7 +61,10 @@ bool PedRouter::quad_walkable(const PedPos& p) const {
 }
 
 void PedRouter::quad_align(PedPos& p) {
-    if (!pavement(p.x, p.y) || quad_walkable(p)) return;
+    // 0x607E80: an unset sub-position cannot satisfy the
+    // current-quadrant test, even when the centre would be walkable.
+    if (!pavement(p.x, p.y)) return;
+    if (p.sx >= 0 && p.sx < 96 && p.sy >= 0 && p.sy < 96 && quad_walkable(p)) return;
     const Cell* c = g_.at(static_cast<std::uint32_t>(p.x), static_cast<std::uint32_t>(p.y));
     const std::uint8_t row = c->shape < kWalkQuadShapes ? kStockQuadRows[c->shape] : 0;
     for (int qx = 0; qx < 2; ++qx)
@@ -528,7 +531,9 @@ bool PedRouter::crossing_leg(const PedPos& f, const PedPos& t, int a6) {
         if (v30 == 0 && !found) return false;
     }
     if (!found) return false;
-    PedPos cross{cx, cy, 48, 48};
+    // 0x563DB0 explicitly overwrites both subs with 0xFF
+    // before searching for the river detour. L126 chooses a fresh point.
+    PedPos cross{cx, cy, -1, -1};
     quad_align(cross);   // sub_408274 on v27 at the find
     // 0x563DB0: the near leg still runs after a refused far
     // leg. Its 0x712500 calls and pushed goals belong to this same list.

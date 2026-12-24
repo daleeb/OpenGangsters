@@ -723,10 +723,11 @@ int fg_plus44(const Entity& e) { return e.look_tick; }
 // weaker than the unarmed captor, kidnapped beside a walking civilian. The walk home is skipped
 // (the order is set to the custody phase once it starts), so the custody arm runs at once.
 int fg_custody(std::uint8_t tag, int crew, FgCustody& out, bool rollover = false,
-               bool crew28 = false) {
+               bool crew28 = false, bool fixes = false) {
     auto ow = scene1();
     if (!ow) return -2;
     World& w = *ow;
+    w.set_fix_original_bugs(fixes);
     for (int i = 0; i < 300; ++i) w.debug_run_ticks(1);
     std::size_t man = 0, civ = 0;
     if (!pick(w, man, civ)) return -1;
@@ -1068,10 +1069,11 @@ struct FgHood {
 // mode 3: no boss, no team, no gang; mode 4: as 1 with the gang's +0xFC emptied.
 // boss_fists / hood_fists against the captor's `captor_fists`.
 int fg_hood(int mode, int boss_fists, int hood_fists, int captor_fists, FgHood& out,
-            bool reset = false, int shift44 = 0) {
+            bool reset = false, int shift44 = 0, bool fixes = false) {
     auto ow = scene1();
     if (!ow) return -2;
     World& w = *ow;
+    w.set_fix_original_bugs(fixes);
     for (int i = 0; i < 300; ++i) w.debug_run_ticks(1);
     std::size_t man = 0, civ = 0;
     if (!pick(w, man, civ)) return -1;
@@ -1942,4 +1944,23 @@ GOC_TEST(fightgroup_4dcc30_held_object_arm_runs_at_the_16th_person_update) {
     EXPECT_EQ(freed_44 & 0xF, 0);
     EXPECT(w.movement().record_done(r));
     EXPECT_EQ(e.marker1, 0u);
+}
+
+GOC_TEST(fixes_custody_records_and_contest) {
+    FgCustody lt, command;
+    const int r = fg_custody(28, 0, lt, true, false, true);
+    if (r == -2) return;
+    EXPECT_EQ(r, 0);
+    EXPECT(lt.victim_held && lt.reset_held);
+    EXPECT_EQ(lt.reset_records, 1);
+    EXPECT(lt.reset_escort != 0);
+    EXPECT(lt.freed_after < 0);
+    EXPECT_EQ(fg_custody(30, 0, command, false, false, true), 0);
+    EXPECT(command.victim_held);
+    EXPECT_EQ(command.records_victim, 1);
+    FgHood strong;
+    EXPECT_EQ(fg_hood(1, 0, 255, 0, strong, false, 8, true), 0);
+    EXPECT(strong.hood_seized);
+    EXPECT(strong.phase != 3);
+    EXPECT(!strong.hood_held);
 }

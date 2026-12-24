@@ -361,9 +361,11 @@ GOC_TEST(citygen_shared_stream_matches_reference_layout_and_every_business) {
                                     std::move(r->entities), r->victory, nullptr, &r->civic_door,
                                     &r->fbi_zeal, &r->fbi_pool, &r->press_orgs,
                                     std::move(r->name_grids), &boot));
+    EXPECT(!rig.world.imported_play());
     EXPECT_EQ(rig.world.debug_last_patrol_budget(), 33);
     EXPECT_EQ(rig.world.debug_rng_state(), 3646088718ull);   // draw 1,256,675
     EXPECT(rig.session->generate_scene(p.seed, 1, 1, ""));
+    EXPECT(!rig.world.imported_play());
     EXPECT_EQ(rig.world.debug_rng_state(), 3646088718ull);
 
 }
@@ -589,6 +591,51 @@ GOC_TEST(simrest_conviction_at_large_leaves_the_copy_for_hire) {
     EXPECT_EQ(copy.id, id);   // 0x5A18C0 copies +0x40
     EXPECT(!on_res(held) && all[held].convicted && !all[held].detached);
     EXPECT(!on_res(hood) && all[hood].convicted);
+}
+
+// A man copied while the city plays (the convict above; the record a promoted constable leaves on a
+// lawyer's payroll) is a runtime record. As one of the city's own he broke every save written after him.
+GOC_TEST(simrest_a_save_with_a_copied_man_opens) {
+    if (!sr_install()) { std::printf("  (skipped: no install)\n"); return; }
+    for (const bool police : {false, true}) {
+        auto w = sr_scene1();
+        auto fresh = sr_scene1();
+        EXPECT(w && fresh);
+        if (!w || !fresh) return;
+        auto& store = sr_store(*w);
+        const std::size_t n0 = store.size();
+        if (police) {
+            const auto& all = store.all();
+            std::size_t cop = 0;
+            while (cop < n0 && !(all[cop].kind == EntityKind::Person && all[cop].alive && all[cop].raw_tag == 17 &&
+                                 !all[cop].detached && all[cop].squad_index1 == 0 &&
+                                 !w->police_squads().find(static_cast<std::uint32_t>(cop + 1)))) ++cop;
+            const std::size_t lawyer = sr_member(*w, 1, 29);
+            EXPECT(cop < n0 && lawyer != SIZE_MAX);
+            if (cop >= n0 || lawyer == SIZE_MAX) return;
+            store.all_mutable()[lawyer].payroll.push_back({static_cast<std::uint32_t>(cop + 1), 50, false});
+            EXPECT(goc::core::promote_to_squad_head(store, w->police_squads(), cop, goc::core::SquadList::Guard));
+        } else {
+            int g = -1;
+            std::vector<std::size_t> tabs;
+            for (int k = 0; k < 4 && g < 0; ++k) {
+                if (k == sr_human(*w)) continue;
+                tabs = goc::core::command_tabs(*w, k, SIZE_MAX);
+                if (!tabs.empty()) g = k;
+            }
+            EXPECT(g >= 0);
+            if (g < 0) return;
+            store.all_mutable()[tabs[0]].convicted = true;
+            w->release_convicts({static_cast<std::uint32_t>(tabs[0] + 1)});
+        }
+        EXPECT_EQ(store.size(), n0 + 1);
+        const std::string path = goctest::temp_fixture(police ? "goc_copied_cop" : "goc_copied_convict");
+        EXPECT(goc::core::save_world_state(*w, "Scene1", path));
+        EXPECT(goc::core::load_world_state(*fresh, "Scene1", path));
+        EXPECT_EQ(fresh->entities().size(), n0 + 1);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
 }
 
 // (GW10): the gang weekly's +0x1BC arm (0x6CFB30: an unposted
@@ -1513,4 +1560,41 @@ GOC_TEST(r7_generated_name_reservations_survive_replacement_and_reload) {
         }
     }
     EXPECT(false);   // no occupied/free boundary
+}
+
+GOC_TEST(fixes_conviction_removes_hire) {
+    if (!sr_install()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = sr_scene1();
+    EXPECT(w != nullptr);
+    if (!w) return;
+    const int human = sr_human(*w);
+    auto& store = sr_store(*w);
+    int g = -1;
+    std::vector<std::size_t> tabs;
+    for (int k = 0; k < 4 && g < 0; ++k) {
+        if (k == human) continue;
+        tabs = goc::core::command_tabs(*w, k, SIZE_MAX);
+        if (tabs.size() >= 2) g = k;
+    }
+    EXPECT(g >= 0);
+    if (g < 0) return;
+    const std::size_t at_large = tabs[0], held = tabs[1];
+    const std::size_t hood = sr_member(*w, g, 29);
+    EXPECT(hood != SIZE_MAX);
+    if (hood == SIZE_MAX) return;
+    for (const std::size_t i : {at_large, held, hood}) {
+        store.all_mutable()[i].convicted = true;   // the verdict (JusticeSystem)
+        store.all_mutable()[i].custody = i == held;
+    }
+    const std::size_t n0 = store.size();
+    w->set_fix_original_bugs(true);
+    w->release_convicts({static_cast<std::uint32_t>(at_large + 1),
+                         static_cast<std::uint32_t>(held + 1),
+                         static_cast<std::uint32_t>(hood + 1)});
+    EXPECT_EQ(store.size(), n0);
+    for (const auto i : {at_large, held, hood}) {
+        const auto& pool = w->reserve_list();
+        EXPECT(std::find(pool.begin(), pool.end(), i + 1) == pool.end());
+        EXPECT(store.all()[i].convicted && !store.all()[i].on_map());
+    }
 }

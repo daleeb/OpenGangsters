@@ -40,7 +40,10 @@ struct AnimFacingShape {
 using AnimBankShape = std::vector<std::vector<AnimFacingShape>>;  // [animId][facing]
 
 class MovementSystem {
+    bool fix_original_bugs_ = false;
 public:
+    void set_fix_original_bugs(bool enabled) { fix_original_bugs_ = enabled; }
+    bool fix_original_bugs() const { return fix_original_bugs_; }
     MovementSystem();   // seeds quad_rows_ with the stock section-11 plane
 
     // t8 facing table (city+0x94C, spec §5.4): index (sx+1)*3 + (sy+1).
@@ -583,6 +586,8 @@ public:
     bool goto_arrived(std::size_t entity_index) const;
     // State::plan_src of the agent (0 when none).
     std::uint8_t plan_source(std::size_t entity_index) const;
+    // A walker's indoor-leg fields (the v269 save section) as one line, for the restore check.
+    std::string debug_indoor_leg(std::size_t entity_index) const;
     // The agent's walk state for the police-standing probe.
     struct WalkProbe {
         bool has_agent = false, walking = false, directed = false, done = false;

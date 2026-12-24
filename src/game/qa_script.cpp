@@ -197,6 +197,10 @@ void QaScript::step(Frame& f, const QaHooks& hooks) {
         // Lane MAN1: F9 = the manual key (a QA run only records "would
         // open" unless GOC_MANUAL_STAGE=1; game/manual.h).
         if (st.path == "f9") f.in.keys.push_back(platform::Key::F9);
+        if (st.path == "f10") f.in.keys.push_back(platform::Key::F10);
+        if (st.path == "f11") f.in.keys.push_back(platform::Key::F11);
+        if (st.path == "f12") f.in.keys.push_back(platform::Key::F12);
+        if (st.path == "chattab") f.in.keys.push_back(platform::Key::Tab);
         if (st.path == "kp5")
             f.in.keys.push_back(platform::Key::NumPad5);
         if (st.path == "altenter") f.in.fullscreen_toggle = true;

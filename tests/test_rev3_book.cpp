@@ -519,6 +519,45 @@ GOC_TEST(rev3_g7_roster_selection_follows_the_person) {
     EXPECT_EQ(r.st.roster_sel, 0);
 }
 
+// An Extort drag must read the same mask the card updates on confirmation.
+// Otherwise a second drag over the same shops books and charges for them again.
+GOC_TEST(extort_time_band_excludes_already_booked_cells) {
+    BookRig r("extort_band");
+    if (!r.load()) { std::printf(kSkip); return; }
+    const Team t = stage_team(r);
+    EXPECT(t.ok());
+    if (!t.ok() || !r.world.grid()) return;
+    r.world.set_planning_enabled(true);
+    r.world.enter_planning();
+    r.st.book_open = true;
+    const PageSpace ps = ui::page_space(640, 480);
+    const int kind = static_cast<int>(OrderKind::ExtortBusiness);
+    const auto& gang = r.world.gangs()[goc::game::human_gang_slot(r.world)];
+    const int x = (gang.hq_col / 5 - 1) * 5, y = gang.hq_row / 5 * 5;
+    const auto select_block = [&] {
+        book::arm_job_card(r.st, kind);
+        r.st.map_scale = 1.0f;
+        r.st.area_band = true;
+        r.st.band_c0 = x;
+        r.st.band_r0 = y;
+        r.st.band_c1 = x + 4;
+        r.st.band_r1 = y + 4;
+        EXPECT(r.screen->map.band_step(ps, 0, 0, 0, 0, false, true, false));
+    };
+    select_block();
+    EXPECT(r.st.target_staged);
+    if (!r.st.target_staged) return;
+    const auto sel = r.st.area_sel;
+    EXPECT(press(r.screen->gang, ps, book::kTrayIssueId));
+    EXPECT_EQ(r.st.order_pending, -1);
+    select_block();
+    EXPECT(!r.st.target_staged);
+    EXPECT(r.st.area_sel.empty());
+    r.st.strip_cover.note_unbooked(kind, sel, static_cast<int>(r.world.grid()->fine_width()), x, y);
+    select_block();
+    EXPECT(r.st.area_sel == sel);
+}
+
 // G8: the Lieutenant's Area layer (filter slot 783, mask 8) enables the map's
 // drag band by itself. Retail: the plan's draw 0x756FE0 sets the band-enable
 // flag +432 whenever the layer is on and the card has a lieutenant, whatever

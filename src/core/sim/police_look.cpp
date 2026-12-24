@@ -70,6 +70,19 @@ bool person_26_31(const Entity& e) {   // 0x401BCC = 0x712D30
 
 bool held(const Entity& e) { return e.arrested || e.custody; }   // +0x84 & 0x80
 
+// . The original two-bit counter loses the whole list on the fourth entry.
+unsigned police_threat_count(const Entity& o, bool fixes) {
+    return fixes ? std::min<unsigned>(4, o.threat_count) : (o.threat_count & 3u);
+}
+
+bool append_police_threat(Entity& o, std::uint32_t m1, bool fixes) {
+    const unsigned n = police_threat_count(o, fixes);
+    if (n >= 4) return false;
+    o.threat[n] = m1;
+    o.threat_count = static_cast<std::uint8_t>(fixes ? n + 1 : (n + 1) & 3u);
+    return true;
+}
+
 // Lane squads r8: a class-18 squad's own Kill (goal 26; not the policeman's kind-3 shoot goal,
 // not a man's copy), the order 0x747B30 runs.
 bool police_own_squad_kill(const Order& o) {
@@ -98,7 +111,7 @@ void World::police_look_prune(std::size_t oi) {
     auto& all = entities_.all_mutable();
     Entity& o = all[oi];
     unsigned v3 = 0;
-    while ((o.threat_count & 3u) > v3) {
+    while (police_threat_count(o, fix_original_bugs_) > v3) {
         const std::uint32_t s1 = o.threat[v3];
         const bool drop = s1 == 0 || s1 > all.size() || !police_look_valid(o, all[s1 - 1]);
         if (drop) {
@@ -117,7 +130,7 @@ void World::police_look_add(std::size_t oi, std::size_t mi) {
     const Entity& m = all[mi];
     const std::uint32_t m1 = static_cast<std::uint32_t>(mi) + 1;
     const auto kept = [&] {   // vt+0x40 0x5A4060
-        for (unsigned k = 0; k < (o.threat_count & 3u); ++k)
+        for (unsigned k = 0; k < police_threat_count(o, fix_original_bugs_); ++k)
             if (o.threat[k] == m1) return true;
         return false;
     };
@@ -126,9 +139,7 @@ void World::police_look_add(std::size_t oi, std::size_t mi) {
                                    m.fine_col, m.fine_row, m.sub_x, m.sub_y);
     };
     const auto slot = [&] {
-        o.threat[o.threat_count & 3u] = m1;
-        o.threat_count = static_cast<std::uint8_t>((o.threat_count + 1) & 3u);
-        ++police_look_stats_.remembered;
+        if (append_police_threat(o, m1, fix_original_bugs_)) ++police_look_stats_.remembered;
     };
     const int attacking = street_look_attack_gang(mi, nullptr);   // vt+0xB4
     if (o.raw_tag == 19) {   // 0x428060
@@ -205,14 +216,12 @@ void World::police_look_reload(std::size_t oi, std::size_t ai) {
             if (n >= 10) break;
             if (police_look_valid(o, all[m1 - 1])) buf[n++] = m1;
         }
-    } else if (o.raw_tag == 19 && (cls == 28 || cls == 29 || cls == 31) &&
+    } else if ((fix_original_bugs_ || o.raw_tag == 19) && (cls == 28 || cls == 29 || cls == 31) &&
                police_look_valid(o, a)) {
         buf[n++] = a1;   // 0x428E70
     }
-    for (unsigned k = 0; k < n && k < 4; ++k) {
-        o.threat[o.threat_count & 3u] = buf[k];
-        o.threat_count = static_cast<std::uint8_t>((o.threat_count + 1) & 3u);
-    }
+    for (unsigned k = 0; k < n && k < 4; ++k)
+        append_police_threat(o, buf[k], fix_original_bugs_);
 }
 
 // 0x51A8E0(a2) / 0x428E70(a2): (a2: the reload above), vt+0x48, the goal's sweep, then the
@@ -242,7 +251,7 @@ std::uint32_t World::police_look_pick(std::size_t oi, std::uint32_t about1, bool
     const Entity& o = all[oi];
     std::uint32_t best = 0;
     int best_d = 10;
-    for (unsigned k = 0; k < (o.threat_count & 3u); ++k) {
+    for (unsigned k = 0; k < police_threat_count(o, fix_original_bugs_); ++k) {
         const std::uint32_t s1 = o.threat[k];
         if (s1 == 0 || s1 > all.size()) continue;
         const Entity& s = all[s1 - 1];
@@ -1396,7 +1405,8 @@ bool World::police_challenge(std::size_t head, std::size_t mi) {
     // led, so the escort waits at the station (execute_arrest) and the weekly 0x7425E0 banks him
     // on the map only when a police docket crime names him. Reductions (named): 0x403BF2 (not
     // read); the escort is handed to the men as a parked copy (lane squads r10).
-    if (is_gang_command(m, static_cast<std::uint32_t>(mi) + 1, &gang_boss_index1_)) {
+    const bool command = is_gang_command(m, static_cast<std::uint32_t>(mi) + 1, &gang_boss_index1_);
+    if (command && !fix_original_bugs_) {
         Entity& c = all[mi];
         c.arrested = true;
         c.held_standing = true;
@@ -1445,7 +1455,7 @@ bool World::police_challenge(std::size_t head, std::size_t mi) {
             all[k].squad_index1 == head1)
             ++agents;
     }
-    const bool yes = surrenders_to(who, agents, head1, false);
+    const bool yes = command || surrenders_to(who, agents, head1, false);
     if (yes) {
         // Goal 32 with the captive (a class 29's +0xBC: `who`). Lane squads: the current order's
         // phase is cleared and 0x404A5C (0x568F20) puts it in front of the queue (case 0x1A

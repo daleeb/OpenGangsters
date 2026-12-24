@@ -109,7 +109,9 @@ void MsgReader::enqueue(std::uint8_t type, std::string title,
         // Message-arrival auto-slam (0x74E470 via 0x481C20): the
         // clock brakes to speed 1 so the player can react. Not in autoplay
         // soaks — they need the fast-forward held.
-        if (!app_.cfg.autoplay) app_.cmd.set_speed({0});
+        // Between players only where they share the clock: there it takes back this player's
+        // agreement to a faster one, as his own click would.
+        if (!app_.cfg.autoplay && (!app_.world.multiplayer() || app_.cmd.shared_clock())) app_.cmd.set_speed({0});
     }
 }
 

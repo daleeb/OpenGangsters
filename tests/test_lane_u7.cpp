@@ -440,6 +440,9 @@ GOC_TEST(u7_stale_personnel_hires_keep_life_and_hold_6D8D10) {
     w->debug_list_recruit(g, static_cast<std::uint32_t>(held + 1));
     all[dead].alive = false;
     all[held].arrested = true;
+    w->set_fix_original_bugs(true);
+    EXPECT(!w->hire_listed(dead, World::ListedHire::Pool));
+    w->set_fix_original_bugs(false);
     EXPECT(w->hire_listed(dead, World::ListedHire::Pool));
     EXPECT(!w->hire_listed(dead, World::ListedHire::Pool));  // already unlinked
     EXPECT_EQ(w->hire_listed_all_to_pool(), 1);

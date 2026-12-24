@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(OpenGangsters
-    VERSION 1.4
+    VERSION 1.5
     DESCRIPTION "Faithful C++/x64 reimplementation of Gangsters: Organised Crime"
     LANGUAGES C CXX)   # C: the vendored libsmacker decoder
 
@@ -30,6 +30,8 @@ endif()
 
 option(GOC_BUILD_TESTS "Build the test suite" ON)
 option(GOC_FETCH_SDL "Fetch SDL3 via FetchContent if not found" ON)
+# Off: no network library is fetched or linked, and the game has no multiplayer.
+option(GOC_MULTIPLAYER "Build multiplayer (fetches GameNetworkingSockets and protobuf)" ON)
 # Release packaging: link the MSVC runtime statically so the shipped exe
 # needs no Visual C++ redistributable (the setup build turns this on).
 option(GOC_STATIC_CRT "Link the MSVC C/C++ runtime statically" OFF)

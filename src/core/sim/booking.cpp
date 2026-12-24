@@ -99,7 +99,10 @@ bool World::group_time_team(std::size_t g, std::size_t unit_index, GroupTimeTeam
     return true;
 }
 
-void World::group_time_env(OrderTimeEnv& env, bool draw) const {
+void World::group_time_env(OrderTimeEnv& env, bool draw, std::size_t booking_gang) const {
+    // Use the same estimate at confirmation, on the dial and at dispatch.
+    // Dispatch sets team.ai_gang to bypass the gun check even for human crews.
+    env.extort_by_business = booking_gang < gangs_.size() && gangs_[booking_gang].human;
     env.grid = grid_ ? &*grid_ : nullptr;
     env.entities = &entities_;
     env.crimes = crime_table_;
@@ -108,7 +111,20 @@ void World::group_time_env(OrderTimeEnv& env, bool draw) const {
     // 0x609060: type 0, +0x28 bit 0, shape != 54, a walkable quadrant row.
     const CityGrid* grid = env.grid;
     const MovementSystem* mv = &movement_;
-    env.walkable = [grid, mv](int c, int r) {
+    // 0x5674D0 L79 calls 0x608B00 before resetting both offsets to
+    // 48. A successful snap still rolls the pavement point (0x607E80)
+    // when the centre quadrant is closed. Quotes must not draw.
+    env.is_anchor = [this, mv](int c, int r) {
+        int x = c, y = r;
+        civilians_.resolve_5c4610(x, y, *mv);
+        return x == c && y == r;
+    };
+    IRng* snap = draw && rng_->imported_play() ? env.rng : nullptr;
+    env.walkable = [grid, mv, snap](int c, int r) {
+        if (snap) {
+            MovementSystem::SpotRing point;
+            return mv->pavement_point(c, r, *snap, point);
+        }
         if (!grid || c < 0 || r < 0) return false;
         const Cell* cl = grid->at(static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(r));
         if (!cl || cl->type != 0 || !(cl->attr & 1u) || cl->shape == 54) return false;
@@ -123,7 +139,7 @@ int World::team_time_used(std::size_t g, std::size_t unit_index, std::size_t ski
     if (!group_time_team(g, unit_index, team, held, skip_entry) || held.empty()) return 0;
     for (const Order& h : held) team.orders.push_back(&h);
     OrderTimeEnv env;
-    group_time_env(env, false);
+    group_time_env(env, false, g);
     const int r = group_time_check(team, env);
     return r > 0 ? r : 0;
 }
@@ -142,7 +158,7 @@ int World::booking_refusal(std::size_t g, std::size_t unit_index, Order& o) {
     }
 
     OrderTimeEnv env;
-    group_time_env(env, true);
+    group_time_env(env, true, g);
     int r = group_time_check(team, env);
     // 0x5B9C00: a -1/-2 on an area order runs the 0x492E80 trim.
     if (r == kRefusalNotEnoughTime || r == kRefusalNotEnoughPeople) {
@@ -166,7 +182,7 @@ int World::rerun_team_after_cancel(std::size_t g, std::size_t unit_index) {
     if (!group_time_team(g, unit_index, team, held)) return kRefusalNone;
     for (const Order& h : held) team.orders.push_back(&h);
     OrderTimeEnv env;
-    group_time_env(env, true);
+    group_time_env(env, true, g);
     const int r = team.orders.empty() ? 0 : group_time_check(team, env);
     store_bombs_counted(unit_index, team);
     return r >= 0 ? kRefusalNone : r;
@@ -472,12 +488,16 @@ bool World::commit_team(std::size_t g, std::uint32_t h1, std::vector<CapturedOrd
         team.bombs = 1 << 20;      // nor the bomb count
         team.ai_gang = true;       // nor the guns test
         OrderTimeEnv env;
-        group_time_env(env, true);   // 0x48FF60's sorts draw the shared LCG, as the booking
+        group_time_env(env, true, g);   // 0x48FF60's sorts draw the shared LCG, as the booking
         // 0x48FF60 L597 / L601: the sort and 0x499820 run over the team's WHOLE list
         // (+0x258: the head's own records and the preferred men's), newest booking first; the
         // group sorts reset +0x250 to that snapshot, so the packer starts there (team.commit).
-        TeamStart st;   // v195 (L616) / v167: the start the re-park (L1245) puts the cars at
-        {
+        TeamStart st;
+        // When all the records belong to this team, 0x48FF60 sorts the
+        // list before 0x499820 resolves its start. Use the packer's pass
+        // over that same sorted list. A named assignee needs the whole
+        // list here and is excluded from the head's binning pass below.
+        if (!groups.empty()) {
             std::vector<const Order*> whole;
             for (std::size_t n = idx.size(); n-- > 0;) whole.push_back(&planned[idx[n]].order);
             st = team_start(team, whole, env);
@@ -486,10 +506,16 @@ bool World::commit_team(std::size_t g, std::uint32_t h1, std::vector<CapturedOrd
             team.from_row = st.row;
             team.from_sub_x = st.sub_x;
             team.from_sub_y = st.sub_y;
-            team.commit = true;
         }
+        team.commit = true;
         std::vector<GroupTimePlacement> pl;
         group_time_check(team, env, &pl);
+        if (groups.empty()) {
+            st.col = team.pass1_col;
+            st.row = team.pass1_row;
+            team.from_col = st.col;
+            team.from_row = st.row;
+        }
         pl.resize(own.size());
         // 0x48FF60's walk over the sorted copies (@0x4907CE, newest booking
         // first as above), after the route start and the expansion, before the pool picks: a
@@ -600,7 +626,8 @@ bool World::commit_team(std::size_t g, std::uint32_t h1, std::vector<CapturedOrd
         }
         // 2. The whole-week orders take their men.
         int whole_crew = 0;
-        for (std::size_t q = 0; q < own.size(); ++q) {
+        // 0x48FF60 walks the newest-first whole-week list.
+        for (std::size_t q = own.size(); q-- > 0;) {
             const std::size_t n = own[q];
             const Order& o = planned[idx[n]].order;
             if (pl[q].row >= 0 || o.kind == OrderKind::AdjustProtection) continue;
@@ -715,7 +742,10 @@ bool World::commit_team(std::size_t g, std::uint32_t h1, std::vector<CapturedOrd
             }
             dst.push_back(r);
         };
-        for (std::size_t n = 0; n < n_ord; ++n) {
+        // Named orders keep booking order. Whole-week leaders are
+        // appended to +0x1C0 in the order in which the pool picked them.
+        for (std::size_t j = 0; j < n_ord; ++j) {
+            const std::size_t n = groups.empty() ? n_ord - 1 - j : j;
             if (slot[n] != -1 || runner[n] == 0) continue;
             emit(made, n);
             const bool pref_rec = planned[idx[n]].unit_index1 != h1;
@@ -772,7 +802,7 @@ bool World::commit_team(std::size_t g, std::uint32_t h1, std::vector<CapturedOrd
         if (!aborted) deal_team_cars(ts);
         if (!aborted) team_handout(ts, made);
         if (!aborted) repark_team_cars(ts, st.col, st.row);
-        if (!ts.recs.empty()) team_scheds_.push_back(std::move(ts));
+        if (!ts.recs.empty() || (!ts.rows.empty() && !gangs_[g].human)) team_scheds_.push_back(std::move(ts));
         if (aborted_out) *aborted_out = aborted;
     }
     return true;
@@ -943,6 +973,9 @@ void World::team_upkeep_494D50(TeamSchedule& ts) {
                 const TeamRecord& tr = ts.recs[static_cast<std::size_t>(cut[c] - 1)];
                 const int crew = eff_crew(tr);
                 if (r + crew > nrows) continue;   // -2: past the rows
+                if (fix_original_bugs_ && std::any_of(ts.rows.begin() + r, ts.rows.begin() + r + crew,
+                    [s](const TeamRow& row) { return row.slot[static_cast<std::size_t>(s)] != 0; }))
+                    continue;
                 for (int k = 0; k < crew; ++k)
                     ts.rows[static_cast<std::size_t>(r + k)].slot[static_cast<std::size_t>(s)] =
                         cut[c];

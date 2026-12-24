@@ -103,7 +103,7 @@ bool legend_strip_step(LegendStrip& s, int run, int prot);
 // 0x544350: the Protected and All branches do, the Owned one does not). The callback stores the new
 // +360 / +364 (0x543630) itself.
 template <typename F>
-inline void legend_strip_run(LegendStrip& s, int run, int prot, F&& rebuild) {
+inline void legend_strip_run(LegendStrip& s, int run, int prot, F&& rebuild, bool fix_bugs = false) {
     if (run != 0) {
         if (s.owned == 2) s.owned = 0;
     } else {
@@ -113,7 +113,7 @@ inline void legend_strip_run(LegendStrip& s, int run, int prot, F&& rebuild) {
         }
         s.owned = 2;
     }
-    if (s.owned == 1 && s.seen_run != run) rebuild(false);
+    if (s.owned == 1 && s.seen_run != run) rebuild(fix_bugs);
     if (prot != 0) {
         if (s.prot == 2) s.prot = 0;
     } else {

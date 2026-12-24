@@ -132,7 +132,10 @@ void WitnessSystem::on_gangster_seen(MarkerWitness& m, std::size_t cell_index,
         p.src_index1 = src1;
         p.owner_gang = owner;
         p.cell_index = cell_index;
-        if (owner == human_gang) posts.push_back(p);
+        // Every human owner's inbox (the builder keeps the local one's).
+        if (owner == human_gang || (owner >= 0 && static_cast<std::size_t>(owner) < gangs.size() &&
+                                    gangs[static_cast<std::size_t>(owner)].human))
+            posts.push_back(p);
     };
     const int owner = owner_against(home, src);
     // Arm 1: src stands ON the keeper's home cell (+0x3E/+0x3F) — the

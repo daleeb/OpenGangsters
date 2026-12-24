@@ -108,7 +108,8 @@ bool cell_set(const Order& o, int x, int y) {
 
 // 0x568080: the building masters of class 1..11 among the 8 cells around a
 // block's centre (rows/cols 1..3, the centre (2,2) skipped).
-int explore_masters(const CityGrid* grid, int bx, int by) {
+int explore_masters(const OrderTimeEnv& env, int bx, int by) {
+    const CityGrid* grid = env.grid;
     if (!grid) return 0;
     int n = 0;
     for (int r = 1; r < 4; ++r)
@@ -119,6 +120,10 @@ int explore_masters(const CityGrid* grid, int bx, int by) {
             const Cell* cell = grid->at(static_cast<std::uint32_t>(fc),
                                         static_cast<std::uint32_t>(fr));
             if (!cell || cell->type < 1 || cell->type >= 12) continue;
+            if (env.is_anchor && cell->type >= 6 && cell->type <= 8) {
+                if (env.is_anchor(fc, fr)) ++n;
+                continue;
+            }
             if (cell->master_col == 0xFFFF ||
                 (cell->master_col == fc && cell->master_row == fr))
                 ++n;
@@ -233,7 +238,6 @@ struct Binned {
     int seq = 0;      // +0x68 (the booking counter)
     int slots = 1;    // +0x5C
     int dist = 0;     // +0x64
-    Pos loc;          // 0x5674D0 (a pure function of the order)
 };
 
 // 0x493D10: +0x68 descending.
@@ -282,12 +286,17 @@ Pos team_start_pos(const GroupTimeTeam& team, const std::vector<const Order*>& r
     hq.row = team.hq_row;
     hq.sx = team.hq_sub_x;
     hq.sy = team.hq_sub_y;
-    std::vector<Pos> locs;
-    locs.reserve(recs.size());
-    for (const Order* o : recs) locs.push_back(order_location(*o, env));
     const auto route = [&](Pos at) {
         int sum = 0;
-        for (const Pos& loc : locs) {
+        for (std::size_t i = 0; i < recs.size(); ++i) {
+            // 0x499820,142-153 compares the first remaining order
+            // against every other one. 0x499D30 actually resolves that
+            // first order twice, as do the distance and position reads.
+            const Pos loc = order_location(*recs[i], env);
+            if (loc.valid() && env.rng && env.rng->imported_play()) {
+                for (std::size_t k = 1; k < 2 * (recs.size() - i); ++k)
+                    (void)order_location(*recs[i], env);
+            }
             if (loc.valid()) sum += pos_dist(at, loc);
             at = loc;
         }
@@ -320,7 +329,7 @@ struct Packer {
 
     // 0x499B80: the order's start position.
     Pos start_of(const Binned& b) const {
-        const Pos& loc = b.loc;
+        const Pos loc = order_location(*b.o, env);
         const int crew = b.o->crew;
         if (!loc.valid() || free <= crew) return team_pos;
         int best = -1, at = 0;
@@ -382,13 +391,15 @@ struct Packer {
                         const Binned* prev = cell[static_cast<std::size_t>(r + k)]
                                                  [static_cast<std::size_t>(s - 1)];
                         if (prev) {
-                            if (prev->loc.valid()) rp = prev->loc;
+                            const Pos prior = order_location(*prev->o, env);
+                            if (prior.valid()) rp = prior;
                         }
                     }
                 }
                 for (Binned* b : list) {
                     team_pos = start_of(*b);
-                    b->dist = b->loc.valid() ? pos_dist(team_pos, b->loc) : 0;
+                    const Pos loc = order_location(*b->o, env);
+                    b->dist = loc.valid() ? pos_dist(team_pos, loc) : 0;
                     const int t = order_time_cost(*b->o, team_pos.col, team_pos.row,
                                                   team.car, env);
                     b->slots = t / kGroupTimeSlotMs + 1;
@@ -479,7 +490,7 @@ int order_time_cost(const Order& o, int from_col, int from_row, bool car,
                 if (k == 0x07)
                     acc += ct + 400;
                 else
-                    acc += explore_masters(env.grid, bx, by) * (ct + 200) + 200;
+                    acc += explore_masters(env, bx, by) * (ct + 200) + 200;
             }
             return acc;
         }
@@ -497,13 +508,33 @@ int order_time_cost(const Order& o, int from_col, int from_row, bool car,
             int bx = from_col / 5, by = from_row / 5;
             int acc = 0;
             const int per = ct + (k == 0x12 ? 260 : 240);
+            // The executor sets the racket or refusal flag on the master, so
+            // another selected part of the same shop never costs another visit.
+            // Track visits separately: the route still needs every selected door,
+            // including when the selection contains only parts, not the master.
+            OrderArea priced;
+            if (o.kind == OrderKind::ExtortBusiness && env.extort_by_business && env.grid &&
+                !o.area.empty())
+                priced.resize(o.area.w, o.area.h);
             while (work.count() > 0) {
                 if (!tour_step(work, bx, by, car, acc)) break;
-                int cells = 0;
+                int visits = 0;
                 for (int i = 0; i < 5; ++i)
-                    for (int j = 0; j < 5; ++j)
-                        if (cell_set(o, bx * 5 + i, by * 5 + j)) ++cells;
-                acc += cells * per + 200;
+                    for (int j = 0; j < 5; ++j) {
+                        const int x = bx * 5 + i, y = by * 5 + j;
+                        if (!cell_set(o, x, y)) continue;
+                        if (!priced.empty()) {
+                            const Cell* c = env.grid->at(static_cast<std::uint32_t>(x),
+                                                        static_cast<std::uint32_t>(y));
+                            const bool part = c && c->master_col != 0xFFFF && c->master_row != 0xFFFF;
+                            const int mx = part ? c->master_col : x;
+                            const int my = part ? c->master_row : y;
+                            if (priced.test(mx, my)) continue;
+                            priced.set(mx, my);
+                        }
+                        ++visits;
+                    }
+                acc += visits * per + 200;
             }
             return acc;
         }
@@ -580,7 +611,6 @@ int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env,
     for (std::size_t i = 0; i < team.orders.size(); ++i) {
         recs[i].o = team.orders[i];
         recs[i].seq = static_cast<int>(i);
-        recs[i].loc = order_location(*team.orders[i], env);
         sorted.push_back(&recs[i]);
     }
     retail_list_sort(sorted, cmp_seq, env.rng);

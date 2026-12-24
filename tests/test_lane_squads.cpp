@@ -466,6 +466,10 @@ GOC_TEST(squads_r2_pick_reloads_the_crew_51A8E0) {
     all[c].threat_count = 0;
     EXPECT_EQ(w->debug_police_look_pick(c, h1), 0u);
     EXPECT_EQ(all[c].threat_count & 3u, 0u);
+    w->set_fix_original_bugs(true);
+    EXPECT_EQ(w->debug_police_look_pick(c, h1), static_cast<std::uint32_t>(hoods[2]) + 1);
+    EXPECT_EQ(all[c].threat_count, 4);
+    w->set_fix_original_bugs(false);
     // Three entries (one of the men held): the nearest of them.
     all[hoods[4]].arrested = true;
     EXPECT_EQ(w->debug_police_look_pick(c, h1), static_cast<std::uint32_t>(hoods[2]) + 1);
@@ -2025,10 +2029,10 @@ GOC_TEST(squads_r10_escort_banks_at_the_station_only_when_the_men_are_idle_74695
                 t, all[h].fine_col, all[h].fine_row, station_col, station_row, ac, ar,
                 all[g].custody ? 1 : 0);
     EXPECT(t_at >= 0 && t - t_at >= 100);
-    // The Scene1 station is built. The recode stops at its adjacent door.
-    EXPECT(w->movement().walkable(all[h].fine_col, all[h].fine_row));
-    EXPECT(std::abs(static_cast<int>(all[h].fine_col) - station_col) <= 1 &&
-           std::abs(static_cast<int>(all[h].fine_row) - station_row) <= 1);
+    // 0x746950 case 3 compares both station coordinates
+    // before the squad idle test. The station itself is a built cell.
+    EXPECT_EQ(static_cast<int>(all[h].fine_col), station_col);
+    EXPECT_EQ(static_cast<int>(all[h].fine_row), station_row);
     EXPECT(!all[g].custody);   // at the station, the man still walks: the squad waits
     EXPECT(all[g].arrested);
     w->orders().clear(m);

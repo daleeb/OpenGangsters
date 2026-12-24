@@ -477,6 +477,9 @@ struct SeenRival {
 struct DeadLogNode {
     std::uint32_t index1 = 0;
     std::int16_t col = -1, row = -1;
+    // The human gangs (bit g) that do not know the building he died in: their report
+    // shows no place. With one human the place itself is blanked, as retail books it.
+    std::uint8_t hidden = 0;
 };
 // One order just ended (0x4C5D70), for the world's stimulus 20. Transient.
 struct EndedOrder {
@@ -517,7 +520,10 @@ struct Abduction {
 };
 
 class OrderSystem {
+    bool fix_original_bugs_ = false;
 public:
+    void set_fix_original_bugs(bool enabled) { fix_original_bugs_ = enabled; }
+    bool fix_original_bugs() const { return fix_original_bugs_; }
     // Rebuild per-entity queues. `preserve` keeps existing queues + anchors
     // for entities that already had slots (mid-game roster growth): only
     // the movement-leg state resets (executors re-issue their legs).
@@ -549,7 +555,7 @@ public:
     // gapai: 0x49C1A0's per-man step: no current order (+0x54) -> a new kind-4 one (Order_ctor
     // 0x568670, type byte +0x10 = 4); then the Stop goal 0x565C30(0, ticks) at the head of his
     // goal list (Slot::lead_stop).
-    void push_lead_stop(std::size_t entity_index, std::uint16_t ticks);
+    void push_lead_stop(std::size_t entity_index, std::uint16_t ticks, bool meeting = false);
     // Lane squads r4: 0x7496F0 case 0x1E on a challenged gang command: 0x403BF2, his
     // current order's kind byte +0x10 := 0 (its position words kept), 0x407FD1 (the goals
     // rebuilt) and 0x40124E(0, ticks), a Stop at the head of his goal list. No current order:
@@ -1518,6 +1524,7 @@ private:
     void bout_beaten_react(std::size_t i, MovementSystem& movement, IRng& rng, int depth = 0);
     void bout_react_5de580(std::size_t i, MovementSystem& movement, IRng& rng);
     // a: one update of the Stop goal on top (0x5D2740 case 1); true when it ended.
+    void meeting_idle_step(Entity& e, MovementSystem& movement, IRng& rng);
     bool bout_stop_step(std::size_t i, MovementSystem& movement, IRng& rng);
     void bout_notify13(std::size_t rx, std::size_t tx);
     void bout_notify19(std::size_t rx, MovementSystem& movement, IRng& rng);
@@ -1691,7 +1698,7 @@ private:
     // 3.E: 0x4CB870's 0x100 phase-0 arm, the point the flee host walks to: his own
     // Pos6, moved 15 cells toward the gang's HQ (0x60B2D0) when it is 1440+ units off, else along the
     // heading byte rand(0x279) (0x60B470), then snapped (0x608B00).
-    void flee_host_point_4CB870(const Entity& e, const MovementSystem& movement, IRng& rng,
+    void flee_host_point_4CB870(const Entity& e, const EntityStore& entities, const MovementSystem& movement, IRng& rng,
                                 int& pc, int& pr, std::int8_t& sx, std::int8_t& sy) const;
     // Carry r12: goal 5's straight run, 0x5D2740 case 5.
     enum class FleeRun { Moved, Blocked, Done };
@@ -1742,12 +1749,14 @@ private:
     // `arm`: kLegRaid (no police test), kLegWalkIn (!0x4C6A10 at the dest), kLegThrow (the
     // throw arms: 0x60B5C0's street point; phase 1 waits Stop(0, 166) while 0x4C6A10 holds
     // at his own position, and tests nothing else).
-    // kLegAudit: the Audit's phase 1 (0x4C0780) tests 0x4046A6 =
+    // kLegSite: the Audit's phase 1 (0x4C0780) tests 0x4046A6 =
     // 0x609F40 alone: no 0x40764E danger check, no police test, no Wait arm.
-    enum : int { kLegRaid = 0, kLegWalkIn = 1, kLegThrow = 2, kLegAudit = 3 };
+    // Area Recruit uses the same site check after its Wait arm. Its caller checks danger.
+    enum : int { kLegRaid = 0, kLegWalkIn = 1, kLegThrow = 2, kLegSite = 3 };
     int business_door_leg(Slot& s, Entity& e, Order& o, MovementSystem& movement,
-                          EntityStore& entities, IRng& rng, int arm);
+                          EntityStore& entities, IRng& rng, int arm, bool depart_only = false);
     // 0x4C56E0 for the head (the walk onto the order's dest cell, vt+0x80).
+    void push_door_walk(const Slot& s, MovementSystem& movement, IRng& rng);
     void walk_in_4C56E0(Slot& s, const Order& o, MovementSystem& movement, IRng& rng);
     // Round 18: 0x4C56E0's +0x114 men loop (a2 = the faced / drawn count), after the head's walk.
     void walk_in_crew_4C56E0(Slot& s, const Order& o, MovementSystem& movement,
@@ -2004,7 +2013,7 @@ private:
                                      const EntityStore& entities) const;
     // / S16: an AI lawyer's kind-41 bribe of the police chief (0x75F940).
     bool execute_chief_bribe(Slot& s, Entity& e, Order& o, MovementSystem& movement,
-                             EntityStore& entities);
+                             EntityStore& entities, IRng& rng);
     // Collect protection (0x07) phase machine: walk the block, serve cells.
     bool execute_collect(Slot& s, Entity& e, Order& o, MovementSystem& movement,
                          EntityStore& entities, IRng& rng);

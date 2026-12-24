@@ -20,7 +20,7 @@ version="$(grep -oE '^\s+VERSION [0-9.]+' "$root/CMakeLists.txt" | head -1 | awk
 # The binaries carry only the $ORIGIN rpath (not the build tree's) and no build
 # folder paths (__FILE__ / assert strings are made relative to the source root).
 cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DGOC_BUILD_TESTS=OFF -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+      -DGOC_MULTIPLAYER=OFF -DGOC_BUILD_TESTS=OFF -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
       "-DCMAKE_C_FLAGS=-ffile-prefix-map=$root/=" \
       "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$root/="
 cmake --build "$build" --target OpenGangsters

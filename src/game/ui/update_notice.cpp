@@ -22,8 +22,8 @@
 namespace goc::game::ui {
 
 const char* const UpdateNotice::kQuestion =
-    "Check GitHub for new versions of OpenGangsters? The game sends one "
-    "request to github.com at most once a day and nothing else.";
+    "Check GitHub for new versions of OpenGangsters by itself? The game sends "
+    "one request to github.com at most once a day and nothing else.";
 const char* const UpdateNotice::kStageEnv = "GOC_UPDATE_CHECK_STAGE";
 const char* const UpdateNotice::kStageHoldEnv = "GOC_UPDATE_CHECK_STAGE_HOLD";
 
@@ -217,10 +217,8 @@ void UpdateNotice::begin_manual() {
     }
 }
 
-void UpdateNotice::open_prompt(int sw, int sh, bool from_button) {
+void UpdateNotice::open_prompt(int sw, int sh) {
     prompt_ = true;
-    from_button_ = from_button;
-    asked_ = true;
     held_ = 0;
     pressed_ = false;
     place(sw, sh);
@@ -232,11 +230,7 @@ void UpdateNotice::answer(bool yes) {
     prompt_ = false;
     held_ = 0;
     pressed_ = false;
-    if (checker_) {
-        checker_->set_consent(yes);
-        if (yes && from_button_) begin_manual();   // asked by the button: check at once
-    }
-    from_button_ = false;
+    if (checker_) checker_->set_consent(yes);
 }
 
 int UpdateNotice::code_at(int S, float x, float y) const {
@@ -273,9 +267,6 @@ void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_ma
     down_ = hover_ && in.lmb_down;
     const int S = std::max(1, fc.wnd_scale);
     const int sw = fc.fb.w / S, sh = fc.fb.h / S;
-    if (!prompt_ && on_main && !asked_ &&
-        checker_->consent() == UpdateConsent::Unasked)
-        open_prompt(sw, sh);
     if (prompt_) {
         if (sw != 0 && (geo_.x != (((sw - geo_.cw) >> 1) & ~3) ||
                         geo_.y != ((sh - geo_.ch) >> 1)))
@@ -317,12 +308,11 @@ void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_ma
     if (!in.clicked) return;
     const bool tag_page = tag_live.value_or(on_main);
     if (!on_main && !tag_page) return;
-    // The button checks (or asks first); the note opens the release page;
-    // the version tag asks again.
+    // The button checks; the note opens the release page; the version tag asks
+    // about the daily check.
     if (on_main && over_button(fc.fb.w, fc.fb.h, in.click_x, in.click_y)) {
         in.clicked = false;
-        if (checker_->consent() == UpdateConsent::Yes) begin_manual();
-        else open_prompt(sw, sh, true);
+        begin_manual();
         return;
     }
     if (const auto n = (!on_main || manual_ || result_ != Result::None) ? std::nullopt

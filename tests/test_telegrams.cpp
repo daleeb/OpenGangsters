@@ -625,3 +625,34 @@ GOC_TEST(telegram_seen_rival_gate_is_a_byte_ai9) {
     w->debug_run_ticks(132);
     EXPECT(sightings() >= 1);
 }
+
+// In a match each player gets the messages of his own men and places, and no others.
+GOC_TEST(mp15_03_each_player_reads_his_own_telegrams) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = load_world("Scene1");
+    EXPECT(w.has_value());
+    if (!w) return;
+    const int first = static_cast<int>(human_gang(*w));
+    const std::size_t mine = find_member(*w, first, true), his = find_member(*w, first, false);
+    EXPECT(mine != SIZE_MAX && his != SIZE_MAX);
+    if (mine == SIZE_MAX || his == SIZE_MAX) return;
+    const int other = w->entities().all()[his].gang;
+    EXPECT(w->set_human_gangs(static_cast<std::uint8_t>((1u << first) | (1u << other))));
+    const auto read_as = [&](int gang) {
+        w->set_local_gang(gang);
+        w->debug_run_ticks(1);
+        drain(*w);
+        TelegramRawEvent ev;
+        ev.kind = TelegramKind::Dead;
+        ev.reporter_index1 = static_cast<std::uint32_t>(mine) + 1;
+        w->telegram_feed().push_raw(ev);
+        ev.kind = TelegramKind::Kidnapped;
+        ev.reporter_index1 = static_cast<std::uint32_t>(his) + 1;
+        w->telegram_feed().push_raw(ev);
+        w->debug_run_ticks(1);
+        const auto got = drain(*w);
+        return std::pair{count_msg(got, "DEAD!"), count_msg(got, "I've been kidnapped!")};
+    };
+    EXPECT((read_as(first) == std::pair{1, 0}));
+    EXPECT((read_as(other) == std::pair{0, 1}));
+}

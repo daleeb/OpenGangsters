@@ -1,11 +1,13 @@
 // UC1 (OpenGangsters, user-requested 2026-11-30; NO retail counterpart - it
 // adds two things to the title page only, nothing in game):
 //
-//  1. The first-launch question, once, in the game's own message-box dress
-//     (the quit dialog's chrome, pal 245 fill, pal 76 ink, Buttons.spr
-//     Yes fr 6 / No fr 8): "Check GitHub for new versions of OpenGangsters?
-//     ..." Yes / No (Esc and the close box = No). Shown while the setting
-//     `UpdateCheck` is absent; the answer is stored (1 / 0).
+//  1. The daily check's question, in the game's own message-box dress (the
+//     quit dialog's chrome, pal 245 fill, pal 76 ink, Buttons.spr Yes
+//     fr 6 / No fr 8): Yes / No (Esc and the close box = No), stored in the
+//     setting `UpdateCheck` (1 / 0). Only a click on the version tag
+//     ("OPENGANGSTERS V1.1", top left) opens it: it used to come up by itself
+//     at the first launch, until the button made that needless (user,
+//     2026-12-24). settings.ini `UpdateCheck=0` works as well.
 //  2. When a newer release is known, two lines under the version tag:
 //     "OpenGangsters 1.2 is available -" / "click for the release page".
 //     The click opens the page in the browser; nothing is downloaded.
@@ -13,16 +15,11 @@
 // UC2 (user-requested 2026-12-06): a "Check for Updates" button under the
 // version tag, drawn like the title page's own buttons (Menu Buttons.spr
 // frame 9, the 128x24 face; hover = the +2,+2 lit shift with gold ink,
-// held = the shadow flood). A click asks the question first when the answer
-// is not Yes (a Yes then checks at once); with Yes it checks NOW, past the
-// once-a-day gate (the automatic check keeps its gate). Under the button:
+// held = the shadow flood). A click checks NOW: no question, no change to the
+// daily check, and past its once-a-day gate. Under the button:
 // "Checking for updates..." while the request runs, then the release note,
 // "You have the latest version" or "Could not reach GitHub"; the result
 // stays until the page changes.
-//
-// Clicking the version tag ("OPENGANGSTERS V1.1", top left of the title
-// page) asks the question again: the in-game way to change the answer
-// (settings.ini `UpdateCheck=0` works as well).
 //
 // Off entirely - no question, no request, no input taken - unless
 // update_check_allowed(cfg) (interactive play only). For screenshots of the
@@ -89,10 +86,9 @@ public:
     const Geometry& geometry() const { return geo_; }
 
     // A menu frame, before the menu's own input. `on_main` = the title page
-    // is up and no fade runs. Takes the reply of a finished request; raises
-    // the first-launch question; while the question is up, takes ALL of the
-    // frame's input (the menu below sees none); routes a click on the note
-    // or the version tag.
+    // is up and no fade runs. Takes the reply of a finished request; while the
+    // question is up, takes ALL of the frame's input (the menu below sees
+    // none); routes a click on the button, the note or the version tag.
     // `tag_live` (default: on_main): the version tag is drawn on every menu page
     // but the briefing slide, so its click works there too (UC2: it used to
     // answer on the title page only).
@@ -119,7 +115,7 @@ public:
     int code_at(int S, float x, float y) const;
 
 private:
-    void open_prompt(int sw, int sh, bool from_button = false);
+    void open_prompt(int sw, int sh);
     void begin_manual();
     void draw_button(present::Framebuffer& out, float ts);
     void answer(bool yes);
@@ -130,7 +126,6 @@ private:
     bool staged_ = false;
     std::shared_ptr<StagedHold> hold_;
     bool prompt_ = false;
-    bool asked_ = false;     // the first-launch question was raised already
     int held_ = 0;           // the button the press latched
     bool pressed_ = false;   // a press inside waits for its release
     Geometry geo_;
@@ -138,7 +133,6 @@ private:
     // running; result_ is how the last one ended (cleared when the page
     // changes). Newer shows as the note, so it needs no text of its own.
     bool manual_ = false;
-    bool from_button_ = false;   // the open question came from the button
     enum class Result { None, Latest, Failed } result_ = Result::None;
     bool hover_ = false, down_ = false;   // the button's lit / held look
 };

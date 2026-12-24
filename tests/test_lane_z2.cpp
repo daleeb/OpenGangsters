@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -145,6 +146,203 @@ GOC_TEST(z2_recruit_walk_pavement_and_draws) {
           80 * 96 + 69, 94 * 96 + 13);
 }
 
+// Two recordings of Ext6C from the same slot, at 0x46EE80. Both
+// directions of the market move occurred with the same starting cash.
+static void z2_first_market(const World& w, const Cell& front) {
+    const auto* data = w.econ_state();
+    EXPECT(data && front.biz_kind == 96 && data->records.size() > 96);
+    if (!data || data->records.size() <= 96) return;
+    EXPECT_EQ(data->records[96].city_capacity, 471);
+    const auto& all = w.entities().all();
+    EXPECT(front.runner_entity && front.runner_entity <= all.size());
+    if (!front.runner_entity || front.runner_entity > all.size()) return;
+    const auto& runner = all[front.runner_entity - 1];
+    goc::core::BusinessContext c;
+    c.kind = front.biz_kind;
+    c.land_value = front.land_value;
+    c.owner_slot = runner.gang;
+    c.scale = front.biz_size;
+    c.manager_pct = 80 + 20 * (int(runner.organisation) + runner.business) / 126;
+    c.economy_strength = w.economy_strength();
+    const auto check = [&](std::uint32_t in, std::uint32_t out, int capacity, int trend,
+                           int delta, int net, int cash) {
+        auto state = *data;
+        goc::core::Msvc1998Rng rng(in);
+        goc::core::weekly_capacity_drift(state, rng);
+        std::uint64_t end = 0;
+        EXPECT(rng.capture_state(end));
+        EXPECT_EQ(end, out);
+        const auto& r = state.records[96];
+        EXPECT_EQ(r.city_capacity, capacity);
+        EXPECT_EQ(int(r.cc_trend_state), trend);
+        EXPECT_EQ(int(r.cc_last_delta), delta);
+        const auto result = goc::core::Economy(state).evaluate(c);
+        EXPECT_EQ(result.profit, net);
+        EXPECT_EQ(w.gangs()[0].cash + result.profit - 130 - 3138, cash);
+    };
+    check(3166257871u, 1438737863u, 465, 9, 39, 840, 27572);
+    check(3420471311u, 1409579783u, 477, 7, -26, 870, 27602);
+}
+
+// Ext6C, first two passes of the tram list between the police and the
+// first van. All 64 trams enter the next cell on the second update.
+static void z2_first_trams(World& w) {
+    auto rail = w.rail();
+    auto store = w.entities();
+    EXPECT_EQ(rail.tram_count(), 64u);
+    const auto run = [&](std::uint32_t in, std::uint32_t out, bool second) {
+        goc::core::Msvc1998Rng rng(in);
+        rail.step_trams(store, *w.grid(), 10, &rng);
+        std::uint64_t end = 0;
+        EXPECT(rng.capture_state(end));
+        EXPECT_EQ(end, out);
+        for (std::size_t k = 0; k < rail.tram_count(); ++k) {
+            std::uint32_t idx = 0;
+            bool vertical = false;
+            int fixed = 0, lane = 0;
+            const bool valid = rail.debug_tram_run(k, idx, vertical, fixed, lane);
+            EXPECT(valid && idx < store.size());
+            if (!valid || idx >= store.size()) continue;
+            const auto along = [vertical](const Entity& e) {
+                return vertical ? 96 * e.fine_row + e.sub_y : 96 * e.fine_col + e.sub_x;
+            };
+            const int dist = along(store.all()[idx]) - along(w.entities().all()[idx]);
+            const bool extra = k == 17 || k == 19 || k == 24 || k == 44;
+            EXPECT_EQ(std::abs(dist), second ? 60 + int(extra) : 30);
+        }
+    };
+    run(1417945690u, 2415728282u, false);
+    run(482682132u, 2419519892u, true);
+}
+
+// GOC_CAP6=3. Replay both Ext6C walks against the same moving fleet.
+// Start each of the first four vehicle passes at the recorded state
+// and use a second, uninterrupted city for the live crossing claims.
+// Each recruiter takes his recorded 0x4CF0A0 entry states
+// for the two pushes. The separate week replay uses no injected states.
+static void z2_replay_recruit_dispatches(World& w, World& city_replay) {
+    auto fleet = w.entities();
+    std::vector<std::array<int, 2>> parked;
+    auto traffic = w.traffic();
+    auto rail = w.rail();
+    goc::core::Msvc1998Rng city(357477698u);
+    std::vector<std::uint32_t> garage_list;
+    int vans = 0, cars = 0, garage = 0, active = 0;
+    for (std::size_t k = 0; k < traffic.vehicle_count(); ++k) {
+        if (traffic.car_is_gang(k)) {
+            ++garage;
+            garage_list.push_back(traffic.car_entity(k));
+            const auto& car = fleet.all()[garage_list.back()];
+            parked.push_back({car.fine_col, car.fine_row});
+            active += traffic.car_mover(k).errand_present;
+            continue;
+        }
+        if (traffic.car_is_police(k)) continue;
+        const auto& e = fleet.all()[traffic.car_entity(k)];
+        EXPECT_EQ(int(e.source_section), 14);
+        if (e.raw_tag == 12) ++vans;
+        if (e.raw_tag == 13) ++cars;
+    }
+    traffic.set_gang_step_order(garage_list);
+    // 27 on the garages and the car saved on lieutenant 2619.
+    EXPECT_EQ(garage, 28);
+    EXPECT_EQ(active, 24);
+    EXPECT_EQ(vans, 59);
+    EXPECT_EQ(cars, 52);
+    // Let the ordinary planner hand out the orders.
+    for (int n = 0; n < 8 && w.week_progress_ticks() < 30; ++n) w.advance(0.03);
+    EXPECT_EQ(w.week_progress_ticks(), 30u);
+    auto& store = w.entities_mutable();
+    auto& move = w.movement();
+    auto& orders = w.orders();
+    std::vector<std::size_t> walkers;
+    for (std::size_t i = 0; i < store.size(); ++i) {
+        const auto& m = store.all()[i];
+        if (m.kind == EntityKind::Person && (m.id == 16230 || m.id == 16275)) walkers.push_back(i);
+    }
+    EXPECT_EQ(walkers.size(), 2u);
+    std::array<int, 2> phases{};
+    goc::core::Msvc1998Rng left(2337434321u), right(496354158u);
+    // Keep the controlled route pushes, but take the crossing claims from
+    // the live city. A free-running copy of the cars alone omits the draws
+    // between traffic passes and leaves the lieutenant's car in its garage.
+    move.set_traffic(&city_replay.traffic_mutable());
+    orders.set_person_update(true);
+    for (int t = 10; t <= 6100; t += 10) {
+        if (t == 20) city.seed(1955743036u);
+        if (t == 30) city.seed(2250135250u);
+        if (t == 40) city.seed(963406355u);
+        for (int n = 0; n < 8 && city_replay.week_progress_ticks() < static_cast<unsigned>(t); ++n)
+            city_replay.advance(0.03);
+        EXPECT_EQ(city_replay.week_progress_ticks(), static_cast<unsigned>(t));
+        if (t <= 40) {
+            traffic.tick(fleet, city, 10, &rail);
+            // At the end of the car list, before the birds and people.
+            constexpr std::uint32_t after[] = {3608311544u, 3355046999u, 377559825u, 897034079u};
+            std::uint64_t state = 0;
+            EXPECT(city.capture_state(state));
+            EXPECT_EQ(state, after[t / 10 - 1]);
+        }
+        if (t == 10) {
+            for (std::size_t k = 0; k < garage_list.size(); ++k) {
+                const auto& car = fleet.all()[garage_list[k]];
+                EXPECT_EQ(car.fine_col, parked[k][0]);
+                EXPECT_EQ(car.fine_row, parked[k][1]);
+            }
+        }
+        if (t < 40 || t % 20) continue;
+        move.walk_pass_begin(store);
+        for (const std::size_t i : walkers) {
+            const auto& m = store.all()[i];
+            const bool first = m.id == 16230;
+            int& phase = phases[first ? 0 : 1];
+            if (phase == 4) continue;
+            auto& rng = first ? left : right;
+            const int door = first ? 5300 : 5880;
+            if (phase == 1 && move.goto_done(i)) rng.seed(first ? 919408344u : 1507201938u);
+            orders.step_person(i, move, store, rng);
+            const auto* q = orders.queue(i);
+            const auto* job = q ? q->current() : nullptr;
+            EXPECT(job && job->kind == goc::core::OrderKind::Recruit);
+            if (!job) continue;
+            const int next = job->phase();
+            if (next == phase) move.step_person(i, store, rng, 10);
+            EXPECT(!move.crossing_held(i));
+            const int expected = t < door ? 1 : t < door + 200 ? 2 : t < door + 220 ? 3 : 4;
+            EXPECT_EQ(next, expected);
+
+            if (next != phase && next <= 2) {
+                std::uint64_t end = 0;
+                EXPECT(rng.capture_state(end));
+                const auto out = next == 1 ? (first ? 28759155u : 1421584644u)
+                                           : (first ? 3056751388u : 3838636534u);
+                EXPECT_EQ(end, out);
+            }
+            phase = next;
+            if (t == 240) {
+                EXPECT_EQ(int(m.sub_x), first ? 14 : 90);
+                EXPECT_EQ(int(m.sub_y), first ? 58 : 38);
+            }
+            if (t == door || t == door + 20) {
+                EXPECT_EQ(int(m.fine_col), first ? 120 : 112);
+                EXPECT_EQ(int(m.fine_row), first ? 107 : 94);
+                EXPECT_EQ(int(m.sub_x), first ? (t == door ? 83 : 90) : 25);
+                EXPECT_EQ(int(m.sub_y), first ? 25 : (t == door ? 13 : 7));
+            }
+            if (t == door + 200) {
+                EXPECT_EQ(m.fine_col, job->dest_col);
+                EXPECT_EQ(m.fine_row, job->dest_row);
+                EXPECT_EQ(int(m.sub_x), 48);
+                EXPECT_EQ(int(m.sub_y), 48);
+            }
+        }
+        move.walk_pass_end();
+    }
+    move.set_traffic(&w.traffic_mutable());
+    EXPECT_EQ(phases[0], 4);
+    EXPECT_EQ(phases[1], 4);
+}
+
 // R5 CAP B. Replay the actual captured autosave. The seed by itself does
 // not identify the layout or the four fronts. This is an opt-in diagnostic,
 // independent of the installed save slots and of the Z2 scene probes.
@@ -166,31 +364,51 @@ GOC_TEST(ext5_captured_idle_city) {
     std::vector<goc::data::Section> secs;
     goc::data::parse_sections(data, secs);
     World w;
-    const bool loaded = w.load(secs, true);
-    EXPECT(loaded && w.grid());
-    if (!loaded || !w.grid()) return;
-    w.apply_retail_overlay();
-    w.set_suspicion_table(suspicion_table_for_tests());
-    wire_app_combat_tables(w);
-    wire_app_chargen_table(w);
-    wire_app_crime_table(w);
-    wire_app_economics_table(w);
-    wire_app_people_bank(w);
-    w.set_ticks_per_week(24000);
+    const auto prepare = [&](World& game) {
+        const bool loaded = game.load(secs, true);
+        EXPECT(loaded && game.grid());
+        if (!loaded || !game.grid()) return false;
+        game.apply_retail_overlay();
+        game.set_suspicion_table(suspicion_table_for_tests());
+        wire_app_combat_tables(game);
+        wire_app_chargen_table(game);
+        wire_app_crime_table(game);
+        wire_app_economics_table(game);
+        wire_app_people_bank(game);
+        game.set_ticks_per_week(24000);
+        return true;
+    };
+    if (!prepare(w)) return;
     // CAP2. Read the saved opponents byte (section 25, city+0x25BD)
     // for the two replay modes. Keep the R5 diagnostic at Normal.
     const int cap6 = z2_env_int("GOC_CAP6", 0);
     const bool walk = cap6 == 2;
+    // Same idle start as the short replay. Sample all four gangs at each
+    // rollover and stop at the first outcome, as the original UI does.
+    const bool campaign = cap6 == 4;
     if (cap6) {
         const auto settings = goc::data::peek_retail_save(secs).settings_blob;
         EXPECT(settings.has_value());
         if (!settings) return;
         w.set_opponents_ai((*settings)[0x15]);
+        // Ext6B and Ext6C, CLOCK6 before Begin. The two saves have
+        // different bird parts and vehicle lists, including nested cars.
+        if (w.grid()->rng_seed() == 13081) EXPECT_EQ(w.debug_rng_state(), 1139946198u);
+        if (w.grid()->rng_seed() == 32059) EXPECT_EQ(w.debug_rng_state(), 2206399474u);
         std::printf("C6 opponents %d\n", w.opponents_ai());
     } else {
         w.set_opponents_ai(1);
     }
     w.scheduler().set_speed_level(4);
+    if (cap6 == 3) {
+        EXPECT_EQ(w.grid()->rng_seed(), 32059u);
+        auto city = std::make_unique<World>();
+        if (!prepare(*city)) return;
+        city->set_opponents_ai(w.opponents_ai());
+        city->scheduler().set_speed_level(4);
+        z2_replay_recruit_dispatches(w, *city);
+        return;
+    }
     // Trace just the first advance without consuming extra draws.
     // Compare with 0x712500, seeded by 0x7124F0.
     if (cap6) {
@@ -218,6 +436,29 @@ GOC_TEST(ext5_captured_idle_city) {
     auto show = [&] {
         std::printf("CAP week %u outcome %d cash %lld\n", w.week(), int(w.outcome()),
                     static_cast<long long>(w.gangs()[0].cash));
+        if (campaign) {
+            for (std::size_t g = 0; g < 4; ++g) {
+                const auto& gang = w.gangs()[g];
+                // Compare the task handler plants with original 0x6751F0
+                // tallies. The separate recruit wave is outside this list.
+                for (const auto& plant : w.debug_ai_week_plants(g)) {
+                    const auto& o = plant.order;
+                    std::printf("PLANT %u %zu %d %d %d %d %d %d\n", w.week(), g, int(o.kind),
+                                int(plant.task), int(o.dest_col), int(o.dest_row), int(o.crew), o.area.count());
+                }
+                std::printf("CAMP w%u g%zu cash %lld members %d blocks %d active %d\n",
+                            w.week(), g, static_cast<long long>(gang.cash), w.gang_list_strength(g),
+                            int(grid.claimed_blocks(static_cast<int>(g))), int(gang.active));
+                if (g < w.last_week().gang_ledgers.size()) {
+                    const auto& l = w.last_week().gang_ledgers[g];
+                    std::printf("CAMP ledger w%u g%zu legal %lld illegal %lld wages %lld expenses %lld funds %lld\n",
+                                w.week(), g, static_cast<long long>(l.legal_income),
+                                static_cast<long long>(l.illegal_income), static_cast<long long>(l.wages_paid),
+                                static_cast<long long>(l.expense_total()), static_cast<long long>(gang.ledger.ai_budget));
+                }
+            }
+            std::fflush(stdout);
+        }
         const auto& roster = w.entities().all();
         const auto runner = front[0]->runner_entity;
         const auto* man = runner && runner <= roster.size() ? &roster[runner - 1] : nullptr;
@@ -241,8 +482,34 @@ GOC_TEST(ext5_captured_idle_city) {
         }
     };
     show();
+    // Compare the original rollover-out snapshot at 0x7041E0, before
+    // 0x7669D0 runs the next planners and charges their purchases.
+    const bool first_c = walk && w.grid()->rng_seed() == 32059;
+    bool sampled_first = false;
+    if (campaign || first_c) w.set_begin_instant_hook([&] {
+        if (campaign) show();
+        if (!first_c || w.week() != 1) return;
+        sampled_first = true;
+        // Ext6C.07, parity15 rollover-out. Repeat captures vary with the market.
+        constexpr int cash[] = {27572, 37372, 18809, 38374};
+        constexpr int funds[] = {12217, 17384, -531, 17478};
+        constexpr int legal[] = {840, 1276, 786, 1004};
+        constexpr int illegal[] = {-130, 9345, 8695, 14880};
+        const auto& ledgers = w.last_week().gang_ledgers;
+        EXPECT(ledgers.size() >= 4);
+        for (std::size_t g = 0; g < 4 && g < ledgers.size(); ++g) {
+            EXPECT_EQ(w.gangs()[g].cash, cash[g]);
+            EXPECT_EQ(w.gangs()[g].ledger.ai_budget, funds[g]);
+            EXPECT_EQ(ledgers[g].legal_income, legal[g]);
+            EXPECT_EQ(ledgers[g].illegal_income, illegal[g]);
+        }
+    });
     std::vector<int> raid_phase;
     int guard = 0;
+    if (walk && w.grid()->rng_seed() == 32059 && front[0]) {
+        z2_first_market(w, *front[0]);
+        z2_first_trams(w);
+    }
     // As in SG4, advance can continue after the latch. This is diagnostic
     // only. Keep the first outcome visible, never add cash or revive a boss.
     bool latched = false;
@@ -255,6 +522,28 @@ GOC_TEST(ext5_captured_idle_city) {
             if ((m.id != 16230 && m.id != 16275) || !m.alive || m.kind != EntityKind::Person) continue;
             const auto* q = w.orders().queue(i);
             const auto* o = q ? q->current() : nullptr;
+            if (w.grid()->rng_seed() == 32059 && w.week() == 0) {
+                const auto t = w.week_progress_ticks();
+                if (t == 30) EXPECT(o && o->phase() == 0);
+                const bool first = m.id == 16230;
+                const unsigned door = first ? 5300u : 5880u;
+                if (t >= 40 && t <= door + 220) {
+                    const int phase = t < door ? 1 : t < door + 200 ? 2 : t < door + 220 ? 3 : 4;
+                    EXPECT(o && o->kind == goc::core::OrderKind::Recruit && o->phase() == phase);
+                    EXPECT(!w.movement().crossing_held(i));
+                    if (t == door || t >= door + 200) {
+                        const bool inside = t != door;
+                        EXPECT_EQ(int(m.fine_col), inside ? (first ? 121 : 112) : (first ? 120 : 112));
+                        EXPECT_EQ(int(m.fine_row), first ? 107 : (inside ? 93 : 94));
+                        EXPECT_EQ(int(m.sub_x), inside ? 48 : (first ? 83 : 25));
+                        EXPECT_EQ(int(m.sub_y), inside ? 48 : (first ? 25 : 13));
+                    }
+                }
+                if (t == 40 || t == 60) {
+                    EXPECT(o && o->phase() == 1);
+                    EXPECT_EQ(int(m.sub_y), t == 40 ? 48 : (m.id == 16230 ? 58 : 38));
+                }
+            }
             std::printf("C6 walk c%u t%llu g%d id%u class%d at %d,%d,%d,%d order %d ph%d to %d,%d\n",
                         w.week(), static_cast<unsigned long long>(w.week_progress_ticks()),
                         int(m.gang), unsigned(m.id), int(m.raw_tag), int(m.fine_col), int(m.fine_row),
@@ -264,7 +553,7 @@ GOC_TEST(ext5_captured_idle_city) {
     };
     // 0x4CF0A0. Sites and counts cannot identify the two
     // contested pairs. Record order on +27C before the week-end hire pass.
-    std::vector<std::uint32_t> listed[4];
+    std::vector<std::uint32_t> listed[4], g2_ids;
     const auto sample_lists = [&] {
         if (w.week() != 0) return;
         for (std::size_t gang = 0; gang < 4; ++gang) {
@@ -277,6 +566,7 @@ GOC_TEST(ext5_captured_idle_city) {
                 EXPECT(key > 0 && key <= all.size());
                 if (key == 0 || key > all.size()) continue;
                 const auto& m = all[key - 1];
+                if (gang == 2) g2_ids.push_back(m.id);
                 std::printf("C6 listed c%u t%llu g%zu slot%zu id%u at %d,%d\n",
                             w.week(), static_cast<unsigned long long>(w.week_progress_ticks()),
                             gang, slot, unsigned(m.id), int(m.fine_col), int(m.fine_row));
@@ -326,11 +616,33 @@ GOC_TEST(ext5_captured_idle_city) {
             raid_phase[i] = ph;
         }
         const bool ended = w.outcome() != goc::core::Outcome::None;
-        if (w.week() != last || (ended && !latched)) show();
+        if (!campaign && (w.week() != last || (ended && !latched))) show();
+        if (campaign && ended) break;
         if (ended && !latched) std::puts("CAP outcome latched. Later ticks are diagnostic only.");
         latched = latched || ended;
     }
+    if (campaign || first_c) w.set_begin_instant_hook({});
+    if (first_c) EXPECT(sampled_first);
     if (walk) {
+        if (w.grid()->rng_seed() == 32059) {
+            // CAP2 Ext6C, original solo_g.log. Both contested pairs.
+            const std::vector<std::uint32_t> expected{18756,18755,18741,18740,18716,
+                                                       18715,18708,18707,18719,18718};
+            EXPECT(g2_ids == expected);
+            const auto& roster = w.entities().all();
+            std::vector<std::uint32_t> retained;
+            for (const auto key : listed[2])
+                if (key && key <= roster.size() && roster[key - 1].gang == 2)
+                    retained.push_back(roster[key - 1].id);
+            EXPECT(retained == std::vector<std::uint32_t>(expected.begin(), expected.begin() + 5));
+            EXPECT_EQ(w.gangs()[0].cash, 27572);
+            EXPECT(!w.last_week().gang_ledgers.empty());
+            if (!w.last_week().gang_ledgers.empty()) {
+                const auto& l = w.last_week().gang_ledgers.front();
+                EXPECT_EQ(l.legal_income, 840);
+                EXPECT_EQ(l.illegal_income, -130);
+            }
+        }
         const auto& all = w.entities().all();
         for (std::size_t gang = 1; gang < 4; ++gang) {
             std::printf("C6 retained c%u g%zu", w.week(), gang);

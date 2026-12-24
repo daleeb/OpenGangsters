@@ -80,6 +80,13 @@ struct AppConfig {
     // always lands on the same sim tick regardless of fps. 0 = off (the
     // wall clock, unchanged). [perf] telemetry keeps the wall clock.
     double fixed_dt = 0.0;
+    // --mp-this-pc - multiplayer between windows on this computer only (no firewall
+    // question, invisible to the network); --mp-port N - host on another port.
+    bool mp_this_pc = false;
+    int mp_port = 0;
+    // --mp-lobby URL - another lobby server than ours; http:// to this computer only
+    // (lobby/test/server.mjs).
+    std::string mp_lobby;
 };
 
 int run(const AppConfig& cfg);

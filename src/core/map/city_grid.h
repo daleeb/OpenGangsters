@@ -365,7 +365,10 @@ inline CellOwner cell_owner_of(const Cell& c) {
 }
 
 class CityGrid {
+    bool fix_original_bugs_ = false;
 public:
+    bool fix_original_bugs() const { return fix_original_bugs_; }
+    void set_fix_original_bugs(bool enabled) { fix_original_bugs_ = enabled; }
     // Build from a decompressed scenario's section-2 payload. Returns nullopt if
     // the walk desyncs (a type the loader would reject) — same invariant as the
     // Python self-check (cursor must land on section length).

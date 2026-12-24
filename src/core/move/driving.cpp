@@ -200,6 +200,7 @@ bool DrivingSystem::park_new_car_at_hq(const EntityStore& entities, const CityGr
     int c = 0, r = 0, lc = hq_col, lr = hq_row;
     const bool hit = hq_parking_cell(entities, grid, hq_col, hq_row, c, r, &lc, &lr, claims);
     if (!hit) {
+        if (grid.fix_original_bugs()) return false;
         // 0x614E10 L53 ignores the return; v29 / v30 is the last position.
         c = lc;
         r = lr;
@@ -672,6 +673,7 @@ bool DrivingSystem::stage_journey(EntityStore& entities, std::size_t person_inde
                                   std::size_t car_index, int pc, int pr, int wc, int wr,
                                   std::uint16_t dest_col, std::uint16_t dest_row,
                                   MovementSystem& movement, bool co_rider) {
+    if (fix_original_bugs_ && co_rider) return false;
     auto& all = entities.all_mutable();
     Entity& p = all[person_index];
     Entity& car = all[car_index];
@@ -891,6 +893,7 @@ bool DrivingSystem::start_squad_ride_walk(EntityStore& entities, std::size_t per
                                           std::size_t car_index, std::uint16_t dest_col,
                                           std::uint16_t dest_row, MovementSystem& movement,
                                           bool co_rider) {
+    if (fix_original_bugs_ && co_rider) return false;
     auto& all = entities.all_mutable();
     Entity& p = all[person_index];
     Entity& car = all[car_index];
@@ -993,7 +996,8 @@ bool DrivingSystem::start_export_ride(EntityStore& entities, std::size_t person_
     // Lane gaptraffic r25 (0x4C5940, read in r24: the type-10 goal on this[85] whatever the
     // van does): a van another man holds is boarded as a second rider.
     if (!start_squad_ride_walk(entities, person_index, van_index, dest_col, dest_row, movement,
-                               van.driver_index1 != 0))
+                               van.driver_index1 != 0 && (!fix_original_bugs_ ||
+                               van.driver_index1 != person_index + 1)))
         return false;
     start_crew_riders(entities, person_index, movement);   // 0x4C5940: his +0x114 men
     return true;
@@ -1103,7 +1107,7 @@ bool DrivingSystem::push_board_walk(const Journey& j, const Entity& p, const Ent
     // installed together. The first actual prefix consumes the mark, even when
     // already flagged (0x4C5940 L42,74-79,139-144, shared [ebp-18h]).
     bool mark = true;
-    if (j.squad_head1) {
+    if (j.squad_head1 && !fix_original_bugs_) {
         // A replacement head was appended after any old, still pending
         // walks. Stop at that head so those stale lists cannot consume
         // the new call's [ebp-18h] before their own replacement.

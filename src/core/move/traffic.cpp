@@ -110,7 +110,8 @@ std::size_t TrafficSystem::spawn_ambient(EntityStore& entities, IRng& rng,
     const int w = static_cast<int>(grid.fine_width());
     const int h = static_cast<int>(grid.fine_height());
     if (w <= 0 || h <= 0) return 0;
-    const std::size_t target = stock_traffic_target(grid);   // 0x53B0A0
+    const std::size_t target = stock_traffic_target(grid);
+    if (fix_original_bugs_ && !target) return 0;   // // 0x53B0A0
 
     // The +0x2C 0x80 holds the 0x6161E0 spiral reads (& 0xE0): every vehicle's cell, and each
     // placed car's seat (0x610F50 sets it before the next car's spiral). Nothing has a
@@ -173,6 +174,7 @@ std::size_t TrafficSystem::spawn_ambient(EntityStore& entities, IRng& rng,
         // nothing. A miss leaves the last spiral position with v30's subs.
         int sc = p.x, sr = p.y, lc = p.x, lr = p.y;
         if (!parking_spiral(grid, p.x, p.y, 0, -1, claimed, sc, sr, lc, lr)) {
+            if (fix_original_bugs_) continue;
             sc = lc;
             sr = lr;
         }
@@ -826,14 +828,14 @@ void TrafficSystem::sync_gang_cars(EntityStore& entities) {
     }
 }
 
-void TrafficSystem::tick(EntityStore& entities, IRng& rng, int tick_scale) {
+void TrafficSystem::tick(EntityStore& entities, IRng& rng, int tick_scale, RailSystem* trams) {
     if (!grid_ || !rmw_) return;   // no mover: the cars stand
     const bool tp = perf_enabled();
     const auto t0 = std::chrono::steady_clock::now();
     rider_calls_.clear();
     sync_gang_cars(entities);
     if (order_dirty_) rebuild_step_order(entities);
-    rmw_->tick(*this, entities, rng, tick_scale);   // Retail's mover (traffic_mover.h)
+    rmw_->tick(*this, entities, rng, tick_scale, trams);   // Retail's mover (traffic_mover.h)
     if (tp) {
         tperf_.t_cars += tperf_secs(t0);
         ++tperf_.ticks;

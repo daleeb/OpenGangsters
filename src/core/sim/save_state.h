@@ -260,6 +260,7 @@ struct SaveGenIdentity {
     std::int32_t victory_blocks = 0, victory_assets = 0, victory_weeks = 0;
     // (GOCS v193): the garage rule the file's store was built under.
     bool has_garage_rule = false;
+    bool fix_original_bugs = false;
     bool garage_staged = false;
     std::uint16_t generator_stamp = 0;   // v300: nonzero for migrated generated cities
     bool full_traffic = false;    // untrimmed scenario vehicles (1.0-1.3 or a migrated save)

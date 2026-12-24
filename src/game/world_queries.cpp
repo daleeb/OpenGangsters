@@ -19,14 +19,17 @@ namespace goc::game {
 // ---- the human gang + the book roster ------------------------------------
 
 int human_gang_idx(const core::World& w) {
-    for (std::size_t g = 0; g < w.gangs().size(); ++g)
-        if (w.gangs()[g].human) return static_cast<int>(g);
-    return -1;
+    return w.local_gang();   // The one seam every page and view reads
 }
 
 std::size_t human_gang_slot(const core::World& w) {
     const int h = human_gang_idx(w);
     return h < 0 ? 0 : static_cast<std::size_t>(h);
+}
+
+const core::GangDef* local_gang_def(const core::World& w) {
+    const int g = w.local_gang();
+    return g < 0 ? nullptr : &w.gangs()[static_cast<std::size_t>(g)];
 }
 
 int gang_colour_row(const core::World& w, int g) {
@@ -247,7 +250,7 @@ std::string WorldQueries::cell_place_name(int fc, int fr) const {
     const core::Cell* kc = w_.grid()->at(static_cast<std::uint32_t>(fc),
                                          static_cast<std::uint32_t>(fr));
     if (kc) kc = game::resolve_master(*w_.grid(), *kc);
-    const int human = human_gang_idx(w_);
+    const int human = viewer();
     if (kc && (kc->is_business() || kc->type == 2 || kc->type == 4) &&
         !kc->known_to(human) &&
         !(human >= 0 &&
@@ -293,7 +296,7 @@ std::string WorldQueries::cell_get_name(const core::Cell& m) const {
 
 // 0x754570: the chip text by GetType of the cell under the pointer.
 std::string WorldQueries::rooftop_chip_text(const core::Cell& m) const {
-    const int human = human_gang_idx(w_);
+    const int human = viewer();
     switch (m.kind_code) {
         case 1:   // a block-centre Lot the gang does not know reads "Unknown"
             if (m.fine_col % 5 == 2 && m.fine_row % 5 == 2 && !m.known_to(human))
@@ -372,7 +375,7 @@ std::int32_t WorldQueries::donate_quote_at(int fc, int fr) const {
 
 std::int32_t WorldQueries::bribe_quote_for(std::size_t ent_idx) const {
     const auto& all = w_.entities().all();
-    const int g = human_gang_idx(w_);
+    const int g = viewer();
     if (ent_idx >= all.size() || g < 0) return 0;
     const int q = core::value_score_person(all[ent_idx], static_cast<std::uint32_t>(ent_idx) + 1,
                                            g, &w_.justice(), w_.constants(), &all);
@@ -381,7 +384,7 @@ std::int32_t WorldQueries::bribe_quote_for(std::size_t ent_idx) const {
 
 std::int32_t WorldQueries::bribe_quote_for_place(std::uint8_t place, std::uint8_t org, int fc,
                                                  int fr) const {
-    const int g = human_gang_idx(w_);
+    const int g = viewer();
     if (g < 0 || g > 3) return 0;
     if (place == core::Order::kTargetKeeper) {
         const core::CityGrid* grid = w_.grid();
@@ -582,7 +585,7 @@ std::string WorldQueries::setup_type_name(int mode, int kind) const {
 // when valid, else the first free field unit (tags 28/29; the command is on no book list).
 std::size_t WorldQueries::popup_unit(const std::vector<std::size_t>& roster,
                                      int roster_sel) const {
-    const int human = human_gang_idx(w_);
+    const int human = viewer();
     if (human < 0) return SIZE_MAX;
     const auto& all = w_.entities().all();
     if (!roster.empty()) {
@@ -608,7 +611,7 @@ std::size_t WorldQueries::popup_unit(const std::vector<std::size_t>& roster,
 // of the human gang (retail verbs re-validate the payload person against
 // the page's live list at drop time).
 bool WorldQueries::live_member(std::size_t ent_idx) const {
-    const int hgi = human_gang_idx(w_);
+    const int hgi = viewer();
     if (hgi < 0) return false;
     const auto& all = w_.entities().all();
     return ent_idx < all.size() && all[ent_idx].alive &&
@@ -636,7 +639,7 @@ const core::Cell* WorldQueries::biz_cell(int fc, int fr) const {
 // surfaces — title, body intel lines, owner header, chip name (0x6B3C90 /
 // 0x6B1840 / 0x754570).
 bool WorldQueries::biz_ours(const core::Cell* cc) const {
-    const int human = human_gang_idx(w_);
+    const int human = viewer();
     if (!cc || human < 0) return false;
     if (cc->racket_gang == human || cc->runner_gang == human) return true;
     if (cc->premises && cc->premises->owner_gang == human) return true;
@@ -652,7 +655,7 @@ bool WorldQueries::biz_ours(const core::Cell* cc) const {
 // The populate's +0x150 || +0x154 intel predicate (12 body sites).
 bool WorldQueries::biz_known(const core::Cell* cc) const {
     if (!cc) return false;
-    if (cc->known_to(human_gang_idx(w_))) return true;
+    if (cc->known_to(viewer())) return true;
     return biz_ours(cc);
 }
 
@@ -661,7 +664,7 @@ bool WorldQueries::biz_known(const core::Cell* cc) const {
 // operates on a business the player's own hood runs).
 std::size_t WorldQueries::biz_manager(int fc, int fr) const {
     const core::Cell* cc = biz_cell(fc, fr);
-    const int human = human_gang_idx(w_);
+    const int human = viewer();
     if (!cc || human < 0 || cc->runner_entity == 0) return SIZE_MAX;
     const std::size_t idx = static_cast<std::size_t>(cc->runner_entity - 1);
     const auto& all = w_.entities().all();
@@ -675,7 +678,7 @@ std::size_t WorldQueries::biz_manager(int fc, int fr) const {
 BizActionGates WorldQueries::biz_action_gates(int fc, int fr) const {
     BizActionGates ga;
     const core::Cell* cc = biz_cell(fc, fr);
-    const int human = human_gang_idx(w_);
+    const int human = viewer();
     if (!cc || human < 0) return ga;
     // Retail refuses a disposal without text.
     const auto rs = w_.disposal_gate(cc->fine_col, cc->fine_row, human, false);
@@ -788,7 +791,7 @@ std::vector<BizLine> WorldQueries::biz_body_lines(const CellInfo& info,
         // controller that is not the command), the control line, the enders, the same rows, then
         // Cost (0x628D10 = +0x60) / Time (+0x35, "%i weeks") while the works state (vt+0xC8) is set.
         // The recode's "Protection: %s a week (level %d)" row is gone: 0x6B1840 has no such string.
-        const int human = human_gang_idx(w_);
+        const int human = viewer();
         const Rgba pal21{49, 24, 0, 255};   // palette 21 (game.pal)
         const bool ours = biz_ours(cell);
         const auto& all = w_.entities().all();
@@ -909,7 +912,7 @@ std::vector<BizLine> WorldQueries::premises_body_lines(const CellInfo& /*info*/,
     const core::CellPremises& pr = *cell->premises;
     const bool ours = biz_ours(cell);
     if (!biz_known(cell)) return out;     // ours without known: no page (both arms need +0x154)
-    const int human = human_gang_idx(w_);
+    const int human = viewer();
     const auto& all = w_.entities().all();
     const core::Entity* ctrl = nullptr;
     if (cell->runner_entity > 0 && cell->runner_entity <= all.size()) {

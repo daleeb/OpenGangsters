@@ -10,6 +10,14 @@ namespace goc::game::ui {
 
 using goc::assets::Rgba;
 
+std::string plate_lines(std::string text) {
+    constexpr std::size_t kLine = 52;
+    if (text.size() <= kLine || text.find('\n') != std::string::npos) return text;
+    const std::size_t at = text.rfind(' ', kLine);
+    if (at != std::string::npos && at > 0) text[at] = '\n';
+    return text;
+}
+
 // The menu plate's arithmetic (menu_screen.cpp, MenuScreen::draw's status
 // block), on this frame's canvas.
 void draw_status_plate(present::Framebuffer& fb, const SprFont& font, const std::string& text) {

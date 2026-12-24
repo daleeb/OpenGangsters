@@ -87,6 +87,11 @@ enum class Key : std::uint8_t {
     // the player's own Manual.pdf from the game folder (game/manual.h).
     // Retail binds nothing to F9. Repeats are dropped at the source.
     F9,
+    // The multiplayer chat's keys (0x625FB0: F9 / F10 / F11 = one player; 0x625D70: Tab closes).
+    F10,
+    F11,
+    F12,
+    Tab,
 };
 
 // Gamepad buttons (SDL3 SDL_GamepadButton, positional names —

@@ -46,6 +46,7 @@ struct OptionsState {
     // +16952: the slot list's mode (1 = load list, 4 = save list).
     int slot_mode = 0;
     bool objectives = false;     // +17037 the Objectives popup is up
+    int objectives_scroll = 0;
     bool objectives_enter = false;   // 0x4A6060: type-14 +388
     // +16970..+16972: the Quit button (106/107/108) whose confirm is up —
     // lit until the dialog slot +5312 is gone again (0 = none).

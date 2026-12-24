@@ -54,8 +54,16 @@
 namespace goc::core {
 
 class CivilianDirector {
+    bool fix_original_bugs_ = false;
 public:
+    void set_fix_original_bugs(bool enabled) { fix_original_bugs_ = enabled; }
+    bool fix_original_bugs() const { return fix_original_bugs_; }
     void bind(EntityStore& entities, const CityGrid& grid, MovementSystem& movement);
+    // A loaded planning save already has its population in place. Remove
+    // bind's synthetic stagger so the slot-zero errands start together.
+    void start_imported_week() {
+        for (auto& c : civs_) c.rest_ticks = -1;
+    }
     // Re-anchor after a World move (the grid lives in a std::optional whose
     // address changes when the World is moved) — same treatment as the
     // movement/traffic systems.
@@ -203,6 +211,11 @@ public:
     struct DoorPoint {
         int col = 0, row = 0, sub_x = 48, sub_y = 48;
     };
+    // The route is pushed on dispatch. The first leg out of a building
+    // goes in front of the already resolved outdoor walk.
+    static void push_errand_goals(Entity& e, std::size_t entity_index, MovementSystem& movement,
+                                  IRng& rng, const DoorPoint& out, const DoorPoint& dest,
+                                  bool walk_out);
     // 0x6071E0 on the position (fc, fr, 48, 48): true = a door opened onto
     // pavement; `out` = the point just outside it. Draws rand%4 (start
     // side) always and one travel-axis sub draw on success.

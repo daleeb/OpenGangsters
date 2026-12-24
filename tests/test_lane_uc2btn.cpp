@@ -196,49 +196,38 @@ GOC_TEST(uc2btn_click_with_yes_checks_past_the_daily_gate) {
     drop(path);
 }
 
-// Without a Yes the button raises the question; Yes checks at once (past the
-// gate), No sends nothing. Esc = No.
-GOC_TEST(uc2btn_click_without_consent_asks_then_checks) {
-    for (int mode = 0; mode < 3; ++mode) {   // 0 Unasked->Yes, 1 No->Yes, 2 ->No
+// Without the daily check the button checks just the same: no question, the
+// setting stays as it was, and nothing goes out until the next click.
+GOC_TEST(uc2btn_click_without_the_daily_check_still_checks_at_once) {
+    for (const bool said_no : {false, true}) {
         const auto path = temp_ini("goc_uc2btn_ask.ini");
         Settings s(path);
         Fake f;
-        if (mode == 1) s.set_int(uc::kKeyConsent, 0);
-        s.set_str(uc::kKeyLast, std::to_string(f.now));   // not due
+        if (said_no) s.set_int(uc::kKeyConsent, 0);
         goc::game::AppAssets assets;
         UpdateNotice un(assets, UpdateChecker(s, "1.1", f.deps()), false);
         Fc fc(1024, 768, 1);
         goc::platform::InputFrame idle;
-        if (mode == 0) {   // answer the first-launch question away first? no:
-            // the first-launch question is up already; Esc it (No) and ask
-            // again through the button.
-            un.update(fc.fc, idle, true);
-            EXPECT(un.prompt_open());
-            goc::platform::InputFrame esc;
-            esc.escape = true;
-            un.update(fc.fc, esc, true);
-            EXPECT(!un.prompt_open());
-        }
+        for (int i = 0; i < 3; ++i) un.update(fc.fc, idle, true);
+        EXPECT(!un.prompt_open());
+        EXPECT_EQ(f.requests, 0);
         const UpdateNotice::Rect r = UpdateNotice::button_rect(1024, 768);
         goc::platform::InputFrame in = click_at(static_cast<float>(r.x + 8),
                                                 static_cast<float>(r.y + 8));
         un.update(fc.fc, in, true);
-        EXPECT(un.prompt_open());
-        EXPECT_EQ(f.requests, 0);
-        const UpdateNotice::Geometry& g = un.geometry();
-        const bool yes = mode != 2;
-        const float bx = static_cast<float>(g.x + 4 + (yes ? g.yes_x : g.no_x) + 20);
-        const float by = static_cast<float>(g.y + 21 + g.btn_y + 10);
-        goc::platform::InputFrame press = click_at(bx, by);
-        un.update(fc.fc, press, true);
-        goc::platform::InputFrame release;
-        release.mouse_x = bx;
-        release.mouse_y = by;
-        un.update(fc.fc, release, true);
         EXPECT(!un.prompt_open());
-        EXPECT_EQ(f.requests, yes ? 1 : 0);
-        EXPECT_EQ(s.get_int(uc::kKeyConsent, -1), yes ? 1 : 0);
-        EXPECT_EQ(un.checking(), yes);
+        EXPECT(un.checking());
+        EXPECT_EQ(f.requests, 1);
+        un.update(fc.fc, idle, true);
+        EXPECT_EQ(un.feedback_lines(),
+                  (std::vector<std::string>{"OpenGangsters 1.9 is available -", "click for the release page"}));
+        EXPECT_EQ(s.get_int(uc::kKeyConsent, -1), said_no ? 0 : -1);
+        // The next start, days later: still no request of its own.
+        f.now += 10 * uc::kInterval;
+        UpdateNotice next(assets, UpdateChecker(s, "1.1", f.deps()), false);
+        next.update(fc.fc, idle, true);
+        EXPECT(!next.prompt_open());
+        EXPECT_EQ(f.requests, 1);
         drop(path);
     }
 }
@@ -427,8 +416,8 @@ GOC_TEST(uc2btn_staged_mode_is_canned_and_never_networks) {
 // The version tag is drawn on every menu page but the briefing slide; its
 // click used to answer on the title page only (UpdateNotice::update's
 // on_main gate), so on Load / Options / Hall of Fame ... it looked dead.
-// Now it answers wherever it is drawn; the button, the note and the
-// first-launch question stay title-page only.
+// Now it answers wherever it is drawn; the button and the note stay
+// title-page only.
 GOC_TEST(uc2btn_version_tag_clicks_off_the_title_page) {
     const auto path = temp_ini("goc_uc2btn_offmain.ini");
     Settings s(path);

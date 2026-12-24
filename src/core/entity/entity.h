@@ -52,7 +52,7 @@ struct Entity {
     // The base ctor 0x60FCA0's rand(0x2EB) as it lands in +0x54 (
     // `+0x54 ^= (+0x54 ^ 8 * r) & 0x78`, bits 3-6, the stop-short gap 0x617540 reads). Set by the
     // creator that drew it, consumed once by the fresh seat (TrafficSystem::bind /
-    // TrafficMoverWorld::seat_614E10); not saved (the saved mover image carries the bits). 0 for a
+    // TrafficMoverWorld::seat_614E10); the saved mover image carries the bits, this since v304. 0 for a
     // Authored list cars take the replacement nibble from their stream (0x610430).
     std::uint8_t ctor_gap54 = 0;
     // The PCORE's persistent trip target +0x12C (col, row; 0xFFFF = none). TrafficSystem::bind

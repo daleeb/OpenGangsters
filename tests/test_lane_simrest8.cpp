@@ -161,7 +161,7 @@ GOC_TEST(simrest8_pre_v276_save_regenerates_without_the_kitchen_keeper) {
     EXPECT(!goc::core::regen_pre_v276(gi));
     gi.version = 0;
     EXPECT(!goc::core::regen_pre_v276(gi));
-    EXPECT_EQ(goc::core::current_save_version(), 301u);
+    EXPECT_EQ(goc::core::current_save_version(), 304u);
 }
 
 // GOCS v276: the kitchens' record bytes ride a save; the load clears every kitchen's record before it

@@ -132,6 +132,7 @@ struct SectionCounts {
 // Everything parsed beyond the entity/grid model — captured faithfully even
 // where the consumer is still stubbed (the World keeps one copy).
 struct ScenarioExtras {
+    std::size_t mobile_constructor_draws = 0;   // section 15, including nested vehicles
     Section0Global global;               // section 0
     Section3Planes planes;               // section 3 (also mirrored onto the grid)
     Section4Territories territories;     // section 4

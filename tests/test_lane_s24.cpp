@@ -247,7 +247,20 @@ GOC_TEST(s24_ai_recruit_area_order_walks_every_site) {
     w->orders().clear(rec);
     w->orders().assign(rec, o);
     int t = 0;
-    for (; t < 40000 && w->orders().queue(rec)->has_current(); ++t) w->debug_run_ticks(1);
+    unsigned phases = 0;
+    for (; t < 40000 && w->orders().queue(rec)->has_current(); ++t) {
+        const auto* job = w->orders().queue(rec)->current();
+        const int ph = job->phase();
+        phases |= 1u << ph;
+        const auto count = w->recruit_list(1).size();
+        w->debug_run_ticks(1);
+        if (w->recruit_list(1).size() > count) {
+            EXPECT_EQ(ph, 3);
+            const auto* after = w->orders().queue(rec)->current();
+            EXPECT(after && after->phase() == 4);
+        }
+    }
+    EXPECT_EQ(phases & 31u, 31u);
     std::printf("  %zu sites, the order ended after %d ticks\n", sites.size(), t);
     EXPECT(!w->orders().queue(rec)->has_current());
     int listed = 0;
@@ -338,4 +351,59 @@ GOC_TEST(s24_savestate_v65_free_men_ladder) {
     }
     std::error_code ec;
     fs::remove(tmp, ec);
+}
+
+GOC_TEST(s24_recruit_phase3_migrates_only_before_302) {
+    auto w = s24_scene1(nullptr);
+    if (!w) return;
+    auto jobs = w->debug_ai_recruit_batch(1);
+    EXPECT(!jobs.empty());
+    if (jobs.empty()) return;
+    std::size_t i = 0;
+    for (const auto& e : w->entities().all()) {
+        if (e.kind == goc::core::EntityKind::Person && e.gang == 1 && e.raw_tag == 29) break;
+        ++i;
+    }
+    EXPECT(i < w->entities().size());
+    if (i >= w->entities().size()) return;
+    jobs.front().set_phase(3);
+    w->orders().assign(i, jobs.front());
+    const auto path = goctest::temp_fixture("recruit_phase3");
+    EXPECT(goc::core::save_world_state(*w, "Scene1", path));
+    for (int stamp : {302, 301}) {
+        if (stamp == 301) {
+            // Native layout, no generator tag. The v301 body is identical.
+            std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+            f.seekp(4);
+            f.put(static_cast<char>(stamp & 255));
+            EXPECT(f.good());
+        }
+        auto copy = s24_scene1(nullptr);
+        EXPECT(copy && goc::core::load_world_state(*copy, "Scene1", path));
+        if (!copy) break;
+        const auto* q = copy->orders().queue(i);
+        EXPECT(q && q->current() && q->current()->phase() == (stamp == 301 ? 4 : 3));
+    }
+    std::filesystem::remove(path);
+}
+
+GOC_TEST(fixes_rule_saved_per_world) {
+    auto first = s24_scene1(nullptr);
+    auto second = s24_scene1(nullptr);
+    if (!first || !second) return;
+    EXPECT(!first->fix_original_bugs());
+    first->set_fix_original_bugs(true);
+    EXPECT(!second->fix_original_bugs());
+    EXPECT(first->orders().fix_original_bugs());
+    EXPECT(first->grid()->fix_original_bugs());
+    const auto path = goctest::temp_fixture("fixes_rule");
+    EXPECT(goc::core::save_world_state(*first, "Scene1", path));
+    goc::core::SaveGenIdentity identity;
+    EXPECT(goc::core::peek_generation_identity(path, &identity));
+    EXPECT(identity.fix_original_bugs);
+    second->set_fix_original_bugs(identity.fix_original_bugs);
+    EXPECT(goc::core::load_world_state(*second, "Scene1", path));
+    EXPECT(second->orders().fix_original_bugs());
+    EXPECT(second->grid()->fix_original_bugs());
+    std::filesystem::remove(path);
 }

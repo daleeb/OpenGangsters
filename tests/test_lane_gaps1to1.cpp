@@ -1261,7 +1261,7 @@ GOC_TEST(gaps1to1_r13_the_keeper_byte_round_trips_a_save) {
     EXPECT_EQ(static_cast<int>(c3[ks[1]].occ_phase), 0);
     EXPECT_EQ(static_cast<int>(c3[ks[1]].occ_phase_set), 1);
     EXPECT_EQ(static_cast<int>(c3[ks[2]].occ_phase_set), 0);
-    EXPECT_EQ(goc::core::current_save_version(), 301u);
+    EXPECT_EQ(goc::core::current_save_version(), 304u);
     std::error_code ec;
     fs::remove(tmp, ec);
 }

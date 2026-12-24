@@ -36,7 +36,7 @@ public:
         return content(ps, nullptr, 0, 0, wrap_w, 1 << 20);
     }
     void draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
-                 int max_y = 1 << 20) const;
+                 int max_y = 1 << 20, int scroll = 0) const;
 
     // The briefing text the page prints: the scenario's own (city[8630])
     // else the manifest description, verbatim (the authored "XXX"
@@ -44,7 +44,7 @@ public:
     std::string briefing() const;
 
 private:
-    int content(const PageSpace& ps, const BookPaint* paint, int x0, int y0, int wrap_w, int max_y) const;
+    int content(const PageSpace& ps, const BookPaint* paint, int x0, int y0, int wrap_w, int max_y, int scroll = 0) const;
     const BookContext& bx_;
     const std::optional<data::ScenarioManifest>& manifest_;
     const std::string& scene_name_;

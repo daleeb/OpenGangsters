@@ -297,6 +297,7 @@ enum class Outcome : std::uint8_t {
     WinTerritory = 6, WinPower = 7,
     LoseKilled = 8, LoseBankrupt = 9, LosePrison = 10, LoseChair = 11,
     LoseElection = 12, LoseMoney = 13, LoseTerritory = 14, LosePower = 15,
+    LoseGaveUp = 16,   // (recode): left a multiplayer match; no reel
 };
 
 inline bool outcome_is_win(Outcome o) {

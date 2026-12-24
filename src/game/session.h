@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <memory>
 #include <string>
@@ -21,6 +22,8 @@
 #include "core/sim/save_state.h"
 #include "data/xtx/scenario_manifest.h"
 #include "game/app_context.h"
+#include "game/mp/match_save.h"
+#include "game/mp/match_setup.h"
 #include "present/views/iso_view.h"
 
 namespace goc::core {
@@ -63,7 +66,7 @@ public:
     // "save:<file>" loads an original savegame, "tutorial:<stem>" a
     // Tutorials\<stem>.dat, anything else Scenarios\<name>.dat (the dialect
     // is sniffed per stream). false = unreadable / corrupt / refused.
-    bool load_scene(const std::string& name);
+    bool load_scene(const std::string& name, const core::SaveGenIdentity* ident = nullptr);
     // Procedural New Game (core/map/city_gen — the 0x5330C0/0x654C50
     // port). `ai_difficulty` = the opponents byte the personality band roll
     // keys on; `ident` = a save's v24 generation identity (nullptr
@@ -136,7 +139,17 @@ public:
     StartResult start_save(const std::string& file, int economy,
                            int opponents, const std::string& leader);
 
+    // A multiplayer start: the host's setup and nothing of this PC's settings. Leaves the
+    // world parked in the first planning window. false = `error` says why, in the player's words.
+    // With `copy` the city goes on from there instead; a file of it stands in `saves/` meanwhile.
+    bool start_match(const mp::MatchSetup& m, int local_seat, std::string& error,
+                     const mp::CityCopy* copy = nullptr);
+
 private:
+    bool put_copy(const mp::CityCopy& copy, std::uint8_t mask, int local_seat, std::string& error);
+    // A session rule: the match's while start_match runs, otherwise this PC's setting.
+    int rule(const char* key, int fallback) const;
+    std::map<std::string, int> match_rules_;
     core::World& world_;
     SimCommands& cmd_;
     const platform::Vfs& vfs_;

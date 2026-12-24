@@ -31,15 +31,23 @@ CmdResult refused(std::string reason = {}, int refusal = core::kRefusalNone) {
     return r;
 }
 
+// The armed verb's id by its order kind (2.2, the armed_orders.h evidence table).
+CmdId armed_id(core::OrderKind kind) {
+    for (int m = 0; m < 4; ++m)
+        if (kArmedOrderModes[m].kind == kind)
+            return static_cast<CmdId>(0x0100 | kArmedOrderModes[m].net_cmd);
+    return CmdId::ArmedMove;
+}
+
 }  // namespace
 
 // ---- the command log ------------------------------------------------
 template <class T>
 void SimCommands::note(const T& payload) {
-    if (log_) log_->stage(w_.sim_ticks(), CmdPayload{payload});
+    if (log_) log_->stage(w_.sim_ticks(), CmdPayload{payload}, w_.multiplayer() ? issuer() : -1);
 }
 void SimCommands::note() {
-    if (log_) log_->stage(w_.sim_ticks(), CmdPayload{});
+    if (log_) log_->stage(w_.sim_ticks(), CmdPayload{}, w_.multiplayer() ? issuer() : -1);
 }
 void SimCommands::commit_log(CmdId id) { log_->commit(id); }
 
@@ -115,6 +123,7 @@ int SimCommands::route_order(std::size_t gang, std::size_t unit,
 }
 
 CmdResult SimCommands::issue_order(const IssueOrderCmd& c) {
+    if (diverting()) return divert_(CmdId::IssueOrder, c);
     note(c);
     core::Order trimmed;
     const int r = route_order(c.gang, c.unit, c.order, &trimmed);
@@ -127,6 +136,7 @@ CmdResult SimCommands::issue_order(const IssueOrderCmd& c) {
 }
 
 CmdResult SimCommands::issue_armed_order(const ArmedOrderCmd& c) {
+    if (diverting()) return divert_(armed_id(c.order.kind), c);
     note(c);
     // The id is the armed row's entity sub-command (the
     // armed_orders.h evidence table): kill 11 / assault 12 / tail 13 /
@@ -175,6 +185,7 @@ CmdResult SimCommands::issue_armed_order(const ArmedOrderCmd& c) {
 }
 
 CmdResult SimCommands::street_group_order(const StreetGroupCmd& c) {
+    if (diverting()) return divert_(armed_id(c.order.kind), c);
     note(c);
     CmdId id = CmdId::ArmedMove;
     for (int m = 0; m < 4; ++m)
@@ -211,6 +222,7 @@ CmdResult SimCommands::street_group_order(const StreetGroupCmd& c) {
 }
 
 CmdResult SimCommands::street_stop(const StreetStopCmd& c) {
+    if (diverting()) return divert_(CmdId::StopUnit, c);
     note(c);
     if (w_.planning()) {
         for (const std::uint32_t u : c.men) {
@@ -275,6 +287,7 @@ void SimCommands::street_ack(std::uint32_t gang, const std::vector<std::size_t>&
 }
 
 CmdResult SimCommands::stop_unit(const StopUnitCmd& c) {
+    if (diverting()) return divert_(CmdId::StopUnit, c);
     note(c);
     // ArmedOrder_StopSelection 0x70D680: drop every order NOW (kind 0,
     // flags 2|0x10|0x100, no target = the order-book STOP verb).
@@ -287,12 +300,14 @@ CmdResult SimCommands::stop_unit(const StopUnitCmd& c) {
 // 0x487EF0 cases 14-16, the single-player
 // arm - applied at once, a dead man (0x38000000) skipped by the core verbs.
 CmdResult SimCommands::watch_cancel_order(const StopUnitCmd& c) {
+    if (diverting()) return divert_(CmdId::WatchCancelOrder, c);
     note(c);
     return fire(CmdId::WatchCancelOrder,
                 w_.orders().cancel_current(c.unit) ? done() : refused());
 }
 
 CmdResult SimCommands::watch_wait_continue(const StopUnitCmd& c) {
+    if (diverting()) return divert_(CmdId::WatchWaitContinue, c);
     note(c);
     // Case 15: a current kind-0x1E order -> 0x4DC2E0 (release), else
     // 0x4DC130 (the hold).
@@ -305,6 +320,7 @@ CmdResult SimCommands::watch_wait_continue(const StopUnitCmd& c) {
 }
 
 CmdResult SimCommands::watch_leave_vehicle(const StopUnitCmd& c) {
+    if (diverting()) return divert_(CmdId::WatchLeaveVehicle, c);
     note(c);
     // Case 16: only while his current order rides a car (sub-goal type 10;
     // the recode's `aboard` on a bound car), then 0x4DC320 -> 0x4DC130.
@@ -318,18 +334,21 @@ CmdResult SimCommands::watch_leave_vehicle(const StopUnitCmd& c) {
 }
 
 CmdResult SimCommands::watch_scatter_mark(const StopUnitCmd& c) {
+    if (diverting()) return divert_(CmdId::WatchScatterMark, c);
     note(c);
     return fire(CmdId::WatchScatterMark,
                 w_.set_watch_scatter(c.unit, true) ? done() : refused());
 }
 
 CmdResult SimCommands::watch_scatter_clear(const StopUnitCmd& c) {
+    if (diverting()) return divert_(CmdId::WatchScatterClear, c);
     note(c);
     return fire(CmdId::WatchScatterClear,
                 w_.set_watch_scatter(c.unit, false) ? done() : refused());
 }
 
 CmdResult SimCommands::plan_remove(const PlanRemoveCmd& c) {
+    if (diverting()) return divert_(CmdId::PlanRemove, c);
     note(c);
     CmdResult r;
     r.ok = w_.plan_remove(c.gang, c.entry);
@@ -338,6 +357,7 @@ CmdResult SimCommands::plan_remove(const PlanRemoveCmd& c) {
 }
 
 CmdResult SimCommands::plan_book_dup(const IssueOrderCmd& c) {
+    if (diverting()) return divert_(CmdId::PlanBookDup, c);
     note(c);
     CmdResult r;
     if (!w_.planning()) return fire(CmdId::PlanBookDup, r);
@@ -350,6 +370,7 @@ CmdResult SimCommands::plan_book_dup(const IssueOrderCmd& c) {
 }
 
 CmdResult SimCommands::plan_gate_booked(const PlanRemoveCmd& c) {
+    if (diverting()) return divert_(CmdId::PlanGateBooked, c);
     note(c);
     CmdResult r;
     core::Order trimmed;
@@ -363,6 +384,7 @@ CmdResult SimCommands::plan_gate_booked(const PlanRemoveCmd& c) {
 // ---- the roster verbs ------------------------------------------------------------
 
 CmdResult SimCommands::set_pay(const SetPayCmd& c) {
+    if (diverting()) return divert_(CmdId::PayGangster, c);
     note(c);
     auto& all = w_.entities_mutable().all_mutable();
     if (c.unit >= all.size()) return fire(CmdId::PayGangster, refused());
@@ -379,6 +401,7 @@ CmdResult SimCommands::set_pay(const SetPayCmd& c) {
 // (Gang_ComputeWeeklyWageBill 0x6D3B20 = gang_finance's e.wage sum)
 // consumes the field on the next payroll; nothing else to plumb.
 CmdResult SimCommands::set_manager_wage(const SetManagerWageCmd& c) {
+    if (diverting()) return divert_(CmdId::SetManagerWage, c);
     note(c);
     auto& all = w_.entities_mutable().all_mutable();
     if (c.unit >= all.size()) return fire(CmdId::SetManagerWage, refused());
@@ -395,6 +418,7 @@ CmdResult SimCommands::set_manager_wage(const SetManagerWageCmd& c) {
 // promotion convention). The pool-hood drop is retail cmd 9, the team-row
 // drop cmd 6.
 CmdResult SimCommands::promote(const PromoteCmd& c) {
+    if (diverting()) return divert_(CmdId::PromoteMember, c);
     note(c);
     // The rule is core::World::promote_member; the CmdId (pool
     // hood vs team member) is classified off the pre-commit entity.
@@ -410,6 +434,7 @@ CmdResult SimCommands::promote(const PromoteCmd& c) {
 // 0x67ED30): unlink from the pool, attach to the leader — gate team
 // members < 9.
 CmdResult SimCommands::assign_team(const AssignTeamCmd& c) {
+    if (diverting()) return divert_(CmdId::AssignTeam, c);
     note(c);
     const int r = w_.assign_to_team(c.unit, c.leader);   // rule
     if (r == core::World::kTeamFull)
@@ -422,6 +447,7 @@ CmdResult SimCommands::assign_team(const AssignTeamCmd& c) {
 // hood (the recode keeps the entity and flips the tag — the meetings-
 // demotion pattern).
 CmdResult SimCommands::demote_lieutenant(const DemoteCmd& c) {
+    if (diverting()) return divert_(CmdId::DemoteLieutenant, c);
     note(c);
     const int wage = w_.demote_lieutenant(c.unit);   // rule
     if (wage < 0) return fire(CmdId::DemoteLieutenant, refused());
@@ -433,6 +459,7 @@ CmdResult SimCommands::demote_lieutenant(const DemoteCmd& c) {
 // Demote a team member to the pool (GangPage_DemoteMemberToPool 0x67E330,
 // local 0x67E3F0): detach the leader ref, back into the unassigned pool.
 CmdResult SimCommands::demote_member(const DemoteCmd& c) {
+    if (diverting()) return divert_(CmdId::DemoteMember, c);
     note(c);
     return fire(CmdId::DemoteMember,   // rule
                 w_.demote_team_member(c.unit) ? done() : refused());
@@ -443,16 +470,18 @@ CmdResult SimCommands::demote_member(const DemoteCmd& c) {
 // @0x6D6A28): no such listed man = no hire, no refusal voice.
 bool SimCommands::hire_row_open(int row) const {
     if (row < 0) return false;
-    const std::vector<std::size_t> listed = w_.human_listed();
+    const std::vector<std::size_t> listed = w_.human_listed(issuer());
     return std::find(listed.begin(), listed.end(), static_cast<std::size_t>(row)) !=
            listed.end();
 }
 
 // The personnel page's 155 + the spine drop: net cmd 26 (0x6813A0 -> 0x681460).
 CmdResult SimCommands::hire_to_pool(const HireCmd& c) {
+    if (diverting()) return divert_(CmdId::HireToPool, c);
     note(c);
     if (!hire_row_open(c.row) ||
-        !w_.hire_listed(static_cast<std::size_t>(c.row), core::World::ListedHire::Pool))
+        !w_.hire_listed(static_cast<std::size_t>(c.row), core::World::ListedHire::Pool,
+                        SIZE_MAX, issuer()))
         return fire(CmdId::HireToPool, refused());
     CmdResult r = done();
     r.entity = static_cast<std::size_t>(c.row);
@@ -460,6 +489,7 @@ CmdResult SimCommands::hire_to_pool(const HireCmd& c) {
 }
 
 CmdResult SimCommands::toggle_lieutenant_area(const LieutenantAreaCmd& c) {
+    if (diverting()) return divert_(CmdId::LieutenantArea, c);
     note(c);
     const int n = w_.toggle_lieutenant_area(c.lieutenant, c.bc0, c.br0, c.bc1, c.br1);
     CmdResult r = n > 0 ? done() : refused();
@@ -468,8 +498,9 @@ CmdResult SimCommands::toggle_lieutenant_area(const LieutenantAreaCmd& c) {
 }
 
 CmdResult SimCommands::hire_all_to_pool() {
+    if (diverting()) return divert_(CmdId::HireAllToPool, {});
     note();
-    const int n = w_.hire_listed_all_to_pool();   // cmd 47 0x681980 (core)
+    const int n = w_.hire_listed_all_to_pool(issuer());   // cmd 47 0x681980 (core)
     CmdResult r = n > 0 ? done() : refused();
     r.amount = n;
     return fire(CmdId::HireAllToPool, r);
@@ -479,10 +510,11 @@ CmdResult SimCommands::hire_all_to_pool() {
 // cmd 16 (0x680DC0 -> 0x680E40): the hood rebuilt as a 0x284 class-31 record,
 // whose 0x460A20 quote is the "$50 extra" (base 100 for 50).
 CmdResult SimCommands::hire_as_lieutenant(const HireCmd& c) {
+    if (diverting()) return divert_(CmdId::HireAsLieutenant, c);
     note(c);
     if (!hire_row_open(c.row) ||
         !w_.hire_listed(static_cast<std::size_t>(c.row),
-                        core::World::ListedHire::Lieutenant))
+                        core::World::ListedHire::Lieutenant, SIZE_MAX, issuer()))
         return fire(CmdId::HireAsLieutenant, refused());
     CmdResult r = done();
     r.entity = static_cast<std::size_t>(c.row);
@@ -494,6 +526,7 @@ CmdResult SimCommands::hire_as_lieutenant(const HireCmd& c) {
 // (0x6808C0 -> 0x680980) into the leader's team (0x48DE90); gate team
 // members < 9 (the 159 ladder, +5254 = 2 on a full team).
 CmdResult SimCommands::hire_as_member(const HireAsMemberCmd& c) {
+    if (diverting()) return divert_(CmdId::HireAsMember, c);
     note(c);
     const auto& all = w_.entities().all();
     if (c.leader >= all.size()) return fire(CmdId::HireAsMember, refused());
@@ -507,7 +540,7 @@ CmdResult SimCommands::hire_as_member(const HireAsMemberCmd& c) {
         return fire(CmdId::HireAsMember, refused("team full (9)"));
     if (!hire_row_open(c.row) ||
         !w_.hire_listed(static_cast<std::size_t>(c.row), core::World::ListedHire::Team,
-                        c.leader))
+                        c.leader, issuer()))
         return fire(CmdId::HireAsMember, refused());
     CmdResult r = done();
     r.entity = static_cast<std::size_t>(c.row);
@@ -515,6 +548,7 @@ CmdResult SimCommands::hire_as_member(const HireAsMemberCmd& c) {
 }
 
 CmdResult SimCommands::dismiss(const DismissCmd& c) {
+    if (diverting()) return divert_(CmdId::Dismiss, c);
     note(c);
     // The Sack 0x67C390 tests no life: the dead,
     // not-yet-delisted tab holder is released now (orders cancelled, off the gang lists, his
@@ -531,12 +565,14 @@ CmdResult SimCommands::dismiss(const DismissCmd& c) {
 
 // The card KILL commit (the retail 'f' dialog verb).
 CmdResult SimCommands::kill_member(const KillMemberCmd& c) {
+    if (diverting()) return divert_(CmdId::KillMember, c);
     note(c);
     if (!w_.card_kill(c.unit)) return fire(CmdId::KillMember, refused());
     // Retail's ordered execution (0x680730 local branch -> 0x680810 / 0x67C7B0) is
     // voice-only: the management book's one voice, ManDie / WomenDie by the victim's +0x28 bit
     // 0, flat, wherever the camera is, dropped while the book's voice handle is busy.
-    if (snd_ && c.unit < w_.entities().all().size())
+    // Only on the PC of the player who ordered it.
+    if (snd_ && issuer() == w_.local_gang() && c.unit < w_.entities().all().size())
         snd_->play_book_voice(
             death_rel_path(snd_->voice_female(w_.entities().all()[c.unit], c.unit)));
     return fire(CmdId::KillMember, done());
@@ -545,6 +581,7 @@ CmdResult SimCommands::kill_member(const KillMemberCmd& c) {
 // ---- lawyer / accountant / diplomacy -----------------------------------------------
 
 CmdResult SimCommands::bribe_official(const BribeOfficialCmd& c) {
+    if (diverting()) return divert_(CmdId::BribeOfficial, c);
     note(c);
     // (lane LAW2): books the lawyer's kind-41 order; the price is paid at his answer.
     const int q = w_.bribe_official_quote(c.gang, c.target, c.official_index1);
@@ -560,6 +597,7 @@ CmdResult SimCommands::bribe_official(const BribeOfficialCmd& c) {
 }
 
 CmdResult SimCommands::employ_police(const GangCmd& c) {
+    if (diverting()) return divert_(CmdId::EmployPolice, c);
     note(c);
     const int q = w_.employ_police_quote(c.gang);
     if (w_.employ_police(c.gang)) {
@@ -571,6 +609,7 @@ CmdResult SimCommands::employ_police(const GangCmd& c) {
 }
 
 CmdResult SimCommands::go_straight(const GangCmd& c) {
+    if (diverting()) return divert_(CmdId::GoStraight, c);
     note(c);
     CmdResult r;
     r.ok = w_.politics_go_straight(c.gang);
@@ -580,12 +619,14 @@ CmdResult SimCommands::go_straight(const GangCmd& c) {
 }
 
 CmdResult SimCommands::resume_crime(const GangCmd& c) {
+    if (diverting()) return divert_(CmdId::ResumeCrime, c);
     note(c);
     w_.politics_resume_crime(c.gang);
     return fire(CmdId::ResumeCrime, done());
 }
 
 CmdResult SimCommands::run_for_office(const GangCmd& c) {
+    if (diverting()) return divert_(CmdId::RunForOffice, c);
     note(c);
     CmdResult r;
     r.ok = w_.politics_run_for_office(c.gang);
@@ -595,18 +636,21 @@ CmdResult SimCommands::run_for_office(const GangCmd& c) {
 }
 
 CmdResult SimCommands::withdraw_campaign(const GangCmd& c) {
+    if (diverting()) return divert_(CmdId::WithdrawCampaign, c);
     note(c);
     w_.politics_withdraw_campaign(c.gang);
     return fire(CmdId::WithdrawCampaign, done());
 }
 
 CmdResult SimCommands::set_evade_tax(const SetEvadeTaxCmd& c) {
+    if (diverting()) return divert_(CmdId::SetEvadeTax, c);
     note(c);
     w_.politics_set_evade_tax(c.gang, c.on);
     return fire(CmdId::SetEvadeTax, done());
 }
 
 CmdResult SimCommands::payroll_dismiss(const StopUnitCmd& c) {
+    if (diverting()) return divert_(CmdId::PayrollDismiss, c);
     note(c);
     return fire(CmdId::PayrollDismiss,
                 w_.politics_payroll_dismiss(c.gang, c.unit) ? done() : refused());
@@ -615,6 +659,7 @@ CmdResult SimCommands::payroll_dismiss(const StopUnitCmd& c) {
 // The snitch purchase 0x751820. No refusals (the UI gates by the Accept state, as
 // retail's does): the cash is taken without a check and without a ledger post.
 CmdResult SimCommands::snitch_buy(const SnitchBuyCmd& c) {
+    if (diverting()) return divert_(CmdId::SnitchBuy, c);
     note(c);
     const int named = w_.snitch_buy(c.gang, c.spy_entity, c.mask, c.price,
                                     {c.table[0], c.table[1], c.table[2]});
@@ -625,6 +670,7 @@ CmdResult SimCommands::snitch_buy(const SnitchBuyCmd& c) {
 }
 
 CmdResult SimCommands::set_prisoner_read_cursor(const SetPrisonerCursorCmd& c) {
+    if (diverting()) return divert_(CmdId::SetPrisonerCursor, c);
     note(c);
     CmdResult r;
     r.ok = w_.step_prisoner_read_cursor(c.abduction, c.delta);
@@ -632,6 +678,7 @@ CmdResult SimCommands::set_prisoner_read_cursor(const SetPrisonerCursorCmd& c) {
 }
 
 CmdResult SimCommands::set_prisoner_action(const SetPrisonerActionCmd& c) {
+    if (diverting()) return divert_(CmdId::SetPrisonerAction, c);
     note(c);
     CmdResult r;
     std::size_t captive1 = 0;
@@ -642,7 +689,7 @@ CmdResult SimCommands::set_prisoner_action(const SetPrisonerActionCmd& c) {
     // Man/WomenDie; beat 0x682980: Man/WomenKillAssault when the prisoner's life
     // state is non-zero after the beating (progress >= 16 killed him), else Man/WomenAssault.
     // By his +0x28 bit 0. The street AssaultPerson order voices nothing.
-    if (r.ok && snd_ && captive1 != 0 && captive1 <= w_.entities().all().size() &&
+    if (r.ok && snd_ && issuer() == w_.local_gang() && captive1 != 0 && captive1 <= w_.entities().all().size() &&
         (c.action == core::kPrisonerKill || c.action == core::kPrisonerAssault)) {
         const core::Entity& v = w_.entities().all()[captive1 - 1];
         const bool fem = snd_->voice_female(v, captive1 - 1);
@@ -654,6 +701,7 @@ CmdResult SimCommands::set_prisoner_action(const SetPrisonerActionCmd& c) {
 }
 
 CmdResult SimCommands::set_stance(const SetStanceCmd& c) {
+    if (diverting()) return divert_(CmdId::SetStance, c);
     note(c);
     w_.set_player_stance(c.gang, c.rival, c.stance);
     return fire(CmdId::SetStance, done());
@@ -664,14 +712,16 @@ CmdResult SimCommands::set_stance(const SetStanceCmd& c) {
 // 'd' widget 100: Commence / Cease Trading (0x6B3DE0 case 'd' -> 0x407112(x, y, on) ->
 // 0x686300's local arm).
 CmdResult SimCommands::set_trading(const CellToggleCmd& c) {
+    if (diverting()) return divert_(CmdId::SetTrading, c);
     note(c);
     return fire(CmdId::SetTrading,   // rule
                 w_.set_trading(c.fc, c.fr, c.on) ? done() : refused());
 }
 
 CmdResult SimCommands::book_shutdown(const CellGangCmd& c) {
+    if (diverting()) return divert_(CmdId::BookShutdown, c);
     note(c);
-    const WorldQueries q(w_, nullptr, nullptr);
+    const WorldQueries q(w_, nullptr, nullptr, c.gang);   // The issuer's gates, never this PC's
     const int fc = static_cast<int>(c.fc), fr = static_cast<int>(c.fr);
     const core::Cell* cc = q.biz_cell(fc, fr);
     if (!cc) return fire(CmdId::BookShutdown, refused());
@@ -683,8 +733,9 @@ CmdResult SimCommands::book_shutdown(const CellGangCmd& c) {
 }
 
 CmdResult SimCommands::book_sale(const CellGangCmd& c) {
+    if (diverting()) return divert_(CmdId::BookSale, c);
     note(c);
-    const WorldQueries q(w_, nullptr, nullptr);
+    const WorldQueries q(w_, nullptr, nullptr, c.gang);   // The issuer's gates, never this PC's
     const int fc = static_cast<int>(c.fc), fr = static_cast<int>(c.fr);
     const core::Cell* cc = q.biz_cell(fc, fr);
     if (!cc) return fire(CmdId::BookSale, refused());
@@ -699,8 +750,9 @@ CmdResult SimCommands::book_sale(const CellGangCmd& c) {
 }
 
 CmdResult SimCommands::sack_manager(const CellGangCmd& c) {
+    if (diverting()) return divert_(CmdId::SackManager, c);
     note(c);
-    const WorldQueries q(w_, nullptr, nullptr);
+    const WorldQueries q(w_, nullptr, nullptr, c.gang);   // The issuer's gates, never this PC's
     const int fc = static_cast<int>(c.fc), fr = static_cast<int>(c.fr);
     const core::Cell* cc = q.biz_cell(fc, fr);
     const std::size_t mi = q.biz_manager(fc, fr);
@@ -718,16 +770,19 @@ CmdResult SimCommands::sack_manager(const CellGangCmd& c) {
 // Each emitter carries {person, kind/row, price}
 // to its applier (World::res_apply).
 CmdResult SimCommands::give_weapon(const ResourceCmd& c) {
+    if (diverting()) return divert_(CmdId::GiveWeapon, c);
     note(c);
     return fire(CmdId::GiveWeapon,
                 w_.res_apply(27, c.person + 1, c.item, 0) ? done() : refused());
 }
 CmdResult SimCommands::take_weapon(const ResourceCmd& c) {
+    if (diverting()) return divert_(CmdId::TakeWeapon, c);
     note(c);
     return fire(CmdId::TakeWeapon,
                 w_.res_apply(28, c.person + 1, c.item, 0) ? done() : refused());
 }
 CmdResult SimCommands::buy_weapon(const ResourceCmd& c) {
+    if (diverting()) return divert_(CmdId::BuyWeapon, c);
     note(c);
     if (w_.res_apply(29, c.person + 1, c.item, c.price))
         return fire(CmdId::BuyWeapon, done());
@@ -735,22 +790,26 @@ CmdResult SimCommands::buy_weapon(const ResourceCmd& c) {
                 refused("Not enough money.", core::kRefusalNotEnoughMoney));
 }
 CmdResult SimCommands::sell_weapon(const ResourceCmd& c) {
+    if (diverting()) return divert_(CmdId::SellWeapon, c);
     note(c);
     return fire(CmdId::SellWeapon,
                 w_.res_apply(30, c.person + 1, c.item, c.price) ? done()
                                                                 : refused());
 }
 CmdResult SimCommands::give_vehicle(const ResourceCmd& c) {
+    if (diverting()) return divert_(CmdId::GiveVehicle, c);
     note(c);
     return fire(CmdId::GiveVehicle,
                 w_.res_apply(31, c.person + 1, c.item, 0) ? done() : refused());
 }
 CmdResult SimCommands::take_vehicle(const ResourceCmd& c) {
+    if (diverting()) return divert_(CmdId::TakeVehicle, c);
     note(c);
     return fire(CmdId::TakeVehicle,
                 w_.res_apply(32, c.person + 1, c.item, 0) ? done() : refused());
 }
 CmdResult SimCommands::buy_vehicle(const ResourceCmd& c) {
+    if (diverting()) return divert_(CmdId::BuyVehicle, c);
     note(c);
     if (w_.res_apply(33, c.person + 1, c.item, c.price))
         return fire(CmdId::BuyVehicle, done());
@@ -758,6 +817,7 @@ CmdResult SimCommands::buy_vehicle(const ResourceCmd& c) {
                 refused("Not enough money.", core::kRefusalNotEnoughMoney));
 }
 CmdResult SimCommands::sell_vehicle(const ResourceCmd& c) {
+    if (diverting()) return divert_(CmdId::SellVehicle, c);
     note(c);
     return fire(CmdId::SellVehicle,
                 w_.res_apply(34, c.person + 1, c.item, c.price) ? done()
@@ -767,24 +827,28 @@ CmdResult SimCommands::sell_vehicle(const ResourceCmd& c) {
 // ---- the clock / the week ------------------------------------------------------------------
 
 CmdResult SimCommands::set_speed(const SetSpeedCmd& c) {
+    if (diverting()) return divert_(CmdId::SetSpeed, c);
     note(c);
     w_.scheduler().set_speed_level(c.level);
     return fire(CmdId::SetSpeed, done());
 }
 
 CmdResult SimCommands::set_paused(const SetPausedCmd& c) {
+    if (diverting()) return divert_(c.paused ? CmdId::Pause : CmdId::Unpause, c);
     note(c);
     w_.scheduler().set_paused(c.paused);
     return fire(c.paused ? CmdId::Pause : CmdId::Unpause, done());
 }
 
 CmdResult SimCommands::begin_working_week() {
+    if (diverting()) return divert_(CmdId::BeginWeek, {});
     note();
     w_.begin_working_week();
     return fire(CmdId::BeginWeek, done());
 }
 
 CmdResult SimCommands::enter_planning() {
+    if (diverting()) return divert_(CmdId::EnterPlanning, {});
     note();
     w_.enter_planning();
     return fire(CmdId::EnterPlanning, done());
@@ -795,8 +859,9 @@ CmdResult SimCommands::enter_planning() {
 // R8: the Change Details gang colour reaches the session (GangDef::
 // colour_index) — the human gang's slot.
 CmdResult SimCommands::set_gang_colour(const SetGangColourCmd& c) {
+    if (diverting()) return divert_(CmdId::SetGangColour, c);
     note(c);
-    w_.set_human_gang_colour(c.colour);   // rule
+    w_.set_human_gang_colour(c.colour, issuer());   // rule
     return fire(CmdId::SetGangColour, done());
 }
 
@@ -809,35 +874,41 @@ CmdResult SimCommands::toggle_gen_mute(const ToggleGenMuteCmd& c) {
 }
 
 CmdResult SimCommands::set_economy_strength(const SetValueCmd& c) {
+    if (diverting()) return divert_(CmdId::SetEconomyStrength, c);
     note(c);
     w_.set_economy_strength(c.value);
     return fire(CmdId::SetEconomyStrength, done());
 }
 
 CmdResult SimCommands::set_opponents_ai(const SetValueCmd& c) {
+    if (diverting()) return divert_(CmdId::SetOpponentsAi, c);
     note(c);
     w_.set_opponents_ai(c.value);
     return fire(CmdId::SetOpponentsAi, done());
 }
 
 CmdResult SimCommands::set_human_gang_name(const SetHumanGangNameCmd& c) {
+    if (diverting()) return divert_(CmdId::SetHumanGangName, c);
     note(c);
-    w_.set_human_gang_name(c.name);
+    w_.set_human_gang_name(c.name, issuer());
     return fire(CmdId::SetHumanGangName, done());
 }
 
 CmdResult SimCommands::set_team_name(const SetTeamNameCmd& c) {
+    if (diverting()) return divert_(CmdId::SetTeamName, c);
     note(c);
     return fire(CmdId::SetTeamName, w_.set_team_name(c.unit, c.name) ? done() : refused());
 }
 
 CmdResult SimCommands::set_career_stamp(const SetCareerStampCmd& c) {
+    if (diverting()) return divert_(CmdId::SetCareerStamp, c);
     note(c);
     w_.set_career_stamp(c.stamp);
     return fire(CmdId::SetCareerStamp, done());
 }
 
 CmdResult SimCommands::set_planning_enabled(const SetPlanningEnabledCmd& c) {
+    if (diverting()) return divert_(CmdId::SetPlanningEnabled, c);
     note(c);
     w_.set_planning_enabled(c.on);
     return fire(CmdId::SetPlanningEnabled, done());
@@ -845,6 +916,7 @@ CmdResult SimCommands::set_planning_enabled(const SetPlanningEnabledCmd& c) {
 
 // "I LOVE HANSON" (0x62D850 cheat table): the treasury set outright.
 CmdResult SimCommands::cheat_cash(const CheatCashCmd& c) {
+    if (diverting()) return divert_(CmdId::CheatCash, c);
     note(c);
     w_.debug_set_gang_cash(c.gang, c.cash);
     return fire(CmdId::CheatCash, done());
@@ -853,6 +925,7 @@ CmdResult SimCommands::cheat_cash(const CheatCashCmd& c) {
 // ---- QA-only verbs (moved verbatim from the --qa-script executor) ----------------
 
 CmdResult SimCommands::qa_issue_order_now(const IssueOrderCmd& c) {
+    if (diverting()) return divert_(CmdId::QaIssueOrderNow, c);
     note(c);
     w_.orders().clear(c.unit);
     w_.orders().assign(c.unit, c.order);
@@ -860,12 +933,14 @@ CmdResult SimCommands::qa_issue_order_now(const IssueOrderCmd& c) {
 }
 
 CmdResult SimCommands::qa_stock_armory(const BuyArmoryCmd& c) {
+    if (diverting()) return divert_(CmdId::QaStockArmory, c);
     note(c);
     return fire(CmdId::QaStockArmory,
                 w_.buy_armory(c.gang, c.slot) ? done() : refused());
 }
 
 CmdResult SimCommands::qa_plant_works(const CellCmd& c) {
+    if (diverting()) return divert_(CmdId::QaPlantWorks, c);
     note(c);
     core::Cell* wcell =
         w_.grid() ? const_cast<core::CityGrid*>(w_.grid())

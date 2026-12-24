@@ -35,6 +35,8 @@ int human_gang_idx(const core::World& w);
 // The same lookup with the per-gang-table fallback the book/HoF surfaces
 // use: the human gang's slot, 0 when none.
 std::size_t human_gang_slot(const core::World& w);
+// This PC's own gang (nullptr with no human gang); compare a gang's address with it.
+const core::GangDef* local_gang_def(const core::World& w);
 // Gang g's colour row, game+0x214[g] (0x666AB0) =
 // GangDef::colour_index & 3 (the slot's own row when g names no gang), and
 // the four bytes as the map views take them.
@@ -124,8 +126,8 @@ std::uint32_t command_person_id(const core::World& w, std::size_t g);
 class WorldQueries {
 public:
     WorldQueries(const core::World& world, const data::NamesDat* names,
-                 const data::EconomicsTable* econ)
-        : w_(world), names_(names), econ_(econ) {}
+                 const data::EconomicsTable* econ, int viewer = -1)
+        : w_(world), names_(names), econ_(econ), viewer_(viewer) {}
 
     // -- person identity --
     // Deterministic display name for a person entity (Names.dat pools; the
@@ -224,9 +226,12 @@ private:
     std::string cell_vt248_name(std::uint16_t col, std::uint16_t row) const;
     std::string setup_type_name(int mode, int kind) const;
 
+    // The gang whose knowledge and property the answers are for; -1 the local gang.
+    int viewer() const { return viewer_ >= 0 ? viewer_ : w_.local_gang(); }
     const core::World& w_;
     const data::NamesDat* names_;
     const data::EconomicsTable* econ_;
+    int viewer_ = -1;
 };
 
 }  // namespace goc::game

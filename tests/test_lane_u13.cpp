@@ -420,3 +420,52 @@ GOC_TEST(u13_scene1_roster_is_the_lieutenant_list) {
     book::rebuild_roster(r.st, r.world);
     EXPECT_EQ(r.st.roster.size(), static_cast<std::size_t>(4));
 }
+
+// A match is nobody's alone to save, load, restart or replace. The page says so and runs no
+// hook; quitting still asks and quits.
+GOC_TEST(mp15_07_a_match_refuses_save_load_restart_and_new_city) {
+    BookRig r("mp1507sv");
+    if (!r.load()) {
+        std::printf(kSkipU13);
+        return;
+    }
+    EXPECT(r.world.set_human_gangs(3) && r.world.multiplayer());
+    book::SaveLoadPage& v = r.screen->saveload;
+    int ran = 0, quits = 0;
+    book::SaveLoadHooks h;
+    h.save = [&](const std::string&) { return ++ran > 0; };
+    h.load = [&](const std::string&, bool*) { return ++ran > 0; };
+    h.restart_city = h.new_city = [&] { ++ran; };
+    h.quit_game = [&] { ++quits; };
+    v.set_hooks(h);
+    const PageSpace ps = ui::page_space(640, 480);
+    r.st.open = true;
+    const auto refused = [&] {
+        const bool ok = r.confirm.active && r.confirm.buttons == 0 && !r.confirm.on_yes &&
+                        r.confirm.text == "Not available in a multiplayer game.";
+        r.confirm = book::BookConfirm{};
+        v.track(ps, 0.0f, 0.0f, false);
+        v.track(ps, 0.0f, 0.0f, false);
+        return ok && ran == 0;
+    };
+    for (const int mode : {4, 1}) {
+        book::set_pages(r.st, r.confirm, ui::BookLeft::SaveLoad, ui::BookRight::SaveLoad);
+        r.st.opt.panel = book::OptPanel::SlotList;
+        r.st.opt.slot_mode = mode;
+        r.st.slot_sel = 3;
+        r.st.save_name = "Mine";
+        r.st.save_accept = 0;
+        EXPECT(press(v, ps, book::kVaultAcceptId));
+        EXPECT(refused());
+    }
+    for (const int id : {book::kOptRestartId, book::kOptNewCityId}) {
+        r.st.opt.panel = book::OptPanel::Quit;
+        EXPECT(press(v, ps, id));
+        EXPECT(refused());
+    }
+    EXPECT(press(v, ps, book::kOptQuitGameId));
+    EXPECT(r.confirm.text == book::kOptQuitAsk && r.confirm.on_yes);
+    auto yes = std::move(r.confirm.on_yes);
+    if (yes) yes();
+    EXPECT(quits == 1 && ran == 0);
+}

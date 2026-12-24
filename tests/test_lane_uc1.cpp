@@ -14,6 +14,7 @@
 #include "game/app_assets.h"
 #include "game/frame_context.h"
 #include "game/settings.h"
+#include "game/ui/page_space.h"
 #include "game/ui/update_notice.h"
 #include "game/update_check.h"
 #include "platform/sdl/sdl_platform.h"
@@ -84,6 +85,16 @@ struct Fc {
         fb.px.assign(static_cast<std::size_t>(w) * h, goc::assets::Rgba{0, 0, 0, 255});
     }
 };
+
+// A click on the version tag, top left: the way to the daily check's question.
+goc::platform::InputFrame tag_click(int w, int h) {
+    const auto ps = goc::game::ui::canvas_space(w, h);
+    goc::platform::InputFrame in;
+    in.clicked = in.lmb_down = true;
+    in.click_x = in.mouse_x = static_cast<float>(ps.X(10) + 6);
+    in.click_y = in.mouse_y = static_cast<float>(ps.Y(10) + ps.W(15) / 2);
+    return in;
+}
 
 }  // namespace
 
@@ -215,7 +226,7 @@ GOC_TEST(uc1_once_a_day_gate) {
     drop(path);
 }
 
-// Never asked (and No) = no request at all, also through the UI.
+// Daily check never turned on (or off) = no request at all, and the game never asks by itself.
 GOC_TEST(uc1_never_asked_sends_nothing) {
     const auto path = temp_ini("goc_uc1_unasked.ini");
     Settings s(path);
@@ -230,12 +241,15 @@ GOC_TEST(uc1_never_asked_sends_nothing) {
     UpdateNotice un(assets, UpdateChecker(s, "1.1", f.deps()), false);
     Fc fc(1024, 768, 1);
     goc::platform::InputFrame in;
-    un.update(fc.fc, in, false);   // not on the title page: no question yet
-    EXPECT(!un.prompt_open());
-    un.update(fc.fc, in, true);
-    EXPECT(un.prompt_open());
+    for (int i = 0; i < 3; ++i) un.update(fc.fc, in, true);
+    EXPECT(!un.prompt_open());     // the title page comes up without a question
     EXPECT(!s.has(uc::kKeyConsent));
     EXPECT_EQ(f.requests, 0);
+    in = tag_click(1024, 768);
+    un.update(fc.fc, in, true);
+    EXPECT(un.prompt_open());
+    EXPECT_EQ(f.requests, 0);
+    in = {};
     // Esc = No: stored 0, still nothing sent, the question does not return.
     in.escape = true;
     un.update(fc.fc, in, true);
@@ -260,8 +274,8 @@ GOC_TEST(uc1_prompt_yes_starts_the_check) {
     goc::game::AppAssets assets;
     UpdateNotice un(assets, UpdateChecker(s, "1.1", f.deps()), false);
     Fc fc(1024, 768, 1);
-    goc::platform::InputFrame idle;
-    un.update(fc.fc, idle, true);
+    goc::platform::InputFrame idle, tag = tag_click(1024, 768);
+    un.update(fc.fc, tag, true);
     EXPECT(un.prompt_open());
     const UpdateNotice::Geometry& g = un.geometry();
     // Inside the frame: the question is centred and on screen.

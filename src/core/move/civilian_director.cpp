@@ -247,6 +247,7 @@ void CivilianDirector::resolve_5c4610(int& col, int& row, const MovementSystem& 
                 }
             }
     }
+    if (fix_original_bugs_ && !any) return;
     col = best_c;
     row = best_r;
 }
@@ -914,7 +915,7 @@ static bool start_door_scan(const CivilianDirector& d, const CityGrid* grid, int
     return d.door_exit_5c4610(fc, fr, movement, rng, out);
 }
 
-static void push_errand_goals(Entity& e, std::size_t entity_index, MovementSystem& movement,
+void CivilianDirector::push_errand_goals(Entity& e, std::size_t entity_index, MovementSystem& movement,
                               IRng& rng, const CivilianDirector::DoorPoint& out,
                               const CivilianDirector::DoorPoint& dest, bool walk_out) {
     // 0x5D25A0: build the whole list BEFORE vt+0x80. 0x402BB2 cuts

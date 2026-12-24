@@ -21,7 +21,9 @@ namespace goc::game {
 // app.cpp's run() for the extracted dump drivers).
 enum class MenuPage { Main, Scenarios, LoadGame, HallOfFame, NewGame,
                       ChangeDetails, GameOptions, ShortGame,
-                      AdvancedOptions, Tutorials, Briefing };
+                      AdvancedOptions, Tutorials, Briefing,
+                      Multiplayer, Lobby,
+                      Online, MpSaves };       // The internet's games; saved matches
 
 // (MODES-4): where "Start a new City" (button 107, 0x704570 -> mode 10 = 0x7045F0)
 // goes. A session with a description (city[8630]: a menu scenario, a tutorial, a loaded

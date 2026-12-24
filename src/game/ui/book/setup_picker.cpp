@@ -197,7 +197,7 @@ void setup_page(SetupPicker& p, int dir) {
         p.scroll = std::max(0, std::min(p.scroll + kSetupRows, n - kSetupRows));
 }
 
-bool setup_keys(SetupPicker& p, bool down, bool pgdn, bool up, bool pgup) {
+bool setup_keys(SetupPicker& p, bool down, bool pgdn, bool up, bool pgup, bool fix_bugs) {
     if (!p.open || !(down || pgdn || up || pgup)) return false;
     const int count = static_cast<int>(p.rows().size());
     int& top = p.scroll;
@@ -234,6 +234,10 @@ bool setup_keys(SetupPicker& p, bool down, bool pgdn, bool up, bool pgup) {
         top -= kSetupRows;
         sel = top;
         if (top < 0) top = sel = 0;
+    }
+    if (fix_bugs) {
+        top = std::clamp(top, 0, std::max(0, count - kSetupRows));
+        sel = count ? std::clamp(sel, 0, count - 1) : -1;
     }
     p.sel = sel;   // +13452 := 1
     if (sel >= 0 && sel < count) {

@@ -558,13 +558,10 @@ void World::street_look_order_ended(const EndedOrder& eo) {
     if (is_gang_command(sender, static_cast<std::uint32_t>(eo.entity_index) + 1,
                         &gang_boss_index1_))
         return;
-    int human = -1;
-    for (std::size_t g = 0; g < gangs_.size() && g < 4; ++g)
-        if (gangs_[g].human) human = static_cast<int>(g);
-    if (human < 0 || sender.gang == human || sender.gang < 0) return;
+    if (sender.gang < 0 || human_count() == (human_gang(sender.gang) ? 1u : 0u)) return;   // no human but his own
     for (std::size_t ri = 0; ri < all.size(); ++ri) {
         const Entity& r = all[ri];
-        if (!r.alive || r.gang != human || (r.raw_tag != 28 && r.raw_tag != 31)) continue;
+        if (!r.alive || r.gang == sender.gang || !human_gang(r.gang) || (r.raw_tag != 28 && r.raw_tag != 31)) continue;
         if (is_gang_command(r, static_cast<std::uint32_t>(ri) + 1, &gang_boss_index1_)) continue;
         if (r.aboard || r.custody) continue;
         if (std::abs(static_cast<int>(r.fine_col) - sender.fine_col) > 5 ||
@@ -681,7 +678,7 @@ void World::street_look_event(std::size_t ri, std::size_t sender,
             sim_log("look: boss id %u event 21 police pick id %u -> consider "
                     "attack on dead id %u", r.id, t.id, all[sender].id);
         }
-        dispatch(t1 - 1, sender, 0);
+        dispatch(t1 - 1, fix_original_bugs_ ? t1 - 1 : sender, 0);   // OB-4
         return;
     }
     // Codes 3 / 4 (LABEL_101): held (+0x84 bit 7) -> nothing; code 4
@@ -1661,7 +1658,7 @@ void World::street_look_one(std::size_t i) {
     const int top = look_goal(i, nullptr);
     const bool is_head = cls_at(all, i, gang_boss_index1_) == 28 || cls_at(all, i, gang_boss_index1_) == 31;
     const bool own_cadence = is_head && !e.aboard && (top == 0 || top == 1 || top == 2 || top == 12);
-    const int bsteps = (is_head && !e.aboard && (top == 0 || top == 1 || top == 12)) ? 2 : 1;
+    const int bsteps = (!fix_original_bugs_ && is_head && !e.aboard && (top == 0 || top == 1 || top == 12)) ? 2 : 1;
     // 4DCC30-UPKEEP (round 9): 0x5D2740 steps +0x44 and, when the new
     // value & 0xF is 0 (every 16th update), calls vt+0xA0 before the goal switch. For a class
     // 28 / 31 that is 0x4DCC30 (the hood's 0x6F9A20 is a nullsub). Its no-holder arm:
@@ -1718,7 +1715,7 @@ void World::street_look_one(std::size_t i) {
         ++e.look_tick;
         if ((look_t(e) & 0x1F) == 0) street_look_prune(i);
         if (((look_t(e) + 8) & 0xF) == 0) person_mail_drain(i);
-        ++e.look_tick;
+        if (!fix_original_bugs_) ++e.look_tick;
         if ((look_t(e) & 0xF) == 0) person_mail_drain(i);
         return;
     }
@@ -1771,7 +1768,7 @@ void World::street_look_one(std::size_t i) {
         // 0x6F22D0 L561 (goal 1): (tick + 8) & 0xF vt+0x58 after the pick, then the base
         // executor's step and 16th-update drain (0x5D2740).
         drain8 = ((look_t(e) + 8) & 0xF) == 0;
-        ++e.look_tick;
+        if (!fix_original_bugs_) ++e.look_tick;
         drain_base = (look_t(e) & 0xF) == 0;
     }
     // A tag-29 hood hands the pick to his boss: boss.vt+0x5C(pick, 0)

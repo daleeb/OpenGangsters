@@ -1350,6 +1350,7 @@ bool MovementSystem::order_goto(std::size_t entity_index, int dest_col, int dest
     s->lane_indoor = false;
     s->exiting = false;
     s->in_col = s->in_row = 0xFFFF;
+    s->in_sx = s->in_sy = 48;   // No destination, no leftover point (v269 writes the bytes)
     // The new walk starts from where he stands. Every retail walk
     // install puts its goals at the head of the order's goal list (0x407FD1 = 0x5631B0 empties
     // the list first, or 0x405461 = 0x563080 / 0x40124E = 0x565C30 push on top; the tail append
@@ -1681,7 +1682,8 @@ bool MovementSystem::route_goals(std::size_t entity_index, int fc, int fr, int f
     if (push) r.drawing(arm_rng);
     // . A failed 0x564850 can leave a nonempty stack. 0x563DB0
     // returns 1 and 0x5D2740 L461,587,614-627 executes its actual head.
-    r.route(PedPos{fc, fr, fsx, fsy}, PedPos{tc, tr, tsx, tsy}, kPavementOnly);
+    const bool complete = r.route(PedPos{fc, fr, fsx, fsy}, PedPos{tc, tr, tsx, tsy}, kPavementOnly);
+    if (fix_original_bugs_ && !complete) return false;
     for (auto it = r.goals().rbegin(); it != r.goals().rend(); ++it)
         out.push_back({it->x * 96 + it->sx, it->y * 96 + it->sy, it->dx, it->dy, false, it->flag});
     return !out.empty();
@@ -1914,6 +1916,29 @@ bool MovementSystem::goto_arrived(std::size_t entity_index) const {
     const State* s = state_for(entity_index);
     return s ? (s->done && s->arrived) : false;
 }
+std::string MovementSystem::debug_indoor_leg(std::size_t i) const {
+    const State* s = state_for(i);
+    if (!s) return "none";
+    std::string out;
+    for (const int v : {static_cast<int>(s->lane_indoor), static_cast<int>(s->exiting),
+                        static_cast<int>(s->in_col), static_cast<int>(s->in_row),
+                        static_cast<int>(s->in_sx), static_cast<int>(s->in_sy),
+                        static_cast<int>(s->mode), static_cast<int>(s->directed),
+                        // everything else a load has to bring back
+                        static_cast<int>(s->done), static_cast<int>(s->arrived), static_cast<int>(s->controlled),
+                        static_cast<int>(s->pinned), static_cast<int>(s->private_stream), static_cast<int>(s->held_now),
+                        static_cast<int>(s->repath), static_cast<int>(s->plan_wait), static_cast<int>(s->run),
+                        static_cast<int>(s->zone), static_cast<int>(s->zone_run), static_cast<int>(s->leg_stop),
+                        static_cast<int>(s->dest_sx), static_cast<int>(s->dest_sy), static_cast<int>(s->lane_x),
+                        static_cast<int>(s->lane_y), static_cast<int>(s->lane_at), static_cast<int>(s->lane.size()),
+                        static_cast<int>(s->lane_stop_x), static_cast<int>(s->lane_stop_y), static_cast<int>(s->act_hold),
+                        static_cast<int>(s->act_gate), static_cast<int>(s->vt80_clear), static_cast<int>(s->path.size()),
+                        s->idle_ticks, s->dx, s->dy, s->frame_accum, static_cast<int>(s->target_col),
+                        static_cast<int>(s->target_row), static_cast<int>(s->dest_col), static_cast<int>(s->dest_row)})
+        out += (out.empty() ? "" : " ") + std::to_string(v);
+    return out;
+}
+
 std::uint8_t MovementSystem::plan_source(std::size_t entity_index) const {
     const State* st = state_for(entity_index);
     return st ? st->plan_src : 0;
@@ -1978,6 +2003,7 @@ void MovementSystem::cancel_goto(std::size_t entity_index) {
         s->lane_indoor = false;
         s->exiting = false;
         s->in_col = s->in_row = 0xFFFF;
+        s->in_sx = s->in_sy = 48;
     }
 }
 
@@ -2106,6 +2132,7 @@ bool MovementSystem::enter_after_door(Entity& e, State& s) const {
     if (s.in_col == 0xFFFF) return false;
     const int tc = s.in_col, tr = s.in_row, tsx = s.in_sx, tsy = s.in_sy;
     s.in_col = s.in_row = 0xFFFF;
+    s.in_sx = s.in_sy = 48;
     s.dest_col = static_cast<std::uint16_t>(tc);
     s.dest_row = static_cast<std::uint16_t>(tr);
     s.dest_sx = static_cast<std::int8_t>(tsx);

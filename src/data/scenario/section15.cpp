@@ -24,6 +24,7 @@ struct Cur {
     const std::uint8_t* p;
     std::size_t n;
     std::size_t c = 0;
+    std::size_t constructor_draws = 0;
     bool ok = true;
     bool save = false;   // save dialect (deltas)
 
@@ -159,6 +160,9 @@ void rd_pos6(Cur& r) { r.skip(6); }
 // Person core (spec §2.3). Returns id via out-param; anim_id (person +89) is
 // the high byte of the first +88 word (inputs).
 Place13 rd_pcore(Cur& r, std::uint32_t& id, std::uint8_t* anim_id = nullptr) {
+    // Every vehicle constructor takes a gap draw (0x60FCA0), even if
+    // 0x610430 immediately overwrites it. Count embedded vehicles here too.
+    ++r.constructor_draws;
     Place13 p = rd_place13(r);
     // S2: every field the mover 0x611300 reads is kept (decoded as 0x610430 stores it).
     p.mover = std::make_shared<goc::core::VehicleMoverState>();
@@ -600,7 +604,8 @@ void rd_tagged_vehicle(Cur& r, std::size_t& embedded, MobileRecord* out = nullpt
     const std::uint8_t t = r.u8();
     std::uint8_t type_idx = 0;
     if (t == 13) type_idx = r.u8();
-    else if (t != 12) { r.ok = false; return; }
+    else if (t == 12) ++r.constructor_draws;   // van model (0x605EB0)
+    else { r.ok = false; return; }
     std::uint32_t id = 0;
     std::uint8_t anim = 0;
     const Place13 p = rd_pcore(r, id, &anim);
@@ -709,7 +714,8 @@ Place13 rd_scheduled_org(Cur& r, std::uint32_t& id, std::uint32_t& flags84,
                          std::uint8_t* firearms = nullptr,
                          std::uint8_t* business = nullptr,
                          std::uint8_t* organisation = nullptr,
-                         std::vector<MobileRecord>* crew = nullptr) {
+                         std::vector<MobileRecord>* crew = nullptr,
+                         std::vector<MobileRecord>* cars = nullptr) {
     Place13 p = rd_team(r, id, flags84, embedded, anim_id, stealth, intimidation,
                         firearms, business, organisation, crew);
     const std::uint32_t n_slots = r.u32();    // +576
@@ -784,7 +790,16 @@ Place13 rd_scheduled_org(Cur& r, std::uint32_t& id, std::uint32_t& flags84,
     {                                          // tagged 12/13 list
         std::uint32_t nn = r.u32();
         if (nn > 100000) { r.ok = false; return p; }
-        while (r.ok && nn--) { r.vehicle(); rd_tagged_vehicle(r, embedded); }
+        while (r.ok && nn--) {
+            r.vehicle();
+            MobileRecord car;
+            rd_tagged_vehicle(r, embedded, cars ? &car : nullptr);
+            if (r.ok && cars) {
+                // A saved lieutenant owns this +0x220 list until the weekly return.
+                car.car_id = id;
+                cars->push_back(std::move(car));
+            }
+        }
     }
     r.skip(4 + 4 + 4);                         // +380, +384, dword_79BE28
     return p;
@@ -911,7 +926,7 @@ void rd_tag19_nested(Cur& r, std::size_t& embedded,
 }
 
 void rd_tag18_nested(Cur& r, std::size_t& embedded,
-                     Section10Force* cap = nullptr) {
+                     Section10Force* cap, bool backup) {
     // Squad lead (a tag-17 walk carrying the beat-area order), then the
     // squad's constables, then the optional patrol car.
     rd_tag17_nested(r, embedded, cap ? &cap->sergeants : nullptr, 18, true);
@@ -920,8 +935,12 @@ void rd_tag18_nested(Cur& r, std::size_t& embedded,
     while (r.ok && m--)
         rd_tag17_nested(r, embedded, cap ? &cap->squad_constables : nullptr);
     if (r.u32()) {
-        rd_tagged_vehicle(r, embedded);
+        MobileRecord car;
+        rd_tagged_vehicle(r, embedded, cap && backup ? &car : nullptr);
+        if (cap && backup && r.ok) cap->patrol_cars.emplace_back(std::move(car));
         if (cap) ++cap->squad_vehicles;
+    } else if (cap && backup && r.ok) {
+        cap->patrol_cars.emplace_back(std::nullopt);
     }
 }
 
@@ -944,6 +963,7 @@ void rd_tag20_nested(Cur& r, std::size_t& embedded,
 // exact walk that replaced the old grid-anchor cash/name heuristic
 // (18_scenario_files §6 item 4).
 void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
+    ++r.constructor_draws;   // 0x6CAB20, one rand(0x15D) in every difficulty band
     if (d) {                      // 3 x 14-char names
         d->boss_first = r.strz(14);
         d->boss_last = r.strz(14);
@@ -1083,7 +1103,8 @@ void rd_gangcommand(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
             std::vector<MobileRecord> crew;
             const Place13 p =
                 rd_scheduled_org(r, id, f84, embedded, &anim, &st, &in, &fi,
-                                 &bu, &og, d ? &crew : nullptr);
+                                 &bu, &og, d ? &crew : nullptr,
+                                 d && r.save ? &d->vehicles : nullptr);
             ++embedded;
             if (d && r.ok) {
                 MobileRecord e = mob_from(31, p, id, static_cast<int>(f84 & 0x1F));
@@ -1251,6 +1272,7 @@ void rd_gang_stats(Cur& r, std::size_t& embedded, GangDetail* d = nullptr) {
             r.skip(12 + 4 + 3 + 8 + 1);
             for (int j = 0; j < 4; ++j) rd_pcore_nested(r, embedded);
         } else if (k >= 10 && k <= 12) {
+            if (k == 12) ++r.constructor_draws;
             (void)rd_pcore(r, id);
         } else if (k == 13) {
             r.skip(1);
@@ -1296,7 +1318,8 @@ void rd_police33(Cur& r, std::size_t& embedded, Section10Force* cap = nullptr) {
     for (int lst = 0; lst < n_squad && r.ok; ++lst) {
         std::uint32_t nn = r.u32();
         if (nn > 100000) { r.ok = false; return; }
-        while (r.ok && nn--) rd_tag18_nested(r, embedded, cap);
+        if (cap) cap->squad_counts[lst] = nn;
+        while (r.ok && nn--) rd_tag18_nested(r, embedded, cap, lst == 3);
     }
     {
         std::uint32_t nn = r.u32();   // constables
@@ -1456,6 +1479,7 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect, CrewFixups* f
                 for (int k = 0; k < 4; ++k) rd_pcore_nested(r, out.embedded);
                 break;
             case 11: case 12:
+                if (tag == 12) ++r.constructor_draws;
                 p = rd_pcore(r, e.id, &e.anim_id); break;
             case 13:
                 e.kind = r.u8();               // typeIdx -> +356
@@ -1641,6 +1665,7 @@ Section15 parse_section15(const Bytes& payload, bool save_dialect, CrewFixups* f
         }
     }
 
+    out.constructor_draws = r.constructor_draws;
     out.ok = r.ok && (r.c == payload.size());
     if (!out.ok) {
         out.records.clear();
@@ -2082,6 +2107,7 @@ Section10Force parse_section10(const Bytes& payload, bool save_dialect) {
     out.police_present = r.ok && r.u32() != 0;
     if (r.ok && out.police_present) rd_police33(r, embedded, &out);
 
+    out.constructor_draws = r.constructor_draws;
     out.ok = r.ok && (r.c == payload.size());
     if (!out.ok) out = Section10Force{};
     return out;
@@ -2116,6 +2142,7 @@ GangSections parse_gang_sections(const std::vector<Section>& sections,
         GangDetail& d = out.gangs[static_cast<std::size_t>(i)];
         rd_gangcommand(r, embedded, &d);
         rd_gang_stats(r, embedded, &d);
+        out.constructor_draws += r.constructor_draws;
         r.opt();
         if (i == 3 && r.save) r.skip(4);          // D6: packed FBI flags
         all_ok = all_ok && r.ok && (r.c == secs[i]->data.size());

@@ -33,6 +33,14 @@ private:
     bool idle_ = false;
 };
 
+namespace mp {
+class Match;
+}
+// One frame of a multiplayer game: the shared stream's entries at their ticks, and between
+// them the same window as in single player, stopped where the host has not cleared the next tick.
+void match_step(mp::Match& match, core::World& world, FastWindow& window, double dt,
+                core::FrameClock& clock);
+
 struct AppContext;
 struct SoundDirector;
 
@@ -68,6 +76,9 @@ public:
     bool write_weekly_autosave(const present::Camera& cam, float zoom);
     // The session-scoped case trackers (primed by the session-UI reset):
 
+    // The running multiplayer match, or null: set every frame before step().
+    void set_match(mp::Match* m) { match_ = m; }
+
     // The one owner-side sim step: advance the World by `dt`
     // (its fixed-step scheduler), timing it into `perf_sim`. Returns the
     // week before the step. `fast_path`: hand the World the wall
@@ -97,6 +108,7 @@ public:
     void telegram_feed();
 
 private:
+    mp::Match* match_ = nullptr;
     bool map_listener_ = false;
     float map_fx_ = 0.0f, map_fy_ = 0.0f;
     // Wall-clock bookkeeping (never saved).

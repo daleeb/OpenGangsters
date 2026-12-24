@@ -15,6 +15,7 @@
 #include "core/tick/scheduler.h"
 #include "game/app_context.h"
 #include "game/cell_info.h"
+#include "game/mp/match.h"
 #include "game/news_seam.h"
 #include "game/sim_commands.h"
 #include "game/sound_director.h"
@@ -76,6 +77,18 @@ void FastWindow::step(core::World& world, double dt, core::FrameClock& clock) {
     }
 }
 
+void match_step(mp::Match& match, core::World& world, FastWindow& window, double dt,
+                core::FrameClock& clock) {
+    // Each round ends at an entry's tick or with the frame's share of ticks; a frame rarely has more
+    // than two. The rest waits for the next frame.
+    for (int round = 0; round < 16; ++round) {
+        match.apply_due();
+        match.gate(clock);
+        window.step(world, dt, clock);
+        if (!match.apply_due()) break;
+    }
+}
+
 // (the bodies moved verbatim from the frame driver; the locals
 // alias the shell's objects under run()'s historical names.)
 std::uint32_t SessionTick::step(double dt, double& perf_sim, bool fast_path,
@@ -95,7 +108,7 @@ std::uint32_t SessionTick::step(double dt, double& perf_sim, bool fast_path,
     const auto sim_t0 = std::chrono::steady_clock::now();
     // The paced pass and the per-tick speed keys,
     // sound and telegram inserts use the same clock at every speed.
-    if (fast_path) {
+    if (fast_path || match_) {   // a match needs the clock: --fixed-dt has no say in it
         using Clock = std::chrono::steady_clock;
         const auto now_s = [] {
             return std::chrono::duration<double>(Clock::now().time_since_epoch())
@@ -117,7 +130,8 @@ std::uint32_t SessionTick::step(double dt, double& perf_sim, bool fast_path,
         else
             clock.after_tick = [this] { telegram_feed(); };
         clock.before_tick = std::move(before_tick);
-        fast_window_.step(sim_world, dt, clock);
+        if (match_) match_step(*match_, sim_world, fast_window_, dt, clock);
+        else fast_window_.step(sim_world, dt, clock);
     } else {
         fast_window_ = {};
         wall_clock_frame_ = false;
@@ -207,6 +221,7 @@ void SessionTick::rollover(std::uint32_t week_before) {
 bool SessionTick::write_weekly_autosave(const present::Camera& cam, float zoom) {
     const core::World& world = app_.world;
     if (world.outcome() != core::Outcome::None) return true;
+    if (world.multiplayer()) return true;   // a match has no single-player save
     if (world.tutorial()) return true;   // 0x7041EF-@0x704206: `if (city[11970]) return 1;`
     std::error_code aec;
     std::filesystem::create_directories("saves", aec);

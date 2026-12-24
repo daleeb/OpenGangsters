@@ -260,6 +260,8 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         page_short_bmp = assets::load_bmp8(p->string());
     if (auto p = vfs.resolve("Graphics/Menu/Advanced Options.bmp"))
         page_adv_bmp = assets::load_bmp8(p->string());
+    if (auto p = vfs.resolve("Graphics/Menu/multiplayer.bmp"))
+        page_mp_bmp = assets::load_bmp8(p->string());
     // Tutorials page 11 backdrop (builder 0x639D00).
     if (auto p = vfs.resolve("Graphics/Menu/Tutorial.bmp"))
         page_tut_bmp = assets::load_bmp8(p->string());

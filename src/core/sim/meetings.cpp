@@ -191,7 +191,7 @@ void MeetingSystem::stand_4C3DD0(std::uint32_t idx1, EntityStore& entities, Orde
 // +0x68 (retail's case 1 then reads meeting+4 at a null +0x68, a fault) returns to Normal at his
 // case 1, as before.
 void MeetingSystem::regroup_4DC340(std::uint32_t leader1, EntityStore& entities,
-                                   OrderSystem& orders) {
+                                   OrderSystem& orders, MovementSystem& movement, IRng& rng) {
     auto& all = entities.all_mutable();
     if (leader1 == 0 || leader1 > all.size()) return;
     std::vector<std::uint32_t> keys{meeting_of(leader1)};
@@ -237,6 +237,8 @@ void MeetingSystem::regroup_4DC340(std::uint32_t leader1, EntityStore& entities,
             orders.clear(head - 1);   // @0x4DC797-@0x4DC7DA: +0x54 and +0x88 go
             if (keys[b] != 0) {
                 add_member(keys[b], head);   // his +0x68's vt+8 (0x522510)
+            } else if (h.marker1 == 0 && fix_original_bugs_) {
+                add_member(open(h.gang, head, {}, entities, movement, rng), head);
             } else if (h.marker1 == 0) {
                 // @0x4DC809-@0x4DC836: the bare 0x521F90 meeting, unlisted. The recode's
                 // id for it is its own (no 0x5214F0 serial is drawn).
@@ -520,9 +522,14 @@ void MeetingSystem::finish(Meeting& m, EntityStore& entities,
     // him since the meeting took his queue (0x6DA6D0) are lost unreported.
     // His +0x114 men keep their copies until his next order's vt+0xC8. The recode's release
     // (release_kept) then hands the list out.
-    if (m.host_index1 != 0 && m.host_index1 <= all.size())
+    std::deque<Order> later;
+    if (m.host_index1 != 0 && m.host_index1 <= all.size()) {
+        if (fix_original_bugs_)
+            if (const auto* q = orders.queue(m.host_index1 - 1)) later = q->pending();
         orders.meeting_finish_522EA0(m.host_index1 - 1, nullptr);
+    }
     release_kept(m, kept, entities, orders);
+    for (const auto& job : later) orders.assign(m.host_index1 - 1, job, false);
     m.done = true;
 }
 
@@ -534,7 +541,7 @@ bool MeetingSystem::leave_522570(std::uint32_t index1, EntityStore& entities, bo
         const auto it = std::find(m.en_route.begin(), m.en_route.end(), index1);
         if (it != m.en_route.end()) {   // list A
             m.en_route.erase(it);
-            if (stop_521E00) m.done = true;
+            if (stop_521E00 && !fix_original_bugs_) m.done = true;
             return true;
         }
         const auto at = std::find(m.arrived.begin(), m.arrived.end(), index1);
@@ -546,7 +553,7 @@ bool MeetingSystem::leave_522570(std::uint32_t index1, EntityStore& entities, bo
             m.arrived.erase(at);
             if (p.head_index1 == m.host_index1) p.head_index1 = 0;
         }
-        if (stop_521E00) m.done = true;
+        if (stop_521E00 && !fix_original_bugs_) m.done = true;
         return true;
     }
     return false;
@@ -752,8 +759,8 @@ void MeetingSystem::tick(EntityStore& entities, OrderSystem& orders,
             e.week_order_mode = kModeNormal;
             continue;
         }
-        regroup_4DC340(idx1, entities, orders);   // may add an unlisted meeting
-        DefaultRng local(0);   // a pin passing no stream (the World passes its own)
+        DefaultRng local(0);
+        regroup_4DC340(idx1, entities, orders, movement, rng ? *rng : local);   // a pin passing no stream (the World passes its own)
         walk_to_meeting(*find(mid), idx1, entities, orders, movement, rng ? *rng : local);
     }
 

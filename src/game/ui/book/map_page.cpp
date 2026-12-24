@@ -72,6 +72,8 @@ bool building_stage_ok(const BookState& st, const core::CityGrid& g, int c, int 
         // 0x49B700: the failure report).
         return st.strip_cover.sites.buy.test(c, r);
     if (k == core::OrderKind::CollectProtection) return st.strip_cover.sites.collect.test(c, r);
+    // Match the band and overlay, including the cells removed by note_booked.
+    if (k == core::OrderKind::ExtortBusiness) return st.strip_cover.sites.extort.test(c, r);
     // S40: Run Business (page 3, +0x19C) and Guard Business (page 8, +0x1AC)
     // hand their planes to 0x5AB150 the same way (0x5B1D70 cases 3 / 8).
     if (k == core::OrderKind::RunBusiness) return st.strip_cover.sites.run.test(c, r);
@@ -178,7 +180,7 @@ void MapPage::layout(const PageSpace& ps, WidgetList& wl, float px,
     wl.add(kMapZoomId0 + 2, strip_item(ps, ui::kBMapZoomStrip, 2), [this] {
         BookState& c = bx_.st;
         for (const core::GangDef& g : bx_.app.world.gangs())
-            if (g.human && g.hq_col >= 0) {
+            if (&g == local_gang_def(bx_.app.world) && g.hq_col >= 0) {
                 c.map_cx = ui::book_cell_world(g.hq_col);
                 c.map_cy = ui::book_cell_world(g.hq_row);
                 c.map_dirty = true;
@@ -306,7 +308,7 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
         // One-time scroll init (0x414BA0): the map child's scroll
         // target starts at the player HQ, 96*hq + 48.
         for (const core::GangDef& g : world.gangs())
-            if (g.human && g.hq_col >= 0) {
+            if (&g == local_gang_def(world) && g.hq_col >= 0) {
                 clip.map_cx = ui::book_cell_world(g.hq_col);
                 clip.map_cy = ui::book_cell_world(g.hq_row);
                 break;
@@ -771,6 +773,7 @@ bool MapPage::armed_live(const PageSpace& cps, float mx, float my) const {
             clip.order_pending);
         const core::CityGrid& sg = *world.grid();
         if (tgc == game::StageTargetClass::KnownBuilding) {
+            clip.strip_cover.refresh(world);
             cell_ok = building_stage_ok(clip, sg, hfc, hfr,
                                           human, pk);
             // Rooftop edge forgiveness: the click's r=2
@@ -798,7 +801,7 @@ bool MapPage::armed_live(const PageSpace& cps, float mx, float my) const {
                     snap_ok = building_stage_ok(clip,
                         sg, c2, r2, human, pk);
                 }
-            if (!cell_ok)
+            if (!cell_ok && pk != core::OrderKind::ExtortBusiness)
                 intel = game::stage_deny_is_intel(
                     sg, hfc, hfr, human);
         } else if (tgc == game::StageTargetClass::Person) {
@@ -1588,6 +1591,7 @@ void MapPage::armed_click(const PageSpace& cps, float click_x,
         const bool intel_deny =
             on_map &&
             tgc == game::StageTargetClass::KnownBuilding &&
+            clip.order_pending != static_cast<int>(core::OrderKind::ExtortBusiness) &&
             world.grid() &&
             game::stage_deny_is_intel(*world.grid(), fc,
                                       fr, human);

@@ -211,6 +211,7 @@ struct JusticeWeekly {
     int street_wanted = 0;     // FBI street-flagging wanted writes
     int squad_solved = 0;      // Police crimes solved by their squad (0x7425E0)
     int fbi_solved = 0;        // F.B.I. crimes solved by their detail (0x580360)
+    std::uint8_t human_bosses_convicted = 0;   // Bit per gang
     bool human_boss_convicted = false;   // human tag-31 guilty verdict
     int human_boss_sentence = 0;   // sentence/10 clamp 1..52 (outcome pick
                                    // only — no jail term exists, 04 §11.1)

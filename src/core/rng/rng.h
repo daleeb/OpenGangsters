@@ -9,6 +9,9 @@ namespace goc::core {
 class IRng {
 public:
     virtual ~IRng() = default;
+    virtual bool uses_msvc() const { return false; }
+    // Algorithm choice alone does not identify an imported play stream.
+    virtual bool imported_play() const { return false; }
     virtual std::uint32_t next_u32() = 0;
     virtual void seed(std::uint32_t s) = 0;
 
@@ -57,6 +60,7 @@ private:
 // Use where bit-parity with the 1998 sim matters (economy drift, city gen).
 class Msvc1998Rng final : public IRng {
 public:
+    bool uses_msvc() const override { return true; }
     explicit Msvc1998Rng(std::uint32_t seed_value = 1u) : state_(seed_value) {}
     std::uint32_t next_u32() override {
         state_ = state_ * 214013u + 2531011u;

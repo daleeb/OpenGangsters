@@ -505,6 +505,10 @@ std::vector<std::size_t> report_seen(const core::World& w, int gang_tab) {
     for (std::size_t i = 0; i < log.size(); ++i) {
         const std::uint32_t s1 = log[i].seen_index1;
         if (s1 == 0 || s1 > all.size() || all[s1 - 1].gang < 0) continue;
+        // The log holds every player's sightings; his own men's are his report.
+        const std::uint32_t l1 = log[i].looker_index1;
+        if (w.multiplayer() &&
+            (l1 == 0 || l1 > all.size() || all[l1 - 1].gang != w.local_gang())) continue;
         if (w.gangs()[static_cast<std::size_t>(all[s1 - 1].gang)].colour_index == gang_tab)
             out.push_back(i);
     }
@@ -654,7 +658,7 @@ ReportCard report_card(const BookContext& bx) {
             person_rows(di, c.deserted ? "(DESERTED)" : "(DEAD)");   // 0x4ADD10
             // the pin is the node's own cell (none when -1), not his cell now.
             c.fc = c.fr = -1;
-            if (node.col >= 0 && node.row >= 0) {
+            if (node.col >= 0 && node.row >= 0 && (node.hidden & (1u << h)) == 0) {
                 c.fc = node.col;
                 c.fr = node.row;
             }
@@ -908,6 +912,7 @@ std::size_t pay_clip_subject(const BookState& st, const core::World& w) {
 }
 
 std::size_t hood_port_person(const BookState& st, const core::World& w) {
+    if (w.fix_original_bugs() && st.team_sel == SIZE_MAX) return SIZE_MAX;
     if (st.left_mode != BookLeft::Gang || st.roster.empty() || st.show_skills ||
         st.order_pending >= 0)
         return SIZE_MAX;
@@ -1618,7 +1623,7 @@ void GangPage::layout(const PageSpace& ps, WidgetList& wl) const {
                     if (clip.opt_repeat &&
                         kind_has_repeat(clip.order_pending))
                         o.flags |= core::kOrderWeeklyRepeat;
-                    if (clip.opt_wait)
+                    if (clip.opt_wait && !(world.fix_original_bugs() && o.kind == core::OrderKind::GoTo))
                         core::card_wait_flag(o);
                     // The crew byte +13 = +11706 + 1, as it
                     // stands (0x5B8DC0 L523; no band).
@@ -2042,7 +2047,7 @@ void GangPage::layout(const PageSpace& ps, WidgetList& wl) const {
                                              BookRight::Personnel);
                                }
                                clip.pers_card_tab =
-                                   was6 && shown != clip.pers_tab ? shown : -1;
+                                   was6 && !bx_.app.world.fix_original_bugs() && shown != clip.pers_tab ? shown : -1;
                            }
                        }
                        bx_.cues.play(UiCue::Click);

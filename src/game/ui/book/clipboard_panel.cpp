@@ -997,6 +997,7 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
             for (std::size_t i = 0; i < all.size(); ++i) {
                 const core::Entity& e = all[i];
                 if (e.kind != core::EntityKind::Person) continue;
+                if (w.fix_original_bugs() && (!e.alive || e.died || e.burning || e.falling)) continue;
                 const bool lying = e.died && !e.purged && !e.delisted;
                 if (!(e.alive || e.burning || e.falling || lying)) continue;
                 if (e.gang != g || e.raw_tag < 28 || e.raw_tag > 31) continue;

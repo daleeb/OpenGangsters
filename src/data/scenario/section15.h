@@ -132,6 +132,8 @@ struct MobileRecord {
     // Teamsched r21: a saved class-28 / 31 person's +0x154 car slot as the car's id +0x80 (0x4D82A0 /
     // 0x4D8340); 0 = none. Read only: the import rebuilds a lieutenant's cars from the held counts, so
     // no car entity carries the id (TEAMSCHED round 21).
+    // On a vehicle nested under a saved lieutenant this is the inverse
+    // link (owning lieutenant's id). A garage car has no owner.
     std::uint32_t car_id = 0;
     // (1): a class-35 newspaper org's office fine cell (Pos6 +0xCC /
     // +0xCE, reader 0x6EF380 @0x6EF3CA); -1 on every other record.
@@ -249,6 +251,7 @@ struct Section15 {
     std::size_t embedded = 0;            // nested records consumed (squads, carriages)
     std::size_t name_sets = 0;           // trailing NameSet list count
     bool ok = false;                     // cursor landed exactly on section end
+    std::size_t constructor_draws = 0;   // saved object creation before the first planning turn
 };
 
 // Parse a section-15 payload. Returns ok=false (records kept up to the failure
@@ -377,6 +380,9 @@ struct Section10Force {
     std::vector<MobileRecord> fbi_agents;     // tag-20 squad leads
     std::vector<MobileRecord> fbi_staff;      // tag-19 staff: the squads' members, then the loose pool
     std::size_t fbi_pool_from = 0;            // fbi_staff[fbi_pool_from..] = the pool +0xD8
+    std::array<std::size_t, 5> squad_counts{};  // ranges in sergeants, in list order
+    // One slot per backup squad. A squad on foot still occupies its position.
+    std::vector<std::optional<MobileRecord>> patrol_cars;
     std::vector<MobileRecord> sergeants;      // tag-18 squad leads (4/5 lists flat)
     std::vector<MobileRecord> constables;     // tag-17 loose constables
     std::vector<MobileRecord> squad_constables;  // tag-17s embedded in squads
@@ -385,6 +391,7 @@ struct Section10Force {
     std::size_t squad_vehicles = 0;           // patrol cars attached to squads
     std::array<std::uint32_t, 24> queue_depths{};  // dispatch-queue seeds
     bool ok = false;
+    std::size_t constructor_draws = 0;   // saved object creation before the first planning turn
 };
 
 Section10Force parse_section10(const Bytes& payload, bool save_dialect = false);
@@ -485,6 +492,7 @@ struct GangSections {
     std::array<std::uint8_t, 4> ai{};     // AI flags (0,1,1,1 stock)
     std::array<GangDetail, 4> gangs;
     bool ok = false;                      // all four sections cursor-exact
+    std::size_t constructor_draws = 0;   // saved object creation before the first planning turn
 };
 
 // `sections` = the full container; reads ids 6..9. ok=false when any of the

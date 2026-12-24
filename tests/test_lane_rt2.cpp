@@ -515,6 +515,13 @@ GOC_TEST(rnd5_street_bomb_0x722610) {
     EXPECT(all[people[0]].falling);
     EXPECT(all[people[1]].alive);
     EXPECT(all[people[2]].alive);
+    p.sub_x = 95;
+    place(people[2], static_cast<std::uint16_t>(col + 1), 2);
+    fire.street_bomb(fc, p, rng);
+    EXPECT(all[people[2]].alive);
+    w->set_fix_original_bugs(true);
+    fire.street_bomb(fc, p, rng);
+    EXPECT(!all[people[2]].alive);
 }
 
 // --- the weekly police allocators ------------------

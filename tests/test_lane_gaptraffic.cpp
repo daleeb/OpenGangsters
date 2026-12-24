@@ -2172,7 +2172,7 @@ GOC_TEST(gaptraffic_weekly_reseat_0x615B90) {
 // world (a deep copy, not an alias).
 GOC_TEST(gaptraffic_retail_world_save_v239_and_copy) {
     RetailDefault on;
-    EXPECT_EQ(goc::core::current_save_version(), 301u);   // simrest v254; gaptraffic r18 v255; gaptraffic r19 v256; fightgroup r9 v257; simrest r4 v258; simrest r5 v259; gaptraffic r21 v260; fightgroup r10 v261; teamsched r9 v262; fightgroup r11 v263; squads r11 v264; teamsched r10 v265; bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
+    EXPECT_EQ(goc::core::current_save_version(), 304u);   // simrest v254; gaptraffic r18 v255; gaptraffic r19 v256; fightgroup r9 v257; simrest r4 v258; simrest r5 v259; gaptraffic r21 v260; fightgroup r10 v261; teamsched r9 v262; fightgroup r11 v263; squads r11 v264; teamsched r10 v265; bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
     auto w = load_scene_world("Scene1");
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     EXPECT(w->traffic().retail_mover());
@@ -2647,7 +2647,7 @@ GOC_TEST(gaptraffic_r18_gang_cars_stand_with_no_errand_0x611300_L245) {
 // GOCS v255 / v256: the gang and police cars ride the car blocks (the v13 list, the v202 mover
 // states, the v239 links, the v256 +0x15C); a load restores the same list and the same step order.
 GOC_TEST(gaptraffic_r18_gang_cars_ride_the_save_v256) {
-    EXPECT_EQ(goc::core::current_save_version(), 301u);   // bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
+    EXPECT_EQ(goc::core::current_save_version(), 304u);   // bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
     auto w = load_scene_world("Scene1");
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     if (!w->traffic().retail_mover()) { EXPECT(false); return; }
@@ -2943,7 +2943,7 @@ GOC_TEST(gaptraffic_r21_refused_truck_turns_back_0x41DFA0) {
 // still bound to one gets vt+8 = 0x618CD0 (removeFromWorld): in limbo, on no list, never back on
 // +0x23C. GOCS v260: the van list and the trucks ride the save.
 GOC_TEST(gaptraffic_r21_bound_truck_goes_to_limbo_at_the_rollover_and_the_save_v260) {
-    EXPECT_EQ(goc::core::current_save_version(), 301u);   // fightgroup r10 v261; teamsched r9 v262; fightgroup r11 v263; squads r11 v264; teamsched r10 v265; bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
+    EXPECT_EQ(goc::core::current_save_version(), 304u);   // fightgroup r10 v261; teamsched r9 v262; fightgroup r11 v263; squads r11 v264; teamsched r10 v265; bodies v266; squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
     auto w = load_scene_world("Scene1");
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     if (!w->traffic().retail_mover() || !w->econ_state()) { EXPECT(false); return; }
@@ -3421,7 +3421,7 @@ GOC_TEST(resave_pre198_seated_gang_man_gets_out_after_reload) {
 // The second rider's flag rides the save (GOCS v291 tail): a world saved with him aboard a car
 // another man drives loads with the same ride.
 GOC_TEST(gaptraffic_r24_second_rider_flag_rides_the_save_v291) {
-    EXPECT_EQ(goc::core::current_save_version(), 301u);
+    EXPECT_EQ(goc::core::current_save_version(), 304u);
     auto w = load_scene_world("Scene1");
     if (!w) { std::printf("  (skipped: no install)\n"); return; }
     auto& es = w->entities_mutable();

@@ -56,7 +56,10 @@ namespace goc::core {
 class OrderSystem;
 
 class DrivingSystem {
+    bool fix_original_bugs_ = false;
 public:
+    void set_fix_original_bugs(bool enabled) { fix_original_bugs_ = enabled; }
+    bool fix_original_bugs() const { return fix_original_bugs_; }
     // 0x4BFE00 per-axis distance gate (`cmp eax, 708h`): 1800 fine units
     // (96 per cell + the sub offsets, sub_60AC90/sub_60ACC0) = 18.75 cells.
     static constexpr int kDriveDistUnits = 1800;

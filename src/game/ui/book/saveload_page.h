@@ -233,6 +233,7 @@ private:
     void open_panel(OptPanel p) const;
     void raise_quit(int id, const char* text,
                     const std::function<void()>* verb) const;
+    void refuse_in_match() const;
     void cd_click(void (*edit)(CdPanel&)) const;
     void layout_slots(const PageSpace& ps, WidgetList& wl) const;
     void latch_press(Widget& w, int id) const;

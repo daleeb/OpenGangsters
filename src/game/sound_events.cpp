@@ -763,13 +763,9 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     speech_ok_ = lis.speed_mult <= 1;
     // Human leader identity (R6 DEFAULT_GENDER override target).
     human_boss_index1_ = 0;
-    int human_gang = -1;
-    for (std::size_t g = 0; g < world.gangs().size(); ++g)
-        if (world.gangs()[g].human) {
-            human_boss_index1_ = world.designated_boss_index1(g);
-            human_gang = static_cast<int>(g);
-            break;
-        }
+    const int human_gang = world.local_gang();   // This PC's own voices
+    if (human_gang >= 0)
+        human_boss_index1_ = world.designated_boss_index1(static_cast<std::size_t>(human_gang));
 
     if (snaps_.size() < ents.size()) snaps_.resize(ents.size());
     const core::CityGrid* grid = world.grid();
@@ -1039,6 +1035,7 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     // looker's +0x28 bit 0 (female_of's stand-in where unauthored).
     for (const core::World::StreetLookBark& b : world.take_street_look_barks()) {
         if (prime || b.entity_index >= ents.size()) continue;
+        if (ents[b.entity_index].gang != human_gang) continue;   // Only my own men speak up
         int sx = 0, sy = 0;
         entity_iso_pos(ents[b.entity_index], sx, sy);
         queue_bark(b.bark, female_of(ents[b.entity_index], b.entity_index),
@@ -1047,8 +1044,13 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     // ---- sound 12 (Raid2) as the police squad's raid starts ----
     // 0x7477D0 phase 1 -> 3 plays it at the squad (0x401F32 -> 0x6ABEA0);
     // the core names the squad's leader. No gang gate.
+    // The core queues the gang men's lines for every human gang. Another player's men
+    // are not heard here; the police and everybody else are.
+    const auto other_players = [&](std::uint32_t i) {
+        return ents[i].gang != human_gang && world.human_gang(ents[i].gang);
+    };
     for (const core::World::StreetLookBark& b : world.take_raid_barks()) {
-        if (prime || b.entity_index >= ents.size()) continue;
+        if (prime || b.entity_index >= ents.size() || other_players(b.entity_index)) continue;
         int sx = 0, sy = 0;
         entity_iso_pos(ents[b.entity_index], sx, sy);
         // The street dispatch's ack (0x6DA6D0 @0x6DBAF5-@0x6DBB82): rand() & 3
@@ -1066,7 +1068,7 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     // only the local gang's): the consent 13; the refusal 13 with 66 in 0x6ABEA0's second
     // slot (a7 = 0, the male voice); the enlist 49 + rand() % 3 (the CRT rand, rolled here).
     for (const core::OrderSystem::EmployPoliceBark& b : world.orders().take_employ_police_barks()) {
-        if (prime || b.entity_index >= ents.size()) continue;
+        if (prime || b.entity_index >= ents.size() || other_players(b.entity_index)) continue;
         int sx = 0, sy = 0;
         entity_iso_pos(ents[b.entity_index], sx, sy);
         const bool fem = female_of(ents[b.entity_index], b.entity_index);

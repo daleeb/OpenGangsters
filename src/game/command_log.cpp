@@ -1,10 +1,13 @@
 // The command log + replay (see command_log.h).
 #include "game/command_log.h"
 
+#include <algorithm>
 #include <cstring>
 #include <type_traits>
+#include <utility>
 
 #include "core/sim/save_state.h"
+#include "game/world_queries.h"
 
 namespace goc::game {
 
@@ -24,6 +27,7 @@ CmdResult bad_payload() {
 // ---- the byte archive ---------------------------------------------------------
 struct Out {
     std::vector<std::uint8_t>& b;
+    std::uint32_t version = 5;   // the format written (v6 adds order fields)
     template <class T>
     void scalar(T v) {
         static_assert(std::is_trivially_copyable_v<T>);
@@ -120,6 +124,26 @@ void io(A& a, core::Order& o) {
     a.bytes(o.area.bits);
     f(a, o.setup_mode);
     f(a, o.bkind);
+    if (a.version >= 6) {   // The rest of what a job card fills in
+        f(a, o.front_col);
+        f(a, o.front_row);
+        f(a, o.recruit_class);
+        f(a, o.target_place);
+        f(a, o.target_org);
+    }
+}
+
+bool v6_fields(const core::Order& o) {
+    const core::Order plain;
+    return o.front_col != plain.front_col || o.front_row != plain.front_row ||
+           o.recruit_class != plain.recruit_class || o.target_place != plain.target_place ||
+           o.target_org != plain.target_org;
+}
+bool v6_fields(const CommandRecord& r) {
+    return std::visit([](const auto& c) {
+        if constexpr (requires { c.order; }) return v6_fields(c.order);
+        else return false;
+    }, r.payload);
 }
 
 template <class A> void io(A&, std::monostate&) {}
@@ -207,7 +231,129 @@ constexpr std::uint32_t kMagic = 0x4C434F47u;   // "GOCL"
 // Version 3: core::Order::flags is a u32 (retail's +0x0C dword); v1 / v2 read a u16.
 // Version 4 (teamsched round 8): the street verbs' group payloads
 // StreetGroupCmd / StreetStopCmd (appended to the variant; earlier indexes unchanged).
-constexpr std::uint32_t kVersion = 4;
+// Version 5: an i8 issuing gang after the payload index. Older logs read -1, the one player.
+// Version 6: Order's front_col / front_row / recruit_class / target_place / target_org, which
+// earlier logs dropped (a bribe of a keeper replayed without its target). Written only when an order
+// uses one of them, and always between PCs.
+constexpr std::uint32_t kVersion = 6;
+
+// ---- whose command it is ----------------------------------------------
+struct SeatRule {
+    const core::World& w;
+    int seat;
+
+    bool mine(std::uint32_t gang) const { return static_cast<int>(gang) == seat; }
+    bool man(std::uint32_t unit) const {   // his own man, or his retained lawyer / accountant
+        const auto& all = w.entities().all();
+        if (unit >= all.size() || all[unit].kind != core::EntityKind::Person) return false;
+        const core::GangDef& g = w.gangs()[static_cast<std::size_t>(seat)];
+        return all[unit].gang == seat || g.attorney_index1 == unit + 1 ||
+               g.accountant_index1 == unit + 1;
+    }
+    bool men(const std::vector<std::uint32_t>& v) const {
+        return std::all_of(v.begin(), v.end(), [&](std::uint32_t u) { return man(u); });
+    }
+    bool captive(std::uint32_t k) const {
+        const auto& abs = w.orders().abductions();
+        return k < abs.size() && abs[k].captor_index1 != 0 && man(abs[k].captor_index1 - 1);
+    }
+    bool building(std::uint32_t fc, std::uint32_t fr) const {
+        const WorldQueries q(w, nullptr, nullptr, seat);
+        return q.biz_ours(q.biz_cell(static_cast<int>(fc), static_cast<int>(fr)));
+    }
+    static bool wage(std::int32_t v) { return v >= 0 && v <= 0xFFFF; }
+    // The job card came from another PC. Everything it points at must exist in this city.
+    bool card(const core::Order& o) const {
+        const core::CityGrid* g = w.grid();
+        if (!g) return false;
+        const auto place = [&](std::uint16_t c, std::uint16_t r) {
+            return (c == 0xFFFF && r == 0xFFFF) || (c < g->fine_width() && r < g->fine_height());
+        };
+        const auto raw = static_cast<int>(o.kind);
+        if (raw > static_cast<int>(core::OrderKind::WithdrawCampaign) || raw == 0x0A || raw == 0x0B ||
+            raw == 0x22 || raw == 0x23 || o.kind == core::OrderKind::Shoot ||
+            o.kind == core::OrderKind::ArrestEscort || o.kind == core::OrderKind::Investigate)
+            return false;
+        const std::size_t cells = std::size_t{o.area.w} * o.area.h;
+        const bool sized = (o.area.w == g->width() && o.area.h == g->height()) ||
+                           (o.area.w == g->fine_width() && o.area.h == g->fine_height());
+        if (o.kind == core::OrderKind::SetUpBusiness && !setup_price(o)) return false;
+        const bool area = o.area.bits.empty() || (sized && o.area.bits.size() == (cells + 7) / 8);
+        return area && place(o.dest_col, o.dest_row) && place(o.front_col, o.front_row) &&
+               o.money >= 0 && o.crew <= 32 && o.setup_mode <= 3 &&
+               o.target_index1 <= w.entities().all().size() &&
+               o.target_place <= core::Order::kTargetOrg &&
+               (o.target_place != core::Order::kTargetOrg || o.target_org < w.newspaper_orgs().size());
+    }
+
+    // A set-up is quoted at the middle cell of the footprint the player chose (0x5B82F0),
+    // which the order does not carry: no less than the cheapest block it can lie in.
+    bool setup_price(const core::Order& o) const {
+        if (!w.economy() || o.dest_col == 0xFFFF) return false;
+        std::int32_t least = INT32_MAX;
+        for (int r = -5; r <= 5; r += 5)
+            for (int c = -5; c <= 5; c += 5) {
+                const int fc = o.dest_col + c, fr = o.dest_row + r;
+                if (fc < 0 || fr < 0) continue;
+                const core::Cell* cell = w.grid()->at(static_cast<std::uint32_t>(fc),
+                                                      static_cast<std::uint32_t>(fr));
+                if (cell)
+                    least = std::min(least, static_cast<std::int32_t>(w.economy()->quote_order_money(
+                        o.setup_mode, o.bkind, cell->land_value,
+                        w.economy()->quote_empty_land(cell->land_value))));
+            }
+        return least != INT32_MAX && o.money >= least;
+    }
+    // The other priced cards are quoted here again, so the sender's figure never counts (0 = the
+    // order quotes itself when it runs).
+    void price(core::Order& o) const {
+        const WorldQueries q(w, nullptr, nullptr, seat);
+        const int fc = o.dest_col, fr = o.dest_row;
+        if (o.kind == core::OrderKind::BuyPremises) o.money = q.buy_quote_at(fc, fr);
+        else if (o.kind == core::OrderKind::DeliverMoney) o.money = q.donate_quote_at(fc, fr);
+        else if (o.kind == core::OrderKind::BribePerson)
+            o.money = o.target_place != core::Order::kTargetEntity
+                          ? q.bribe_quote_for_place(o.target_place, o.target_org, fc, fr)
+                      : o.target_index1 != 0 ? q.bribe_quote_for(o.target_index1 - 1) : 0;
+    }
+
+    // Anything not named here is not a player's verb: the clock, the session knobs, the lobby's
+    // name and colour, the per-PC telegram mutes, the cheats and the QA verbs.
+    template <class T> bool operator()(const T&) const { return false; }
+    bool operator()(const IssueOrderCmd& c) const { return mine(c.gang) && man(c.unit) && card(c.order); }
+    bool operator()(const ArmedOrderCmd& c) const { return mine(c.gang) && man(c.unit) && card(c.order); }
+    bool operator()(const StopUnitCmd& c) const { return mine(c.gang); }   // the unit: see below
+    bool operator()(const StreetGroupCmd& c) const { return mine(c.gang) && men(c.men) && card(c.order); }
+    bool operator()(const StreetStopCmd& c) const { return mine(c.gang) && men(c.men); }
+    bool operator()(const PlanRemoveCmd& c) const { return mine(c.gang); }
+    bool operator()(const SetPayCmd& c) const { return man(c.unit) && wage(c.wage); }
+    bool operator()(const SetManagerWageCmd& c) const { return man(c.unit) && wage(c.wage); }
+    bool operator()(const PromoteCmd& c) const { return man(c.unit) && wage(c.wage); }
+    bool operator()(const AssignTeamCmd& c) const { return man(c.unit) && man(c.leader); }
+    bool operator()(const DemoteCmd& c) const { return man(c.unit); }
+    bool operator()(const HireCmd& c) const { return c.row >= 0; }   // the issuer's own list decides
+    bool operator()(const HireAsMemberCmd& c) const { return c.row >= 0 && man(c.leader); }
+    bool operator()(const LieutenantAreaCmd& c) const {
+        return c.lieutenant != 0 && man(c.lieutenant - 1);
+    }
+    bool operator()(const DismissCmd& c) const { return man(c.unit); }
+    bool operator()(const KillMemberCmd& c) const { return man(c.unit); }
+    bool operator()(const GangCmd& c) const { return mine(c.gang); }
+    bool operator()(const BribeOfficialCmd& c) const { return mine(c.gang); }
+    bool operator()(const SetEvadeTaxCmd& c) const { return mine(c.gang); }
+    bool operator()(const SnitchBuyCmd& c) const { return mine(c.gang) && c.price >= 0; }
+    bool operator()(const SetPrisonerCursorCmd& c) const {
+        return captive(c.abduction) && c.delta >= -1 && c.delta <= 1;
+    }
+    bool operator()(const SetPrisonerActionCmd& c) const { return mine(c.gang) && captive(c.abduction); }
+    bool operator()(const SetStanceCmd& c) const {
+        return mine(c.gang) && !mine(c.rival) && c.rival < w.gangs().size();
+    }
+    bool operator()(const CellToggleCmd& c) const { return building(c.fc, c.fr); }
+    bool operator()(const CellGangCmd& c) const { return c.gang == seat && building(c.fc, c.fr); }
+    bool operator()(const ResourceCmd& c) const { return man(c.person) && c.price >= 0; }
+    bool operator()(const SetTeamNameCmd& c) const { return man(c.unit); }
+};
 
 }  // namespace
 
@@ -221,7 +367,7 @@ std::uint64_t replay_state_hash(const core::World& w) {
     return h;
 }
 
-CmdResult apply_record(SimCommands& sc, const CommandRecord& r) {
+static CmdResult apply_payload(SimCommands& sc, const CommandRecord& r) {
 #define GOC_APPLY(T, call)                       \
     do {                                         \
         const T* c = as<T>(r);                   \
@@ -318,6 +464,81 @@ CmdResult apply_record(SimCommands& sc, const CommandRecord& r) {
     return bad_payload();
 }
 
+CmdResult apply_record(SimCommands& sc, const CommandRecord& r) {
+    const int was = sc.set_issuer(r.seat);
+    const bool outer = std::exchange(sc.applying_, true);
+    CmdResult out = apply_payload(sc, r);
+    sc.applying_ = outer;
+    sc.set_issuer(was);
+    return out;
+}
+
+bool player_verb(CmdId id, const CmdPayload& payload) {
+    if (is_qa_command(id) || is_clock_command(id) || cmd_channel(id) == CmdChannel::Session)
+        return false;
+    switch (id) {
+        case CmdId::SetGangColour:
+        case CmdId::ToggleGenMute:
+        case CmdId::SetEconomyStrength:
+        case CmdId::SetOpponentsAi:
+        case CmdId::SetHumanGangName:
+        case CmdId::SetCareerStamp:
+        case CmdId::SetPlanningEnabled:
+        case CmdId::EnterPlanning:
+        case CmdId::CheatCash:
+            return false;
+        default:
+            return !std::holds_alternative<std::monostate>(payload) || id == CmdId::HireAllToPool;
+    }
+}
+
+bool seat_may_issue(const core::World& w, int seat, const CommandRecord& r) {
+    if (seat > 3 || !w.human_gang(seat) || w.seat_out(seat)) return false;
+    if (r.id == CmdId::QaIssueOrderNow) return false;   // shares a player's payload
+    if (std::holds_alternative<std::monostate>(r.payload)) return r.id == CmdId::HireAllToPool;
+    const SeatRule rule{w, seat};
+    // The price is the city's, never the sender's: what the page would have quoted.
+    if (const ResourceCmd* c = as<ResourceCmd>(r)) {
+        const bool gun = r.id == CmdId::BuyWeapon || r.id == CmdId::SellWeapon;
+        const bool car = r.id == CmdId::BuyVehicle || r.id == CmdId::SellVehicle;
+        if (gun || car) {
+            const int rows = gun ? core::World::kResKinds : core::World::kResVehicleRows;
+            if (c->item < 0 || c->item >= rows) return false;
+            const int full = gun ? core::World::res_weapon_price(c->item)
+                                 : core::World::res_vehicle_price(c->item);
+            const bool sale = r.id == CmdId::SellWeapon || r.id == CmdId::SellVehicle;
+            if (c->price != (sale ? full >> 1 : full)) return false;
+        }
+    }
+    if (const SnitchBuyCmd* c = as<SnitchBuyCmd>(r))
+        if (c->mask > 31 || c->price != w.snitch_offer(c->spy_entity, c->mask, static_cast<std::size_t>(seat)))
+            return false;
+    // The payroll's unit is a policeman on the gang's own lawyer's list (core tests it); every
+    // other stop / watch verb names the player's man.
+    if (const StopUnitCmd* c = as<StopUnitCmd>(r))
+        return rule(*c) && (r.id == CmdId::PayrollDismiss || rule.man(c->unit));
+    return std::visit(rule, r.payload);
+}
+
+CmdResult apply_seat_record(SimCommands& sc, const core::World& w, int seat, const CommandRecord& r) {
+    if (!seat_may_issue(w, seat, r)) {
+        CmdResult out;
+        out.reason = "not yours";
+        return out;
+    }
+    CommandRecord mine = r;
+    mine.seat = static_cast<std::int8_t>(seat);
+    // The flag bits the running order keeps for itself are never the player's to set.
+    std::visit([&](auto& c) {
+        if constexpr (requires { c.order; }) {
+            SeatRule{w, seat}.price(c.order);
+            c.order.flags &= ~(core::kOrderDone | core::kOrderFbiDetail | core::kOrderPoliceSquad |
+                               core::kOrderPhaseMask);
+        }
+    }, mine.payload);
+    return apply_record(sc, mine);
+}
+
 ReplayResult replay(core::World& world, SimCommands& sc,
                     const CommandLog& log, std::uint64_t end_tick) {
     ReplayResult out;
@@ -360,17 +581,49 @@ ReplayResult replay(core::World& world, SimCommands& sc,
     return out;
 }
 
+std::vector<std::uint8_t> encode_command(CmdId id, const CmdPayload& payload) {
+    std::vector<std::uint8_t> buf;
+    Out o{buf, kVersion};
+    o.scalar(static_cast<std::uint16_t>(id));
+    o.scalar(static_cast<std::uint8_t>(payload.index()));
+    CmdPayload copy = payload;
+    std::visit([&](auto& p) { io(o, p); }, copy);
+    return buf;
+}
+
+bool decode_command(std::span<const std::uint8_t> bytes, CmdId& id, CmdPayload& payload) {
+    In in{bytes, kVersion};
+    std::uint16_t raw = 0;
+    std::uint8_t idx = 0;
+    in.scalar(raw);
+    in.scalar(idx);
+    CmdPayload p;
+    if (!in.ok || !emplace_index(p, idx)) return false;
+    std::visit([&](auto& v) { io(in, v); }, p);
+    if (!in.ok || in.at != bytes.size()) return false;
+    id = static_cast<CmdId>(raw);
+    payload = std::move(p);
+    return true;
+}
+
 std::vector<std::uint8_t> serialize(const CommandLog& log) {
     std::vector<std::uint8_t> buf;
     Out o{buf};
+    // The seat byte (v5) only when a log carries seats: a one-player log stays a v4 file.
+    const bool seats = std::any_of(log.records().begin(), log.records().end(),
+                                   [](const CommandRecord& r) { return r.seat >= 0; });
     o.scalar(kMagic);
-    o.scalar(kVersion);
+    const bool full = std::any_of(log.records().begin(), log.records().end(),
+                                  [](const CommandRecord& r) { return v6_fields(r); });
+    o.version = full ? 6u : seats ? 5u : 4u;
+    o.scalar(o.version);
     o.scalar(log.start_hash);
     o.scalar(static_cast<std::uint64_t>(log.records().size()));
     for (const CommandRecord& r : log.records()) {
         o.scalar(r.tick);
         o.scalar(static_cast<std::uint16_t>(r.id));
         o.scalar(static_cast<std::uint8_t>(r.payload.index()));
+        if (o.version >= 5) o.scalar(r.seat);
         CmdPayload copy = r.payload;
         std::visit([&](auto& p) { io(o, p); }, copy);
     }
@@ -396,6 +649,7 @@ bool deserialize(std::span<const std::uint8_t> bytes, CommandLog& out) {
         in.scalar(r.tick);
         in.scalar(id);
         in.scalar(idx);
+        if (version >= 5) in.scalar(r.seat);
         if (!in.ok || !emplace_index(r.payload, idx)) return false;
         if (version == 1 && std::holds_alternative<SnitchBuyCmd>(r.payload)) return false;   // gate
         r.id = static_cast<CmdId>(id);

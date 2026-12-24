@@ -876,7 +876,7 @@ struct Gen {
             const int sz = size_of(rec);
             if (sz == 1) {
                 Cell& c = master(bx, by, sx, sy, rec);
-                gen726(c, 3, rec, 2, stale_flag & 0xFF, nullptr);
+                gen726(c, 3, rec, 2, p.fix_original_bugs ? static_cast<int>(D() & 1u) : (stale_flag & 0xFF), nullptr);
                 finish_master(c);
                 taken[sx][sy] = true;
                 pos += dir;
@@ -1031,7 +1031,7 @@ struct Gen {
                 if (!(cc && band) || k == kRecBank || k == 31 || k == 67) continue;
                 const std::size_t n = kinds.size();
                 kinds.push_back(k);
-                if (pass == 0) tags[n] = 0;
+                if (pass == 0 || p.fix_original_bugs) tags[n] = pass;
                 else tags[n + 1] = pass;       // Stored after the increment
             }
         }
@@ -5097,6 +5097,7 @@ std::optional<CityGenResult> generate_city(
                                         static_cast<std::uint32_t>(H),
                                         std::move(g.cells), std::move(zones),
                                         std::move(lvs));
+    out.grid.set_fix_original_bugs(params.fix_original_bugs);
     // ((a)): the generator's avenue records (city+800+68i /
     // +1072+68i, dword +0) and river band bytes (city+5336 / +5337; 0x5330C0
     // 5 * min row and 5 * max row + 4, the
@@ -5162,6 +5163,9 @@ std::optional<CityGenResult> generate_city(
         TrafficSystem traffic;
         MovementSystem movement;
         CivilianDirector civilians;
+        traffic.set_fix_original_bugs(params.fix_original_bugs);
+        movement.set_fix_original_bugs(params.fix_original_bugs);
+        civilians.set_fix_original_bugs(params.fix_original_bugs);
         movement.set_grid(&out.grid);
         civilians.set_grid(&out.grid);
         traffic.set_grid(&out.grid);
@@ -5218,6 +5222,8 @@ std::optional<CityGenResult> generate_city(
     std::array<Entity, 4> hosts;
     MovementSystem host_movement;
     CivilianDirector host_picks;
+    host_movement.set_fix_original_bugs(params.fix_original_bugs);
+    host_picks.set_fix_original_bugs(params.fix_original_bugs);
     host_movement.set_grid(&out.grid);
     host_picks.set_grid(&out.grid);
     const auto setup_person = [&](IRng& rng, NameRoller& roller) {

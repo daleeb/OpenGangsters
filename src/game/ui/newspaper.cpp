@@ -54,7 +54,7 @@ const char* Newspaper::masthead(int& ear1, int& ear2) const {
     const core::World& world = app_.world;
     int hc = 0, hr = 0;
     for (const core::GangDef& g : world.gangs())
-        if (g.human) { hc = g.hq_col; hr = g.hq_row; break; }
+        if (&g == local_gang_def(world)) { hc = g.hq_col; hr = g.hq_row; break; }
     // The newspaper blocks: the recode has no per-block content id; the
     // class-35 newspaper orgs sit one per newspaper POI block (#18), so
     // block = office cell / 5, deduped, row-major.

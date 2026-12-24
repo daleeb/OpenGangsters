@@ -27,12 +27,12 @@ std::string ObjectivesPage::briefing() const {
 }
 
 void ObjectivesPage::draw_at(const BookPaint& p, int x0, int y0, int wrap_w,
-                             int max_y) const {
-    content(p.ps, &p, x0, y0, wrap_w, max_y);
+                             int max_y, int scroll) const {
+    content(p.ps, &p, x0, y0, wrap_w, max_y, scroll);
 }
 
 int ObjectivesPage::content(const PageSpace& ps, const BookPaint* paint, int x0, int y0,
-                            int wrap_w, int max_y) const {
+                            int wrap_w, int max_y, int scroll) const {
     const core::World& world = bx_.app.world;
     const auto& ui_font = bx_.app.assets.ui_font;
 
@@ -41,7 +41,7 @@ int ObjectivesPage::content(const PageSpace& ps, const BookPaint* paint, int x0,
     const Rgba kInk = bx_.inks.ink;
     const core::VictoryInfo& vic = world.victory();
     // Word-wrap helper for the page column (page-space width).
-    int oy = y0;
+    int oy = y0 - scroll;
     const auto para = [&](const std::string& t, Rgba ink) {
         if (!ui_font) return;
         std::string line;
@@ -51,7 +51,7 @@ int ObjectivesPage::content(const PageSpace& ps, const BookPaint* paint, int x0,
             const std::string trial = line.empty() ? word : line + " " + word;
             if (ui_font->text_width(trial, ps.ts) > ps.W(wrap_w) &&
                 !line.empty()) {
-                if (paint && oy <= max_y) paint->text(x0, oy, line, ink);
+                if (paint && oy >= y0 && oy <= max_y) paint->text(x0, oy, line, ink);
                 oy += 13;
                 line = word;
             } else {
@@ -59,7 +59,7 @@ int ObjectivesPage::content(const PageSpace& ps, const BookPaint* paint, int x0,
             }
         }
         if (!line.empty()) {
-            if (paint && oy <= max_y) paint->text(x0, oy, line, ink);
+            if (paint && oy >= y0 && oy <= max_y) paint->text(x0, oy, line, ink);
             oy += 13;
         }
         oy += 5;
@@ -159,8 +159,8 @@ int ObjectivesPage::content(const PageSpace& ps, const BookPaint* paint, int x0,
             name = first + " \"" + nick + "\" " + sur;
         const Rgba ink =
             pal ? (*pal)[present::kGangTextPalIndex[gd.colour_index & 3]] : kInk;
-        if (paint) paint->text(x0, oy, name, ink);
-        if (paint && ui_font) {
+        if (paint && oy >= y0) paint->text(x0, oy, name, ink);
+        if (paint && oy >= y0 && ui_font) {
             const int tab = ps.hi ? static_cast<int>(224 * ps.s) : ps.W(224);
             const std::string val = ": " + std::to_string(r.v) +
                                     (vic.type == 0 || vic.type == 3 ? "%" : "");

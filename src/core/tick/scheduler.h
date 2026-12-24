@@ -60,6 +60,11 @@ struct FrameClock {
     // inserts retail makes inside the entity updates). Either may be empty.
     std::function<void()> before_tick;
     std::function<void()> after_tick;
+    // Multiplayer only. `may_tick` false = no tick may start now (an order is due first,
+    // or the host has not cleared this far). `catch_up` = ticks to run at once although their
+    // deadline has not come, for a PC that fell behind the host.
+    std::function<bool()> may_tick;
+    int catch_up = 0;
     // 0x729DD0 checks the speed byte on entry only. A presentation slice can
     // resume the same window even when a speed key changed the tick scale.
     bool resume_burst = false;

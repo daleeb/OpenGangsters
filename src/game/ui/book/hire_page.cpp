@@ -123,7 +123,7 @@ void personnel_snapshot(const BookState& st, const core::World& w) {
     st.pers_dirty = false;
     for (auto& l : st.pers_lists) l.clear();
     const auto& all = w.entities().all();
-    for (const std::size_t i : w.human_listed())
+    for (const std::size_t i : w.human_listed(w.local_gang()))
         for (int t = 0; t < 3; ++t)
             if (all[i].raw_tag == kHpTabType[t]) st.pers_lists[static_cast<std::size_t>(t)].push_back(i);
 }

@@ -169,7 +169,7 @@ GOC_TEST(simrest9_generated_masters_carry_the_builders_keeper) {
 
 // GOCS v277 placeholder: the stamp, and the regen flag for older saves.
 GOC_TEST(simrest9_pre_v277_saves_keep_the_old_generator) {
-    EXPECT_EQ(goc::core::current_save_version(), 301u);
+    EXPECT_EQ(goc::core::current_save_version(), 304u);
     goc::core::SaveGenIdentity gi;
     gi.version = 276;
     EXPECT(goc::core::regen_pre_v277(gi));

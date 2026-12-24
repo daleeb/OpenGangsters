@@ -87,6 +87,8 @@ Copy-Item $exe, $sdl -Destination $stage
 Copy-Item (Join-Path $root 'README.md') -Destination $stage
 Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $stage
 Copy-Item (Join-Path $root 'third_party\libsmacker\COPYING') -Destination (Join-Path $stage 'licenses\libsmacker-COPYING.txt')
+Copy-Item (Join-Path $root 'third_party\gamenetworkingsockets\LICENSE') -Destination (Join-Path $stage 'licenses\GameNetworkingSockets-LICENSE.txt')
+Copy-Item (Join-Path $root 'third_party\protobuf\LICENSE') -Destination (Join-Path $stage 'licenses\protobuf-LICENSE.txt')
 $sdlLicense = Get-ChildItem -Path (Join-Path $BuildDir '_deps') -Filter 'LICENSE.txt' -Recurse -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -match 'sdl3-src' } | Select-Object -First 1
 if ($sdlLicense) {

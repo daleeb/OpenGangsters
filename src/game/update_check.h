@@ -2,10 +2,11 @@
 // opt-in "is there a newer OpenGangsters?" check against the GitHub releases.
 //
 // The user's rules, all held here:
-//  - Nothing is contacted until the player says yes (the first-launch prompt,
-//    game/ui/update_notice.h). Settings key `UpdateCheck`: absent = never
-//    asked, 0 = no, 1 = yes. Absent or 0 = no network at all.
-//  - Yes = at most ONE request per 24 h (`UpdateCheckLast`, unix seconds, is
+//  - Nothing is contacted until the player presses Check for Updates (one
+//    request a press) or turns the daily check on (a click on the version tag,
+//    game/ui/update_notice.h). Settings key `UpdateCheck`: 1 = daily check,
+//    absent or 0 = none. The game never asks by itself (user, 2026-12-24).
+//  - Daily = at most ONE request per 24 h (`UpdateCheckLast`, unix seconds, is
 //    stamped when a request starts; no retries, offline = silence): HTTPS GET
 //    https://api.github.com/repos/daleeb/OpenGangsters/releases/latest with
 //    only `User-Agent: OpenGangsters/<version>` and
@@ -124,7 +125,7 @@ public:
     UpdateChecker(Settings& settings, std::string version, Deps deps);
 
     UpdateConsent consent() const;
-    // The prompt's answer: writes UpdateCheck = 1 / 0. Yes starts a check
+    // The daily check on or off: writes UpdateCheck = 1 / 0. On starts a check
     // when one is due.
     void set_consent(bool yes);
 
@@ -132,10 +133,10 @@ public:
     // one is due; stamps UpdateCheckLast first. true = a request started.
     bool maybe_start();
     // UC2: the title page's "Check for Updates" button. The same request
-    // without the once-a-day gate (a click is the player asking, so it is
-    // not "automatic"); still needs consent Yes and nothing in flight, and
-    // still stamps UpdateCheckLast so the automatic check will not repeat it
-    // the same day. true = a request started.
+    // without the once-a-day gate or the daily check's consent (a click is the
+    // player asking); needs nothing in flight, and still stamps UpdateCheckLast
+    // so the automatic check will not repeat it the same day. true = a request
+    // started.
     bool start_now();
     // Main thread, every frame: takes a finished reply (stores the tag and
     // the page). Never blocks.
@@ -149,8 +150,8 @@ public:
     int requests_finished() const { return finished_; }
     int requests_started() const { return started_; }
 
-    // The note: consent is Yes and the newest tag seen beats the built-in
-    // version.
+    // The note: the newest tag seen beats the built-in version. Without the
+    // daily check only what this session's own request found counts.
     struct Notice {
         std::string version;   // "1.2"
         std::string url;

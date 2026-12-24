@@ -470,7 +470,7 @@ const RailSystem::Tram* RailSystem::queue_pred(const Tram& t) const {
 
 // One tram, one tick (0x621020): the re-entry hold, the 3 px waypoint step,
 // and the end-of-line rail switch.
-void RailSystem::tick_tram(Tram& t, std::vector<Entity>& ents) {
+void RailSystem::tick_tram(Tram& t, std::vector<Entity>& ents, int scale, IRng* rng) {
     Entity& e = ents[t.entity_index];
     const int along_cell = t.vertical ? sgn16(e.fine_row) : sgn16(e.fine_col);
     const int along_sub = t.vertical ? e.sub_y : e.sub_x;
@@ -490,6 +490,10 @@ void RailSystem::tick_tram(Tram& t, std::vector<Entity>& ents) {
             }
         }
     }
+    // 0x621020 L379 calls 0x611300 after the re-entry hold. The
+    // movement budget gets one jitter draw per update, even at 10x.
+    int budget = kTramSpeed * scale;
+    if (rng && (rng->next_u32() & 31u) == 0) ++budget;
     // The waypoint: one cell past the edge, travel-axis sub 48.
     const int target = (t.dir > 0) ? 96 * t.span + 48 : -96 + 48;
     int w = 96 * along_cell + along_sub;
@@ -497,7 +501,7 @@ void RailSystem::tick_tram(Tram& t, std::vector<Entity>& ents) {
     if (room <= 0)
         w = target;   // at (or a corrupt pose past) the waypoint: arrive
     else
-        w += t.dir * std::min(room, kTramSpeed);
+        w += t.dir * std::min(room, budget);
     if (w == target) {
         // Arrival: the other rail, the opposite waypoint, the tail of that
         // direction's queue (0x621020 :895-950 / :1065-1078).
@@ -508,6 +512,9 @@ void RailSystem::tick_tram(Tram& t, std::vector<Entity>& ents) {
     }
     int cell = 0, sub = 0;
     split_floor(w, cell, sub);
+    // 0x6145C0 L-end, rand(0x2F2). An unobstructed tram entering
+    // a new cell refreshes its gap. The rail queues maintain spacing.
+    if (rng && cell != along_cell) (void)rng->next_u32();
     if (t.vertical) {
         e.fine_col = u16(t.fixed);
         e.fine_row = u16(cell);
@@ -701,7 +708,7 @@ void RailSystem::tick(EntityStore& entities, const CityGrid& grid, int tick_scal
     step_trams(entities, grid, tick_scale);
 }
 
-void RailSystem::step_trams(EntityStore& entities, const CityGrid& grid, int tick_scale) {
+void RailSystem::step_trams(EntityStore& entities, const CityGrid& grid, int tick_scale, IRng* rng) {
     auto& ents = entities.all_mutable();
     const int scale = std::max(1, tick_scale);
     for (Tram& t : trams_) {
@@ -710,9 +717,11 @@ void RailSystem::step_trams(EntityStore& entities, const CityGrid& grid, int tic
         resolve_tram_run(t, ents[t.entity_index], grid);
         if (t.valid && t.dir == 0) t.dir = tram_dir_for(t.vertical, t.rail);
     }
-    for (int s = 0; s < scale; ++s)
+    // Native saves retain their original per-pixel-time update order.
+    const int step = rng ? scale : 1;
+    for (int s = 0; s < scale; s += step)
         for (Tram& t : trams_)
-            if (t.valid && t.entity_index < ents.size()) tick_tram(t, ents);
+            if (t.valid && t.entity_index < ents.size()) tick_tram(t, ents, step, rng);
 }
 
 }  // namespace goc::core

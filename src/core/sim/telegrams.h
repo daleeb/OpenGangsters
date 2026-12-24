@@ -56,6 +56,8 @@ struct TelegramRawEvent {
     std::uint32_t seen_index1 = 0;
     std::uint16_t cell_c = 0xFFFF;       // event anchor (reader GOTO)
     std::uint16_t cell_r = 0xFFFF;
+    // Whose inbox a site report (no reporter) goes to; -1 = the reporter's gang decides.
+    std::int8_t inbox_gang = -1;
 };
 
 // One composed telegram (the retail record: type byte + the body template

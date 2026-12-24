@@ -515,6 +515,7 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
     if (const Section* s15 = find(sections, 15)) {
         Section15 parsed = parse_section15(s15->data, save_dialect, &fixups);
         out.mobiles_ok = parsed.ok;
+        if (parsed.ok) out.extras.mobile_constructor_draws = parsed.constructor_draws;
         for (const MobileRecord& m : parsed.records) {
             // Occupier markers (tag 15) carry the racket state per business —
             // routed to the grid, not the entity store.

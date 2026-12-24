@@ -17,6 +17,7 @@
 #include "game/cell_info.h"
 #include "game/display_modes.h"
 #include "game/menu_catalog.h"
+#include "game/mp/mp_front.h"
 #include "game/page_transitions.h"
 #include "game/settings.h"
 #include "game/ui/hud_style.h"
@@ -139,6 +140,8 @@ MenuScreen::MenuScreen(const AppContext& app, MenuCatalog& catalog,
     state.hoods = std::clamp(settings.get_int("DEFAULT_HOODS", 6), 6, 10);
     state.businesses =
         std::clamp(settings.get_int("DEFAULT_TERRITORY", 1), 1, 10);
+    state.mp_address = settings.get_str("MP_ADDRESS", "");
+    state.mp_session = settings.get_str("MP_SESSION", "");
     state.gametype = std::clamp(settings.get_int("DEFAULT_GAMETYPE", 0), 0, 3);
     state.sg_power =
         std::clamp(settings.get_int("DEFAULT_SGPOWER", 20), 20, 100);
@@ -151,6 +154,7 @@ MenuScreen::MenuScreen(const AppContext& app, MenuCatalog& catalog,
     state.opt_mouse_rev = settings.get_int("SP_MOUSE", 0) != 0;
     // SP_VSYNC is live state now (applied right after the window
     // is constructed — the ctor defaults ON).
+    state.opt_fix_bugs = settings.get_int("SP_FIX_ORIGINAL_BUGS", 0) == 1;
     state.opt_vsync = settings.get_int("SP_VSYNC", 1) != 0;
     // SP_MMX (default 1, 0x729EF0). The badge latches
     // once per process (dword_7A45C8 is written nowhere else).
@@ -187,9 +191,29 @@ MenuScreen::MenuScreen(const AppContext& app, MenuCatalog& catalog,
     (state.gender != 0 ? state.head_f : state.head_m) = state.head_id;
 }
 
+MenuScreen::~MenuScreen() = default;
+
+assets::Rgba gang_swatch(int colour) { return kSwatchCol[std::clamp(colour, 0, 3)]; }
+
 // ---- identity -------------------------------------------------------------
 
+std::size_t MenuScreen::field_max(int field_id) {
+    return field_id == kIdEditMpAddress ? 45 : field_id == kIdEditMpSession || field_id == kIdEditSearch ? 20
+           : field_id == kIdEditCode ? 14 : field_id == kIdEditMpMinutes ? 4
+           : field_id == kIdEditMpChat ? mp::kMaxChatBytes
+           : field_id == kIdEditMpPassword || field_id == kIdEditMpAsk ? 24 : kNameMax;
+}
+
 bool MenuScreen::name_char_allowed(int field_id, unsigned char c) {
+    if (field_id == kIdEditMpAddress)   // 192.168.1.20:31998, [fe80::1]:31998
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.' ||
+               c == ':' || c == '[' || c == ']';
+    if (field_id == kIdEditMpMinutes) return c >= '0' && c <= '9';
+    if (field_id == kIdEditMpChat) return c >= 32 && c < 127;
+    if (field_id == kIdEditMpPassword || field_id == kIdEditMpAsk) return c >= 32;
+    if (field_id == kIdEditCode) return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == ' ';
+    if ((field_id == kIdEditMpSession || field_id == kIdEditSearch) && ((c >= '0' && c <= '9') || c == ' ' || c == '\'' || c == '!' || c == '-'))
+        return true;
     // (0x642230 / the 0x636EF0 allow strings): letters, the
     // Latin-1 block 0xC0-0xFF, and the space on the nickname + surname.
     if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0xC0)
@@ -522,6 +546,7 @@ void MenuScreen::tick(double dt) {
     clock_ += dt;
     state.status_t = std::max(0.0, state.status_t - dt);
     state.caret_t += dt;   // Caret blink clock
+    mp_tick();
     // p18 narration watch (Menu_frameTick 0x63BD00): the nav buttons build only when
     // the narration handle (+0x11E8) is not -1 and has stopped (0x730F80), then the handle is
     // released. With sound off or a missing WAV the handle stays -1 (0x7301E0 writes
@@ -695,7 +720,7 @@ void MenuScreen::layout(const FrameContext& fc) {
                 if (id == kIdLoadGame)
                     enabled = enabled && !catalog_.load_entries.empty();
                 if (id == kIdMultiplayer)
-                    enabled = false;   // dropped-arch subsystem (L rows)
+                    enabled = mp_ != nullptr;
                 if (id == kIdTutorial)
                     enabled = enabled && !catalog_.tut_entries.empty();
                 add(id, 224, 87 + 40 * i, 192, 24, kLabels[i], enabled);
@@ -869,6 +894,7 @@ void MenuScreen::layout(const FrameContext& fc) {
             toggle(kIdTogVsync, 183, ms.opt_vsync, true);
             toggle(kIdTogMmx, 239, ms.opt_mmx, true);
             toggle(kIdTogMouse, 295, ms.opt_mouse_rev, true);
+            toggle(kIdFixOriginalBugs, 351, ms.opt_fix_bugs, true);
             // Retail's front end has NO volume
             // controls - the recode-placed mixer sliders moved to the
             // in-game Game Options view's Volume panel (book tab 707).
@@ -901,6 +927,10 @@ void MenuScreen::layout(const FrameContext& fc) {
                 add(kIdBriefNext, 448, 440, 130, 24, "Next", true);
             }
             break;
+        case MenuPage::Multiplayer: layout_multiplayer(); break;
+        case MenuPage::Lobby: layout_lobby(); break;
+        case MenuPage::Online: layout_online(); break;
+        case MenuPage::MpSaves: layout_saves(); break;
     }
     // The interaction geometry: one ui::Widget per ENABLED item, in item
     // order (the first enabled item under a press takes it — a disabled
@@ -949,7 +979,7 @@ void MenuScreen::to_page_now(MenuPage p) {
     // The page 4 / page 5 builders place the portrait (0x404A70 ->
     // 0x63A7F0: the identity re-read + the head mirror) and the flag pair
     // (0x40144C -> 0x63A950: the DEFAULT_COLOUR re-read).
-    if (p == MenuPage::NewGame || p == MenuPage::ChangeDetails) {
+    if (p == MenuPage::NewGame || p == MenuPage::ChangeDetails || p == MenuPage::Multiplayer) {
         place_portrait();
         refresh_colour();
     }
@@ -983,6 +1013,9 @@ std::optional<MenuPage> MenuScreen::parent_page() const {
         case MenuPage::ShortGame:
         case MenuPage::AdvancedOptions: return MenuPage::GameOptions;
         case MenuPage::Briefing: return MenuPage::Tutorials;
+        case MenuPage::Online:
+        case MenuPage::MpSaves:
+        case MenuPage::Lobby: return MenuPage::Multiplayer;
         default: return MenuPage::Main;
     }
 }
@@ -1018,6 +1051,8 @@ void MenuScreen::cancel_restore() {
         settings.set_int("SP_CD", m.opt_cd ? 1 : 0);
         settings.set_int("SP_MOUSE", m.opt_mouse_rev ? 1 : 0);
         // Cancel unwinds a live vsync flip too.
+        m.opt_fix_bugs = m.bk_fix_bugs;
+        settings.set_int("SP_FIX_ORIGINAL_BUGS", m.opt_fix_bugs ? 1 : 0);
         m.opt_vsync = m.bk_vsync;
         settings.set_int("SP_VSYNC", m.opt_vsync ? 1 : 0);
         if (window_) window_->set_vsync(m.opt_vsync);
@@ -1206,6 +1241,20 @@ void MenuScreen::update(FrameContext& fc, const platform::InputFrame& in) {
             target = &m.last;
             skey = "DEFAULT_SECONDNAME";
         }
+        if (m.focus_id == kIdEditMpAddress) {
+            target = &m.mp_address;
+            skey = "MP_ADDRESS";
+        }
+        if (m.focus_id == kIdEditMpSession) {
+            target = &m.mp_session;
+            skey = "MP_SESSION";
+        }
+        if (m.focus_id == kIdEditSearch) target = &m.mp_filter.search;
+        if (m.focus_id == kIdEditCode) target = &m.mp_code;
+        if (m.focus_id == kIdEditMpMinutes) target = &m.mp_minutes;
+        if (m.focus_id == kIdEditMpChat) target = &m.mp_chat;
+        if (m.focus_id == kIdEditMpPassword) target = &m.mp_password;
+        if (m.focus_id == kIdEditMpAsk) target = &m.mp_ask;
         if (target) {
             // Edits happen AT the caret (insert/backspace), not
             // append/pop at the tail. The index re-clamps first -
@@ -1233,7 +1282,7 @@ void MenuScreen::update(FrameContext& fc, const platform::InputFrame& in) {
                     ti += extra;
                 }
                 if (ch != 0 && name_char_allowed(m.focus_id, ch) &&
-                    target->size() < kNameMax) {
+                    target->size() < field_max(m.focus_id)) {
                     target->insert(static_cast<std::size_t>(cp), 1,
                                    static_cast<char>(ch));
                     ++cp;
@@ -1268,9 +1317,11 @@ void MenuScreen::update(FrameContext& fc, const platform::InputFrame& in) {
             if (changed) {
                 m.caret_t = 0.0;   // solid while typing
                 if (skey) settings.set_str(skey, *target);
+                if (mp_ && m.focus_id == kIdEditCode) mp_->online().forget_code();
             }
             // Enter does nothing in a single-line EDIT (0x644780
             // creates it with no ES_WANTRETURN handling; focus stays).
+            if (mp_) mp_lobby_typing(in);
         }
     }
     // Live slider drag (SB_THUMBTRACK); release commits to the store.
@@ -1302,6 +1353,7 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
     // the list) takes the keyboard focus off an edit; windowless art / decor
     // never reach here, the edits set it below.
     if (!w.edit && !w.decor) m.focus_id = 0;
+    if (activate_mp(w)) return;
     Settings& settings = app_.settings;
     const auto& entries = m.page == MenuPage::Scenarios ? catalog_.scen_entries
                           : m.page == MenuPage::Tutorials
@@ -1317,6 +1369,8 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         });
     } else if (m.page == MenuPage::Main && w.id == kIdNewGame) {
         to_page(MenuPage::NewGame);
+    } else if (m.page == MenuPage::Main && w.id == kIdMultiplayer) {
+        to_page(MenuPage::Multiplayer);
     } else if (m.page == MenuPage::Main && w.id == kIdLoadGame) {
         // No rescan here - 0x6399B0 only reads the arrays the menu entry's scan built.
         to_page(MenuPage::LoadGame);
@@ -1426,6 +1480,7 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         m.bk_sound = m.opt_sound;
         m.bk_cd = m.opt_cd;
         m.bk_mouse = m.opt_mouse_rev;
+        m.bk_fix_bugs = m.opt_fix_bugs;
         m.bk_vsync = m.opt_vsync;
         m.bk_mmx = m.opt_mmx;
         to_page(MenuPage::AdvancedOptions);
@@ -1466,6 +1521,9 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         // the badge stays latched until the next launch.
         m.opt_mmx = !m.opt_mmx;
         settings.set_int("SP_MMX", m.opt_mmx ? 1 : 0);
+    } else if (w.id == kIdFixOriginalBugs) {
+        m.opt_fix_bugs = !m.opt_fix_bugs;
+        settings.set_int("SP_FIX_ORIGINAL_BUGS", m.opt_fix_bugs ? 1 : 0);
     } else if (w.id == kIdTogMouse) {
         m.opt_mouse_rev = !m.opt_mouse_rev;
         settings.set_int("SP_MOUSE", m.opt_mouse_rev ? 1 : 0);
@@ -1490,8 +1548,7 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         // Press on the track: jump the thumb + start a drag.
         slider_apply(w, click_x);
         m.drag_id = w.id;
-    } else if (w.id == kIdEditFirst || w.id == kIdEditNick ||
-               w.id == kIdEditLast) {
+    } else if (w.edit) {
         m.focus_id = w.id;
         // Click-to-position: nearest glyph boundary to the click x
         // (text draws at field x+4).
@@ -1613,6 +1670,8 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         settings.set_int("SP_CD", 1);
         settings.set_int("SP_MOUSE", 0);
         settings.set_int("SP_VSYNC", 1);
+        m.opt_fix_bugs = false;
+        settings.set_int("SP_FIX_ORIGINAL_BUGS", 0);
         audio_.set_sfx_enabled(true);
         if (window_) window_->set_vsync(true);
     } else if (w.id == kIdRestoreDefaults) {
@@ -1734,6 +1793,8 @@ void MenuScreen::draw(FrameContext& fc) {
         bg = &*as.page_adv_bmp;
     if (ms.page == MenuPage::Tutorials && as.page_tut_bmp)
         bg = &*as.page_tut_bmp;
+    if (ms.page == MenuPage::Multiplayer && as.page_mp_bmp) bg = &*as.page_mp_bmp;
+    if ((ms.page == MenuPage::Lobby || ms.page == MenuPage::Online || ms.page == MenuPage::MpSaves) && as.page_short_bmp) bg = &*as.page_short_bmp;
     if (ms.page == MenuPage::Briefing)
         // p18: the slide IS the page (0x6352F0 repal backdrop); a missing
         // slide leaves the cleared background — no page art.
@@ -1971,8 +2032,14 @@ void MenuScreen::draw(FrameContext& fc) {
             tlabel(183, "Enable Vsync (Default=ON)", true);
             tlabel(239, "Enable MMX (Default=ON)", true);
             tlabel(295, "Mouse Reversal", true);
+            tlabel(351, "Fix original bugs (new games)", true);
         }
     }
+
+    if (ms.page == MenuPage::Multiplayer || ms.page == MenuPage::Lobby) draw_mp(mfb);
+    if (ms.page == MenuPage::Online) draw_online(mfb);
+    if (ms.page == MenuPage::MpSaves) draw_saves(mfb);
+    if (mp_asking_) draw_password_box(mfb);
 
     // Hall of Fame pages (builders 0x635960 HoF1 / 0x636080 HoF2).
     if (ms.page == MenuPage::HallOfFame && ui_font) {
@@ -2091,6 +2158,15 @@ void MenuScreen::draw(FrameContext& fc) {
                               : selected ? kGold
                               : hover    ? kWhite
                                          : kGrey;
+            for (const auto& [x, cell] : w.cells) {
+                if (cell.empty()) {
+                    outline_rect(mfb, ps.X(x + 2), b.y + ps.W(2), ps.W(6), ps.W(7), std::max(1, ps.W(1)), tint);
+                    fill_rect(mfb, ps.X(x), b.y + ps.W(6), ps.W(10), ps.W(7), tint);
+                } else if (ui_font) {
+                    ui_font->draw(mfb, ps.X(x), b.y + (b.h - ui_font->line_height(ts)) / 2, cell, tint, ts);
+                }
+            }
+            if (!w.cells.empty()) continue;
             if (ui_font)
                 ui_font->draw_centred(
                     mfb, b.x + b.w / 2,
@@ -2136,6 +2212,7 @@ void MenuScreen::draw(FrameContext& fc) {
                       selected ? Rgba{200, 200, 200, 255} : w.tint);
             outline_rect(mfb, b.x, b.y, b.w, b.h, 1,
                          hover ? kGold : Rgba{10, 10, 10, 255});
+            if (!w.enabled) fill_rect_alpha(mfb, b.x, b.y, b.w, b.h, Rgba{10, 10, 10, 255}, 190);
             continue;
         }
         if (w.scroll_part != 0) {

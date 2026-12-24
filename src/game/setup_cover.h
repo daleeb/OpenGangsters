@@ -180,7 +180,8 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
 // The snapshot plane of a Ground area page's kind (Adjust
 // Protection 0x05, Patrol 0x0E, Ambush 0x17, Go To 0x00, Explore 0x0C; S37:
 // Collect Protection 0x07, page 4's +0xBC; S40: Run Business 0x02, page 3's
-// +0x19C, and Guard Business 0x01, page 8's +0x1AC); nullptr for every other kind.
+// +0x19C, Guard Business 0x01, page 8's +0x1AC, and Extort 0x12, page 15's
+// +0xDC); nullptr for every other kind.
 const SiteMask* ground_page_plane(const SetupSites& s, int kind);
 
 // The plane 0x5B1D70 hands to 0x5AB150 for a target page that reads

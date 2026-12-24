@@ -50,6 +50,9 @@ public:
     std::optional<data::ScenarioManifest> manifest;
     // Data/Tutorial.xtx (the page-11 titles + descriptions).
     std::optional<data::ScenarioManifest> tut_manifest;
+    // Data/ScenarioMultiplayer.xtx, the ten cities of "Multiplayer Scenarios".
+    std::optional<data::ScenarioManifest> mp_manifest;
+    std::vector<std::string> mp_entries;   // their stems, in the file's order, those on disk
     // Page 7 rows: the authored scenarios only (retail page 7 builds from
     // Data\Scenario.txt; the generated-city start
     // is the New Game page's Start Game button, never a list row).

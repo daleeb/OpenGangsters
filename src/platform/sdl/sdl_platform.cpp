@@ -284,6 +284,10 @@ bool Window::pump(InputFrame& in) {
             // Lane MAN1: the manual key (one event per press: a held F9
             // must not queue opens).
             if (e.key.key == SDLK_F9 && !e.key.repeat) in.keys.push_back(Key::F9);
+            if (e.key.key == SDLK_F10 && !e.key.repeat) in.keys.push_back(Key::F10);
+            if (e.key.key == SDLK_F11 && !e.key.repeat) in.keys.push_back(Key::F11);
+            if (e.key.key == SDLK_F12 && !e.key.repeat) in.keys.push_back(Key::F12);
+            if (e.key.key == SDLK_TAB && !e.key.repeat && !(e.key.mod & SDL_KMOD_ALT)) in.keys.push_back(Key::Tab);
         }
         if (e.type == SDL_EVENT_TEXT_INPUT && e.text.text) in.text += e.text.text;
         // Pad hot-plug + button presses.

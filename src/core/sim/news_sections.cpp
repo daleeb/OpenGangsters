@@ -77,9 +77,7 @@ bool World::news_redirect_point(int& fc, int& fr) const {
     if (c->cls == CellClass::BusinessB && (c->master_col != 0xFFFF || c->master_row != 0xFFFF))
         t = grid_->at(c->master_col, c->master_row);
     if (!t || t->type != 2) return true;
-    int human = -1;
-    for (std::size_t g = 0; g < gangs_.size() && g < 4; ++g)
-        if (gangs_[g].human) { human = static_cast<int>(g); break; }
+    const int human = news_viewer();
     if (human >= 0 && t->known_to(human)) return true;
     if (!c->premises || c->premises->tile_col == 0xFFFF) { fc = fr = -1; return true; }
     fc = static_cast<std::int16_t>(c->premises->tile_col);
@@ -164,11 +162,13 @@ std::string World::news_command_display_name(std::size_t g) const {
 // retail (lane gaps1to1 r2); the old "L2 prints empty" note was stale.
 void World::run_weekly_news_deaths() {
     news_death_lines_.clear();
+    for (SeatPaper& p : seat_paper_) p.death.clear();
     const auto& book = telemetry_.wk_death_book;
     const auto& all = entities_.all();
     if (book.empty()) return;
-    news_death_lines_.push_back(
-        "The following people lost their lives in the previous week");
+    news_push(news_death_lines_, &SeatPaper::death, [] {
+        return std::string("The following people lost their lives in the previous week");
+    });
     const auto is_command = [&](std::uint32_t i1) {
         for (std::size_t g = 0; g < 4; ++g)
             if (news_week_bosses_[g] == i1) return true;
@@ -179,6 +179,7 @@ void World::run_weekly_news_deaths() {
         for (const DeathNote& d : book) {
             if (d.index1 == 0 || d.index1 > all.size()) continue;
             if (is_command(d.index1) != pass_commands) continue;
+            news_push(news_death_lines_, &SeatPaper::death, [&]() -> std::string {
             const std::string who = news_person_name(d.index1);
             // The cell of the record (0x43AB60), not the corpse's.
             const int dcol = d.col, drow = d.row;
@@ -199,7 +200,8 @@ void World::run_weekly_news_deaths() {
                 std::snprintf(buf, sizeof(buf), fmt, who.c_str(), l2.c_str(),
                               l1.c_str());
             }
-            news_death_lines_.push_back(buf);
+            return buf;
+            });
         }
 }
 
@@ -335,9 +337,7 @@ std::string World::news_person_type_name(std::uint32_t index1) const {
     const auto& all = entities_.all();
     if (index1 == 0 || index1 > all.size()) return {};
     const Entity& e = all[index1 - 1];
-    int human = -1;
-    for (std::size_t g = 0; g < gangs_.size() && g < 4; ++g)
-        if (gangs_[g].human) { human = static_cast<int>(g); break; }
+    const int human = news_viewer();
     if (news_is_command(index1)) return "Gang leader";
     const bool known = human >= 0 && e.identity_known_to(human);
     switch (e.raw_tag) {
@@ -371,6 +371,10 @@ void World::run_weekly_news_justice() {
     news_justice_lead_.week = week_;
     news_law_lines_.clear();
     news_crime_lines_.clear();
+    for (SeatPaper& p : seat_paper_) {
+        p.law.clear();
+        p.crime.clear();
+    }
     justice_.age_news_tips();
     const auto find_crime = [&](std::uint32_t serial) -> const CrimeEvent* {
         for (const CrimeEvent& c : justice_.crimes())
@@ -383,13 +387,12 @@ void World::run_weekly_news_justice() {
         const CrimeEvent* crime = find_crime(a.crime_serial);
         const std::string who = news_story_name(a.person_index1);
         if (who.empty()) continue;
-        const std::string what = news_crime_text(crime);
-        if (crime && crime->tip_age != 0)
-            news_law_lines_.push_back("Following a tip off concerning " + what +
-                                      ", " + who + " was arrested");
-        else
-            news_law_lines_.push_back(who + " was arrested in connection with " +
-                                      what);
+        news_push(news_law_lines_, &SeatPaper::law, [&] {
+            const std::string what = news_crime_text(crime);
+            return crime && crime->tip_age != 0
+                       ? "Following a tip off concerning " + what + ", " + who + " was arrested"
+                       : who + " was arrested in connection with " + what;
+        });
         if (news_is_command(a.person_index1) && news_justice_lead_.empty() &&
             news_lead_.empty()) {
             news_justice_lead_.headline = "GANGLAND BOSS ARRESTED!";
@@ -417,6 +420,7 @@ void World::run_weekly_news_justice() {
             {"MOBSTER CONVICTED!", " SENT DOWN!"},
             {"MOBSTER CASE COLLAPSES!", " FREED!"}};
         if (cc.verdict < 1 || cc.verdict > 3) continue;
+        news_push(news_law_lines_, &SeatPaper::law, [&] {
         const std::string what = news_crime_text(crime);
         std::string line;
         if (n == 0) {
@@ -428,7 +432,8 @@ void World::run_weekly_news_justice() {
                 line += news_story_name(crime->suspects[i]) + ", ";
             line += kPhrase[cc.verdict] + what + ".";
         }
-        news_law_lines_.push_back(line);
+        return line;
+        });
         if (news_justice_lead_.empty() && news_lead_.empty()) {
             for (const std::uint32_t s1 : crime->suspects)
                 if (news_is_command(s1)) {
@@ -450,22 +455,18 @@ void World::run_weekly_news_justice() {
             const bool dead = c.victim_index1 > 0 &&
                               c.victim_index1 <= all.size() &&
                               !all[c.victim_index1 - 1].alive;
-            const std::string l1 = news_location_l1(c.col, c.row);
-            const std::string l2 = news_context_line(c.col, c.row, 2);
-            const std::string noun = news_person_type_name(c.victim_index1);
-            if (c.order_type == 25) {
-                news_crime_lines_.push_back(
-                    dead ? noun + " dies in explosion " + l2 + ", " + l1
-                         : "Bomb explodes " + news_join(l2, l1));
-            } else if (c.order_type == 28) {
-                news_crime_lines_.push_back(
-                    dead ? noun + " dies in fire " + l2 + ", " + l1
-                         : "Fire blazes " + l2);
-            } else if (dead) {
-                news_crime_lines_.push_back(
-                    l2.empty() ? noun + " killed " + l1
-                               : noun + " killed " + l2 + " " + l1);
-            }
+            if (!dead && c.order_type != 25 && c.order_type != 28) continue;
+            news_push(news_crime_lines_, &SeatPaper::crime, [&]() -> std::string {
+                const std::string l1 = news_location_l1(c.col, c.row);
+                const std::string l2 = news_context_line(c.col, c.row, 2);
+                const std::string noun = news_person_type_name(c.victim_index1);
+                if (c.order_type == 25)
+                    return dead ? noun + " dies in explosion " + l2 + ", " + l1
+                                : "Bomb explodes " + news_join(l2, l1);
+                if (c.order_type == 28)
+                    return dead ? noun + " dies in fire " + l2 + ", " + l1 : "Fire blazes " + l2;
+                return l2.empty() ? noun + " killed " + l1 : noun + " killed " + l2 + " " + l1;
+            });
         }
 }
 

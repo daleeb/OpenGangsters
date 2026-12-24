@@ -78,11 +78,14 @@
 #include "game/sim_commands.h"
 #include "game/smk_player.h"
 #include "game/mixer_keys.h"
+#include "game/mp/lobby_server.h"
+#include "game/mp/mp_front.h"
 #include "game/sound_events.h"
 #include "game/sound_director.h"
 #include "game/soundtrack.h"
 #include "game/spr_font.h"
 #include "game/target_gate.h"
+#include "game/update_check.h"
 #include "game/world_queries.h"
 #include "game/ui/book_layout.h"
 #include "game/ui/book_map.h"
@@ -96,6 +99,7 @@
 #include "game/ui/desk_surround.h"
 #include "game/ui/drag_payload.h"
 #include "game/ui/focus_ring.h"
+#include "game/ui/match_panel.h"
 #include "game/ui/fb_rgba.h"
 #include "game/ui/hud_style.h"
 #include "game/ui/layout_file.h"
@@ -520,8 +524,30 @@ int run(const AppConfig& cfg) {
     ui::MenuScreen menu(app_ctx, catalog, transitions, display, audio, ui_cues,
                         hof, hof_highlight);
     auto& menu_state = menu.state;
+    // multiplayer. Nothing of it runs before the player opens the Multiplayer page.
+    mp::MpFront mp_front({cfg.mp_this_pc,
+                          static_cast<std::uint16_t>(cfg.mp_port ? cfg.mp_port : net::kDefaultPort),
+                          net::kLanPort, [] { return net::make_gns_transport({}, mp::kStunServers); },
+                          [&] { return mp::local_compat(vfs); },
+                          [&cfg]() -> std::unique_ptr<net::Web> {
+                              net::WebServer s;
+                              if (!net::parse_web_server(cfg.mp_lobby.empty() ? mp::kLobbyUrl : cfg.mp_lobby, s)) {
+                                  std::fprintf(stderr, "[online] not a usable server: %s\n", cfg.mp_lobby.c_str());
+                                  return nullptr;
+                              }
+                              return net::make_web(s, update_check::user_agent(update_check::built_in_version()));
+                          },
+                          cfg.mp_lobby.empty() ? mp::kLobbyKey : "test",
+                          std::filesystem::path("saves") / "multiplayer"});
+    menu.attach_multiplayer(mp_front);
+    bool mp_in_play = false;         // the running session is a match
+    ui::ChatBox mp_chat;             // ..17: what a match shows over the book and the street
+    ui::LeaveBox mp_leave_box;
+    ui::MatchStrip mp_strip;
+    ui::PlanningWarnings mp_warnings;
+    ui::SeatNames mp_names;
     // UC1 (OpenGangsters, user-requested): the opt-in update check - the
-    // first-launch question and the title page's new-version note
+    // daily check's question and the title page's new-version note
     // (game/ui/update_notice.h). Off under every QA / dump switch.
     ui::UpdateNotice update_notice(settings, app_assets, cfg);
 
@@ -1759,7 +1785,7 @@ int run(const AppConfig& cfg) {
         // otherwise still hold the keyboard at the next week's book.
         ui::book::clipboard_close(book_screen.context());
         for (const core::GangDef& g : world.gangs())
-            if (g.human && g.hq_col >= 0) {
+            if (&g == local_gang_def(world) && g.hq_col >= 0) {
                 // The HQ cell's diamond centre.
                 float vx = 0.0f, vy = 0.0f;
                 present::IsoView::cell_centre_view(g.hq_col, g.hq_row, vx, vy);
@@ -1825,8 +1851,28 @@ int run(const AppConfig& cfg) {
         book_confirm.buttons = ui::book::kConfirmNoButtons;
         book_confirm.text = "Saving game.";
     };
+    // In a match Begin says "ready"; the week starts when everybody has said so.
+    bool mp_wait_box = false;
+    const auto raise_mp_wait_box = [&] {
+        book_confirm = BookConfirm{};
+        book_confirm.active = true;
+        book_confirm.buttons = 0;
+        book_confirm.text = "Waiting for the other players.";
+        book_confirm.on_yes = [&] {
+            mp_wait_box = false;
+            if (mp::Match* m = mp_front.match()) m->set_week_ready(false);
+        };
+        mp_wait_box = true;
+    };
     auto begin_week_commit = [&]() {
         ui_cues.play(ui::UiCue::Click);
+        if (mp_in_play) {
+            if (mp::Match* m = mp_front.match()) {
+                m->set_week_ready(true);
+                raise_mp_wait_box();
+            }
+            return;
+        }
         // (0x5E4500 case 7): the book fades out (step 10);
         // at black the Begin phases run (the command, 0x738C50's close) and
         // the city's own fade-in (step 7 + 2-frame arm, sim locked) is the
@@ -1987,7 +2033,7 @@ int run(const AppConfig& cfg) {
         {[&] { cmd.set_paused({!world.scheduler().paused()}); },
          [&] {
              for (const core::GangDef& g : world.gangs())
-                 if (g.human && g.hq_col >= 0) {
+                 if (&g == local_gang_def(world) && g.hq_col >= 0) {
                      if (city_plan.active() && world.grid()) {
                          // 0x4EC770 'i': vt+0x74 0x4EBB10 mode 1.
                          city_plan.open(*world.grid(), 96 * g.hq_col + 48,
@@ -2239,7 +2285,7 @@ int run(const AppConfig& cfg) {
         const int bonus =
             world.outcome() == core::Outcome::None
                 ? 0
-                : game::hof_outcome_bonus(static_cast<int>(world.outcome()),
+                : game::hof_outcome_bonus(static_cast<int>(world.outcome_for(world.local_gang())),
                                           world.victory().type);
         game::HofRecord nr;
         game::hof_fill_scored(nr, hm, bonus, command_person_id(world, hg),
@@ -2330,6 +2376,13 @@ int run(const AppConfig& cfg) {
                              ui_cues, week_end, scene_name, auto_present_news,
                              hof_score_write, clip_rebuild_roster};
     write_exit_autosave = [&]() { return session_tick.write_weekly_autosave(cam, zoom); };
+    // Out of the match; the UI's verbs act on this PC's own city again.
+    std::string mp_farewell;         // why, for the page the player lands on
+    const auto mp_leave = [&] {
+        session_tick.set_match(nullptr);
+        mp_front.leave();
+        mp_in_play = false;
+    };
     // ---- ONE session-UI reset ---------------------------------------
     // Every session build replaces the timeline — a menu start (scenario /
     // generated city / native GOCS save), the cold menu Continue, F9 and the
@@ -2431,7 +2484,7 @@ int run(const AppConfig& cfg) {
         cam.set_zoom(zoom);
         cam.set_focus((minx + maxx) * 0.5f, (miny + maxy) * 0.5f);
         for (const core::GangDef& g : world.gangs())
-            if (g.human && g.hq_col >= 0) {
+            if (&g == local_gang_def(world) && g.hq_col >= 0) {
                 // 0x706E30: map position = 96 * HQ cell + signed
                 // offsets +0x2D4 and +0x2D5.
                 float vx = 0.0f, vy = 0.0f;
@@ -2602,6 +2655,7 @@ int run(const AppConfig& cfg) {
     auto enter_menu_at_black = [&] {
         state = AppState::Menu;
         menu_state.page = MenuPage::Main;   // keep name/options
+        if (mp_in_play) mp_leave();         // the match was played to its end
         // A session ended by the retail teardown 0x72C570 (a tutorial's
         // week-1/2 rollover, outcome 1 / sub-code 6; "Start a new City" inside a described
         // session, 0x7045F0) re-enters the menu on the Tutorials (0x639D00) or the
@@ -2634,6 +2688,10 @@ int run(const AppConfig& cfg) {
         reset_session_ui();   // (also clears hof_scored / outcome_reel_played)
         catalog.rescan_load_slots();   // 0x634B20 @0x634D7C: the slot scan (Continue's slot 12 too)
         cmd.set_paused({true});
+        if (!mp_farewell.empty()) {
+            menu_state.status = std::exchange(mp_farewell, {});
+            menu_state.status_t = 10.0;
+        }
         std::printf("[menu] session ended -> menu\n");
     };
     // The Loading / Prison backdrop (0x62F890 chooser; 0x62C4D0 bind,
@@ -2655,6 +2713,7 @@ int run(const AppConfig& cfg) {
             test_handle = -1;
         }
         clip.opt.test = false;
+        if (mp_in_play) mp_leave();   // first: the pause is this PC's own
         cmd.set_paused({true});
         // (0x72C570): the exit fade-out (10 from the
         // quit dialog, 5 from the book's quit), then the backdrop fades up
@@ -2679,12 +2738,27 @@ int run(const AppConfig& cfg) {
         session_ending = true;
         session_end_page = page;
         std::printf("[session] ended -> menu page %d (outcome %d, tutorial %d)\n",
-                    static_cast<int>(page), static_cast<int>(world.outcome()),
+                    static_cast<int>(page), static_cast<int>(world.outcome_for(world.local_gang())),
                     world.tutorial() ? 1 : 0);
         go_to_menu(5);
     };
     // Yes (0x5A8D40: +0x16D0 and a step-10 fade): the session ends.
-    quit_dialog.on_yes = [&] { go_to_menu(10); };
+    // In a match he is asked what leaving shall mean; true = asked.
+    const auto mp_ask_leave = [&] {
+        if (!mp_in_play || !mp_front.match()) return false;
+        if (mp_leave_box.missing()) return true;   // it has an entry for leaving, too
+        mp_leave_box.open(mp_front.match()->host(), world.seat_out(world.local_gang()));
+        return true;
+    };
+    const auto mp_not_here = [&] {
+        if (!mp_in_play) return false;
+        manual_plate = "Not available in a multiplayer game.";
+        manual_plate_t = 4.0;
+        return true;
+    };
+    quit_dialog.on_yes = [&] {
+        if (!mp_ask_leave()) go_to_menu(10);
+    };
     // ---- the Game Options view's services ------------
     // (game/ui/book/saveload_page.h): the slot write carries the street
     // camera's view; LOAD runs the in-session reload and, once
@@ -2695,12 +2769,14 @@ int run(const AppConfig& cfg) {
     // the Test SFX button loops Sound\Test.wav on the SFX line.
     book_screen.saveload.set_hooks(ui::book::SaveLoadHooks{
         [&](const std::string& path) {
+            if (mp_not_here()) return false;
             // No exception out of the Save plate.
             if (!ui::book::ensure_slot_dir(path)) return false;
             core::SaveView sv{cam.x(), cam.y(), zoom, true};
             return core::save_world_state(world, scene_name, path, &sv);
         },
         [&](const std::string& path, bool* rebuilt) {
+            if (mp_not_here()) return false;
             core::SaveView sv;
             return reload_session_from_save(path, sv, rebuilt);
         },
@@ -2745,13 +2821,16 @@ int run(const AppConfig& cfg) {
             test_handle = -1;
         },
         // 106 Quit Game (0x704530, SP): the exit state 4 -> the menu.
-        [&]() { go_to_menu(); },
+        [&]() {
+            if (!mp_ask_leave()) go_to_menu();
+        },
         // 107 Start a new City (0x704570 -> mode 9 -> 0x7045F0): a fresh
         // map on the current settings.
         [&]() {
             // 0x704570 raises the style-9003 plate ("Generating new city. Please
             // wait.....": text, no button) and sets mode 9; the route (0x7045F0, mode 10) runs on
             // the NEXT frame - see new_city_wait below.
+            if (mp_not_here()) return;
             std::printf("[options] new city -> please-wait plate\n");
             book_confirm = BookConfirm{};
             book_confirm.active = true;
@@ -2763,7 +2842,7 @@ int run(const AppConfig& cfg) {
         // session's own city again (the stored start snapshot: the same
         // layout; seeded new:<seed> picks replay the same map).
         [&]() {
-            if (session_restart_pick.empty()) return;
+            if (mp_not_here() || session_restart_pick.empty()) return;
             std::printf("[options] restart city -> %s\n",
                         session_restart_pick.c_str());
             transitions.begin(10,
@@ -2949,6 +3028,185 @@ int run(const AppConfig& cfg) {
     bool shell_minimized = false;
     bool minimized_with_session = false;
     bool alt_f4_fading = false;
+
+    // ---- the multiplayer game's part of a frame ------------------------------------------
+    const auto mp_now = [] {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::steady_clock::now().time_since_epoch())
+                                              .count());
+    };
+    mp_front.set_wait_step([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return mp_now();
+    });
+    std::optional<mp::MatchSetup> mp_setup;   // the city to open
+    int mp_setup_frames = 0;
+    bool mp_planning = false, mp_close_book = false, mp_out_told = false;
+    bool mp_wait_asked = false, mp_was_away = false;
+    // At black, on every PC once all have the same city: the first planning window, on the paper.
+    const auto mp_enter_play = [&] {
+        if (!mp_front.match()) return;        // it ended during the fade; the menu says why
+        state = AppState::Playing;
+        session_ending = false;
+        mp_in_play = true;
+        mp_planning = world.planning();
+        mp_close_book = mp_out_told = mp_wait_box = false;
+        mp_chat.reset();
+        mp_leave_box.close();
+        mp_strip = {};
+        mp_warnings = {};
+        mp_wait_asked = false;
+        if (!world.planning()) {              // back in a running week: the street
+            clip.open = false;
+            std::printf("[mp] back in the match: gang %d\n", world.local_gang());
+            return;
+        }
+        clip.open = true;
+        clip_set_pages(BookLeft::Restore, BookRight::Restore);
+        clip_rebuild_roster();
+        ui::book::team_line_drop(clip);
+        ui::book::pay_clip_drop(clip);
+        clip.map_dirty = true;
+        clip.news = true;
+        clip.news_auto = true;
+        clip.news_week = world.week();
+        clip.news_tab = 0;
+        std::printf("[mp] match started: gang %d\n", world.local_gang());
+    };
+    // The city of the setup, or the host's in its place; every PC's is compared before play.
+    const auto mp_build = [&](mp::MpGame& g, const mp::MatchSetup& s) {
+        std::string why;
+        const bool ok = session.start_match(s, g.seat(), why, g.city_copy());
+        reset_session_ui();                   // may touch the world: before it is compared
+        session_restart_pick.clear();
+        if (ok) {
+            g.city_built(sim_world, cmd, scene_name);
+        } else {
+            cmd.set_paused({true});
+            std::printf("[mp] city failed: %s\n", why.c_str());
+            g.city_failed(why);
+        }
+        last = std::chrono::steady_clock::now();
+        return ok;
+    };
+    int mp_fetch_frames = 0;
+    const auto mp_frame = [&] {
+        using Phase = mp::MpGame::Phase;
+        mp_front.update(mp_now());
+        mp::Match* m = mp_front.match();
+        session_tick.set_match(m);
+        std::string notice = ui::plate_lines(mp_front.take_notice());
+        if (state == AppState::Menu) {
+            if (!notice.empty()) {
+                menu_state.status = notice;
+                menu_state.status_t = 8.0;
+            }
+            mp::MpGame* g = mp_front.game();
+            if (g)
+                if (auto s = g->take_setup()) {
+                    mp_setup = std::move(s);
+                    mp_setup_frames = 0;
+                }
+            if (mp_setup && mp_front.phase() != Phase::building) mp_setup.reset();
+            // Two frames later, so the page has shown that the city is being opened.
+            if (mp_setup && ++mp_setup_frames > 2) {
+                if (mp_build(*g, *mp_setup)) park_camera_at_hq();
+                mp_setup.reset();
+            }
+            if (mp_front.phase() == Phase::playing && !transitions.active()) transitions.begin(10, mp_enter_play);
+            return;
+        }
+        if (!mp_in_play || session_ending) return;
+        // The host's city takes the place of this PC's, two frames after the strip
+        // has said so. The match stands still from its announcement to the host's Go.
+        if (mp::MpGame* g = mp_front.game(); g && g->setup_waiting() && ++mp_fetch_frames > 2) {
+            mp_fetch_frames = 0;
+            if (const auto s = g->take_setup()) (void)mp_build(*g, *s);
+            m = mp_front.match();
+            session_tick.set_match(m);
+        }
+        if (mp_front.phase() != Phase::playing) {
+            mp_was_away = true;
+        } else if (mp_was_away) {
+            mp_was_away = false;
+            mp_enter_play();
+        }
+        const auto plate = [&](const std::string& t, double seconds) {
+            manual_plate = ui::plate_lines(t);
+            manual_plate_t = seconds;
+        };
+        if (!m || !m->stopped().empty()) {
+            if (world.outcome() != core::Outcome::None) return;   // over anyway
+            mp_farewell = m ? ui::plate_lines(m->stopped()) : notice.empty() ? "The multiplayer game has ended." : notice;
+            std::printf("[mp] ended: %s\n", mp_farewell.c_str());
+            mp_leave();
+            end_session_to_menu(MenuPage::Multiplayer);
+            return;
+        }
+        if (!notice.empty()) plate(notice, 6.0);
+        for (const mp::Match::Result& r : m->take_results())
+            if (!r.result.ok) ui_cues.play(ui::UiCue::Invalid);
+        const auto& seats = mp_front.game()->lobby().seats;
+        for (std::size_t s = 0; s < seats.size() && s < mp_names.size(); ++s) mp_names[s] = seats[s].name;
+        const auto names = [&](std::uint8_t mask) { return ui::seat_names(mp_names, mask); };
+        for (const mp::ChatLine& l : mp_front.game()->take_chat()) {
+            mp_chat.add(l, mp_names, m->seat());
+            if (l.from != m->seat()) ui_cues.play(ui::UiCue::Message);
+        }
+        mp_strip = ui::missing_strip(*mp_front.game(), mp_names);
+        if (mp_strip.lines.empty()) mp_strip = ui::match_strip(*m, world, mp_names);
+        if (!mp_front.game()->may_go_on()) {
+            mp_wait_asked = false;
+            if (mp_leave_box.missing()) mp_leave_box.close();   // he is back, or another has his own two minutes
+        } else if (!mp_wait_asked) {
+            mp_wait_asked = true;
+            mp_leave_box.open_missing(names(mp_front.game()->missing().lost));
+        }
+        const auto left = m->planning_left();
+        if (const std::string warn = mp_warnings.update(world.week(), left.has_value() && !m->planning_held(), left.value_or(0));
+            !warn.empty()) {
+            plate(warn, 4.0);
+            ui_cues.play(ui::UiCue::Message);
+        }
+        if (m->waiting_for() != 0 && mp_front.phase() == Phase::playing && !mp_front.game()->missing().lost &&
+            !mp_front.game()->missing().copying)
+            plate(m->host() ? "Waiting for " + names(m->waiting_for()) + "." : "Waiting for the host.", 0.3);
+        if (!mp_out_told && world.seat_out(world.local_gang())) {
+            mp_out_told = true;
+            plate("Your gang is beaten.\nYou can watch the others play, or quit.", 12.0);
+        }
+        // The week begins for everybody at once, whatever this player was looking at.
+        if (mp_planning && !world.planning()) mp_close_book = true;
+        mp_planning = world.planning();
+        // Everybody gave up while planning: the ending is shown over the street.
+        if (clip.open && world.outcome() != core::Outcome::None) mp_close_book = true;
+        if (mp_close_book && !transitions.active()) {
+            mp_close_book = mp_wait_box = false;
+            week_end.active = false;
+            week_end.ok = false;
+            clock.shown = true;
+            if (clip.open)
+                transitions.begin(10, FadeSite{true, false, false}, [&] {
+                    book_confirm = BookConfirm{};
+                    ui::book::drop_job_card(clip);
+                    close_clipboard_home();
+                });
+        }
+        if (mp_wait_box && !book_confirm.active) mp_wait_box = false;
+        if (mp_wait_box) {
+            const auto slow = static_cast<std::uint8_t>(m->still_planning() & ~(1u << m->seat()));
+            book_confirm.text = slow == 0 ? "The week is about to begin."
+                                          : "Waiting for " + names(slow) + ".\nPress OK to go on planning.";
+        }
+    };
+
+    const auto draw_mp_panels = [&] {
+        if (!mp_in_play || session_ending || !ui_font) return;
+        ui::draw_match_strip(fb, *ui_font, mp_strip);
+        mp_chat.draw(fb, *ui_font, mp_names);
+        mp_leave_box.draw(fb, *ui_font);
+    };
+
     while (running) {
         platform::InputFrame in;
         running = window.pump(in);   // pump() stamps the stall watchdog
@@ -2983,6 +3241,20 @@ int run(const AppConfig& cfg) {
             minimized_with_session = false;
         }
         if (shell_minimized) {
+            // The others play on, so a match does too, without a picture.
+            if (mp_front.phase() != mp::MpGame::Phase::idle) {
+                const auto t = std::chrono::steady_clock::now();
+                const double d = std::chrono::duration<double>(t - last).count();
+                last = t;
+                mp_frame();
+                if (state == AppState::Playing) {
+                    session_tick.rollover(session_tick.step(d, perf_sim, true));
+                    session_tick.sound_feed(cam, fb, d);
+                    session_tick.telegram_feed();
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
             // No sim tick, no compose, no present while minimized.
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             continue;
@@ -3024,6 +3296,21 @@ int run(const AppConfig& cfg) {
         // black frame can stick. Menu and game share this one site.
         if (in.fullscreen_toggle) apply_window_mode(!win_mode_fs);
 
+        // In a match the chat has F9..F12 and Tab, and all typing while a line is written.
+        if (mp_in_play && state == AppState::Playing && mp_front.match()) {
+            mp::Match& m = *mp_front.match();
+            const ui::LeaveBox::Choice c = mp_leave_box.input(in, fb.w, fb.h);
+            if (c == ui::LeaveBox::Choice::leave) go_to_menu(10);
+            else if (c == ui::LeaveBox::Choice::give_up) m.surrender();
+            else if (c == ui::LeaveBox::Choice::go_on) mp_front.game()->go_on();
+            else if (c == ui::LeaveBox::Choice::wait) mp_front.game()->wait_longer();
+            if (mp_in_play) {
+                const std::string line =
+                    mp_chat.input(in, static_cast<std::uint8_t>(m.week_status().playing & ~(1u << m.seat())));
+                if (!line.empty())
+                    mp_front.game()->say(mp_chat.to() < 0 ? mp::kChatAll : static_cast<std::uint8_t>(mp_chat.to()), line);
+            }
+        }
         // Lane MAN1: F9 opens the player's own Manual.pdf (game/manual.h).
         // Window chrome like Alt+Enter: every state (menu pages,
         // briefings, street, book, through fades and dialogs), but never while
@@ -3232,6 +3519,8 @@ int run(const AppConfig& cfg) {
         // `wait N` always means the same sim tick. [perf] keeps wall_dt.
         const double dt = cfg.fixed_dt > 0.0 ? cfg.fixed_dt : wall_dt;
         manual_plate_t = std::max(0.0, manual_plate_t - dt);   // lane MAN1
+        mp_chat.tick(dt);
+        mp_frame();   // Before the menu and the simulation
 
         // The ONE present + capture tail — fade apply, present,
         // --shot-after, the QA-script shot (+ the script-done exit) — shared
@@ -3566,7 +3855,8 @@ int run(const AppConfig& cfg) {
             // State 4 on the quit chord saves first (0x5E4500 f.106-f.124: the quit latch
             // takes the 0x704420 / 0x7041E0 arm), then leaves; a failed save keeps the screen.
             if (book_screen.quit_chord(act)) {
-                if (world.planning()) request_book_exit(BookExit::Quit);
+                if (mp_ask_leave()) {
+                } else if (world.planning()) request_book_exit(BookExit::Quit);
                 else go_to_menu();
             }
             // Cancel (Esc) closes the TOP of the explicit modal
@@ -3992,6 +4282,7 @@ int run(const AppConfig& cfg) {
                 // Lane MAN1: the F9 manual's failure plate over the book.
                 if (manual_plate_t > 0.0 && ui_font)
                     ui::draw_status_plate(fb, *ui_font, manual_plate);
+                draw_mp_panels();
                 // The book presents early + continues: the shared tail's
                 // present/capture runs here (the book flavour — no [perf]
                 // frame accounting, no play_seconds / --shot-after).
@@ -4066,11 +4357,11 @@ int run(const AppConfig& cfg) {
                 }
             }
             if (world.outcome() == core::Outcome::Aborted) {
-                cmd.set_paused({true});
+                if (!mp_in_play) cmd.set_paused({true});
                 end_session_to_menu(world.tutorial() ? MenuPage::Tutorials
                                                      : MenuPage::Scenarios);
             } else if (world.outcome() != core::Outcome::None) {
-                cmd.set_paused({true});
+                if (!mp_in_play) cmd.set_paused({true});   // a match stands still by itself
                 if (!session_ending) {
                     // Retail ends the session at the outcome: 0x72D4E0 stops all
                     // sound, 0x72C570 fades at step 5 (L97), tears the session down and plays the
@@ -4079,7 +4370,7 @@ int run(const AppConfig& cfg) {
                     snd.stop_all();
                     // observability: prove the game-over block ran.
                     std::printf("[outcome] outcome %d at week %u - running HoF pass\n",
-                                static_cast<int>(world.outcome()), world.week());
+                                static_cast<int>(world.outcome_for(world.local_gang())), world.week());
                     // The final scorer pass - same weekly writer, now with the outcome
                     // latched it folds the humBonus / type-0-loss modifier in; the career-stamp
                     // dedupe replaces the running row with the final one.
@@ -4087,7 +4378,7 @@ int run(const AppConfig& cfg) {
                         hof_scored = true;
                         hof_score_write();
                     }
-                    const core::Outcome oc = world.outcome();
+                    const core::Outcome oc = world.outcome_for(world.local_gang());   // His own result
                     // (0x72C570 then): no exit fade before the teardown -
                     // the backdrop fades up from black (step 7, 0x5CFD20 L29), then the step-5
                     // fade-out, then the reel.
@@ -4121,6 +4412,7 @@ int run(const AppConfig& cfg) {
         // draws its own status plate).
         if (state == AppState::Playing && manual_plate_t > 0.0 && ui_font)
             ui::draw_status_plate(fb, *ui_font, manual_plate);
+        if (state == AppState::Playing) draw_mp_panels();
         present_and_capture(false);
         ++frames;
         // Frame telemetry: fps + where the time goes (sim vs city draw).

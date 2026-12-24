@@ -388,7 +388,10 @@ void FireSystem::street_molotov(const FireContext& ctx, const Projectile& p,
         for (std::size_t i = 0; i < all.size(); ++i) {
             Entity& e = all[i];
             if (e.kind != EntityKind::Person || e.raw_tag < 0x10) continue;
-            if (e.fine_col != p.col || e.fine_row != p.row) continue;
+            // OB-2: keep the impact point fixed while moving the lookup cell.
+            const bool neighbours = ctx.grid && ctx.grid->fix_original_bugs();
+            if (e.fine_col != p.col + (neighbours ? pass % 3 - 1 : 0) ||
+                e.fine_row != p.row + (neighbours ? pass / 3 - 1 : 0)) continue;
             if (e.aboard || e.custody) continue;
             const int dx = 96 * static_cast<int>(e.fine_col) + e.sub_x - px;
             const int dy = 96 * static_cast<int>(e.fine_row) + e.sub_y - py;
@@ -413,7 +416,10 @@ void FireSystem::street_bomb(const FireContext& ctx, const Projectile& p,
         for (std::size_t i = 0; i < all.size(); ++i) {
             Entity& e = all[i];
             if (e.kind != EntityKind::Person || e.raw_tag < 0x10) continue;
-            if (e.fine_col != p.col || e.fine_row != p.row) continue;
+            // OB-2: keep the impact point fixed while moving the lookup cell.
+            const bool neighbours = ctx.grid && ctx.grid->fix_original_bugs();
+            if (e.fine_col != p.col + (neighbours ? pass % 3 - 1 : 0) ||
+                e.fine_row != p.row + (neighbours ? pass / 3 - 1 : 0)) continue;
             if (!e.on_map() && !e.burning) continue;
             const int dx = 96 * static_cast<int>(e.fine_col) + e.sub_x - px;
             const int dy = 96 * static_cast<int>(e.fine_row) + e.sub_y - py;
@@ -1692,8 +1698,9 @@ void FireSystem::convert_to_ruins(const FireContext& ctx, Cell& master) {
         // owner keeps the binding (runner_gang survives), so his bit stays
         // — and everyone else's knowledge of the LOT survives the collapse
         // (the 0x527CE0 rebuild-copy semantics: known_mask is not reset).
-        if (c.racket_gang >= 0) conceal_cell_from_gang(c, c.racket_gang);
-        if (c.premises && c.premises->owner_gang >= 0 &&
+        if (!grid.fix_original_bugs() && c.racket_gang >= 0)
+            conceal_cell_from_gang(c, c.racket_gang);
+        if (!grid.fix_original_bugs() && c.premises && c.premises->owner_gang >= 0 &&
             c.premises->owner_gang != land_owner)
             conceal_cell_from_gang(c, c.premises->owner_gang);
         c.type = 1;

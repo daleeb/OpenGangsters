@@ -337,3 +337,44 @@ GOC_TEST(resave14_new_city_keeps_the_original_generator_across_two_reloads) {
     std::error_code ec;
     fs::remove(current, ec);
 }
+
+GOC_TEST(fixes_session_rebuild_preserves_rules_and_stream) {
+    ResaveRig r("fixes_rebuild");
+    if (!r.ok) { std::printf("  (no install - skip)\n"); return; }
+    const auto file = goctest::temp_fixture("fixes_roundtrip");
+    auto& w = r.world;
+    for (const char* scene : {"Scene1", "new:20260712"}) {
+        for (bool enabled : {true, false}) {
+            r.settings->set_int("SP_FIX_ORIGINAL_BUGS", enabled ? 1 : 0);
+            const auto started = r.session->start_pick(scene, 1, 1, "A. Vaccaro");
+            EXPECT(started.started);
+            if (!started.started) return;
+            EXPECT_EQ(w.fix_original_bugs(), enabled);
+            if (w.planning()) w.begin_working_week();
+            w.scheduler().set_speed_level(4);
+            w.advance(0.25);
+            const auto count = w.entities().size();
+            EXPECT(goc::core::save_world_state(w, r.session->scene_name, file));
+            const auto state = w.debug_rng_state();
+            w.debug_burn_rng(8);
+            const auto next = w.debug_rng_state();
+            r.settings->set_int("SP_FIX_ORIGINAL_BUGS", enabled ? 0 : 1);
+            const auto loaded = r.session->start_save(file, 2, 2, "Other");
+            EXPECT(loaded.started);
+            if (!loaded.started) return;
+            EXPECT_EQ(w.fix_original_bugs(), enabled);
+            EXPECT_EQ(w.orders().fix_original_bugs(), enabled);
+            EXPECT_EQ(w.grid()->fix_original_bugs(), enabled);
+            EXPECT_EQ(w.entities().size(), count);
+            EXPECT_EQ(w.debug_rng_state(), state);
+            w.debug_burn_rng(8);
+            EXPECT_EQ(w.debug_rng_state(), next);
+            goc::core::SaveView sv{};
+            EXPECT(r.session->reload_from_save(file, sv));
+            EXPECT_EQ(w.debug_rng_state(), state);
+            EXPECT_EQ(w.fix_original_bugs(), enabled);
+        }
+    }
+    std::error_code ec;
+    fs::remove(file, ec);
+}

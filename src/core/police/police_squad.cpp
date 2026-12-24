@@ -33,6 +33,9 @@ void strand_payroll_nodes(EntityStore& ents, std::uint32_t index1, const Entity&
     if (!named) return;
     Entity clone = old;
     clone.detached = true;
+    // A runtime record: the save must make it again before it reads the records by position. Under the
+    // constable's own mark every save written after this was refused at the entity count.
+    if (clone.source_section < 0xFE) clone.source_section = 0xFE;
     clone.squad_index1 = 0;
     clone.payroll.clear();
     clone.id = 0xFFC00000u + static_cast<std::uint32_t>(ents.id_size());

@@ -31,7 +31,7 @@ jobs:
             libpipewire-0.3-dev libdbus-1-dev libudev-dev libdrm-dev libgbm-dev libdecor-0-dev
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGOC_MULTIPLAYER=OFF
 
       - name: Build
         run: cmake --build build

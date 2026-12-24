@@ -705,7 +705,7 @@ void snitch_text(BookState& st, const core::World& w, const AppAssets& a) {
             if (!st.dip_toggle[k]) continue;
             if (k < 4) gid[k] = w.gang_of_colour_row(static_cast<int>(k));
             if (gid[k] < 0) continue;
-            cnt[k] = w.snitch_count(spy, static_cast<std::size_t>(gid[k]));
+            cnt[k] = w.snitch_count(spy, static_cast<std::size_t>(gid[k]), static_cast<int>(human));
             price += w.snitch_price(spy, static_cast<std::size_t>(gid[k]), human);
         }
         src = "I know ";   // L121

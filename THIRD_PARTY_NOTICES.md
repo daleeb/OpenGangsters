@@ -10,6 +10,21 @@ downloaded at configure time from https://github.com/libsdl-org/SDL.
 Licence: zlib. Copyright (C) 1997-2026 Sam Lantinga. The full text is in `licenses/SDL3-LICENSE.txt` in the
 install folder and in the SDL source.
 
+## GameNetworkingSockets (version 1.6.1)
+
+The connections of a multiplayer match, in the Windows version. Its source is downloaded at configure time from
+https://github.com/ValveSoftware/GameNetworkingSockets and linked statically into `OpenGangsters.exe`.
+
+Licence: BSD 3-Clause. Copyright (c) 2018, Valve Corporation. The full text is in
+`licenses/GameNetworkingSockets-LICENSE.txt` in the install folder and in `third_party/gamenetworkingsockets/LICENSE`.
+
+## Protocol Buffers (version 3.21.12)
+
+Used by GameNetworkingSockets, downloaded and linked the same way.
+
+Licence: BSD 3-Clause. Copyright 2008 Google Inc. The full text is in `licenses/protobuf-LICENSE.txt` in the install
+folder and in `third_party/protobuf/LICENSE`.
+
 ## libsmacker
 
 The Smacker (.smk) video decoder, used for the original game's cutscenes. It is vendored in `third_party/libsmacker`

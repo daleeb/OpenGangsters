@@ -128,6 +128,7 @@ struct L58Trip {
     int hg = -1;
     std::uint32_t t1 = 0;
     std::size_t car = SIZE_MAX;
+    std::uint16_t dest_col = 0, dest_row = 0;
     bool ok = false;
 };
 
@@ -149,6 +150,12 @@ bool l58_trip_setup(L58Trip& t) {
     const auto cars = t.w.car_list(g, t.t1);
     if (cars.empty()) return false;
     t.car = cars.front();
+    // Giving the sedan adds it to the team list. Travel reads the
+    // driver's assignment, made separately at handout (0x49C530).
+    goc::core::TeamSchedule ts;
+    ts.gang = t.hg;
+    ts.head1 = t.t1;
+    t.w.deal_team_cars(ts);
     const goc::core::CityGrid* grid = t.w.grid();
     const int gw = static_cast<int>(grid->fine_width());
     const int gh = static_cast<int>(grid->fine_height());
@@ -157,6 +164,8 @@ bool l58_trip_setup(L58Trip& t) {
     const auto dr = static_cast<std::uint16_t>(hr > gh / 2 ? 8 : gh - 9);
     auto& ents = t.w.entities_mutable();
     if (!t.w.driving().maybe_start_journey(ents, t.t1 - 1, dc, dr, t.w.movement())) return false;
+    t.dest_col = dc;
+    t.dest_row = dr;
     t.ok = true;
     return true;
 }
@@ -207,7 +216,9 @@ GOC_TEST(w51l58_sold_car_keeps_its_pos_in_limbo) {
 // a car on no list.) the weekly reset then ends the frozen trip and sets him at the HQ.
 GOC_TEST(w51l58_team_in_a_sold_car_stays_aboard_until_the_reset) {
     auto t = std::make_unique<L58Trip>();
-    if (!l58_trip_setup(*t)) { std::printf("  (skipped: no install / no trip)\n"); return; }
+    if (!l58_fixture().ok) { std::printf("  (skipped: no install)\n"); return; }
+    EXPECT(l58_trip_setup(*t));
+    if (!t->ok) return;
     World& w = t->w;
     const auto g = static_cast<std::size_t>(t->hg);
     EXPECT(l58_run_until_aboard(*t, 6000));
@@ -242,11 +253,13 @@ GOC_TEST(w51l58_team_in_a_sold_car_stays_aboard_until_the_reset) {
     EXPECT(w.driving().journeys_reset >= 1);   // the frozen trip ended at the reset
 }
 
-// The weekly reset deletes the car goal in the Drive phase and touches the car: it
+// The weekly reset deletes the car goal in the Drive phase and leaves the car alone. It
 // drives on alone and parks (0x6121F0 case 2). The man is set at the HQ, not aboard.
 GOC_TEST(w51l58_reset_sets_the_rider_at_the_hq_and_the_car_drives_on) {
     auto t = std::make_unique<L58Trip>();
-    if (!l58_trip_setup(*t)) { std::printf("  (skipped: no install / no trip)\n"); return; }
+    if (!l58_fixture().ok) { std::printf("  (skipped: no install)\n"); return; }
+    EXPECT(l58_trip_setup(*t));
+    if (!t->ok) return;
     World& w = t->w;
     const auto g = static_cast<std::size_t>(t->hg);
     EXPECT(l58_run_until_aboard(*t, 6000));
@@ -261,18 +274,22 @@ GOC_TEST(w51l58_reset_sets_the_rider_at_the_hq_and_the_car_drives_on) {
     EXPECT_EQ(r.vehicle_index1, 0u);
     EXPECT_EQ(static_cast<int>(r.fine_col), w.gangs()[g].hq_col);
     EXPECT_EQ(static_cast<int>(r.fine_row), w.gangs()[g].hq_row);
-    // The trip was still running at the rollover: it is riderless now (or just finished).
-    const bool still = w.driving().active_journeys() > 0;
     const Entity c_at_reset = w.entities().all()[t->car];
     EXPECT(c_at_reset.kind == EntityKind::Vehicle);
-    EXPECT_EQ(c_at_reset.driver_index1, 0u);   // retail has no driver for it
-    guard = 0;
-    while (w.driving().active_journeys() > 0 && ++guard < 20000) l58_tick(w);
-    EXPECT_EQ(w.driving().active_journeys(), static_cast<std::size_t>(0));
-    std::printf("  riderless at the rollover: %d, completed %d -> %d, driverless moves %lld\n",
-                still ? 1 : 0, completed0, w.driving().journeys_completed,
-                w.driving().driverless_moves);
-    if (still) EXPECT(w.driving().journeys_completed > completed0);
+    EXPECT_EQ(c_at_reset.driver_index1, 0u);
+    // Follow this car's code 6, the same signal used by DrivingSystem::car_called.
+    // Other gangs may start trips while the riderless sedan is driving.
+    // Allow a full journey before another weekly HQ parking pass.
+    w.set_ticks_per_week(30000);
+    bool parked = false;
+    for (guard = 0; guard < 20000 && !parked; ++guard) {
+        l58_tick(w);
+        const auto& calls = w.traffic().rider_calls();
+        parked = std::find(calls.begin(), calls.end(), t->car) != calls.end();
+    }
+    EXPECT(parked);
+    EXPECT(w.driving().journeys_completed > completed0);
+    EXPECT_EQ(w.entities().all()[t->car].driver_index1, 0u);
     EXPECT_EQ(w.driving().driverless_moves, 0LL);
 }
 
@@ -280,26 +297,34 @@ GOC_TEST(w51l58_reset_sets_the_rider_at_the_hq_and_the_car_drives_on) {
 // car stays where it is and free, and he is at the HQ, not walking back.
 GOC_TEST(w51l58_reset_drops_a_fetch_and_leaves_the_car) {
     auto t = std::make_unique<L58Trip>();
-    if (!l58_trip_setup(*t)) { std::printf("  (skipped: no install / no trip)\n"); return; }
+    if (!l58_fixture().ok) { std::printf("  (skipped: no install)\n"); return; }
+    EXPECT(l58_trip_setup(*t));
+    if (!t->ok) return;
     World& w = t->w;
     const auto g = static_cast<std::size_t>(t->hg);
-    // He is on the fetch leg right now (no tick has run). Move the car far from him so the
-    // walk outlasts the 400-tick week.
+    // End this week before the walk to the sedan can finish.
+    EXPECT(w.driving().fetching(t->t1 - 1));
+    w.set_ticks_per_week(1);
     const Entity car0 = w.entities().all()[t->car];
+    // The person reset must leave the car in place. The subsequent gang-wide
+    // HQ garage pass is allowed to choose a different parking space.
+    EXPECT(w.driving().reset_trip(w.entities_mutable(), t->t1 - 1, w.movement()));
+    EXPECT_EQ(w.entities().all()[t->car].fine_col, car0.fine_col);
+    EXPECT_EQ(w.entities().all()[t->car].fine_row, car0.fine_row);
+    EXPECT_EQ(w.entities().all()[t->car].driver_index1, 0u);
+    // Repeat through the full weekly reset as well.
+    EXPECT(w.driving().maybe_start_journey(w.entities_mutable(), t->t1 - 1,
+                                           t->dest_col, t->dest_row, w.movement()));
+    EXPECT(w.driving().fetching(t->t1 - 1));
     const std::uint32_t week0 = w.week();
-    int guard = 0;
-    while (w.week() == week0 && ++guard < 20000) {
-        l58_tick(w);
-        if (w.entities().all()[t->t1 - 1].aboard) break;   // the fetch was short: not this pin
-    }
-    if (w.week() == week0) { std::printf("  (the fetch ended before the rollover)\n"); return; }
+    l58_tick(w);
+    EXPECT(w.week() != week0);
+    EXPECT(!w.driving().riding(t->t1 - 1));
     const Entity& r = w.entities().all()[t->t1 - 1];
     EXPECT(!r.aboard);
     EXPECT_EQ(static_cast<int>(r.fine_col), w.gangs()[g].hq_col);
     EXPECT_EQ(static_cast<int>(r.fine_row), w.gangs()[g].hq_row);
     EXPECT_EQ(w.entities().all()[t->car].driver_index1, 0u);
-    EXPECT_EQ(static_cast<int>(w.entities().all()[t->car].fine_col),
-              static_cast<int>(car0.fine_col));
 }
 
 // An eliminated gang's cars on its lists leave the world (0x6E01B0: unlinked,

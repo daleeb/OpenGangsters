@@ -461,6 +461,15 @@ void OrderSystem::bout_react_5de580(std::size_t i, MovementSystem& movement, IRn
     bouts_.insert(it, r);
 }
 
+// 0x5D2740 case 1 also runs for an ordinary meeting Stop.
+void OrderSystem::meeting_idle_step(Entity& e, MovementSystem& movement, IRng& rng) {
+    const BoutTables t = bout_tables(movement);
+    if (e.frame == 0) bout_idle_pick(e, rng, t);
+    const int frame = e.frame + tick_scale_;
+    e.frame = frame < bout_anim_frames(t, e.anim_id, e.facing) ?
+        static_cast<std::uint8_t>(frame) : 0;
+}
+
 // a: the Stop goal's update, 0x5D2740 case 1 (05D/005D2740.txt, @0x5D2990-
 // @0x5D2A92), in its order: at frame 0 (+0x0F), mode 0 with count <= 0 -> the end 0x5E0670
 // (0x4023C9) and nothing more this update; at frame 0 otherwise 0x5E0560 (0x405998, the idle pick:

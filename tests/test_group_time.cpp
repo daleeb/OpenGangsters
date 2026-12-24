@@ -76,6 +76,41 @@ GOC_TEST(regrade41_collect_area_tour) {
     EXPECT_EQ(order_time_cost(c, 100, 80, true, env), 3 * 400 + 120 * 2 + 120 * 3);
 }
 
+GOC_TEST(extort_time_counts_each_selected_shop_once_and_keeps_its_doors) {
+    std::vector<Cell> cells(4);
+    for (int i = 0; i < 4; ++i) {
+        Cell& c = cells[static_cast<std::size_t>(i)];
+        c.fine_col = static_cast<std::uint16_t>(i == 3 ? 6 : i + 1);
+        c.fine_row = 1;
+        c.type = 3;
+        if (i == 1 || i == 2) {
+            c.master_col = 1;
+            c.master_row = 1;
+        }
+    }
+    const CityGrid grid = CityGrid::from_generated(2, 1, std::move(cells), {}, {});
+    OrderTimeEnv env;
+    env.grid = &grid;
+    Order o = make(OrderKind::ExtortBusiness, 1, 1);
+    o.area.resize(200, 160);
+    for (int x : {1, 2, 3, 6}) o.area.set(x, 1);
+    // No crime table here. The original AI price is still per cell.
+    EXPECT_EQ(order_time_cost(o, 0, 0, false, env), 4 * 260 + 2 * 200 + 240);
+    env.extort_by_business = true;
+    EXPECT_EQ(order_time_cost(o, 0, 0, false, env), 2 * 260 + 2 * 200 + 240);
+    EXPECT_EQ(order_time_cost(o, 0, 0, true, env), 2 * 260 + 2 * 200 + 120);
+    EXPECT_EQ(o.area.count(), 4);
+    o.area.clear_bit(1, 1);   // two parts selected without their master
+    EXPECT_EQ(order_time_cost(o, 0, 0, false, env), 2 * 260 + 2 * 200 + 240);
+    o.kind = OrderKind::Recruit;
+    EXPECT_EQ(order_time_cost(o, 0, 0, false, env), 3 * 240 + 2 * 200 + 240);
+    o.kind = OrderKind::IntimidatePerson;
+    EXPECT_EQ(order_time_cost(o, 0, 0, false, env), 3 * 240 + 2 * 200 + 240);
+    o.kind = OrderKind::ExtortBusiness;
+    o.area = {};
+    EXPECT_EQ(order_time_cost(o, 0, 0, false, env), 260 + 200);
+}
+
 // 0x4917D0 pass 1: crew 0 -> -2, money kinds vs cash -> -7 (other teams'
 // money counts), guns on a human Kill/Ambush -> -12, a second Bomb past the
 // team's one bomb -> -6, a far GoTo -> -1.

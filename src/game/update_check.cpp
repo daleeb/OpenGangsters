@@ -287,7 +287,7 @@ bool UpdateChecker::maybe_start() { return start(true); }
 bool UpdateChecker::start_now() { return start(false); }
 
 bool UpdateChecker::start(bool gated) {
-    if (consent() != UpdateConsent::Yes || pending_ || !deps_.now ||
+    if ((gated && consent() != UpdateConsent::Yes) || pending_ || !deps_.now ||
         !deps_.run_async)
         return false;
     const std::int64_t now = deps_.now();
@@ -337,7 +337,7 @@ void UpdateChecker::poll() {
 }
 
 std::optional<UpdateChecker::Notice> UpdateChecker::notice() const {
-    if (consent() != UpdateConsent::Yes) return std::nullopt;
+    if (consent() != UpdateConsent::Yes && outcome_ != Outcome::Newer) return std::nullopt;
     const std::string tag = settings_.get_str(update_check::kKeyTag, "");
     if (!update_check::is_newer(tag, version_)) return std::nullopt;
     Notice n;

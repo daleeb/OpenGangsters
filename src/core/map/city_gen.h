@@ -170,6 +170,7 @@ struct CityGenParams {
     // its city.
     bool generator_pre_v277 = false;
     bool generator_pre_v288 = false;   // pre-ext front runner and newspaper generation
+    bool fix_original_bugs = false;
     bool generator_pre_v301 = false;   // separate design and appearance streams
     bool generator_pre_v299 = false;   // isolated crew draws before the H replay boundary
     bool generator_pre_v294 = false;   // pre-R4 runner after the rosters on

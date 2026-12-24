@@ -2329,6 +2329,7 @@ void JusticeSystem::court_case_sync(EntityStore& entities,
                                 // Sentence/10 picks prison vs chair (outcome flavor only —
                                 // 04 §11.1).
                                 out.human_boss_convicted = true;
+                                if (g < 4) out.human_bosses_convicted |= static_cast<std::uint8_t>(1u << g);
                                 int weeks = rowdef.sentence / 10;
                                 if (weeks < 1) weeks = 1;
                                 if (weeks > 52) weeks = 52;

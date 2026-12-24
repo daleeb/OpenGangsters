@@ -14,6 +14,10 @@ class SprFont;
 
 namespace goc::game::ui {
 
+// The plate shows 52 characters to a line. A longer text without a line break of its own gets one,
+// at a word (the multiplayer messages, which carry players' names).
+std::string plate_lines(std::string text);
+
 void draw_status_plate(present::Framebuffer& fb, const SprFont& font, const std::string& text);
 
 }  // namespace goc::game::ui

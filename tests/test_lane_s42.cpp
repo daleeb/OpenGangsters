@@ -409,3 +409,43 @@ GOC_TEST(r7_posted_held_lieutenant_keeps_retired_runner) {
     std::error_code ec;
     fs::remove(path, ec);
 }
+
+GOC_TEST(fixes_posted_held_lieutenant_clears_runner) {
+    if (!s42_install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = s42_scene1();
+    EXPECT(w.has_value());
+    if (!w) return;
+    auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
+    std::size_t head = all.size();
+    for (std::size_t i = 0; i < all.size() && head == all.size(); ++i) {
+        const Entity& e = all[i];
+        if (e.kind != EntityKind::Person || !e.alive || e.gang != 0 || e.custody) continue;
+        if (e.raw_tag != 28 || e.type_index != 31 || e.source_section == 15) continue;
+        bool posted = false;
+        for (const Cell& c : w->grid()->cells()) posted = posted || c.runner_entity == i + 1;
+        if (!posted) head = i;
+    }
+    EXPECT(head < all.size());
+    if (head >= all.size()) return;
+    auto& cells = const_cast<goc::core::CityGrid&>(*w->grid()).cells_mutable();
+    std::size_t k = 0;
+    while (k < cells.size() && cells[k].type != 2) ++k;
+    EXPECT(k < cells.size());
+    if (k >= cells.size()) return;
+    Cell& cell = cells[k];
+    const auto id = all[head].id;
+    const auto old = static_cast<std::uint32_t>(head + 1);
+    cell.runner_entity = old;
+    cell.runner_gang = 0;
+    cell.occupied = true;
+    all[head].has_home = true;
+    all[head].home_col = static_cast<std::uint8_t>(cell.fine_col);
+    all[head].home_row = static_cast<std::uint8_t>(cell.fine_row);
+    all[head].arrested = true;
+    all[head].till = 223;
+    w->set_fix_original_bugs(true);
+    w->debug_run_weekly_crew_morale();
+    EXPECT_EQ(w->grid()->cells()[k].runner_entity, 0u);
+    EXPECT_EQ(w->entities().all()[head].id, id);
+    EXPECT(w->entities().all()[head].parked);
+}

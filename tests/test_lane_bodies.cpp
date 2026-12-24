@@ -400,7 +400,7 @@ GOC_TEST(bodies_civilian_body_leaves_the_bank_and_becomes_a_tombstone_663A00) {
 GOC_TEST(bodies_gocs266_bank_and_marks_round_trip) {
     World w;
     if (!load_scene1(w)) { std::printf("  (skipped: install or Scene1 absent)\n"); return; }
-    EXPECT_EQ(goc::core::current_save_version(), 301u);   // bodies v266 (placeholder); squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
+    EXPECT_EQ(goc::core::current_save_version(), 304u);   // bodies v266 (placeholder); squads r12 v267; teamsched r11 v268; gaps1to1 r4 v269; teamsched r12 v270; trucks r2 v271; simrest r6 v272; squads r16 v274; squads r17 v275; simrest r8 v276
     const std::uint32_t h = pick_hood(w);
     const std::uint32_t g = pick_hood(w, h);
     const std::uint32_t c = pick_civilian(w);
