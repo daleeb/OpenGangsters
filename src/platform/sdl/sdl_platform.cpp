@@ -203,6 +203,34 @@ int Window::height() const {
     return h;
 }
 
+namespace {
+// The game's key at this place of the keyboard, 0 where `text` has it anyway or it is none (InputFrame::place_keys).
+char place_key(const SDL_KeyboardEvent& e) {
+    if (e.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI | SDL_KMOD_MODE)) return 0;
+    char at = 0;
+    if (e.scancode >= SDL_SCANCODE_1 && e.scancode <= SDL_SCANCODE_8)
+        at = static_cast<char>('1' + (e.scancode - SDL_SCANCODE_1));
+    switch (e.scancode) {
+        case SDL_SCANCODE_B: at = 'b'; break;
+        case SDL_SCANCODE_C: at = 'c'; break;
+        case SDL_SCANCODE_H: at = 'h'; break;
+        case SDL_SCANCODE_P: at = 'p'; break;
+        case SDL_SCANCODE_V: at = 'v'; break;
+        case SDL_SCANCODE_W: at = 'w'; break;
+        case SDL_SCANCODE_LEFTBRACKET: at = '['; break;
+        case SDL_SCANCODE_RIGHTBRACKET: at = ']'; break;
+        case SDL_SCANCODE_COMMA: at = ','; break;
+        case SDL_SCANCODE_PERIOD: at = '.'; break;
+        default: break;
+    }
+    if (!at) return 0;
+    const SDL_Keycode typed = SDL_GetKeyFromScancode(e.scancode, e.mod, false);
+    const bool one_of_ours = (typed >= 'a' && typed <= 'z') || (typed >= 'A' && typed <= 'Z') ||
+                             (typed >= '0' && typed <= '9') || typed == '[' || typed == ']' || typed == ',' || typed == '.';
+    return one_of_ours ? 0 : at;
+}
+}  // namespace
+
 Window::SpeedKeys Window::poll_speed_keys(bool strip) {
     SpeedKeys r;
     SDL_PumpEvents();
@@ -211,9 +239,9 @@ Window::SpeedKeys Window::poll_speed_keys(bool strip) {
     SDL_FilterEvents(
         [](void* ud, SDL_Event* e) -> bool {
             Ctx& c = *static_cast<Ctx*>(ud);
-            if (e->type != SDL_EVENT_TEXT_INPUT || e->text.text == nullptr) return true;
-            const char* t = e->text.text;
-            if (t[0] == 0 || t[1] != 0) return true;
+            const char at[2] = {e->type == SDL_EVENT_KEY_DOWN ? place_key(e->key) : '\0', 0};
+            const char* t = e->type == SDL_EVENT_TEXT_INPUT ? e->text.text : at;
+            if (t == nullptr || t[0] == 0 || t[1] != 0) return true;
             const bool up = t[0] == ']' || t[0] == '.';
             const bool down = t[0] == '[' || t[0] == ',';
             if (!up && !down) return true;
@@ -236,6 +264,8 @@ bool Window::pump(InputFrame& in) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT) { in.quit = true; return false; }
+        if (e.type == SDL_EVENT_RENDER_DEVICE_RESET || e.type == SDL_EVENT_RENDER_TARGETS_RESET)
+            drop_textures();   // B125: a new device holds none of the old one's
         // No focus handling. Retail's window procedure 0x69F1E0 sends
         // WM_ACTIVATE (6) to DefWindowProc; only WM_SIZE minimize suspends
         // the sound (0x72DE90 -> 0x732F50).
@@ -294,6 +324,7 @@ bool Window::pump(InputFrame& in) {
                     in.escape = true;
                 }
             }
+            if (const char c = place_key(e.key)) in.place_keys += c;
             if (e.key.key == SDLK_BACKSPACE) in.backspace = true;
             // Alt+Enter = the window-mode toggle, routed EXCLUSIVELY (never
             // also `enter` — edit-field confirm / reel skip stay separate);
@@ -465,6 +496,13 @@ bool Window::pump(InputFrame& in) {
         in.held_pan_y /= fs;
     }
     return true;
+}
+
+void Window::drop_textures() {
+    if (frame_tex_) SDL_DestroyTexture(static_cast<SDL_Texture*>(frame_tex_));
+    if (sharp_tex_) SDL_DestroyTexture(static_cast<SDL_Texture*>(sharp_tex_));
+    frame_tex_ = sharp_tex_ = nullptr;
+    frame_w_ = frame_h_ = sharp_w_ = sharp_h_ = 0;
 }
 
 bool Window::logical_fit(float& scale, float& dx, float& dy) const {
@@ -677,6 +715,10 @@ void Window::set_window_size(int w, int h) {
     if (!window_ || w <= 0 || h <= 0) return;
     auto* win = static_cast<SDL_Window*>(window_);
     const SDL_DisplayID d = display_for(window_);
+    if (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) {   // B128: SDL gives a maximised window no size
+        SDL_RestoreWindow(win);
+        SDL_SyncWindow(win);
+    }
     SDL_SetWindowSize(win, w, h);
     // Re-centre on the display so a grown window doesn't hang off-screen
     // (the retail mode switch re-created the fullscreen surface; windowed,

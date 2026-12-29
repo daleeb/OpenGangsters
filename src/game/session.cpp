@@ -39,6 +39,7 @@
 #include "game/world_queries.h"
 #include "platform/host_language.h"
 #include "platform/vfs/vfs.h"
+#include "util/path_text.h"
 
 namespace goc::game {
 
@@ -149,7 +150,15 @@ void Session::inject_tables() {
     // quota columns; without the table they fall back to civic defaults.
     world_.set_economics_table(pick(mod ? &mod->economics : nullptr, assets_.econ));
     world_.set_illegal_economics_table(pick(mod ? &mod->illegal_economics : nullptr, assets_.illegal_econ));
-    if (!assets_.anim_shapes.empty()) world_.set_anim_shapes(assets_.anim_shapes);
+    // B115: 0x5C2780 picks the people file by the PC's language. In a match that is the host's; one movement
+    // has other lengths there.
+    const PeopleBankFile people = people_bank_file(german, true);
+    use_other_people_ = assets_.people && assets_.pal && people.addr != assets_.people_file.addr;
+    if (use_other_people_ && !other_people_)
+        if (auto p = load_people(vfs_, people, *assets_.pal)) other_people_ = std::make_unique<const PeopleFile>(std::move(*p));
+    use_other_people_ = use_other_people_ && other_people_;
+    if (use_other_people_) world_.set_anim_shapes(other_people_->shapes);
+    else if (!assets_.anim_shapes.empty()) world_.set_anim_shapes(assets_.anim_shapes);
     // The 0x666CC0 appearance tables — the in-game
     // portrait catalog dword_7C0018 (Interface\640\Heads.dat; the shipped
     // Menu\Heads.dat the app already parses is byte-identical, SHA-256
@@ -220,7 +229,7 @@ void Session::rebuild_view(const std::string& name) {
     // cell pointers, so it must be rebuilt.
     view = std::make_unique<present::IsoView>(*world_.grid(), *assets_.tiles, *assets_.templates);
     if (assets_.furniture) view->set_furniture(&*assets_.furniture);
-    if (assets_.people) view->set_people(&*assets_.people);
+    if (assets_.people) view->set_people(use_other_people_ ? &other_people_->bank : &*assets_.people);
     if (assets_.shadow) view->set_shadow(&*assets_.shadow);
     if (assets_.damage) view->set_damage(&*assets_.damage);   // Fire decals
     // The session's street window starts with the cut-away master ON
@@ -294,8 +303,9 @@ bool Session::load_scene(const std::string& name, const core::SaveGenIdentity* i
         if (!f.ok()) return std::nullopt;
         return std::vector<std::uint8_t>(f.text.begin(), f.text.end());
     };
+    std::string scene = name;
     if (is_save)
-        dat = vfs_.read("Saved Games/" + name.substr(5));
+        dat = original_save(name.substr(5), scene);
     else if (is_tutorial)
         dat = route("Tutorials\\" + name.substr(9) + ".dat");
     else if (name.rfind("mp:", 0) == 0)   // The original's own multiplayer cities
@@ -369,8 +379,50 @@ bool Session::load_scene(const std::string& name, const core::SaveGenIdentity* i
             desc = vic.briefing;
         world_.set_description(std::move(desc));
     }
-    rebuild_view(name);
+    rebuild_view(scene);
     return true;
+}
+
+// The copy is saves/originals/<file>#<what is in it>, and so is the scene's name in our saves from 1.7 on. The
+// original takes its weekly saves away itself (0x7041E0), and another one can come to stand under the same name.
+std::optional<std::vector<std::uint8_t>> Session::original_save(const std::string& file, std::string& scene) const {
+    namespace fs = std::filesystem;
+    const auto stamp = [](const std::vector<std::uint8_t>& bytes) {
+        std::uint32_t h = 2166136261u;
+        for (const std::uint8_t c : bytes) h = (h ^ c) * 16777619u;
+        char s[12];
+        std::snprintf(s, sizeof s, "#%08x", h);
+        return std::string(s);
+    };
+    const fs::path folder = fs::path("saves") / "originals";
+    const bool marked = file.size() > 9 && file[file.size() - 9] == '#';
+    const std::string plain = marked ? file.substr(0, file.size() - 9) : file;
+    std::vector<std::uint8_t> kept;
+    if (marked && mp::read_file(folder / util::text_path(file), kept) && stamp(kept) == file.substr(plain.size()))
+        return kept;
+    auto dat = vfs_.read("Saved Games/" + plain);
+    if (marked && dat && stamp(*dat) != file.substr(plain.size())) return std::nullopt;
+    if (!dat && !marked) {
+        // A save of 1.6 or before names the file only. The one copy there is of it is the right one.
+        std::error_code ec;
+        fs::path only;
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(folder, ec)) {
+            const std::string f = util::path_text(e.path().filename());
+            if (f.size() != plain.size() + 9 || f.rfind(plain + '#', 0) != 0) continue;
+            only = e.path();
+            ++n;
+        }
+        if (n == 1 && mp::read_file(only, kept)) dat = std::move(kept);
+    }
+    if (!dat || plain.size() > 200) return dat;   // a save's header has room for 255 letters
+    scene = "save:" + plain + stamp(*dat);
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    const fs::path copy = folder / util::text_path(scene.substr(5));
+    if (!fs::exists(copy, ec) && !mp::write_file(copy, *dat))
+        std::fprintf(stderr, "[app] no copy could be kept of the original's save %s\n", plain.c_str());
+    return dat;
 }
 
 // 0x657D90 (0x65D200 x4): after a master load identity[g] is the loaded
@@ -433,7 +485,7 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
         return false;
     }
     data::DataLoadError data_err;
-    auto econ_tables = data::EconomyTables::load_from_dir(data_dir->string(), &data_err);
+    auto econ_tables = data::EconomyTables::load_from_dir(*data_dir, &data_err);
     if (!econ_tables) {
         // The original aborts the same way: 0x5330C0 @0x5331AC / 0x53321F,
         // MessageBoxA "Sorry..\n\nUnable to start game as I can't access the
@@ -460,7 +512,7 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     for (const auto& cg : assets_.templates->choice_groups())
         app_tables.groups.push_back({cg.tiles0, cg.tiles1, cg.tiles2});
     std::vector<std::string> ver_pool, hor_pool;
-    core::load_street_pools(data_dir->string(), ver_pool, hor_pool);
+    core::load_street_pools(*data_dir, ver_pool, hor_pool);
     core::CityGenParams params;
     // A custom game's settings stand in for the New Game page's, all of them.
     if (ident && ident->present) custom = ident->custom;
@@ -556,6 +608,9 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
     params.generator_pre_v301 = ident && ident->version && ident->version < 301;
     params.generator_pre_v299 = ident && ident->version && ident->version < 299;
     params.generator_pre_v294 = ident && ident->version && ident->version < 294;
+    params.generator_pre_v308 = ident && ident->version && ident->version < 308;
+    params.mod_street_ver = mod && !mod->street_ver.empty();
+    params.mod_street_hor = mod && !mod->street_hor.empty();
     world_.set_generated_pre_v288(params.generator_pre_v288);
     world_.set_generated_pre_v259(params.generator_pre_v259);
     // (GOCS v238): a pre-v238 save's bootstrap had no bird draws.
@@ -1007,7 +1062,7 @@ bool Session::put_copy(const mp::CityCopy& copy, std::uint8_t mask, int local_se
     file /= "opengangsters-" + std::to_string(std::random_device{}()) + ".gocsave";
     core::SaveView camera;
     const bool ok = copy.at.scene == scene_name && mp::write_file(file, copy.bytes) &&
-                    reload_from_save(file.string(), camera);
+                    reload_from_save(util::path_text(file), camera);
     fs::remove(file, ec);
     if (!ok || (world_.planning() != copy.at.planning)) {
         std::printf("[mp] the copied city did not open: scene '%s' here '%s', loaded %d, planning %d (host %d)\n",
@@ -1202,6 +1257,8 @@ Session::StartResult Session::start_save(const std::string& file, int economy,
     res.rebuilt = world_builds_ != builds0;
     if ((generated || !data_fail_file_.empty()) && !scene_ok)
         res.data_fail_file = data_fail_file_;   // (a missing sim table too)
+    else if (!scene_ok && sscene.rfind("save:", 0) == 0)
+        res.data_fail_file = "Saved Games\\" + sscene.substr(5, sscene.rfind('#') - 5);   // B135
     if (scene_ok && world_.grid() && sgw != 0 &&
         (sgw != world_.grid()->width() || sgh != world_.grid()->height())) {
         // F2 (formalized deviation of record): retail

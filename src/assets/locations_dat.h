@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -54,7 +55,7 @@ struct CellTemplate {
 class LocationsDat {
 public:
     static std::optional<LocationsDat> parse(const std::vector<std::uint8_t>& bytes);
-    static std::optional<LocationsDat> load(const std::string& path);
+    static std::optional<LocationsDat> load(const std::filesystem::path& path);
 
     std::size_t size() const { return templates_.size(); }
     const CellTemplate& operator[](std::size_t i) const { return templates_[i]; }

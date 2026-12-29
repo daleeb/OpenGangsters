@@ -149,7 +149,7 @@ struct Rig {
         goc::game::ui::ChipState chip;
         goc::game::ui::BizPopupWindow popup{
             *book.ctx, *book.wq, book.cues,
-            [](std::uint32_t) -> const goc::assets::Sprite* { return nullptr; },
+            [](const goc::core::Entity&) -> const goc::assets::Sprite* { return nullptr; },
             book.st.roster};
         goc::platform::InputFrame in;
         in.clicked = true;

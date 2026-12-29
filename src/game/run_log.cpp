@@ -243,6 +243,15 @@ std::string data_fail_banner(std::string_view shown_file, bool log_on) {
     return s;
 }
 
+std::string left_tables_banner(const std::vector<data::LeftTable>& left, bool log_on) {
+    if (left.empty()) return {};
+    std::string s = left.size() == 1 ? left.front().file : std::to_string(left.size()) + " tables in the Data folder";
+    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    s += left.size() == 1 ? " CANNOT BE USED\nTHE COPY BESIDE IT IS READ INSTEAD"
+                          : " CANNOT BE USED\nTHE COPIES BESIDE THEM ARE READ";
+    return s + (log_on ? " - SEE LOG.TXT" : "");
+}
+
 bool run_log_start(const fs::path& path, std::string_view first_line, std::size_t cap) {
     if (g_tee) return false;
     rotate_run_log(path.parent_path().empty() ? fs::path(".") : path.parent_path());

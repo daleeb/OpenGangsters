@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,7 +52,7 @@ public:
 
     static std::optional<PeopleBank> parse(const std::vector<std::uint8_t>& bytes,
                                            const Palette& pal);
-    static std::optional<PeopleBank> load(const std::string& path, const Palette& pal);
+    static std::optional<PeopleBank> load(const std::filesystem::path& path, const Palette& pal);
 
     std::size_t type_count() const { return type_rows_.size(); }
     std::size_t anim_count() const { return anims_.size(); }

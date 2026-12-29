@@ -86,7 +86,9 @@ void StreetScreen::feed_markers(const std::vector<std::size_t>& roster,
         if (guard_hand(world_, gi)) guard_ids.push_back(ge.id);
     }
     view->set_guard_markers(guard_ids);
+    view->set_idle_clock(world_.movement().actions(), world_.sim_ticks() / 2, world_.scheduler().tick_scale());
     view->set_gang_rows(gang_rows(world_));   // The rings' map+0x214
+    view->set_local_gang(world_.local_gang());
 }
 
 void StreetScreen::clamp_camera(FrameContext& fc) const {
@@ -165,6 +167,11 @@ void StreetScreen::draw(FrameContext& fc) {
         // (0x7074E0), with its hover caption.
         box_scale_ = kWndScale;
         box_.size_from(assets_, kWndScale);
+        if (box_.open()) {   // B107: the picture may have shrunk since it opened
+            const OrderBox::Rect c = street_client(fc);
+            box_.place(std::max(c.l, std::min(box_.x(), c.r - box_.w())),
+                       std::max(c.t, std::min(box_.y(), c.b - box_.h())));
+        }
         box_.draw(fb, assets_, kWndScale, box_mode_);
         if (box_hover_ != 0 && box_hover_t_ >= 0.4)
             box_.draw_caption(fb, assets_, kWndScale, box_hover_);
@@ -1173,37 +1180,17 @@ void StreetScreen::world_click(FrameContext& ctx,
         open_popup = true;
     } else if (!pick_cell(in.click_x, in.click_y, fb, cam, fc,
                           fr)) {
-        sel.active = false;
+        popup.close_window(sel);   // B106: a new wage is kept, as by the window's own close box (0x6B0700)
         chip.active = false;
     } else if (chip.active && fc == chip.fc && fr == chip.fr) {
         open_popup = true;            // re-click latch 0x7B3B78
     } else if (econ) {
-        // Arm the chip: name pick per tooltip_build §9.4.
-        auto info = make_cell_info(*world.grid(), *econ, fc, fr,
-                                   world.economy());
-        if (info) {
-            std::string label = !info->kind_name.empty()
-                                    ? info->kind_name
-                                : !info->type_text.empty()
-                                    ? info->type_text
-                                    : "Unknown";
-            // Chip name gate (plan-view chip 0x754570 +
-            // map tooltip 0x708EA0): business/
-            // building names print "Unknown" until scouted —
-            // the same vt+0x90(playerGang) predicate as the
-            // panel title.
-            {
-                const core::Cell* kc = world.grid()->at(
-                    static_cast<std::uint32_t>(fc),
-                    static_cast<std::uint32_t>(fr));
-                if (kc)
-                    kc = game::resolve_master(*world.grid(), *kc);
-                if (kc &&
-                    (kc->is_business() || kc->type == 2 ||
-                     kc->type == 4) &&
-                    !wq.biz_known(kc))
-                    label = "Unknown";
-            }
+        // The name label (0x708470 -> 0x708EA0): the place by its type, "Unknown" only for an illegal
+        // business or a block's middle lot the gang does not know; plain ground (type 0) has none.
+        const core::Cell* kc = world.grid()->at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr));
+        if (kc) kc = game::resolve_master(*world.grid(), *kc);
+        if (kc && static_cast<std::int8_t>(kc->kind_code) > 0) {
+            std::string label = wq.biz_ours(kc) ? wq.cell_get_name(*kc) : wq.rooftop_chip_text(*kc);
             // Size with the same tooltip font the chip draws in.
             const SprFont* cf =
                 tip_font ? &*tip_font
@@ -1224,7 +1211,7 @@ void StreetScreen::world_click(FrameContext& ctx,
             chip.expire = 4.0;        // the 4000 ms deadline
             chip.active = true;
         } else {
-            sel.active = false;
+            popup.close_window(sel);   // B106
             chip.active = false;
         }
     }
@@ -1270,7 +1257,13 @@ void StreetScreen::world_click(FrameContext& ctx,
 
 void StreetScreen::view_input(FrameContext& fc, const ActionFrame& act,
                               platform::InputFrame& in, bool book_open,
-                              bool playing, bool window_hit, double dt) {
+                              bool playing, bool window_hit, double dt, bool dbl, bool over_window) {
+    for (int b = 0; b < 2; ++b) {
+        const bool down = b == 0 ? in.lmb_down || in.clicked : in.rmb_down;
+        if (down && !btn_down_[b]) btn_window_[b] = over_window || (b == 0 && window_hit);
+        if (!down) btn_window_[b] = false;
+        btn_down_[b] = down;
+    }
     const present::Framebuffer& fb = fc.fb;
     const int kWndScale = fc.wnd_scale;
     // Space swaps the full-screen view (street 0x709380 ->
@@ -1342,7 +1335,8 @@ void StreetScreen::view_input(FrameContext& fc, const ActionFrame& act,
         if (!city_plan_.legends.has_keyboard()) city_plan_.scroll(in.held_pan_x, in.held_pan_y, kWndScale);
         if (city_plan_.active() && world_.grid())
             city_plan_.tick(*world_.grid(), dt, in.mouse_x, in.mouse_y,
-                            in.rmb_down, fb.w, fb.h, kWndScale, in.lmb_down && !plan_list_press_);
+                            in.rmb_down && !btn_window_[1], fb.w, fb.h, kWndScale,
+                            in.lmb_down && !plan_list_press_ && !btn_window_[0]);
         if (!in.lmb_down) plan_list_press_ = false;
         in.clicked = false;
         in.right_clicked = false;
@@ -1362,10 +1356,24 @@ void StreetScreen::view_input(FrameContext& fc, const ActionFrame& act,
                 hooks_.close_rooftop(wx, wy);
         }
         if (!input_lock_) legend_update(rooftop_.legends);
+        // B04: the client press is past the L406 lock; a window, a legend or the armed footprint takes its own first.
+        if (rooftop_.active() && world_.grid()) {
+            const auto name = [&](int fc_, int fr_) -> std::string {
+                const core::Cell* c = world_.grid()->at(static_cast<std::uint32_t>(fc_), static_cast<std::uint32_t>(fr_));
+                const core::Cell* m = c ? game::resolve_master(*world_.grid(), *c) : nullptr;
+                return m && static_cast<std::int8_t>(m->kind_code) > 0 ? wq_.rooftop_chip_text(*m) : std::string();
+            };
+            int bc = 0, br = 0;
+            if (rooftop_.plate_input(*world_.grid(), in.clicked ? in.click_x : in.mouse_x,
+                                     in.clicked ? in.click_y : in.mouse_y, kWndScale, in.lmb_down || in.clicked,
+                                     in.clicked && !window_hit && !input_lock_, dbl, name, bc, br) &&
+                hooks_.open_business)
+                hooks_.open_business(bc, br);
+        }
         if (!rooftop_.legends.has_keyboard()) rooftop_.scroll(in.held_pan_x, in.held_pan_y, kWndScale);
         if (rooftop_.active() && world_.grid())
             rooftop_.tick(*world_.grid(), dt, in.mouse_x, in.mouse_y,
-                          in.rmb_down, fb.w, fb.h, kWndScale);
+                          in.rmb_down && !btn_window_[1], fb.w, fb.h, kWndScale);
         in.clicked = false;
         in.right_clicked = false;
         in.pan_x = 0.0f;
@@ -1414,6 +1422,22 @@ void StreetScreen::view_swap(const FrameContext& fc, const platform::InputFrame&
         pick = PickArmed{saved_mode_};
     else if (armed_mode_of(pick) >= 0)
         pick = PickIdle{};
+}
+
+void StreetScreen::reset() {
+    sel_list_.clear();
+    sel_marks_.clear();
+    pick_.clear();
+    box_.close();
+    box_mode_ = -1;
+    box_hover_ = 0;
+    box_hover_t_ = 0.0;
+    clear_labels();
+    box_armed_ = box_live_ = false;
+    for (int& c : team_cycle_) c = 0;
+    street_up_ = true;
+    saved_box_x_ = saved_box_y_ = saved_mode_ = 0;
+    cheat_pos = 0;
 }
 
 void StreetScreen::glide_step(PickMode& pick, double dt,

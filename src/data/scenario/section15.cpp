@@ -1927,6 +1927,12 @@ Section5 parse_section5(const Bytes& payload, bool save_dialect, CrewFixups* fix
         const Place13 p = rd_m48(r, e.id, e.hostility, e.fear, &e.racket_owner);
         for (int g = 0; g < 4; ++g) e.crime[g] = p.crime[g];   // Stream +22..25 (+0x20)
         e.tick44 = p.tick44;   // r13: the keeper's +0x44 (stream +13; 0x44CC60 reads it first)
+        e.first_name = p.first_name;   // B02: who he is, for the building window
+        e.second_name = p.second_name;
+        e.ethnic = p.ethnic;
+        e.face_bits = p.face_bits;
+        e.gender_bit = p.gender_bit;
+        e.has_m = p.has_m;
         e.fine_col = p.col;
         e.fine_row = p.row;
         e.sub_x = p.sub_x;

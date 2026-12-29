@@ -89,16 +89,21 @@ bool MenuScreen::egg_known(core::CharacterId who) const {
 const assets::Sprite& MenuScreen::character_picture(core::CharacterId who, bool leads) {
     assets::Sprite& s = character_pictures_[who + (leads ? 256 : 0)];
     const AppAssets& as = app_.assets;
-    if (s.w == 0 && as.heads_cat)
+    // Menu\Faces holds the bosses' clothes in the pages' colours, no work clothes (B144).
+    const auto& cat = leads || core::is_historical(who) || !as.heads_cat_640 ? as.heads_cat : as.heads_cat_640;
+    if (s.w == 0 && cat)
         if (const auto c = character(as, who, leads)) {
-            assets::Appearance a = book::person_appearance(*as.heads_cat, c->person, 0, nullptr);
-            if (leads) a.outfit_class = c->person.gender == 2 ? 3 : 6;   // leader_portrait's
+            assets::Appearance a = book::person_appearance(*cat, c->person, 0, nullptr);
             a.seed = 1 + a.head;
+            if (leads) {   // leader_portrait's: a boss, id 0
+                a.outfit_class = 3;
+                a.seed = 0;
+            }
             if (core::is_historical(who)) {   // the very picture of the Hall of Fame: its suit, its seed
                 a.outfit_class = 3;
                 a.seed = book::hall_of_fame_seed(static_cast<std::size_t>(who - core::kFirstHistorical));
             }
-            if (a.head < as.heads_cat->heads().size()) s = as.heads_cat->compose(a, 64);
+            if (a.head < cat->heads().size()) s = cat->compose(a, 64);
         }
     return s.w > 0 ? s : shadow_picture();
 }
@@ -272,22 +277,23 @@ void MenuScreen::draw_eggs(present::Framebuffer& fb) {
     }
 }
 
-std::string MenuScreen::eggs_help() const {
-    if (egg_reset_asked_)
+// The help has two lines at 640x480.
+const char* MenuScreen::eggs_help(EggPage page, bool may_lead, bool reset_asked) {
+    if (reset_asked)
         return "Forget all discoveries? What your Hall of Fame proves comes back at the end of the next week you play.";
-    switch (egg_page_) {
+    switch (page) {
         case EggPage::Hoods:
-            return "The forty hoods whom the original's makers wrote by hand. Everybody else for hire is made up by the "
-                   "game. The highest intelligence is 255, the highest skill 63.";
+            return "The forty hoods the original's makers wrote by hand. The highest intelligence is 255, the highest "
+                   "skill 63.";
         case EggPage::Leaders:
         case EggPage::Historical:
-            if (eggs_.may_lead(egg_character(egg_picked_)))
+            if (may_lead)
                 return "A leader's own skills do next to nothing: he gives the orders and stays at home. None of these "
                        "makes the game easier.";
             [[fallthrough]];
         default:
-            return "The goals count in a single-player game with the original's settings: no mod, no money cheat, no "
-                   "starting crew. City, leader, bug fixes and this page are up to you.";
+            return "The goals count in a single-player game with no mod, no money cheat, no starting crew and the "
+                   "original's settings.";
     }
 }
 

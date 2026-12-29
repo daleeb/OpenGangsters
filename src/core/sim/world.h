@@ -586,6 +586,7 @@ public:
     const std::vector<std::size_t>& debug_ai_week_hot(std::size_t g) const { return ai_week_hot_[g < gang_slots() ? g : 0]; }
     // Test/debug hook: the rollover's Buy settle (0x49B700 case 6).
     void debug_settle_week_buys() { settle_week_buys(); }
+    void debug_file_week_end_results() { file_week_end_results(); }   // B27, B141
     // Test/debug hook: the human men's weekly order delete.
     void debug_delete_human_week_orders() { delete_human_week_orders(); }
     // Test/debug read: gang g's last AI week, the free men the binding
@@ -621,6 +622,12 @@ public:
     void debug_settle_recruit_wage_reports() { settle_recruit_wage_reports(); }
     // GAPBOOK: the razed-building text memo (0x668350 / 0x668A30 / 0x6686C0).
     std::size_t debug_razed_text_count() const { return razed_texts_.size(); }
+    // 0x6689F0 (thunk 0x401E97): what stood on the cell before it was torn down, "" when nothing is kept.
+    std::string razed_name(int fc, int fr) const {
+        for (const RazedText& r : razed_texts_)
+            if (fc >= 0 && fr >= 0 && r.key == ((static_cast<std::uint32_t>(fc) << 16) | static_cast<std::uint32_t>(fr))) return r.name;
+        return {};
+    }
     void debug_memo_razed_building(std::size_t master_index) { memo_razed_building(master_index); }
     void debug_prune_razed_texts() { prune_razed_texts(); }
     // WK1: the week planners (run_week_planners), as Begin / the unparked rollover run them.
@@ -779,6 +786,7 @@ public:
         fc.justice = &justice_;
         fc.gangs = &gangs_;
         fc.telemetry = &telemetry_;
+        fc.before_raze = [this](std::size_t i) { memo_razed_building(i); };
         fire_.weekly_pre_works(fc, *rng_);
         if (grid_) weekly_works_pass(*grid_, gangs_, nullptr, &entities_);
         fire_.weekly_ruins_mark(fc);   // 0x527640's state-3 arm, then the raze
@@ -1265,6 +1273,9 @@ public:
         int resistance = 128;
     };
     OwnerInfo owner_at(int fine_col, int fine_row, int toward_gang = -1) const;
+    // B02: the shopkeeper of a master cell as the person he is in the original (class 15, his shop his home);
+    // nothing where nobody keeps it or he is not on record.
+    std::optional<Entity> keeper_person(const Cell& master) const;
     JusticeSystem& justice() { return justice_; }
     const JusticeSystem& justice() const { return justice_; }
     // The tag-15 keepers' witness machinery (core/police/witness.h).
@@ -1570,6 +1581,7 @@ public:
     // gang's lists in retail takes this order.
     std::vector<std::size_t> weekly_reset_order(std::size_t g);
     void settle_week_buys();
+    void file_week_end_results();   // B27: the pages of the orders the week cut off
     // The last patrol budget the beat former computed (formula pin:
     // committed*(sum(hostility-counter)/4+355)/1320).
     int debug_last_patrol_budget() const { return last_patrol_budget_; }
@@ -1730,6 +1742,7 @@ public:
     // gapai: 0x6D8360 Gang_kill_member's loyalty / fear / hostility arms for the card's
     // execution of `unit` (0x67C7B0 / 0x680810 -> thunk 0x4061EA), run while he is still listed.
     void gang_kill_member_hits(std::size_t unit);
+    void empty_specialist_post(std::size_t unit);   // a killed accountant / lawyer (0x6D8360, 0x6D80A0)
     // The building panel's widget 100, Commence / Cease Trading (0x6B3DE0 case 'd'
     // -> 0x407112(x, y, on) -> 0x686300's local arm). On: `flags |= 0x100`; off:
     // `flags & 0xFEFF | 0x40` (vt+0x88 / vt+0x8C only: no occupier or racket write). The
@@ -2185,6 +2198,9 @@ public:
                      [&](const CapturedOrder& c) { return c.unit_index1 == u1; }),
                  es.end());
     }
+    // The booked orders of a lieutenant's card (retail's list +0x200 on his record: his own and those
+    // of the men on his team), thrown away with the record: the demote 0x67D3D0, a kill.
+    void plan_clear_team(std::size_t unit_index);
     // ---- end pre-week planning ----------------------------------------------
 
     // The retail street-grammar location line for a fine cell (the 0x60C590
@@ -2554,6 +2570,7 @@ public:
         AlreadyShutting,   // flag bit7 already booked (@006B174D rule)
         AlreadySelling,    // flag bit9 already booked (@006B1771 rule)
         OwnHeadquarters,   // the human HQ office arm (@006B178B rule)
+        Empty,             // shut on an empty place (+0x178)
     };
     DisposalRefusal disposal_gate(std::uint32_t fc, std::uint32_t fr, int gang,
                                   bool sell) const;
@@ -2698,6 +2715,14 @@ private:
     std::uint32_t human_command1(std::size_t g) const {
         return static_cast<int>(g) == first_human() || g >= gang_slots() ? human_boss_index1_ : gang_boss_index1_[g];
     }
+    // 0x43B370's tail: no command, or one with the dead bits (+0x24 & 0x38000000 == 0x10000000). Such a gang
+    // has only zeros in the week's row, which the goals of 0x666F40 are measured by.
+    bool command_gone(std::size_t g) const {
+        if (!gangs_[g].active) return true;
+        const std::uint32_t c = g < gang_slots() ? human_command1(g) : 0;
+        return c > 0 && c <= entities_.all().size() && !entities_.all()[c - 1].alive;
+    }
+    bool gang_unopposed(std::size_t human) const;
     Outcome evaluate_gang_outcome(std::size_t human);
     Outcome evaluate_match_outcome();
     bool tutorial_ = false;                     // city+0x2EC2 (not saved)
@@ -3378,9 +3403,8 @@ private:
     // "On X between Y & Z" from the section-13 street names.
     std::string telegram_location(int fc, int fr,
                                   bool title_zones = false) const;
-    // The retail From slot `rank "nick" surname` (person reporters; the
-    // Names.dat identity every book surface shows), or the site's civilian
-    // occupier for site reporters (raids / seen-rival).
+    // Who signs a message (person_signature): the reporter, or for a site report who keeps the place at
+    // (fc, fr): its runner, the gang's command, or the shopkeeper.
     std::string telegram_from(std::uint32_t reporter_index1, int fc,
                               int fr) const;
     void run_weekly_justice();
@@ -3547,7 +3571,7 @@ private:
     bool fbi_dept_pos6(int& col, int& row) const;
     void fbi_issue_car(FbiDetailRec& detail, bool van, IRng& rng);
     void pump_police_raid_squads(int scale);
-    void execute_police_raid(RaidSquad& sq);
+    void execute_police_raid(RaidSquad& sq, bool refused = false);   // refused: the dest gate said no
     // (0x7477D0): the dest test 0x609CF0 (reduced) and the phase-3
     // entry (notify 22 + sound 12).
     bool raid_site_ok(const RaidSquad& sq) const;
@@ -3706,6 +3730,7 @@ private:
     bool police_dept_pos6(int& col, int& row) const;
     void police_issue_investigation_car(std::uint32_t head1);
     void police_release_investigation_cars();
+    void police_take_squad_car(std::uint32_t head1);   // 0x7425E0 @0x742795-@0x742810
     // 0x744A70 (the squad's move, vt+0xE8's gate 0x4BFE00) for a squad with a car: true when a car
     // goal was started (the head's ride to the cell, each +0x98 man on a goal 10 of his own).
     bool police_squad_ride_start(std::size_t head, int col, int row);

@@ -1,6 +1,7 @@
 #include "util/png.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <new>
 
@@ -111,7 +112,7 @@ private:
 
 }  // namespace
 
-bool write_png_rgba(const std::string& path, int w, int h,
+bool write_png_rgba(const std::filesystem::path& path, int w, int h,
                     const std::vector<std::uint8_t>& rgba) {
     if (rgba.size() < static_cast<std::size_t>(w > 0 ? w : 0) *
                           static_cast<std::size_t>(h > 0 ? h : 0) * 4)
@@ -120,11 +121,11 @@ bool write_png_rgba(const std::string& path, int w, int h,
 }
 
 namespace {
-bool write_png_stream(const std::string& path, int w, int h,
+bool write_png_stream(const std::filesystem::path& path, int w, int h,
                       const std::uint8_t* rgba);
 }  // namespace
 
-bool write_png_rgba(const std::string& path, int w, int h,
+bool write_png_rgba(const std::filesystem::path& path, int w, int h,
                     const std::uint8_t* rgba) {
     if (w <= 0 || h <= 0 || rgba == nullptr) return false;
     // A screenshot that cannot get its buffer fails like any
@@ -138,7 +139,7 @@ bool write_png_rgba(const std::string& path, int w, int h,
 
 namespace {
 
-bool write_png_stream(const std::string& path, int w, int h,
+bool write_png_stream(const std::filesystem::path& path, int w, int h,
                       const std::uint8_t* rgba) {
     std::ofstream f(path, std::ios::binary);
     if (!f) return false;

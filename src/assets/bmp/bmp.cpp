@@ -1,12 +1,13 @@
 #include "assets/bmp/bmp.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
 namespace goc::assets {
 
-std::optional<Bmp8> load_bmp8(const std::string& path) {
+std::optional<Bmp8> load_bmp8(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> d{std::istreambuf_iterator<char>(f),

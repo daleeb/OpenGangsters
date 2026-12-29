@@ -9,6 +9,8 @@
 
 #include "core/rules/characters.h"
 #include "game/menu_flow.h"
+#include "game/spr_font.h"
+#include "util/path_text.h"
 
 namespace goc::game::ui {
 
@@ -82,19 +84,15 @@ const SetupPreset kPresets[] = {
 constexpr int kBuiltIn = static_cast<int>(std::size(kPresets));
 constexpr std::uintmax_t kPresetFileMax = 64 * 1024;   // a real one has a few hundred bytes
 
-// A file's name in the menu's letters (Latin-1); others become '?'.
-std::string shown_name(const std::filesystem::path& file) {
-    std::string out;
-    for (const char32_t c : file.stem().u32string()) out += c >= 32 && c < 256 ? static_cast<char>(c) : '?';
-    return out;
-}
+// A file's name in the menu's letters; others become '?'.
+std::string shown_name(const std::filesystem::path& file) { return to_font_bytes(file.stem()); }
 
 std::string small_letters(std::string s) {
     std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
 }
 
-bool is_text_file(const std::filesystem::path& p) { return small_letters(p.extension().string()) == ".txt"; }
+bool is_text_file(const std::filesystem::path& p) { return small_letters(util::path_text(p.extension())) == ".txt"; }
 
 }  // namespace
 
@@ -238,6 +236,17 @@ void CustomSetup::reset(int tab) {
         else if (r.kind == SetupRow::Kind::Mod) mod.clear();
         else rules.set_amount(r.key, 100);
     }
+    // A ready-made map's "Normal" is a value of its own; in a new city it is the ordinary one (B110).
+    if (new_city()) rules.set(Rule::Attitude, core::rivals_attitude(rules, false));
+}
+
+std::vector<std::string> CustomSetup::drop_unknown(core::CustomRules& r) const {
+    std::vector<std::string> out;
+    if (shops.empty()) return out;
+    for (const auto& [kind, percent] : r.amounts())
+        if (std::ranges::find(shops, kind) == shops.end()) out.emplace_back(kind);
+    for (const std::string& kind : out) r.set_amount(kind, 100);
+    return out;
 }
 
 int CustomSetup::preset_count() const { return kBuiltIn + static_cast<int>(saved_.size()); }
@@ -249,6 +258,7 @@ const SetupPreset& CustomSetup::preset_at(int i) const {
 // A preset that does not turn the bug fixes on leaves them as they are.
 core::CustomRules CustomSetup::preset_rules(int i, const core::CustomRules& now) const {
     core::CustomRules r = core::CustomRules::parse_loose(preset_at(i).text);
+    drop_unknown(r);
     if (r.is_stock(Rule::FixOriginalBugs)) r.set(Rule::FixOriginalBugs, now.get(Rule::FixOriginalBugs));
     if (!history_found) r.reset(Rule::HistoricalRivals);   // a shared file does not unlock them
     return r;
@@ -305,13 +315,14 @@ void CustomSetup::load_presets() {
         s.text.assign(std::istreambuf_iterator<char>(in), {});
         s.file = p;
         std::vector<std::string> unknown;
-        const core::CustomRules r = core::CustomRules::parse_loose(s.text, &unknown);
+        core::CustomRules r = core::CustomRules::parse_loose(s.text, &unknown);
+        const std::vector<std::string> no_shops = drop_unknown(r);
+        unknown.insert(unknown.end(), no_shops.begin(), no_shops.end());
         s.help = "One of your own presets.";
-        if (!r.changed()) s.help = "This file has no settings in it.";
-        else if (!unknown.empty())
-            s.help = "One of your own presets. Not known here and left out: " + unknown.front() +
-                     (unknown.size() > 1 ? " and " + std::to_string(unknown.size() - 1) + " more." : ".");
-        if (r.changed()) saved_.push_back(std::move(s));
+        if (!unknown.empty())
+            s.help += " Not known here and left out: " + unknown.front() +
+                      (unknown.size() > 1 ? " and " + std::to_string(unknown.size() - 1) + " more." : ".");
+        if (r.changed() || !no_shops.empty()) saved_.push_back(std::move(s));
     }
     std::ranges::sort(saved_, {}, &SetupPreset::name);
 }
@@ -423,6 +434,8 @@ void CustomSetup::recall(const std::string& memo) {
         }
     }
     rules = core::CustomRules::parse_loose(rest);
+    drop_unknown(rules);
+    if (new_city()) rules.set(Rule::Attitude, core::rivals_attitude(rules, false));   // B110: its map can be gone
 }
 
 bool CustomSetup::in_crew(core::CharacterId who) const { return who != 0 && std::ranges::find(crew, who) != crew.end(); }

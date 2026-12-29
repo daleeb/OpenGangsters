@@ -1122,3 +1122,97 @@ GOC_TEST(review_the_planning_time_shown_is_the_matchs) {
     EXPECT(click(lan, guest, all, id::kIdPagePrimary));   // a change of the rules asks him again
     EXPECT(until(lan, all, [&] { return host.live(id::kIdPagePrimary); }) || guest.front.game()->ready() == false);
 }
+
+// B34: with no sound there is no narration to wait for, so the Overview has its buttons at once.
+GOC_TEST(b34_the_overview_can_be_left_without_sound) {
+    Lan lan;
+    Pc p(lan, "Anna", "Hart");
+    const std::vector<Pc*> all{&p};
+    NEED_CITIES();
+    pass(lan, all, 1);
+    EXPECT(click(lan, p, all, id::kIdTutorial) && p.page() == MenuPage::Tutorials);
+    EXPECT(click(lan, p, all, id::kIdOverview) && p.page() == MenuPage::Briefing);
+    EXPECT(p.live(id::kIdBriefNext) && p.live(id::kIdPageCancel));
+    EXPECT(click(lan, p, all, id::kIdBriefNext) && p.page() == MenuPage::Briefing);
+    EXPECT(click(lan, p, all, id::kIdPageCancel) && p.page() != MenuPage::Briefing);
+}
+
+// B36: the Delete key takes the letter behind the caret away, as in every Windows text field.
+GOC_TEST(b36_the_delete_key_in_a_menu_field) {
+    Lan lan;
+    Pc p(lan, "Anna", "Hart");
+    const std::vector<Pc*> all{&p};
+    NEED_CITIES();
+    pass(lan, all, 1);
+    EXPECT(click(lan, p, all, id::kIdNewGame) && click(lan, p, all, id::kIdChangeDetails));
+    EXPECT(click(lan, p, all, id::kIdEditFirst));
+    using goc::platform::Key;
+    const auto keys = [&](std::vector<Key> k) {
+        goc::platform::InputFrame in;
+        in.keys = std::move(k);
+        p.frame(in);
+    };
+    keys({Key::Home});
+    keys({Key::Delete});
+    EXPECT_EQ(p.menu.state.first, std::string("nna"));
+    keys({Key::End});
+    keys({Key::Delete});   // nothing behind it
+    EXPECT_EQ(p.menu.state.first, std::string("nna"));
+}
+
+// B38: what the page holds for your own next game is there again after a match was set up on it.
+GOC_TEST(b38_my_own_settings_come_back_after_hosting) {
+    Lan lan;
+    Pc p(lan, "Anna", "Hart");
+    const std::vector<Pc*> all{&p};
+    NEED_CITIES();
+    using goc::core::Rule;
+    const int law = id::kIdSetupTab0 + static_cast<int>(goc::core::RulePage::Law);
+    const auto police = [&] { return p.menu.setup().rules.get(Rule::Police); };
+    const auto to_my_own = [&] {
+        for (int i = 0; i < 30 && p.menu.setup().preset_name() != "My Own"; ++i)
+            if (!click(lan, p, all, id::kIdSetupPresetNext)) return false;
+        return p.menu.setup().preset_name() == "My Own";
+    };
+    pass(lan, all, 1);
+    EXPECT(click(lan, p, all, id::kIdNewCustomGame) && click(lan, p, all, law) && click(lan, p, all, id::kIdSetupNext0));
+    const int mine = police();
+    EXPECT(mine != goc::core::rule_def(Rule::Police).stock && p.menu.setup().preset_name() == "My Own");
+    EXPECT(click(lan, p, all, id::kIdSetupPresetNext) && p.menu.setup().preset_name() != "My Own");
+    EXPECT(click(lan, p, all, id::kIdPageCancel) && p.page() == MenuPage::Main);
+    // The same in a lobby, with another number.
+    EXPECT(click(lan, p, all, id::kIdMultiplayer) && click(lan, p, all, id::kIdMpHost));
+    EXPECT(until(lan, all, [&] { return p.page() == MenuPage::Lobby; }));
+    EXPECT(click(lan, p, all, id::kIdMpCustomChange));
+    EXPECT(until(lan, all, [&] { return p.page() == MenuPage::CustomGame; }));
+    EXPECT(click(lan, p, all, law));
+    for (int i = 0; i < 3; ++i) EXPECT(click(lan, p, all, id::kIdSetupNext0));
+    EXPECT(police() != mine);
+    EXPECT(click(lan, p, all, id::kIdSetupPresetNext) && click(lan, p, all, id::kIdPageCancel));
+    EXPECT(until(lan, all, [&] { return p.page() == MenuPage::Lobby; }));
+    for (int i = 0; i < 3 && p.page() != MenuPage::Main; ++i) EXPECT(click(lan, p, all, id::kIdPageCancel));
+    EXPECT(p.page() == MenuPage::Main);
+    EXPECT(click(lan, p, all, id::kIdNewCustomGame) && to_my_own());
+    std::printf("  the police of My Own: %d before, %d after\n", mine, police());
+    EXPECT_EQ(police(), mine);
+}
+
+// B47: a session's name of which nobody sees anything is no name: the player's own stands in, on this PC and on the internet.
+GOC_TEST(b47_a_name_of_spaces_is_no_name) {
+    Lan lan;
+    Pc p(lan, "Anna", "Hart");
+    NEED_CITIES();
+    std::string error;
+    mp::PlayerInfo me;
+    me.name = "Anna Hart";
+    mp::MatchRules rules;
+    rules.city = "mp:Scene1";
+    int hosted = 0;
+    for (const char* name : {"", "   ", "\t \xA0\xAD", "Friday"}) {
+        EXPECT(p.front.host(name, me, rules, error));
+        EXPECT_EQ(p.front.session_name(), std::string(hosted == 3 ? "Friday" : "Anna Hart's game"));
+        ++hosted;
+        p.front.leave();
+    }
+    if (!error.empty()) std::printf("  %s\n", error.c_str());
+}

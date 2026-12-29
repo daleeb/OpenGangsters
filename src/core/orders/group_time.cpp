@@ -705,6 +705,19 @@ int order_distance_from(const Order& o, int col, int row, const OrderTimeEnv& en
     return pos_dist(from, loc);
 }
 
+bool order_place(const Order& o, const OrderTimeEnv& env, int& col, int& row) {
+    switch (static_cast<int>(o.kind)) {
+        case 0x03: case 0x04: case 0x05: case 0x0A: case 0x0B: case 0x16: case 0x1D: case 0x1E:
+            return false;
+        default: break;
+    }
+    const Pos loc = order_location(o, env);
+    if (!loc.valid()) return false;
+    col = loc.col;
+    row = loc.row;
+    return true;
+}
+
 int group_time_check(const GroupTimeTeam& team, const TeamList& list, const OrderTimeEnv& env,
                      std::vector<GroupTimePlacement>* placed) {
     if (placed) placed->assign(list.orders.size(), GroupTimePlacement{});

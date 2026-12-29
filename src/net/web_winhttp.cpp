@@ -277,10 +277,12 @@ private:
 std::unique_ptr<Web> make_web(const WebServer& server, const std::string& user_agent) {
     return std::make_unique<WinHttpWeb>(server, user_agent);
 }
+bool keep_openssl() { return true; }
 
 #elif !GOC_MULTIPLAYER   // else web_openssl.cpp
 
 std::unique_ptr<Web> make_web(const WebServer&, const std::string&) { return nullptr; }
+bool keep_openssl() { return true; }
 
 #endif
 

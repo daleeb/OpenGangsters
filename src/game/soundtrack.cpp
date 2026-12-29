@@ -17,10 +17,10 @@ namespace goc::game {
 void Soundtrack::start(const platform::Vfs& vfs, bool enabled) {
     enabled_ = enabled;
     if (enabled_) {
-        std::vector<std::pair<int, std::string>> mp3s;
+        std::vector<std::pair<int, std::filesystem::path>> mp3s;
         for (int t = 0; t < 7; ++t)
             if (auto p = vfs.resolve("Music/" + std::to_string(t + 1) + ".mp3"))
-                mp3s.emplace_back(t, p->string());
+                mp3s.emplace_back(t, *p);
         if (!mp3s.empty()) {
             std::shared_ptr<Bank> music_bank = bank_;
             loader_ = std::thread([music_bank, mp3s]() {

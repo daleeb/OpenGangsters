@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "core/sim/person_identity.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
 #include "hire_helper.h"
@@ -137,9 +138,8 @@ GOC_TEST(telegram_builders_verbatim_and_gates) {
         for (const Telegram& t : got) {
             if (t.message == "I'm under attack!") {
                 EXPECT_EQ(static_cast<int>(t.type), 0);
-                // From = `rank "nick" surname` (tag 28/29 ladder).
-                EXPECT(t.from.rfind("Gangster", 0) == 0 ||
-                       t.from.rfind("Lieutenant", 0) == 0);
+                // 0x480360: From = `Forename "Nick" Surname`, without his rank.
+                EXPECT_EQ(t.from, goc::core::person_signature(w->names(), w->entities().all()[m]));
                 EXPECT(!t.location.empty());
                 std::printf("  from '%s' location '%s'\n", t.from.c_str(),
                             t.location.c_str());
@@ -214,7 +214,9 @@ GOC_TEST(telegram_builders_verbatim_and_gates) {
                 const std::size_t tail = t.message.find("\n\x02\x01", 18);
                 EXPECT(tail != std::string::npos &&
                        t.message.substr(tail + 3) == " moving round here!");
-                EXPECT(t.message.find('"') == 18);   // `"Nick" Surname`
+                // 0x481000 @0x48112E: `Forename "Nick" Surname`, as he would sign.
+                const std::string him = goc::core::person_signature(w->names(), all[seen_e]);
+                EXPECT(!him.empty() && t.message.substr(18, him.size()) == him);
             }
             EXPECT_EQ(n, 1);
         }
@@ -529,6 +531,8 @@ GOC_TEST(telegram_seen_rival_site_scan) {
                 t.message.find(" moving round here!") != std::string::npos) {
                 ++sightings;
                 EXPECT_EQ(static_cast<int>(t.type), 7);
+                // 0x481000: signed by whoever keeps the shop, not by a name made up for the street outside.
+                EXPECT_EQ(t.from, w->owner_at(site->fine_col, site->fine_row).name);
                 std::printf("  sighting: '%s' from '%s' at '%s'\n",
                             t.message.c_str(), t.from.c_str(),
                             t.location.c_str());

@@ -45,6 +45,33 @@ enum OrderResultCode : std::uint8_t {
     kResultLaughed = 11,      // "%s laughed at you boss." (the person list)
 };
 
+// What the job card put on the order, besides its place, target and area: the node's order copy has
+// it (0x437DC0), and Retry Order issues the order with it again (0x4AF560).
+struct OrderTerms {
+    std::uint32_t flags = 0;   // the card's options (kTermFlags)
+    std::int32_t money = 0;
+    std::uint8_t crew = 0;     // 0 = not known (a node of a save before v308)
+    std::uint8_t setup_mode = 3, bkind = 0, recruit_class = 16;
+    std::uint8_t target_place = Order::kTargetEntity, target_org = 0;
+    std::uint16_t front_col = 0xFFFF, front_row = 0xFFFF;
+};
+inline constexpr std::uint32_t kTermFlags =
+    kOrderAggressive | kOrderAreaSmall | kOrderWeeklyRepeat | kOrderNoDistract | kOrderFleeHost;
+inline OrderTerms order_terms(const Order& o) {
+    OrderTerms t;
+    t.flags = o.flags & kTermFlags;
+    t.money = o.money;
+    t.crew = o.crew < 1 ? std::uint8_t{1} : o.crew;
+    t.setup_mode = o.setup_mode;
+    t.bkind = o.bkind;
+    t.recruit_class = o.recruit_class;
+    t.target_place = o.target_place;
+    t.target_org = o.target_place == Order::kTargetEntity ? std::uint8_t{0} : o.target_org;   // as a save keeps it
+    t.front_col = o.front_col;
+    t.front_row = o.front_row;
+    return t;
+}
+
 struct OrderResult {
     std::uint32_t reporter_index1 = 0;   // node +0 (the reporter, index + 1)
     std::int8_t gang = -1;               // the reporter's gang (type 0 / 7)
@@ -77,6 +104,7 @@ struct OrderResult {
     // nodes for the same shop whenever a sweep changes it (0x439B30 L86).
     // Empty / short = 0. GOCS v225 tail.
     std::vector<std::uint8_t> list_late;
+    OrderTerms terms;   // GOCS v308 tail
 };
 
 // Two nodes' order copies carry the same area (the merge key's area part).

@@ -327,7 +327,9 @@ public:
     // Destroy window idx.
     void close(std::size_t idx);
     // 107 (0x753150): close every watch window.
-    void close_all() { wins.clear(); }
+    void close_all() {
+        while (!wins.empty()) close(wins.size() - 1);   // B44: each lets go of its man
+    }
 
     TagList tags;
     // 106: raise / open the tagged-characters list (false = no members).

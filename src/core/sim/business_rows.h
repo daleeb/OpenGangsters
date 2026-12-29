@@ -29,17 +29,23 @@ struct BusinessRows {
     int empty_land = -1, warehouse = -1, soup_kitchen = -1;
     int residential = -1, tenement = -1, city_hall = -1;
 
+    // B74: 0x46E7D0 keeps the first row of each group (city[625..630]); the names are the file's own language.
     static BusinessRows of(const data::EconomicsTable& t) {
         BusinessRows r;
         r.legal = static_cast<int>(t.size());
-        for (int i = 0; i < r.legal; ++i) {
-            const std::string& n = t[static_cast<std::size_t>(i)].name;
-            if (n == "Empty Land") r.empty_land = i;
-            else if (n == "Warehouse") r.warehouse = i;
-            else if (n == "Soup kitchen") r.soup_kitchen = i;
-            else if (n == "Residential") r.residential = i;
-            else if (n == "Tenement block") r.tenement = i;
-            else if (n == "City Hall") r.city_hall = i;
+        for (int i = 0, last = -1; i < r.legal; ++i) {
+            const int group = t[static_cast<std::size_t>(i)].group;
+            if (group == last) continue;
+            last = group;
+            switch (group) {
+                case 2: r.empty_land = i; break;
+                case 3: r.residential = i; break;
+                case 4: r.warehouse = i; break;
+                case 5: r.soup_kitchen = i; break;
+                case 6: r.city_hall = i; break;
+                case 7: r.tenement = i; break;
+                default: break;
+            }
         }
         return r;
     }

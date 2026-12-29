@@ -1261,7 +1261,7 @@ GOC_TEST(gaps1to1_r13_the_keeper_byte_round_trips_a_save) {
     EXPECT_EQ(static_cast<int>(c3[ks[1]].occ_phase), 0);
     EXPECT_EQ(static_cast<int>(c3[ks[1]].occ_phase_set), 1);
     EXPECT_EQ(static_cast<int>(c3[ks[2]].occ_phase_set), 0);
-    EXPECT_EQ(goc::core::current_save_version(), 307u);
+    EXPECT_EQ(goc::core::current_save_version(), 308u);
     std::error_code ec;
     fs::remove(tmp, ec);
 }
@@ -1341,4 +1341,52 @@ GOC_TEST(gaps1to1_shoot_kill_host_keeps_its_original_target) {
     EXPECT(w->orders().kill_shoot_goal(looker, &t1));
     EXPECT_EQ(t1, static_cast<std::uint32_t>(head) + 1);
     std::remove(temp.c_str());
+}
+
+// B52: a man cuffed while his Kill order was shooting: the mark goes with the order (its kind is changed in place), so
+// every save of the rest of the week loads again, as the copy for a player who comes back must.
+GOC_TEST(b52_a_city_with_a_cuffed_gunman_loads_again) {
+    auto w = world_of("Scene1");
+    if (!w) { std::printf("  (skipped: no install)\n"); return; }
+    const std::vector<std::size_t> st = shoot_stage(*w, 2);
+    EXPECT_EQ(st.size(), std::size_t{4});
+    if (st.size() != 4) return;
+    const std::size_t looker = st[0], victim = st[3];
+    const auto combat = goc::data::HitDamageTables::load_from_dir(fs::path(GOC_GAME_ROOT) / "Data");
+    if (combat) w->set_combat_tables(&*combat);
+    auto& all = w->entities_mutable().all_mutable();
+    all[looker].weapon = 1;
+    goc::core::Order o;
+    o.kind = OrderKind::KillPerson;
+    o.target_index1 = static_cast<std::uint32_t>(victim) + 1;
+    o.target_id = all[victim].id;
+    w->orders().assign(looker, o, false);
+    for (int k = 0; k < 30 && !w->orders().kill_shoot_goal(looker); ++k) w->debug_run_ticks(1);
+    EXPECT(w->orders().kill_shoot_goal(looker));
+    std::size_t cop = SIZE_MAX;
+    for (std::size_t i = 0; i < all.size() && cop == SIZE_MAX; ++i)
+        if (all[i].kind == EntityKind::Person && all[i].on_map() && all[i].raw_tag == 17) cop = i;
+    EXPECT(cop != SIZE_MAX);
+    if (cop == SIZE_MAX) return;
+    all[looker].wanted = true;
+    all[cop].fine_col = all[looker].fine_col;
+    all[cop].fine_row = all[looker].fine_row;
+    w->orders().clear(cop);
+    goc::core::Order e;
+    e.kind = OrderKind::ArrestEscort;
+    e.flags = goc::core::kOrderAutoIssued;
+    e.target_index1 = static_cast<std::uint32_t>(looker) + 1;
+    e.target_id = all[looker].id;
+    w->orders().assign(cop, e);
+    for (int t = 0; t < 200 && !all[looker].arrested; ++t) w->debug_run_ticks(1);
+    EXPECT(all[looker].arrested);
+    const std::string file = goctest::temp_fixture("goc_b52");
+    for (int k = 0; k < 6; ++k) {
+        EXPECT(goc::core::save_world_state(*w, "Scene1", file));
+        auto copy = world_of("Scene1");
+        EXPECT(copy && goc::core::load_world_state(*copy, "Scene1", file));
+        w->debug_run_ticks(k == 0 ? 1 : 200);
+    }
+    std::error_code ec;
+    fs::remove(file, ec);
 }

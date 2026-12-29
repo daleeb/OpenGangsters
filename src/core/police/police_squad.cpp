@@ -182,7 +182,7 @@ static bool beat_contains(const OrderQueue& q, std::uint16_t region) {
         if (n) {
             x = static_cast<int>(sx / n);
             y = static_cast<int>(sy / n);
-            stride = o.area.h / 4;
+            stride = (o.area.h + 3) / 4;
         }
         if (x >= 0) { x /= 4; y /= 4; }
     };

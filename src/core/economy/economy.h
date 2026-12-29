@@ -63,6 +63,7 @@ struct IllegalContext {
     int front_owner = -1;  // front owner gang slot (cost market-share quirk input)
     bool hq_hosted = false;      // kind-30 host: income forced 0
     bool being_setup = false;    // status != 0: income 0, IC dropped from costs
+    bool shut = false;           // flag word & 0xE0 (0x6ED5C0): income 0
     std::int32_t np_override = -1;  // NumberPresent override for the PR row
     int liquor_stock = -1;       // Speakeasy: cap income by stock (-1 = no cap)
 };
@@ -144,6 +145,10 @@ public:
     // -RC[LV >> 4][7]; this is the positive cost.
     int held_cell_cost(int land_value) const {
         return table_at(st_.running_costs, band_of(land_value), 7);
+    }
+    // 0x52D6F0 (a warehouse's vt+0x108) is -RC[LV >> 4][6]; this is the positive cost.
+    int warehouse_running_cost(int land_value) const {
+        return table_at(st_.running_costs, band_of(land_value), 6);
     }
 
     // (16b): the owned-charity weekly cost — the pure

@@ -1091,9 +1091,7 @@ GOC_TEST(justice_court_case_machine_and_verdicts) {
     EXPECT(!all[perp2].convicted);
     EXPECT(!all[perp2].wanted);
     EXPECT(all[perp2].alive);
-    // The prisoner pass releases the acquitted man next weekly.
-    w->justice().weekly_tick(ents, &gangs, rng);
-    EXPECT(!all[perp2].custody);
+    EXPECT(!all[perp2].custody);   // the verdict 0x485030 sets him free (0x6CFB30), not the week after it
 }
 
 // Seeded verdict math (04 §6.4, keying): the roll's officer is the
@@ -1995,6 +1993,47 @@ GOC_TEST(justice_law8_fbi_payroll_crackdown) {
     EXPECT_EQ(w->politics().employed_police[static_cast<std::size_t>(g)],
               static_cast<int>(101u - gone));
 }
+// B12, B13: the old records of officers who were promoted or came back do not count toward the hundred, and
+// who is dismissed is gone from the street at once (0x574530).
+GOC_TEST(b13_the_crackdown_counts_serving_officers) {
+    if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = scene1_world(nullptr);
+    EXPECT(w.has_value());
+    if (!w) return;
+    w->justice().set_grid(w->grid());
+    w->advance(0.0);
+    auto& ents = const_cast<goc::core::EntityStore&>(w->entities());
+    const int g = ai_gang_of(*w);
+    const std::size_t law = spawn_hood(*w, g);
+    auto& all = ents.all_mutable();
+    all[law].raw_tag = 27;
+    const_cast<std::vector<goc::core::GangDef>&>(w->gangs())[static_cast<std::size_t>(g)].attorney_index1 =
+        static_cast<std::uint32_t>(law) + 1;
+    std::vector<std::size_t> cops;
+    for (std::size_t i = 0; i < all.size() && cops.size() < 101; ++i)
+        if (all[i].kind == goc::core::EntityKind::Person && all[i].on_map() && (all[i].raw_tag == 17 || all[i].raw_tag == 18)) {
+            EXPECT(goc::core::payroll_enlist(all[law], i, ents));
+            cops.push_back(i);
+        }
+    EXPECT_EQ(cops.size(), std::size_t{101});
+    if (cops.size() != 101) return;
+    all[cops[0]].detached = true;   // his place was taken by a new record
+    w->debug_run_fbi_payroll_crackdown();
+    EXPECT(!w->justice().fbi().payroll_crackdown);
+    all[cops[0]].detached = false;
+    w->debug_run_fbi_payroll_crackdown();
+    EXPECT(w->justice().fbi().payroll_crackdown);
+    w->debug_run_fbi_payroll_crackdown();
+    int gone = 0;
+    for (const std::size_t i : cops)
+        if (!all[i].alive) {
+            ++gone;
+            EXPECT(!all[i].on_map());
+        }
+    std::printf("  dismissed %d\n", gone);
+    EXPECT(gone > 0);
+}
+
 GOC_TEST(ext_crackdown_disbands_detectives_without_a_successor_574530) {
     if (!install_present()) return;
     auto w = scene1_world(nullptr);

@@ -6,6 +6,8 @@
 #include <fstream>
 #include <iterator>
 
+#include "data/xtx/data_file.h"
+
 namespace goc::data {
 
 namespace {
@@ -30,26 +32,6 @@ struct Reader {
         return v;
     }
 };
-
-// Component-wise case-insensitive resolve (Windows rule; Linux needs it).
-std::filesystem::path resolve_ci(std::filesystem::path base, std::initializer_list<const char*> parts) {
-    namespace fs = std::filesystem;
-    auto lower = [](std::string s) {
-        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return s;
-    };
-    for (const char* part : parts) {
-        std::error_code ec;
-        fs::path direct = base / part;
-        if (fs::exists(direct, ec)) { base = direct; continue; }
-        bool found = false;
-        for (const auto& e : fs::directory_iterator(base, ec)) {
-            if (lower(e.path().filename().string()) == lower(part)) { base = e.path(); found = true; break; }
-        }
-        if (!found) return base / part;
-    }
-    return base;
-}
 
 }  // namespace
 
@@ -90,8 +72,7 @@ std::optional<VehicleScriptTable> VehicleScriptTable::parse(const std::vector<st
 }
 
 std::optional<VehicleScriptTable> VehicleScriptTable::load(const std::filesystem::path& game_root) {
-    const auto path = resolve_ci(game_root, {"Graphics", "VehicleScript.vs"});
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(resolve_nocase(game_root, "Graphics/VehicleScript.vs"), std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     return parse(bytes);

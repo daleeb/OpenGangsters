@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 
 #if GOC_HAVE_SDL3
@@ -31,7 +32,7 @@ std::vector<AudioSystem*>& live_systems() {
     return systems;
 }
 
-std::vector<std::uint8_t> read_all(const std::string& path) {
+std::vector<std::uint8_t> read_all(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return {};
     return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(f)),
@@ -47,7 +48,7 @@ bool wav_format_ok(std::uint16_t channels, std::uint32_t freq) {
 }
 }  // namespace
 
-SoundBuffer load_raw_sound(const std::string& path) {
+SoundBuffer load_raw_sound(const std::filesystem::path& path) {
     SoundBuffer s;
     s.pcm = read_all(path);
     s.freq = 22050;
@@ -57,7 +58,7 @@ SoundBuffer load_raw_sound(const std::string& path) {
 }
 
 // Minimal RIFF walk: fmt (PCM only) + data. The originals are plain PCM.
-SoundBuffer load_wav_sound(const std::string& path) {
+SoundBuffer load_wav_sound(const std::filesystem::path& path) {
     SoundBuffer s;
     const std::vector<std::uint8_t> d = read_all(path);
     if (d.size() < 44 || std::memcmp(d.data(), "RIFF", 4) != 0 ||
@@ -104,12 +105,13 @@ SoundBuffer load_wav_sound(const std::string& path) {
     return s;
 }
 
-SoundBuffer load_mp3_sound(const std::string& path) {
+SoundBuffer load_mp3_sound(const std::filesystem::path& path) {
     SoundBuffer s;
     drmp3_config cfg{};
     drmp3_uint64 frames = 0;
+    const std::vector<std::uint8_t> file = read_all(path);
     drmp3_int16* pcm =
-        drmp3_open_file_and_read_pcm_frames_s16(path.c_str(), &cfg, &frames, nullptr);
+        drmp3_open_memory_and_read_pcm_frames_s16(file.data(), file.size(), &cfg, &frames, nullptr);
     if (!pcm) return s;
     if (frames > 0 && cfg.channels > 0) {
         const std::size_t bytes =

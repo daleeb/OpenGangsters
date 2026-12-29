@@ -1,0 +1,3 @@
+// The icon of OpenGangsters.exe: Explorer, the taskbar and the window (SDL takes the first icon of the
+// program for its windows).
+1 ICON "OpenGangsters.ico"

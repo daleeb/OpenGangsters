@@ -1,6 +1,7 @@
 #include "data/xtx/constants.h"
 
 #include <cctype>
+#include <filesystem>
 
 #include "data/xtx/data_file.h"
 
@@ -41,7 +42,7 @@ std::optional<GameConstants> GameConstants::parse(const std::string& text) {
     return out;
 }
 
-std::optional<GameConstants> GameConstants::load_from_dir(const std::string& data_dir,
+std::optional<GameConstants> GameConstants::load_from_dir(const std::filesystem::path& data_dir,
                                                           DataLoadError* err) {
     // 0x72AED0 opens "Data\Constants.txt" (@0x72AEF3) through 0x701470:
     // a plain Constants.txt wins, Constants.xtx (decoded) is the fallback. Retail

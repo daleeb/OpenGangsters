@@ -409,21 +409,9 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
                     if (id == kHpSackId || id == kHpKillId) {
                         // The factory 2-button dialog: "Do you really want
                         // to sack / kill \"%s\" %s?" (nick, surname).
-                        std::string nick, sur;
-                        const bool named =
-                            bx_.wq.person_ident(w.entities().all()[mi], nick,
-                                                sur);
                         char msg[160];
-                        if (named)
-                            std::snprintf(msg, sizeof(msg),
-                                          "Do you really want to %s \"%s\" %s?",
-                                          id == kHpSackId ? "sack" : "kill",
-                                          nick.c_str(), sur.c_str());
-                        else
-                            std::snprintf(
-                                msg, sizeof(msg), "Do you really want to %s %s?",
-                                id == kHpSackId ? "sack" : "kill",
-                                bx_.wq.member_label(mi, s.roster).c_str());
+                        std::snprintf(msg, sizeof(msg), "Do you really want to %s %s?",
+                                      id == kHpSackId ? "sack" : "kill", bx_.wq.member_label(mi, s.roster).c_str());
                         bx_.confirm.active = true;
                         bx_.confirm.text = msg;
                         const bool kill = id == kHpKillId;

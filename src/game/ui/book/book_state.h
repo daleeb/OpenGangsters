@@ -90,7 +90,7 @@ struct ClipRow {
     std::string first, sur;
     int ink = 0;        // game.pal index, 0 = the record's 87 (0x503880)
     bool tick = false;  // +11561, fr253
-    int keeper_col = -1, keeper_row = -1;   // list 25 / 55: class-15 occupier, no Entity
+    int keeper_col = -1, keeper_row = -1;   // a person with no Entity (a class-15 occupier, an F.B.I. agent): where he stands
     bool mark = false;  // +11550, fr252: mode 3, a witness marked for this gang
 };
 // The retail Clipboard's state (game/ui/book/clipboard_panel.h).
@@ -203,7 +203,7 @@ struct BookState {
     // tab k = the k-th unspent city snitch (book+17744 table as entity index + 1, 0 none; states
     // +17704..17706: 0 live, 2 spent / not yet filled, the selected tab draws 1), the gang card
     // (+17080) hidden while a snitch is selected, the five info toggles +17736..17740 (persist
-    // across purchases and weeks, cleared only at session start), the offer (+17764 price, +17768
+    // across purchases, cleared with each week's new window), the offer (+17764 price, +17768
     // clip, +17760 Accept state 0 / 1 pressed / 2 dead) and its unwrapped speech.
     std::array<std::uint32_t, 3> dip_tab_spy{};
     std::array<std::uint8_t, 3> dip_tab_state{2, 2, 2};
@@ -229,6 +229,7 @@ struct BookState {
     int dip_list_scroll = 0;  // +11580 on this page
     std::function<void(std::size_t)> dip_list_target;   // 0x7511C0, set by the page
     std::size_t dip_row = SIZE_MAX;
+    std::string dip_place;    // the Buildings list's chosen row (+11584 there): the buildings' name
     // Graphs page state: selected series (0..6 = the retail
     // seven), the line/bar toggle, the Your/All Data scope.
     int graph_series = 0;
@@ -513,6 +514,7 @@ struct BookState {
     std::uint32_t map_layers = 0;
     present::Framebuffer map;    // cached right-page city render
     float map_scale = 0.0f, map_cx = 0.0f, map_cy = 0.0f;
+    std::uint32_t map_window = 0;   // counts the management windows (new_map_window)
     bool map_dirty = true;
     int map_w = 0, map_h = 0;    // cache size (window px)
     std::vector<std::size_t> roster;   // human-gang unit entity indices
@@ -664,6 +666,12 @@ void options_reset(BookState& st);
 // builds the management screen afresh with the session (0x72BA90), so none of
 // this state exists across one there. Pages, options and the map view stay.
 void reset_session(BookState& st);
+// The map of a new management window: 0x5FC8F0 zeroes +17932, so 0x414BA0 starts at the
+// player's headquarters again, and the City Plan child is built anew (its layers refresh in full).
+void new_map_window(BookState& st);
+// 0x74E8D0, the Diplomacy page's fields. The original runs it with every new management window
+// (0x5FC8F0): a new game, a load and each new week. Callers: diplomacy_begin (diplomacy_page.h).
+void reset_diplomacy(BookState& st);
 
 // The roster rows (the former clip_rebuild_roster): the human gang's live
 // roster-tag persons (game/world_queries.h gang_roster, the 8 tabs 709-716).

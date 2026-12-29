@@ -1160,6 +1160,7 @@ GOC_TEST(ownership_warehouse_weekly_income_and_crate_installments) {
     b->biz_stock_stolen = 40;
     b->works_weeks = 2;
     b->works_pool = 1000;
+    b->works_funded = true;   // 0x52D330 counts and pays only while 0x529440 holds (+0x40 bit 1)
 
     auto gangs = w->gangs();   // copy: run the pass standalone
     EXPECT(!gangs.empty());
@@ -1224,6 +1225,7 @@ GOC_TEST(ownership_warehouse_weekly_income_and_crate_installments) {
     const std::int64_t setup0 = gangs[0].ledger.setup_paid;
     b->works_weeks = 2;
     b->works_pool = 800;
+    b->works_funded = true;   // 0x529440; the last week cleared it
     b->works_state = 4;   // content: guns
     weekly_warehouse_pass(grid, gangs, ents, eco, &net);
     EXPECT_EQ(static_cast<long long>(gangs[0].ledger.setup_paid - setup0), 400);

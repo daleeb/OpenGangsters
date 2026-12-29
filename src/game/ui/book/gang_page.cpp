@@ -2,6 +2,8 @@
 #include "game/ui/book/gang_tabs.h"
 #include "game/ui/book/saveload_page.h"
 #include "game/ui/book/hire_page.h"
+#include "game/ui/book/accountant_page.h"
+#include "game/ui/book/lawyer_page.h"
 
 #include <algorithm>
 #include <climits>
@@ -414,7 +416,7 @@ std::string booked_card_order_line(const core::World& /*w*/, const core::Order& 
 
 std::string booked_card_target_line(const WorldQueries& wq, const core::Order& o) {
     if (o.target_index1 > 0)
-        return wq.person_rank_name(static_cast<std::size_t>(o.target_index1) - 1);
+        return wq.person_line(static_cast<std::size_t>(o.target_index1) - 1);
     // An area order booked without a picked area (the planners, a scripted
     // plan) carries its destination point as its area (OrderSystem::seed_area,
     // the 0x5B8DC0 record of that one point), so it is selected too.
@@ -511,6 +513,38 @@ std::string first_last(const WorldQueries& wq, const core::World& w, std::uint32
     return b.empty() ? a : a + " " + b;
 }
 
+}  // namespace
+
+// The order sheet 0x6C8710 (this week's orders, last week's, a rival's order you were told of): what stands under
+// "Order: ...", by the order's card page (0x5AAB40). An order over an area names no place there: the area is on the map.
+void order_sheet_lines(const WorldQueries& wq, const core::World& w, const core::Order& o, std::string& third,
+                       std::string& fourth) {
+    const std::string who = first_last(wq, w, o.target_index1);
+    const std::string cost = "Cost $" + std::to_string(o.money);
+    switch (ui::job_page_of(o.kind)) {
+        case 1: third = cost; break;
+        case 2:
+            third = wq.setup_type_name(o.setup_mode, o.bkind);
+            fourth = cost;
+            break;
+        case 5: third = prot_level_caption(o.money); break;
+        case 7: case 13: case 25:   // Donate, the two bribes: whom, and how much
+            third = !who.empty() || o.dest_col == 0xFFFF ? who : wq.place_label(o.dest_col, o.dest_row);
+            fourth = "With $" + std::to_string(o.money);
+            break;
+        case 11: third = o.recruit_class == 26 || o.recruit_class == 27 || o.recruit_class == 29
+                             ? recruit_class_caption(o.recruit_class) : ""; break;
+        case 16: case 18: case 20: case 21:
+            if (o.dest_col == 0xFFFF) break;
+            third = w.razed_name(o.dest_col, o.dest_row);   // a place torn down since keeps its name (0x6689F0)
+            if (third.empty()) third = wq.place_label(o.dest_col, o.dest_row);
+            break;
+        case 14: case 17: case 19: case 22: case 24: third = who; break;
+        default: break;
+    }
+}
+
+namespace {
 std::vector<std::size_t> report_deaths(const core::World& w, int gang_tab) {
     // 0x4AD030 walks the type-1 nodes of the event log (OrderSystem::dead_log, the
     // dead and the walk-outs since the last Begin, 0x437D70) through 0x43A8F0's filter for
@@ -553,31 +587,104 @@ std::vector<std::size_t> report_seen(const core::World& w, int gang_tab) {
     return out;
 }
 
+// The man of the gang who takes an order of this kind off the lieutenants' book (0x4AF560: 0x24 the
+// accountant, 0x26 / 0x29 the lawyer), index + 1; 0 for a lieutenant's.
+std::uint32_t retry_specialist(const core::World& w, std::size_t g, core::OrderKind k) {
+    if (g >= w.gangs().size()) return 0;
+    if (k == core::OrderKind::Audit) return w.gangs()[g].accountant_index1;
+    if (k == core::OrderKind::EmployPolice || k == core::OrderKind::BribeOfficial)
+        return w.gangs()[g].attorney_index1;
+    return 0;
+}
+
 // The retry gate (0x4AF490): not a completed order, a target that still stands (+24,
 // +0x24 & 0x38000000), a selected tab, an order the book can issue. Kinds 7, 18, and 19
 // with no target need the node's person list (+18004 = 0x403242, set by 0x4ADB50): retail
 // marks Retry from the node's stored homes (0x439E30). 0x4AF560
 // clears the done bit on the copy, so another retry is possible. ORDER-12 (1.6): a Recruit has no
 // Retry (kind 15, L13): ours came back as a search for a hood, whoever had been looked for.
-const ui::BookVerb* retry_verb(const BookState& st, const core::World& w, const core::OrderResult& r,
-                               int* cat_out) {
+bool retry_allowed(const BookState& st, const core::World& w, const core::OrderResult& r) {
     if (r.code == core::kResultCompleted || r.kind == core::OrderKind::Recruit || st.roster_sel < 0 ||
         static_cast<std::size_t>(st.roster_sel) >= st.roster.size())
-        return nullptr;
+        return false;
     const auto& all = w.entities().all();
     if (r.target_index1 != 0 && (r.target_index1 > all.size() || !all[r.target_index1 - 1].alive))
-        return nullptr;
+        return false;
     const auto rk = static_cast<std::uint8_t>(r.kind);
     if ((rk == 7 || rk == 18 || (rk == 19 && r.target_index1 == 0)) && r.names_index1.empty() &&
         r.list_cells.empty())
-        return nullptr;
-    for (int c = 0; c < 4; ++c)
-        for (int i = 0; i < ui::kVerbCats[c].count; ++i)
-            if (ui::kVerbCats[c].verbs[i].kind == static_cast<std::uint8_t>(r.kind)) {
-                if (cat_out) *cat_out = c;
-                return &ui::kVerbCats[c].verbs[i];
-            }
-    return nullptr;
+        return false;
+    // A save from before v308 did not keep what the card had set: the type of a business and the level
+    // of protection can't be guessed.
+    if (r.terms.crew == 0 && (r.kind == core::OrderKind::SetUpBusiness || r.kind == core::OrderKind::AdjustProtection))
+        return false;
+    if (retry_specialist(w, static_cast<std::size_t>(human_gang_idx(w)), r.kind) != 0) return true;
+    for (const auto& cat : ui::kVerbCats)
+        for (int i = 0; i < cat.count; ++i)
+            if (cat.verbs[i].kind == rk) return true;
+    return false;
+}
+
+// The order a result is about, as the node's copy has it.
+core::Order order_of_result(const core::World& w, const core::OrderResult& r) {
+    core::Order o;
+    o.kind = r.kind;
+    o.dest_col = r.dest_col;
+    o.dest_row = r.dest_row;
+    o.target_index1 = r.target_index1;
+    const auto& all = w.entities().all();
+    if (r.target_index1 > 0 && r.target_index1 <= all.size()) o.target_id = all[r.target_index1 - 1].id;
+    const core::OrderTerms& t = r.terms;
+    o.flags = t.flags;
+    o.money = t.money;
+    o.crew = std::max<std::uint8_t>(1, t.crew);
+    o.setup_mode = t.setup_mode;
+    o.bkind = t.bkind;
+    o.recruit_class = t.recruit_class;
+    o.target_place = t.target_place;
+    o.target_org = t.target_org;
+    o.front_col = t.front_col;
+    o.front_row = t.front_row;
+    return o;
+}
+core::Order order_of_sighting(const core::SeenRival& sr) {
+    core::Order o;
+    o.kind = sr.kind;
+    o.dest_col = sr.dest_col;
+    o.dest_row = sr.dest_row;
+    o.target_index1 = sr.target_index1;
+    o.money = sr.money;
+    return o;
+}
+
+// The order Retry issues: the node's copy with its phase cleared (0x4AF560). A Collect, an Extort and
+// an Intimidate over an area take the area anew from the listed men's cells (cases 7 / 0x12 / 0x13);
+// a Kill drops its money (case 0x1A).
+core::Order retry_copy(const WorldQueries& wq, const core::World& w, const core::OrderResult& r) {
+    core::Order o = order_of_result(w, r);
+    const core::OrderTerms& t = r.terms;
+    if (t.crew == 0) {   // a save from before v308: the price of today
+        if (o.kind == core::OrderKind::BuyPremises) o.money = wq.buy_quote_at(o.dest_col, o.dest_row);
+        if (o.kind == core::OrderKind::DeliverMoney) o.money = wq.donate_quote_at(o.dest_col, o.dest_row);
+        if (o.kind == core::OrderKind::BribePerson && o.target_index1 != 0)
+            o.money = wq.bribe_quote_for(o.target_index1 - 1);
+    }
+    if (o.kind == core::OrderKind::KillPerson) o.money = 0;
+    if (o.kind == core::OrderKind::Patrol || o.kind == core::OrderKind::GuardPosition) o.patrol_radius = 6;
+    o.area = r.area;
+    const core::CityGrid* g = w.grid();
+    if (g && !r.list_cells.empty()) {
+        if (o.kind == core::OrderKind::CollectProtection) {
+            o.area.resize(static_cast<std::uint16_t>(g->width()), static_cast<std::uint16_t>(g->height()));
+            for (const auto& [lc, lr] : r.list_cells) o.area.set(lc / 5, lr / 5);
+        }
+        if ((o.kind == core::OrderKind::ExtortBusiness || o.kind == core::OrderKind::IntimidatePerson) &&
+            r.target_index1 == 0) {
+            o.area.resize(static_cast<std::uint16_t>(g->fine_width()), static_cast<std::uint16_t>(g->fine_height()));
+            for (const auto& [lc, lr] : r.list_cells) o.area.set(lc, lr);
+        }
+    }
+    return o;
 }
 
 std::vector<std::size_t> report_prisoners(const core::World& w) {
@@ -641,11 +748,7 @@ ReportCard report_card(const BookContext& bx) {
         c.plan_entry = static_cast<std::size_t>(c.idx);
         c.rows[0] = first_last(wq, w, ce.unit_index1);
         c.rows[1] = std::string("Order: ") + ui::order_ui_name(ce.order.kind);
-        if (ce.order.target_index1 > 0)
-            c.rows[2] = first_last(wq, w, ce.order.target_index1);
-        else if (ce.order.dest_col != 0xFFFF)
-            c.rows[2] = wq.place_label(ce.order.dest_col, ce.order.dest_row);
-        if (ce.order.money > 0) c.rows[3] = "Cost " + format_money(ce.order.money);
+        order_sheet_lines(wq, w, ce.order, c.rows[2], c.rows[3]);
         if (ce.order.dest_col != 0xFFFF) {
             c.fc = ce.order.dest_col;
             c.fr = ce.order.dest_row;
@@ -662,7 +765,7 @@ ReportCard report_card(const BookContext& bx) {
         const core::OrderResult& r = rlog[c.result];
         c.rows[0] = first_last(wq, w, r.reporter_index1);
         c.rows[1] = std::string("Order: ") + ui::order_ui_name(r.kind);
-        if (r.dest_col != 0xFFFF) c.rows[2] = wq.place_label(r.dest_col, r.dest_row);
+        order_sheet_lines(wq, w, order_of_result(w, r), c.rows[2], c.rows[3]);
         // The node's order copy centres an area order on its area.
         if (const core::CityGrid* g1 = w.grid()) {
             const auto fcell = core::order_result_focus(r, static_cast<int>(g1->fine_width()));
@@ -731,11 +834,7 @@ ReportCard report_card(const BookContext& bx) {
                 c.told_count = 1;
                 c.rows[0] = first_last(wq, w, sr.seen_index1);
                 c.rows[1] = std::string("Order: ") + ui::order_ui_name(sr.kind);
-                if (sr.target_index1 > 0)
-                    c.rows[2] = first_last(wq, w, sr.target_index1);
-                else if (sr.dest_col != 0xFFFF)
-                    c.rows[2] = wq.place_label(sr.dest_col, sr.dest_row);
-                if (sr.money > 0) c.rows[3] = "Cost " + format_money(sr.money);
+                order_sheet_lines(wq, w, order_of_sighting(sr), c.rows[2], c.rows[3]);
                 c.fc = sr.dest_col != 0xFFFF ? sr.dest_col : sr.col;
                 c.fr = sr.dest_col != 0xFFFF ? sr.dest_row : sr.row;
             } else {
@@ -805,22 +904,87 @@ std::vector<std::size_t> deaths_report_nodes(const core::World& w, int gang_tab)
     return report_deaths(w, gang_tab);   // (pin seam)
 }
 
-// Last Week's Orders' map part, once per card change. 0x4ADB50 hands the node's
-// order copy to 0x6C8710: an area kind puts the area in the selection plane (0x6C8EA0: order+0x24,
-// then the {9, 4} layer message), a cell kind its one cell (0x411E80 + 0x5B0FA0). The map does NOT
-// move: no camera move is read in 0x4ADB50 / 0x6C8710 / 0x6C8EA0 / 0x6C90B0 (the lane's centring was
-// a recode addition, dropped at merge per the retail-exact rule). Cleared when the tab goes.
-// 0x5B7700 (the report pages 0x4ADFD0 / 0x4AE3A0 / 0x4AEF30 and 0x416EB0:
-// both map children get {0x1800000, 5} - planes 1 (eligibility) and 4 (selection) cleared, select
-// mode +528 off - then {0x4000} reads the layer word into +0x4570) holds by construction: the
-// map draws those planes from the armed verb and from rep_hl each frame, and the report tabs
-// only take a press with the job card closed.
-// BOOK-02 (GitHub #6, #10): This Week's Orders too: 0x4AD920 hands its booking to the same 0x6C8710.
-// REPORT-02: a name on Last Week's plate lights his home instead (0x4AEF30: 0x439E30's cell).
+// The map part of the reports, once per card change: the card's place is marked in the map's selection plane and the
+// map goes there (0x5B79B0, thunk 0x405DDF: the middle of the marked cells, vt+0x74 of the map that is up). The order
+// sheet 0x6C8710 marks the area of an area order (0x6C8EA0), the building a person target stands in (0x6C90B0) or the
+// order's own building; 0x4ADD10 marks the place of a death, 0x4ADFD0 of a sighting, 0x4AF170 what a prisoner told, and
+// 0x4AEF30 the home of the name on Last Week's plate. The marks go with the tab, and while the job card is open.
+static std::vector<std::uint8_t> cell_mark(const core::World& w, int col, int row) {
+    const core::CityGrid* g = w.grid();
+    std::vector<std::uint8_t> hl;
+    if (!g || col < 0 || row < 0) return hl;
+    const int fw = static_cast<int>(g->fine_width()), fh = static_cast<int>(g->fine_height());
+    if (col >= fw || row >= fh) return hl;
+    // 0x411E80 sets the cell and 0x5B0FA0 the whole building on it (vt+0x70, types 1..10).
+    hl.assign(static_cast<std::size_t>(fw) * fh, 0);
+    hl[static_cast<std::size_t>(row) * fw + col] = 1;
+    game::footprint_paint_all(*g, w.economy() ? &w.economy()->state() : nullptr, hl);
+    return hl;
+}
+
+static std::vector<std::uint8_t> order_sheet_mark(const core::World& w, const core::Order& o, const core::OrderArea* area) {
+    const auto& all = w.entities().all();
+    const auto person = [&]() -> std::vector<std::uint8_t> {
+        const core::Entity& e = all[o.target_index1 - 1];
+        const core::Cell* c = w.grid() ? w.grid()->at(e.fine_col, e.fine_row) : nullptr;
+        if (!e.on_map() || !c) return {};
+        if (c->master_col != 0xFFFF && c->master_row != 0xFFFF) c = w.grid()->at(c->master_col, c->master_row);
+        const int me = human_gang_idx(w);
+        if (c && c->type == 2 && (me < 0 || !c->known_to(me))) return {};   // 0x6C90B0: an illegal place he does not know
+        return cell_mark(w, e.fine_col, e.fine_row);
+    };
+    const bool named = o.target_index1 > 0 && o.target_index1 <= all.size();
+    switch (ui::job_page_of(o.kind)) {
+        case 0: case 6: case 11: case 27: case 28: case 29: case 30: return {};
+        case 7: case 13: case 25: case 17: case 19: case 22: case 24:
+            if (named) return person();
+            break;
+        case 14:
+            if (named) return person();
+            [[fallthrough]];
+        case 4: case 5: case 9: case 10: case 15: case 23: case 26: {
+            std::vector<std::uint8_t> hl;
+            if (area) hl = selection_of_order(w, static_cast<int>(o.kind), *area);
+            if (!hl.empty()) return hl;
+            break;   // booked without an area: the one place it carries
+        }
+        default: break;
+    }
+    return o.dest_col == 0xFFFF ? std::vector<std::uint8_t>{} : cell_mark(w, o.dest_col, o.dest_row);
+}
+
+static std::vector<std::uint8_t> report_mark(const BookContext& bx, const ReportCard& rc) {
+    const core::World& w = bx.app.world;
+    const auto& all = w.entities().all();
+    const int tab = bx.st.report_tab, hg = human_gang_idx(w);
+    if (rc.result != SIZE_MAX) {
+        const core::OrderResult& r = w.orders().result_log()[rc.result];
+        const auto n = static_cast<std::size_t>(rc.name_cursor);
+        if (rc.name_cells && n < r.list_cells.size()) return cell_mark(w, r.list_cells[n].first, r.list_cells[n].second);
+        if (!rc.name_cells && n < r.names_index1.size() && r.names_index1[n] > 0 && r.names_index1[n] <= all.size() &&
+            all[r.names_index1[n] - 1].home_col != 0xFFFF)
+            return cell_mark(w, all[r.names_index1[n] - 1].home_col, all[r.names_index1[n] - 1].home_row);
+        return order_sheet_mark(w, order_of_result(w, r), &r.area);
+    }
+    if (rc.plan_entry != SIZE_MAX && hg >= 0) {
+        const auto g = static_cast<std::size_t>(hg);
+        const core::Order& o = w.week_plan(g).entries[this_week_card_entry(w, g, rc.plan_entry)].order;
+        return order_sheet_mark(w, o, &o.area);
+    }
+    if (rc.count == 0) return {};
+    if (tab == 3) {
+        const auto seen = report_seen(w, bx.st.report_gang);
+        const core::SeenRival& sr = w.orders().seen_rival_log()[seen[static_cast<std::size_t>(rc.idx)]];
+        return sr.has_order ? order_sheet_mark(w, order_of_sighting(sr), nullptr) : cell_mark(w, sr.col, sr.row);
+    }
+    if (tab == 2 || (tab == 4 && rc.told && rc.told_person == SIZE_MAX)) return cell_mark(w, rc.fc, rc.fr);
+    return {};
+}
+
 void report_map_sync(const BookContext& bx) {
     BookState& st = bx.st;
     const core::World& w = bx.app.world;
-    const bool want = (st.report_tab == 0 || st.report_tab == 1) && !st.book_open && !st.roster.empty();
+    const bool want = st.report_tab >= 0 && st.report_tab <= 4 && !st.book_open && !st.roster.empty();
     if (!want) {
         if (st.rep_map_key != -1) {
             st.rep_map_key = -1;
@@ -830,64 +994,35 @@ void report_map_sync(const BookContext& bx) {
         return;
     }
     const ReportCard rc = report_card(bx);
-    // What the card shows: the order's kind, area and cell, or the name's home.
-    int kind = -1, col = 0xFFFF, row = 0xFFFF;
-    const core::OrderArea* area = nullptr;
-    const int hg = human_gang_idx(w);
-    if (rc.result != SIZE_MAX) {
-        const core::OrderResult& r = w.orders().result_log()[rc.result];
-        kind = static_cast<int>(r.kind);
-        area = &r.area;
-        col = r.dest_col;
-        row = r.dest_row;
-        const auto n = static_cast<std::size_t>(rc.name_cursor);
-        const auto& all = w.entities().all();
-        if (rc.name_cells && n < r.list_cells.size()) {
-            col = r.list_cells[n].first;
-            row = r.list_cells[n].second;
-            area = nullptr;
-        } else if (!rc.name_cells && n < r.names_index1.size() && r.names_index1[n] > 0 &&
-                   r.names_index1[n] <= all.size() && all[r.names_index1[n] - 1].home_col != 0xFFFF) {
-            col = all[r.names_index1[n] - 1].home_col;
-            row = all[r.names_index1[n] - 1].home_row;
-            area = nullptr;
-        }
-    } else if (rc.plan_entry != SIZE_MAX && hg >= 0) {
-        const auto g = static_cast<std::size_t>(hg);
-        const core::Order& o = w.week_plan(g).entries[this_week_card_entry(w, g, rc.plan_entry)].order;
-        kind = static_cast<int>(o.kind);
-        area = &o.area;
-        col = o.dest_col;
-        row = o.dest_row;
-    }
+    std::vector<std::uint8_t> hl = report_mark(bx, rc);
     int key = -2;
-    if (kind >= 0) {   // a new card, name or booking builds the plane again
+    if (rc.count > 0) {   // a new card, name or booking builds the plane again
         std::uint64_t h = 1469598103934665603ull;
         const auto mix = [&h](std::uint64_t v) { h = (h ^ v) * 1099511628211ull; };
-        for (const std::uint64_t v : {static_cast<std::uint64_t>(st.report_tab), std::uint64_t{rc.result},
+        for (const std::uint64_t v : {static_cast<std::uint64_t>(st.report_tab), static_cast<std::uint64_t>(rc.idx),
+                                      static_cast<std::uint64_t>(st.report_gang), std::uint64_t{rc.result},
                                       std::uint64_t{rc.plan_entry}, static_cast<std::uint64_t>(rc.name_cursor),
-                                      static_cast<std::uint64_t>(kind), static_cast<std::uint64_t>(col),
-                                      static_cast<std::uint64_t>(row)})
+                                      static_cast<std::uint64_t>(rc.told_cursor)})
             mix(v);
-        if (area)
-            for (const std::uint8_t b : area->bits) mix(b);
+        for (std::size_t i = 0; i < hl.size(); ++i)
+            if (hl[i]) mix(i);
         key = static_cast<int>(h & 0x3FFFFFFF);
     }
     if (key == st.rep_map_key) return;
     st.rep_map_key = key;
-    st.rep_hl.clear();
+    st.rep_hl = std::move(hl);
     st.map_dirty = true;
-    const core::CityGrid* g = w.grid();
-    if (!g || kind < 0) return;
-    const int fw = static_cast<int>(g->fine_width());
-    const int fh = static_cast<int>(g->fine_height());
-    if (area) st.rep_hl = selection_of_order(w, kind, *area);
-    if (st.rep_hl.empty() && col < fw && row < fh) {
-        // 0x411E80 sets the cell and 0x5B0FA0 the whole building on it (vt+0x70, types 1..10).
-        st.rep_hl.assign(static_cast<std::size_t>(fw) * fh, 0);
-        st.rep_hl[static_cast<std::size_t>(row) * fw + col] = 1;
-        game::footprint_paint_all(*g, w.economy() ? &w.economy()->state() : nullptr, st.rep_hl);
-    }
+    if (st.rep_hl.empty() || !w.grid()) return;
+    const std::size_t fw = w.grid()->fine_width();
+    std::int64_t n = 0, sc = 0, sr = 0;
+    for (std::size_t i = 0; i < st.rep_hl.size(); ++i)
+        if (st.rep_hl[i]) { ++n; sc += static_cast<std::int64_t>(i % fw); sr += static_cast<std::int64_t>(i / fw); }
+    if (n == 0) return;
+    const int mc = static_cast<int>(sc / n), mr = static_cast<int>(sr / n);
+    const bool roofs = st.map_zoom >= ui::kBookMapRoofLevel;   // 96 * cell there, 480 * block on the plan
+    st.map_cx = static_cast<float>(roofs ? 96 * mc : 480 * (mc / 5));
+    st.map_cy = static_cast<float>(roofs ? 96 * mr : 480 * (mr / 5));
+    if (st.map_cx == 0.0f && st.map_cy == 0.0f) st.map_cx = 1.0f;   // 0, 0 means "not placed yet"
 }
 
 // 0x5FD8A0: a report with nothing to show greys its tab (+15045..+15049 := 2).
@@ -1869,141 +2004,7 @@ void GangPage::layout(const PageSpace& ps, WidgetList& wl) const {
                         bx_.cues.play(UiCue::Click);
                     });
                     wl.add(kJcEditId, jc_rect(jca, ps, ui::kBJcEdit, 56),
-                           [this, hg, mi, sel_ent] {
-                               BookState& clip = bx_.st;
-                               SimCommands& cmd = bx_.app.cmd;
-                               const core::World& ew = bx_.app.world;
-                               const core::CapturedOrder ce = ew.week_plan(hg).entries[mi];
-                               const core::Order& bo = ce.order;
-                               // / 0x5B5340: the browse loaded the record's selection
-                               // (0x5B3440) before Edit's 0x5BA550 -> 0x5BA630 (L63) ran: erase,
-                               // the 0x4917D0 re-run, the Bomb hand-back, the plane put-back with
-                               // that selection, the MALE refusal voice (1e).
-                               std::vector<std::uint8_t> back_sel =
-                                   selection_of_order(ew, static_cast<int>(bo.kind), bo.area);
-                               // GAPUI: a booked Set Up's selection is its footprint round the
-                               // order's mean cell (the row's size from a scratch picker).
-                               if (bo.kind == core::OrderKind::SetUpBusiness && ew.grid() &&
-                                   ew.econ_state()) {
-                                   SetupPicker scratch;
-                                   if (setup_open(scratch, *ew.econ_state(), bx_.wq.economics(),
-                                                  clip.strip_cover) &&
-                                       setup_restore(scratch, bo.setup_mode, bo.bkind))
-                                       back_sel = setup_selection_plane(
-                                           *ew.grid(), scratch.size, bo.dest_col, bo.dest_row);
-                               }
-                               if (back_sel.empty()) back_sel = one_building(ew, bo.dest_col, bo.dest_row);
-                               const CmdResult rm = cmd.plan_remove(
-                                   {static_cast<std::uint32_t>(hg),
-                                    static_cast<std::uint32_t>(mi)});
-                               if (rm.ok && ew.grid())
-                                   clip.strip_cover.note_unbooked(
-                                       static_cast<int>(bo.kind), back_sel,
-                                       static_cast<int>(ew.grid()->fine_width()),
-                                       bo.dest_col == 0xFFFF ? clip.target_fc : bo.dest_col,
-                                       bo.dest_row == 0xFFFF ? clip.target_fr : bo.dest_row);
-                               if (rm.refusal != core::kRefusalNone && bx_.refusal_voice_g)
-                                   bx_.refusal_voice_g(rm.refusal, false);
-                               arm_job_card(clip, static_cast<int>(bo.kind));
-                               // 0x5B3440 0x5B6900: the record's assignee
-                               // (a preferred man still on the team) is the card's preferred
-                               // man, the team list back up (0x417780(1)); else the row whose
-                               // sheet is up, as at a verb press.
-                               {
-                                   const std::size_t u =
-                                       ce.unit_index1 > 0 ? ce.unit_index1 - 1 : SIZE_MAX;
-                                   if (u != SIZE_MAX && u != sel_ent &&
-                                       on_team(ew, sel_ent, u) != SIZE_MAX) {
-                                       clip.order_pref = u;
-                                       clip.team_sel = SIZE_MAX;
-                                   } else {
-                                       clip.order_pref = on_team(ew, sel_ent, clip.team_sel);
-                                       clip.team_sel = SIZE_MAX;
-                                   }
-                               }
-                               // 0x5B5340: +5336 / +5344 = the verb's category tab.
-                               for (int ci = 0; ci < 4; ++ci)
-                                   for (int vi = 0; vi < ui::kVerbCats[ci].count; ++vi)
-                                       if (ui::kVerbCats[ci].verbs[vi].kind ==
-                                           static_cast<std::uint8_t>(bo.kind))
-                                           clip.book_cat = ci;
-                               clip.target_staged = true;
-                               clip.map_dirty = true;
-                               clip.target_fc = bo.dest_col == 0xFFFF
-                                                    ? clip.target_fc
-                                                    : bo.dest_col;
-                               clip.target_fr = bo.dest_row == 0xFFFF
-                                                    ? clip.target_fr
-                                                    : bo.dest_row;
-                               clip.target_victim =
-                                   bo.target_index1 > 0
-                                       ? static_cast<std::size_t>(
-                                             bo.target_index1) -
-                                             1
-                                       : SIZE_MAX;
-                               // ORDER-13 (1.6): a keeper or a newspaper is the record's +24 too
-                               // (0x5B3440): without him the card came back with nobody on it.
-                               clip.target_place = bo.target_place;
-                               clip.target_org = bo.target_org;
-                               clip.opt_priority =
-                                   (bo.flags & core::kOrderAggressive) != 0;
-                               clip.opt_private =
-                                   (bo.flags & core::kOrderAreaSmall) != 0;
-                               clip.opt_repeat =
-                                   (bo.flags & core::kOrderWeeklyRepeat) != 0;
-                               clip.opt_wait =
-                                   (bo.flags & core::kOrderNoDistract) != 0;
-                               // The card's crew back (0x5B3440 L1118:
-                               // +11706 = crew - 1), its cap re-derived (0x5B6900), then
-                               // 0x5B5340 holds it to the cap: crew <= cap + 1.
-                               clip.opt_crew = std::max<int>(1, bo.crew);
-                               card_crew_cap(clip, bx_.app.world);
-                               clamp_staged_crew(clip);
-                               // U9: the booked level back (0x5B3440's type-5
-                               // arm prints the record's level caption).
-                               if (bo.kind == core::OrderKind::AdjustProtection)
-                                   clip.prot_level = std::clamp<int>(bo.money, 0, 4);
-                               // The Recruit's class back (0x5B3440
-                               // case 0xF: +12649 = record +32).
-                               // Unconditionally, the ctor's 16 included
-                               // (L675); no class is lit in the type strip then.
-                               // CHOICE: the Clipboard mask for 16 stays the hood
-                               // one (retail's 0x5BB160 has no arm and leaves the
-                               // table it had).
-                               // 0x5AB030 (Edit's map mask by the
-                               // restored class: 0x1D hood / 0x1A / 0x1B page lists and
-                               // planes to 0x5AB150) is this restore plus the lit set read
-                               // through pick_recruit_site_ok(recruit_class).
-                               if (bo.kind == core::OrderKind::Recruit)
-                                   clip.recruit_class = bo.recruit_class;
-                               // U9.1: the type picker back on the booked type.
-                               if (bo.kind == core::OrderKind::SetUpBusiness &&
-                                   bx_.app.world.econ_state() &&
-                                   setup_open(clip.setup, *bx_.app.world.econ_state(),
-                                              bx_.wq.economics(), clip.strip_cover)) {
-                                   setup_opened(clip);
-                                   setup_restore(clip.setup, bo.setup_mode, bo.bkind);
-                                   if (bo.setup_mode == 2) {
-                                       setup_row_staged(clip, bx_.app.world);
-                                       auto& choices = clip.setup.front;
-                                       for (int i = 0; i < choices.count; ++i)
-                                           if (choices.rows[i].x == bo.front_col &&
-                                               choices.rows[i].y == bo.front_row) {
-                                               choices.selected = i;
-                                               choices.open = false;
-                                           }
-                                   }
-                               }
-                               // The card comes back with its
-                               // territory (0x5B8DC0's bitmap), as it does
-                               // with its place and options: an edit that
-                               // changes nothing re-books the same order.
-                               clip.area_sel_kind = clip.order_pending;
-                               clip.area_sel = selection_of_order(bx_.app.world,
-                                                                  clip.order_pending, bo.area);
-                               clip.order_status = "Editing the booked order.";
-                               bx_.cues.play(UiCue::Click);
-                           });
+                           [this, hg, mi, sel_ent] { edit_booked(hg, mi, sel_ent); });
                 }
             }
         }
@@ -2198,102 +2199,14 @@ void GangPage::layout(const PageSpace& ps, WidgetList& wl) const {
                 });
             // 225 Edit Order: the booked card comes back up in the orders panel.
             if (clip.report_tab == 0 && rc.plan_entry != SIZE_MAX) {
-                const core::CapturedOrder& ce =
-                    world.week_plan(static_cast<std::size_t>(human_gang_idx(world)))
-                        .entries[rc.plan_entry];
-                const std::uint32_t unit1 = ce.unit_index1;
-                wl.add(kRepEditId, btn(kRepEdit, 28), [this, unit1] {
-                    BookState& c = bx_.st;
-                    const core::World& w = bx_.app.world;
-                    for (std::size_t i = 0; i < c.roster.size(); ++i) {
-                        const std::size_t lead = c.roster[i];
-                        if (lead + 1 == unit1 ||
-                            w.entities().all()[unit1 - 1].crew_leader_index1 == lead + 1)
-                            c.roster_sel = static_cast<int>(i);
-                    }
-                    c.report_tab = -1;
-                    c.book_open = true;
-                    c.card_idx = 0;
-                    bx_.cues.play(UiCue::Click);
-                });
+                const std::size_t entry = this_week_card_entry(
+                    world, static_cast<std::size_t>(human_gang_idx(world)), rc.plan_entry);
+                wl.add(kRepEditId, btn(kRepEdit, 28), [this, entry] { edit_report_order(entry); });
             }
-            // 228 Retry Order (0x5E6C20 L315, 0x4AF560): the same job card comes
-            // back up for the selected tab, with the order copy's target.
-            if (clip.report_tab == 1 && rc.result != SIZE_MAX) {
-                const std::size_t ri = rc.result;
-                int cat = 0;
-                if (const ui::BookVerb* v =
-                        retry_verb(clip, world, world.orders().result_log()[ri], &cat))
-                    wl.add(kRepRetryId, btn(kRepRetry, 37), [this, ri, cat, v] {
-                        BookState& c = bx_.st;
-                        const core::World& w = bx_.app.world;
-                        const core::OrderResult& r = w.orders().result_log()[ri];
-                        c.report_tab = -1;
-                        c.book_open = true;
-                        c.book_cat = cat;
-                        arm_job_card(c, v->kind);
-                        c.target_staged = false;
-                        c.target_victim = SIZE_MAX;
-                        c.target_place = 0;   // econ2: an entity row or none
-                        if (v->needs_target && !v->person_target && r.dest_col != 0xFFFF) {
-                            c.target_fc = r.dest_col;
-                            c.target_fr = r.dest_row;
-                            c.target_staged = true;
-                        }
-                        // 0x4AF560 re-issues the node's
-                        // order copy: case 7 re-marks the order's blocks from each listed
-                        // person's cell / 5 (the area cleared first), the other area kinds keep
-                        // the copy's area.
-                        if (const core::CityGrid* g = w.grid()) {
-                            core::OrderArea ra = r.area;
-                            if (v->kind == static_cast<std::uint8_t>(core::OrderKind::CollectProtection) &&
-                                !r.list_cells.empty()) {
-                                ra.resize(static_cast<std::uint16_t>(g->width()),
-                                          static_cast<std::uint16_t>(g->height()));
-                                for (const auto& [lc, lr] : r.list_cells) ra.set(lc / 5, lr / 5);
-                            }
-                            // 0x4AF560: Extort and untargeted Intimidate
-                            // rebuild from each stored home and its footprint.
-                            if ((v->kind == static_cast<std::uint8_t>(core::OrderKind::ExtortBusiness) ||
-                                 v->kind == static_cast<std::uint8_t>(core::OrderKind::IntimidatePerson)) &&
-                                r.target_index1 == 0 && !r.list_cells.empty()) {
-                                const auto fw0 = static_cast<std::uint16_t>(g->fine_width());
-                                const auto fh0 = static_cast<std::uint16_t>(g->fine_height());
-                                ra.resize(fw0, fh0);
-                                for (const auto& [lc, lr] : r.list_cells) {
-                                    ra.set(lc, lr);
-                                    for (std::uint16_t yy = 0; yy < fh0; ++yy)
-                                        for (std::uint16_t xx = 0; xx < fw0; ++xx) {
-                                            const core::Cell* fc = g->at(xx, yy);
-                                            if (fc && fc->master_col == lc && fc->master_row == lr)
-                                                ra.set(xx, yy);
-                                        }
-                                }
-                            }
-                            const int fw = static_cast<int>(g->fine_width());
-                            std::vector<std::uint8_t> sel = selection_of_order(w, v->kind, ra);
-                            if (!sel.empty()) {
-                                int fc0 = -1, fr0 = -1;
-                                (void)ui::sel_first_0x411f90(sel, fw, fc0, fr0);
-                                c.area_sel = std::move(sel);
-                                c.area_sel_kind = v->kind;
-                                c.target_fc = fc0;
-                                c.target_fr = fr0;
-                                c.target_staged = true;
-                            }
-                        }
-                        if (v->person_target && r.target_index1 != 0) {
-                            const core::Entity& t = w.entities().all()[r.target_index1 - 1];
-                            c.target_victim = r.target_index1 - 1;
-                            c.target_place = 0;   // econ2: an entity row or none
-                            c.target_fc = t.fine_col;
-                            c.target_fr = t.fine_row;
-                            c.target_staged = true;
-                        }
-                        c.map_dirty = true;
-                        bx_.cues.play(UiCue::Click);
-                    });
-            }
+            // 228 Retry Order (0x5E6C20 L315, 0x4AF560).
+            if (clip.report_tab == 1 && rc.result != SIZE_MAX &&
+                retry_allowed(clip, world, world.orders().result_log()[rc.result]))
+                wl.add(kRepRetryId, btn(kRepRetry, 37), [this, ri = rc.result] { retry_order(ri); });
             // 226 / 227 page the Interrogate card (0x4AEBE0, 0x4AE8D0).
             if (rc.told) {
                 const std::size_t ai = rc.abduction;
@@ -2473,6 +2386,147 @@ void GangPage::layout(const PageSpace& ps, WidgetList& wl) const {
 // The book's right-click verbs (the page consumes pointer input while
 // open): the card's PAY slot decrements (pay editor; -$5), then the
 // MEN spinner decrements ("right click to decrease").
+// The part of the map a booked record covers: its area, a Set Up's footprint, or its one building.
+std::vector<std::uint8_t> GangPage::booked_selection(const core::Order& o) const {
+    const core::World& w = bx_.app.world;
+    std::vector<std::uint8_t> sel = selection_of_order(w, static_cast<int>(o.kind), o.area);
+    // GAPUI: a booked Set Up's selection is its footprint round the order's mean cell (the row's
+    // size from a scratch picker).
+    if (o.kind == core::OrderKind::SetUpBusiness && w.grid() && w.econ_state()) {
+        SetupPicker scratch;
+        if (setup_open(scratch, *w.econ_state(), bx_.wq.economics(), bx_.st.strip_cover) &&
+            setup_restore(scratch, o.setup_mode, o.bkind))
+            sel = setup_selection_plane(*w.grid(), scratch.size, o.dest_col, o.dest_row);
+    }
+    if (sel.empty()) sel = one_building(w, o.dest_col, o.dest_row);
+    return sel;
+}
+
+// The card's Edit (194) and the report's Edit Order (225): 0x5B5340 on booked record `mi` of gang
+// `hg`'s week. The record leaves the plan and its card opens with everything it was booked with.
+void GangPage::edit_booked(std::size_t hg, std::size_t mi, std::size_t sel_ent) const {
+    BookState& clip = bx_.st;
+    SimCommands& cmd = bx_.app.cmd;
+    const core::World& ew = bx_.app.world;
+    const core::CapturedOrder ce = ew.week_plan(hg).entries[mi];
+    const core::Order& bo = ce.order;
+    // / 0x5B5340: the browse loaded the record's selection
+    // (0x5B3440) before Edit's 0x5BA550 -> 0x5BA630 (L63) ran: erase,
+    // the 0x4917D0 re-run, the Bomb hand-back, the plane put-back with
+    // that selection, the MALE refusal voice (1e).
+    const std::vector<std::uint8_t> back_sel = booked_selection(bo);
+    const CmdResult rm = cmd.plan_remove(
+        {static_cast<std::uint32_t>(hg),
+         static_cast<std::uint32_t>(mi)});
+    if (rm.ok && ew.grid())
+        clip.strip_cover.note_unbooked(
+            static_cast<int>(bo.kind), back_sel,
+            static_cast<int>(ew.grid()->fine_width()),
+            bo.dest_col == 0xFFFF ? clip.target_fc : bo.dest_col,
+            bo.dest_row == 0xFFFF ? clip.target_fr : bo.dest_row);
+    if (rm.refusal != core::kRefusalNone && bx_.refusal_voice_g)
+        bx_.refusal_voice_g(rm.refusal, false);
+    arm_job_card(clip, static_cast<int>(bo.kind));
+    // 0x5B3440 0x5B6900: the record's assignee
+    // (a preferred man still on the team) is the card's preferred
+    // man, the team list back up (0x417780(1)); else the row whose
+    // sheet is up, as at a verb press.
+    {
+        const std::size_t u =
+            ce.unit_index1 > 0 ? ce.unit_index1 - 1 : SIZE_MAX;
+        if (u != SIZE_MAX && u != sel_ent &&
+            on_team(ew, sel_ent, u) != SIZE_MAX) {
+            clip.order_pref = u;
+            clip.team_sel = SIZE_MAX;
+        } else {
+            clip.order_pref = on_team(ew, sel_ent, clip.team_sel);
+            clip.team_sel = SIZE_MAX;
+        }
+    }
+    // 0x5B5340: +5336 / +5344 = the verb's category tab.
+    for (int ci = 0; ci < 4; ++ci)
+        for (int vi = 0; vi < ui::kVerbCats[ci].count; ++vi)
+            if (ui::kVerbCats[ci].verbs[vi].kind ==
+                static_cast<std::uint8_t>(bo.kind))
+                clip.book_cat = ci;
+    clip.target_staged = true;
+    clip.map_dirty = true;
+    clip.target_fc = bo.dest_col == 0xFFFF
+                         ? clip.target_fc
+                         : bo.dest_col;
+    clip.target_fr = bo.dest_row == 0xFFFF
+                         ? clip.target_fr
+                         : bo.dest_row;
+    clip.target_victim =
+        bo.target_index1 > 0
+            ? static_cast<std::size_t>(
+                  bo.target_index1) -
+                  1
+            : SIZE_MAX;
+    // ORDER-13 (1.6): a keeper or a newspaper is the record's +24 too
+    // (0x5B3440): without him the card came back with nobody on it.
+    clip.target_place = bo.target_place;
+    clip.target_org = bo.target_org;
+    clip.opt_priority =
+        (bo.flags & core::kOrderAggressive) != 0;
+    clip.opt_private =
+        (bo.flags & core::kOrderAreaSmall) != 0;
+    clip.opt_repeat =
+        (bo.flags & core::kOrderWeeklyRepeat) != 0;
+    clip.opt_wait =
+        (bo.flags & core::kOrderNoDistract) != 0;
+    // The card's crew back (0x5B3440 L1118:
+    // +11706 = crew - 1), its cap re-derived (0x5B6900), then
+    // 0x5B5340 holds it to the cap: crew <= cap + 1.
+    clip.opt_crew = std::max<int>(1, bo.crew);
+    card_crew_cap(clip, bx_.app.world);
+    clamp_staged_crew(clip);
+    // U9: the booked level back (0x5B3440's type-5
+    // arm prints the record's level caption).
+    if (bo.kind == core::OrderKind::AdjustProtection)
+        clip.prot_level = std::clamp<int>(bo.money, 0, 4);
+    // The Recruit's class back (0x5B3440
+    // case 0xF: +12649 = record +32).
+    // Unconditionally, the ctor's 16 included
+    // (L675); no class is lit in the type strip then.
+    // CHOICE: the Clipboard mask for 16 stays the hood
+    // one (retail's 0x5BB160 has no arm and leaves the
+    // table it had).
+    // 0x5AB030 (Edit's map mask by the
+    // restored class: 0x1D hood / 0x1A / 0x1B page lists and
+    // planes to 0x5AB150) is this restore plus the lit set read
+    // through pick_recruit_site_ok(recruit_class).
+    if (bo.kind == core::OrderKind::Recruit)
+        clip.recruit_class = bo.recruit_class;
+    // U9.1: the type picker back on the booked type.
+    if (bo.kind == core::OrderKind::SetUpBusiness &&
+        bx_.app.world.econ_state() &&
+        setup_open(clip.setup, *bx_.app.world.econ_state(),
+                   bx_.wq.economics(), clip.strip_cover)) {
+        setup_opened(clip);
+        setup_restore(clip.setup, bo.setup_mode, bo.bkind);
+        if (bo.setup_mode == 2) {
+            setup_row_staged(clip, bx_.app.world);
+            auto& choices = clip.setup.front;
+            for (int i = 0; i < choices.count; ++i)
+                if (choices.rows[i].x == bo.front_col &&
+                    choices.rows[i].y == bo.front_row) {
+                    choices.selected = i;
+                    choices.open = false;
+                }
+        }
+    }
+    // The card comes back with its
+    // territory (0x5B8DC0's bitmap), as it does
+    // with its place and options: an edit that
+    // changes nothing re-books the same order.
+    clip.area_sel_kind = clip.order_pending;
+    clip.area_sel = selection_of_order(bx_.app.world,
+                                       clip.order_pending, bo.area);
+    clip.order_status = "Editing the booked order.";
+    bx_.cues.play(UiCue::Click);
+}
+
 // (item 1): 0x5B9C00 book mode 1 from the GroupTime check on. A
 // refusal (0x4917D0 < 0) removes the record (0x48FAE0), voices the reason
 // (0x406875 -> 0x5BBEE0) and returns before the card-close block (+1335 = -1,
@@ -2531,19 +2585,148 @@ void GangPage::card_booked(std::size_t hg, const core::Order& o, bool planned) c
         std::string(planned ? "Planned: " : "Order issued: ") + core::order_name(o.kind);
     // D6: 0x5B9C00 @0x5BA471 = 0x5B3440(R, 0): the browse goes to the new record,
     // the last on the tab's team list (R is appended last).
-    if (planned && !clip.roster.empty()) {
-        const std::size_t lt = clip.roster[static_cast<std::size_t>(std::clamp(
-            clip.roster_sel, 0, static_cast<int>(clip.roster.size()) - 1))];
-        int n = 0;
-        for (const core::CapturedOrder& c : world.week_plan(hg).entries)
-            if (plan_entry_is_team(world, c, lt)) ++n;
-        if (n > 0) clip.card_idx = n - 1;
-    }
+    if (planned) browse_to_last(hg);
     drop_job_card(clip);
     clip.target_victim = SIZE_MAX;
     clip.target_place = 0;   // econ2: an entity row or none
     clip.map_dirty = true;
     bx_.cues.play(UiCue::Click);
+}
+
+void GangPage::browse_to_last(std::size_t hg) const {
+    BookState& clip = bx_.st;
+    if (clip.roster.empty()) return;
+    const std::size_t lt = clip.roster[static_cast<std::size_t>(
+        std::clamp(clip.roster_sel, 0, static_cast<int>(clip.roster.size()) - 1))];
+    int n = 0;
+    for (const core::CapturedOrder& c : bx_.app.world.week_plan(hg).entries)
+        if (plan_entry_is_team(bx_.app.world, c, lt)) ++n;
+    if (n > 0) clip.card_idx = n - 1;
+}
+
+// 228 Retry Order (0x4AF560 -> 0x5B9A00 -> 0x5B9C00): no card opens. The node's order copy goes into
+// the selected lieutenant's book as it is, an accountant's or a lawyer's onto that man's list; an
+// order the team already has asks first, a refused one is voiced and leaves the book. The report
+// stays up.
+void GangPage::retry_order(std::size_t result) const {
+    BookState& clip = bx_.st;
+    const core::World& w = bx_.app.world;
+    const auto& log = w.orders().result_log();
+    if (result >= log.size() || !retry_allowed(clip, w, log[result])) return;
+    const std::size_t hg = static_cast<std::size_t>(human_gang_idx(w));
+    const auto g32 = static_cast<std::uint32_t>(hg);
+    const core::Order o = retry_copy(bx_.wq, w, log[result]);
+    const bool planned = w.planning();
+    const auto refused = [&](const CmdResult& r, bool female_from_unit, std::uint32_t unit1) {
+        if (r.refusal != core::kRefusalNone) {
+            if (female_from_unit) {
+                const auto& all = w.entities().all();
+                if (bx_.refusal_voice_g)
+                    bx_.refusal_voice_g(r.refusal,
+                                        unit1 > 0 && unit1 <= all.size() && person_female(all[unit1 - 1]));
+            } else if (bx_.refusal_voice) {
+                bx_.refusal_voice(r.refusal);
+            }
+        }
+        clip.order_status = std::string("Refused: ") + core::order_name(o.kind);
+        bx_.cues.play(UiCue::Click);
+    };
+    if (const std::uint32_t s1 = retry_specialist(w, hg, o.kind)) {
+        const int cls = law_official_index(o.bkind);
+        const CmdResult r =
+            o.kind == core::OrderKind::BribeOfficial && cls >= 0
+                ? bx_.app.cmd.bribe_official(
+                      {g32, static_cast<core::World::BribeTarget>(cls), o.target_index1})
+                : bx_.app.cmd.issue_order({g32, s1 - 1, o});
+        if (!r.ok) {
+            refused(r, true, s1);
+            return;
+        }
+        clip.order_status = std::string(planned ? "Planned: " : "Order issued: ") + core::order_name(o.kind);
+        bx_.cues.play(UiCue::Click);
+        return;
+    }
+    const std::size_t lt = clip.roster[static_cast<std::size_t>(clip.roster_sel)];
+    const auto kept = [this, hg, o, planned] {
+        BookState& c = bx_.st;
+        if (const core::CityGrid* g = bx_.app.world.grid())
+            c.strip_cover.note_booked(static_cast<int>(o.kind), booked_selection(o),
+                                      static_cast<int>(g->fine_width()), o.dest_col, o.dest_row);
+        if (planned) browse_to_last(hg);
+        c.order_status = std::string(planned ? "Planned: " : "Order issued: ") + core::order_name(o.kind);
+        c.map_dirty = true;
+        bx_.cues.play(UiCue::Click);
+    };
+    if (planned && card_order_is_duplicate(w, hg, lt, o)) {
+        const CmdResult b = bx_.app.cmd.plan_book_dup({g32, static_cast<std::uint32_t>(lt), o});
+        if (b.ok) {
+            const std::size_t entry = static_cast<std::size_t>(b.amount);
+            clip.dup_entry = entry;
+            BookConfirm& cf = bx_.confirm;
+            cf = BookConfirm{};
+            cf.active = true;
+            cf.text = kDuplicateOrderText;
+            cf.buttons = 4;
+            cf.on_yes = [this, hg, entry, refused, kept] {
+                bx_.st.dup_entry = SIZE_MAX;
+                const CmdResult r = bx_.app.cmd.plan_gate_booked(
+                    {static_cast<std::uint32_t>(hg), static_cast<std::uint32_t>(entry)});
+                if (r.ok) kept();
+                else refused(r, false, 0);
+            };
+            cf.on_no = [this, hg, entry] {
+                bx_.st.dup_entry = SIZE_MAX;
+                const CmdResult r = bx_.app.cmd.plan_remove(
+                    {static_cast<std::uint32_t>(hg), static_cast<std::uint32_t>(entry)});
+                if (r.refusal != core::kRefusalNone && bx_.refusal_voice_g)
+                    bx_.refusal_voice_g(r.refusal, false);
+                bx_.st.map_dirty = true;
+            };
+            bx_.cues.play(UiCue::Click);
+            return;
+        }
+    }
+    const CmdResult r = bx_.app.cmd.issue_order({g32, static_cast<std::uint32_t>(lt), o});
+    if (r.ok) kept();
+    else refused(r, false, 0);
+}
+
+// 225 Edit Order (0x4AEC50): the lieutenant of that very order comes up and the order itself opens for
+// editing (0x4030F8 -> 0x5B5340); the accountant's and the lawyer's open on their own pages.
+void GangPage::edit_report_order(std::size_t entry) const {
+    BookState& c = bx_.st;
+    const core::World& w = bx_.app.world;
+    const std::size_t hg = static_cast<std::size_t>(human_gang_idx(w));
+    const auto& es = w.week_plan(hg).entries;
+    if (entry >= es.size() || hg >= w.gangs().size()) return;
+    const std::uint32_t unit1 = es[entry].unit_index1;
+    if (unit1 == 0) return;
+    const core::GangDef& gd = w.gangs()[hg];
+    if (unit1 == gd.accountant_index1 || unit1 == gd.attorney_index1) {
+        const core::Order o = es[entry].order;
+        // A held man's page has no order card to hold it: the order stays booked.
+        if (page_specialist_free(w, unit1 == gd.accountant_index1 ? BookLeft::Accountant : BookLeft::Lawyer))
+            bx_.app.cmd.plan_remove({static_cast<std::uint32_t>(hg), static_cast<std::uint32_t>(entry)});
+        if (unit1 == gd.accountant_index1) accountant_card_restore(bx_, o);
+        else lawyer_card_restore(bx_, o);
+        bx_.cues.play(UiCue::Click);
+        return;
+    }
+    for (std::size_t i = 0; i < c.roster.size(); ++i) {
+        const std::size_t lead = c.roster[i];
+        if (!plan_entry_is_team(w, es[entry], lead)) continue;
+        c.roster_sel = static_cast<int>(i);
+        c.team_sel = SIZE_MAX;
+        c.report_tab = -1;
+        c.book_open = true;
+        int n = 0;
+        for (std::size_t k = 0; k < entry; ++k)
+            if (plan_entry_is_team(w, es[k], lead)) ++n;
+        c.card_idx = n;
+        edit_booked(hg, entry, lead);
+        return;
+    }
+    bx_.cues.play(UiCue::Invalid);
 }
 
 // 0x5BC030 -> 0x5B9A00 -> 0x5B9C00 with the latch set (skip the walk and the
@@ -2900,17 +3083,11 @@ void GangPage::draw(const BookPaint& p, float mx, float my) const {
         // is not a button (U3 root cause: it used to be the only
         // orders-mode toggle).
         {
-            bool captive_kidnap = false;
-            for (const auto& ab : world.orders().abductions())
-                if (ab.captive_index1 ==
-                    static_cast<std::uint32_t>(ei) + 1) {
-                    captive_kidnap = true;
-                    break;
-                }
-            if (e.arrested || e.custody)
-                p.putB(mg_ll, 28, ui::kBCaptivity);
-            else if (captive_kidnap)
+            // 0x601390: the kidnapped bit 0x80000 first (a held captive is in custody too), else 0x80.
+            if (hp_kidnapped(world, ei))
                 p.putB(mg_ll, 29, ui::kBCaptivity);
+            else if (e.arrested || e.custody)
+                p.putB(mg_ll, 28, ui::kBCaptivity);
         }
         // Retail prints no status or planning text on this page (no
         // such string in the exe); clip.order_status stays a log value.
@@ -2943,8 +3120,7 @@ void GangPage::draw(const BookPaint& p, float mx, float my) const {
                 // 228 Retry Order: state 2 when 0x4AF490 says no.
                 if (clip.report_tab == 1) {
                     const bool on = rc.result != SIZE_MAX &&
-                                    retry_verb(clip, world, world.orders().result_log()[rc.result],
-                                               nullptr) != nullptr;
+                                    retry_allowed(clip, world, world.orders().result_log()[rc.result]);
                     p.put_hotB(mg_lwl_, on ? 37u : 39u, kRepRetry);
                 }
                 // 0x46FD00: the Interrogate card above the rolodex.
@@ -3309,7 +3485,7 @@ void GangPage::draw(const BookPaint& p, float mx, float my) const {
                                      !clip.area_sel.empty()
                                  ? std::string("Territory selected")
                              : clip.target_victim != SIZE_MAX
-                                 ? wq.person_rank_name(clip.target_victim)
+                                 ? wq.person_line(clip.target_victim)
                              : card_kind == static_cast<int>(core::OrderKind::BuyPremises)
                                  ? wq.buy_card_label(clip.target_fc, clip.target_fr)
                                  : wq.place_label(clip.target_fc, clip.target_fr));
@@ -3549,46 +3725,48 @@ void GangPage::draw_front(const BookPaint& p) const {
     }
 }
 
-void GangPage::draw_verbs(const BookPaint& p, float mx, float my) const {
-    {
-        // The report's strip over the right page. Deaths: LieutRight bg
-        // 19, lit 20+i, disabled 24+i, the four gangs. Prisoners: bg 10, lit 11+i,
-        // disabled 15+i: Interrogate, Assault, Kill, Release (tips 164-167).
-        const BookState& rs = bx_.st;
-        const AppAssets& ra = bx_.app.assets;
-        if (!rs.book_open && rs.left_mode == BookLeft::Gang &&
-            (rs.report_tab == 2 || rs.report_tab == 3 || rs.report_tab == 4)) {
-            const bool gangs = rs.report_tab != 4;
-            p.put_hotB(ra.mg_lr, gangs ? 19u : 10u, kRepStrip);
-            if (gangs && gang_tab_row(bx_, 0) != 0) {
-                std::array<WidgetRect, 4> tabs{};
-                for (std::size_t k = 0; k < tabs.size(); ++k)
-                    tabs[k] = picture_rect(p, ra.mg_lr, 24u + k, p.ps.BX(kRepStripItem[k]), p.ps.BY(kRepStripItem[k]));
-                second_gang_tabs(p, tabs);
-            }
-            if (gangs) gang_switch_draw(bx_, p, kRepSwitch, mx, my);
-            const ReportCard rc = report_card(bx_);
-            std::array<bool, 4> on{};
-            if (!gangs && rc.abduction != SIZE_MAX)
-                on = prisoner_buttons(bx_.app.world.orders().abductions()[rc.abduction]);
-            for (int i = 0; i < 4; ++i) {
-                const ui::B& b = kRepStripItem[i];
-                const bool over = ui::point_in_rect(mx, my, p.ps.BX(b), p.ps.BY(b), p.ps.W(36), p.ps.W(36));
-                if (gangs) {
-                    // 0x4ADD10 / 0x4ADFD0: a colour with no record greys.
-                    const int row = gang_tab_row(bx_, i);
-                    bool any = !(rs.report_tab == 2 ? report_deaths(bx_.app.world, row)
-                                                    : report_seen(bx_.app.world, row)).empty();
-                    if (!any) p.put_hotB(ra.mg_lr, 24u + static_cast<unsigned>(i), b);
-                    else if (rs.report_gang == row) put_gang_picture(p, ra.mg_lr, 20u, row, p.ps.BX(b), p.ps.BY(b));
-                } else if (!on[static_cast<std::size_t>(i)]) {
-                    p.put_hotB(ra.mg_lr, 15u + static_cast<unsigned>(i), b);
-                } else if (rs.lmb && over) {
-                    p.put_hotB(ra.mg_lr, 11u + static_cast<unsigned>(i), b);
-                }
+// 0x471280: over whatever right page is up while the gang page is on the left.
+void GangPage::draw_report_strip(const BookPaint& p, float mx, float my) const {
+    // The report's strip over the right page. Deaths: LieutRight bg
+    // 19, lit 20+i, disabled 24+i, the four gangs. Prisoners: bg 10, lit 11+i,
+    // disabled 15+i: Interrogate, Assault, Kill, Release (tips 164-167).
+    const BookState& rs = bx_.st;
+    const AppAssets& ra = bx_.app.assets;
+    if (!rs.book_open && rs.left_mode == BookLeft::Gang &&
+        (rs.report_tab == 2 || rs.report_tab == 3 || rs.report_tab == 4)) {
+        const bool gangs = rs.report_tab != 4;
+        p.put_hotB(ra.mg_lr, gangs ? 19u : 10u, kRepStrip);
+        if (gangs && gang_tab_row(bx_, 0) != 0) {
+            std::array<WidgetRect, 4> tabs{};
+            for (std::size_t k = 0; k < tabs.size(); ++k)
+                tabs[k] = picture_rect(p, ra.mg_lr, 24u + k, p.ps.BX(kRepStripItem[k]), p.ps.BY(kRepStripItem[k]));
+            second_gang_tabs(p, tabs);
+        }
+        if (gangs) gang_switch_draw(bx_, p, kRepSwitch, mx, my);
+        const ReportCard rc = report_card(bx_);
+        std::array<bool, 4> on{};
+        if (!gangs && rc.abduction != SIZE_MAX)
+            on = prisoner_buttons(bx_.app.world.orders().abductions()[rc.abduction]);
+        for (int i = 0; i < 4; ++i) {
+            const ui::B& b = kRepStripItem[i];
+            const bool over = ui::point_in_rect(mx, my, p.ps.BX(b), p.ps.BY(b), p.ps.W(36), p.ps.W(36));
+            if (gangs) {
+                // 0x4ADD10 / 0x4ADFD0: a colour with no record greys.
+                const int row = gang_tab_row(bx_, i);
+                bool any = !(rs.report_tab == 2 ? report_deaths(bx_.app.world, row)
+                                                : report_seen(bx_.app.world, row)).empty();
+                if (!any) p.put_hotB(ra.mg_lr, 24u + static_cast<unsigned>(i), b);
+                else if (rs.report_gang == row) put_gang_picture(p, ra.mg_lr, 20u, row, p.ps.BX(b), p.ps.BY(b));
+            } else if (!on[static_cast<std::size_t>(i)]) {
+                p.put_hotB(ra.mg_lr, 15u + static_cast<unsigned>(i), b);
+            } else if (rs.lmb && over) {
+                p.put_hotB(ra.mg_lr, 11u + static_cast<unsigned>(i), b);
             }
         }
     }
+}
+
+void GangPage::draw_verbs(const BookPaint& p, float mx, float my) const {
     // The moved bodies keep the run() names they were written against.
     [[maybe_unused]] BookState& clip = bx_.st;
     [[maybe_unused]] const core::World& world = bx_.app.world;

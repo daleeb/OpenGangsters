@@ -299,6 +299,7 @@ void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_ma
         in.backspace = false;
         in.lmb_down = false;
         in.text.clear();
+        in.place_keys.clear();
         in.keys.clear();
         in.pad.clear();
         in.mouse_x = -100000.0f;

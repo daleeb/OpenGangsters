@@ -21,6 +21,7 @@
 #include "assets/spr/spr.h"
 #include "assets/tyl/tyl.h"
 #include "core/entity/entity.h"
+#include "present/views/idle_poses.h"
 #include "core/map/city_grid.h"
 #include "core/move/birds.h"
 #include "present/camera/camera.h"
@@ -227,6 +228,10 @@ public:
     // Optional person sprite bank (PeopleSprites.dat); when set, Person-kind
     // entities render as layered paper-doll sprites instead of markers.
     void set_people(const goc::assets::PeopleBank* bank) { people_ = bank; }
+    // B48: the clock of the standing people's poses (idle_poses.h); without it they hold the simulation's picture.
+    void set_idle_clock(const goc::data::ActionsTable* actions, std::uint64_t updates, int speed) {
+        idle_.set_clock(actions, updates, speed);
+    }
     // 6id.spr is never drawn in retail (checksum read only, 0x5946E0).
     // Optional person shadow blob (shadow.spr, 1 frame 29x16), drawn under the
     // paper-doll layers (people bank full reader 0x71F0B0 loads it alongside).
@@ -338,13 +343,9 @@ public:
                         const Camera& cam, int& fine_col, int& fine_row) const;
     bool screen_to_cell(float screen_x, float screen_y, const Framebuffer& fb,
                         const Camera& cam, int& fine_col, int& fine_row) const;
-    // Facade-aware click pick (refinement, moved
-    // from the app so it runs in the RENDER frame): screen_to_cell inverts
-    // the GROUND plane, so a click on a building's visible body resolves to
-    // the ground cell behind it; this probes the built cells drawn in front
-    // of the ground pick and alpha-tests their painted tiles at the click
-    // point (view-correct grids: views[1] when flipped). Front-most opaque
-    // hit wins; falls back to the ground pick. Returns false off-map.
+    // The cell whose picture is under the pointer: the front-most one render() paints there, with the
+    // cut-away as drawn; on bare street the cell of the ground point. False off the map.
+    static constexpr int kPickCols = 16;   // the widest template reaches this many tile columns at most
     bool pick_cell(float screen_x, float screen_y, const Framebuffer& fb,
                    const Camera& cam, int& fine_col, int& fine_row) const;
 
@@ -453,6 +454,7 @@ private:
     const goc::assets::SpriteBank* shadow_ = nullptr;
     const std::uint8_t* quad_rows_ = nullptr;   // 94 per-shape quadrant masks
     const goc::core::EntityStore* entities_ = nullptr;
+    mutable IdlePoses idle_;
     const std::vector<goc::core::Projectile>* projectiles_ = nullptr;
     const std::vector<goc::core::FireVisualTimer>* fire_visuals_ = nullptr;
     const std::vector<goc::core::BirdFlock>* birds_ = nullptr;

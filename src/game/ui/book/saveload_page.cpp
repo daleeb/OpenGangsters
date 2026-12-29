@@ -22,11 +22,12 @@
 #include "game/ui/chrome.h"
 #include "game/ui/scaled_blit.h"
 #include "platform/short_date.h"
+#include "util/path_text.h"
 
 namespace goc::game::ui::book {
 
 bool ensure_slot_dir(const std::string& slot_path) {
-    const std::filesystem::path dir = std::filesystem::path(slot_path).parent_path();
+    const std::filesystem::path dir = util::text_path(slot_path).parent_path();
     if (dir.empty()) return true;   // the working directory itself
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -206,8 +207,8 @@ std::filesystem::path named_slot_find(int i) {
     std::filesystem::file_time_type newest{};
     std::error_code ec;
     for (const auto& de : std::filesystem::directory_iterator("saves", ec)) {
-        if (!de.is_regular_file(ec) || de.path().extension().string() != ext) continue;
-        if (de.path().stem().empty()) continue;
+        if (!de.is_regular_file(ec) || de.path().extension() != ext) continue;
+        if (util::path_text(de.path().stem()).empty()) continue;
         std::error_code no_time;
         auto when = std::filesystem::last_write_time(de.path(), no_time);
         if (no_time) when = std::filesystem::file_time_type::min();
@@ -228,7 +229,7 @@ std::string autosave_file(std::uint32_t week) {
 
 std::string listed_slot_file(int i) {
     const std::filesystem::path named = named_slot_find(i);
-    return named.empty() ? std::string() : "saves/" + named.filename().string();
+    return named.empty() ? std::string() : "saves/" + util::path_text(named.filename());
 }
 
 bool is_autosave_name(const std::string& fn) {
@@ -243,16 +244,15 @@ bool is_autosave_name(const std::string& fn) {
 }
 
 std::string SaveLoadPage::slot_file(int i) const {
-    const std::filesystem::path named = named_slot_find(i);
-    if (!named.empty()) return "saves/" + named.filename().string();
+    if (std::string named = listed_slot_file(i); !named.empty()) return named;
     std::error_code ec;
     const std::string legacy = slot_path(i);
-    return std::filesystem::exists(legacy, ec) ? legacy : std::string();
+    return std::filesystem::exists(util::text_path(legacy), ec) ? legacy : std::string();
 }
 
 std::string SaveLoadPage::slot_name(int i) const {
     const std::filesystem::path named = named_slot_find(i);
-    return named.empty() ? std::string() : named.stem().string();
+    return named.empty() ? std::string() : to_font_bytes(named.stem());
 }
 
 bool SaveLoadPage::slot_exists(int i) const { return !slot_file(i).empty(); }
@@ -358,11 +358,11 @@ std::string SaveLoadPage::slot_label(int i) const {
     if (f.empty()) return kSlotEmpty;
     // U13: 0x703730 lists the file stem - the save name.
     if (const std::string nm = slot_name(i); !nm.empty()) return nm;
-    const std::filesystem::path p = f;
+    const std::filesystem::path p = util::text_path(f);
     // Label from the GOCS header (scene + sim week), not the file size.
     std::string sscene;
     std::uint32_t sweek = 0;
-    if (core::peek_save_state(p.string(), &sscene, &sweek))
+    if (core::peek_save_state(f, &sscene, &sweek))
         // Display week 1-based (header stores the 0-based counter).
         return sscene + " - Week " + std::to_string(sweek + 1);
     const auto sz = std::filesystem::file_size(p, ec);
@@ -373,8 +373,7 @@ std::string SaveLoadPage::slot_date(int i) const {
     std::error_code ec;
     const std::string f = slot_file(i);
     if (f.empty()) return std::string();
-    const std::filesystem::path p = f;
-    const auto ft = std::filesystem::last_write_time(p, ec);
+    const auto ft = std::filesystem::last_write_time(util::text_path(f), ec);
     if (ec) return std::string();
     // 0x703730: localtime(st_mtime) -> GetDateFormatA(0, 0x80000001 =
     // LOCALE_NOUSEROVERRIDE | DATE_SHORTDATE): the platform layer owns the call (b).
@@ -544,8 +543,12 @@ void SaveLoadPage::layout_slots(const PageSpace& ps, WidgetList& wl) const {
             // stem holding any of the six FAILS the save
             // (0x703F80: the code-9000 box). Made explicit so the
             // Linux build and ensure_slot_dir's create_directories cannot diverge.
-            const bool illegal = name.find_first_of("?\"*<>/") != std::string::npos;
-            const std::string now = named_slot_path(name, slot);
+            // B92: letters the font lacks show as '?'. While the name in the edit is
+            // still the slot's own, the file keeps the one it has.
+            const std::string own = listed_slot_file(slot);
+            const bool same = !own.empty() && name == save_stem(slot_name(slot));
+            const bool illegal = !same && name.find_first_of("?\"*<>/") != std::string::npos;
+            const std::string now = same ? own : named_slot_path(font_bytes_to_utf8(name), slot);
             const bool ok = !illegal && hooks_.save && hooks_.save(now);
             if (ok) core::drop_replaced_save(old, now);
             bx_.st.slot_sel = -1;

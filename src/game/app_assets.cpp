@@ -55,6 +55,27 @@ void print_errors(const data::DataLoadError& err) {
 }
 }  // namespace
 
+core::AnimBankShape shapes_of(const assets::PeopleBank& bank) {
+    core::AnimBankShape out(bank.anim_count());
+    for (std::size_t a = 0; a < bank.anim_count(); ++a) {
+        const assets::PeopleAnim& anim = bank.anim(a);
+        out[a].resize(anim.size());
+        for (std::size_t f = 0; f < anim.size(); ++f) {
+            out[a][f].n_frames = static_cast<std::uint8_t>(anim[f].frames.size());
+            out[a][f].strides.assign(anim[f].rates.begin(), anim[f].rates.end());
+        }
+    }
+    return out;
+}
+
+std::optional<PeopleFile> load_people(const platform::Vfs& vfs, const PeopleBankFile& file, const assets::Palette& pal) {
+    const auto b = binary_bytes(vfs, file.addr, file.name);
+    auto bank = b ? assets::PeopleBank::parse(*b, pal) : std::nullopt;
+    if (!bank) return std::nullopt;
+    core::AnimBankShape shapes = shapes_of(*bank);
+    return PeopleFile{std::move(*bank), std::move(shapes)};
+}
+
 bool AppAssets::load(const platform::Vfs& vfs) {
     // The sprite / palette / tile / locations banks open through 0x403067
     // under retail's own spellings (0x62CB30 @0x62CB55, 0x5C1E80 -> 0x728080,
@@ -112,9 +133,9 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // election gates/costs, bribe quotes — loader 0x72AED0's 138 globals).
     if (auto dPath = vfs.resolve("Data")) {
         data::DataLoadError err;
-        combat = data::HitDamageTables::load_from_dir(dPath->string(), &err);
-        crime_table = data::CrimeTable::load_from_dir(dPath->string(), &err);
-        game_constants = data::GameConstants::load_from_dir(dPath->string(), &err);
+        combat = data::HitDamageTables::load_from_dir(*dPath, &err);
+        crime_table = data::CrimeTable::load_from_dir(*dPath, &err);
+        game_constants = data::GameConstants::load_from_dir(*dPath, &err);
         print_errors(err);
     }
     // The vehicle mover's scripts (0x6A5150 reads Graphics\VehicleScript.vs at start).
@@ -199,11 +220,11 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // "blocky menu text" report). TooltipFont.spr (13px LH) loads for the
     // small-overlay contexts the original used it in.
     if (auto p = vfs.resolve("Graphics/TextFont.spr")) {
-        if (auto b = assets::SpriteBank::load(p->string(), *pal))
+        if (auto b = assets::SpriteBank::load(*p, *pal))
             ui_font = SprFont::from_bank(std::move(*b));
     }
     if (auto p = vfs.resolve("Graphics/Interface/800/Font.spr")) {
-        if (auto b = assets::SpriteBank::load(p->string(), *pal))
+        if (auto b = assets::SpriteBank::load(*p, *pal))
             menu_font = SprFont::from_bank(std::move(*b));
     }
     // R12: the 800 set's degenerate 'V'/'v' letterforms (parallel stems,
@@ -214,13 +235,13 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         // The twin is a COPY into ui_font (menu_font keeps serving the
         // outcome banner at integer scales).
         if (auto p = vfs.resolve("Graphics/Interface/800/Font.spr")) {
-            if (auto b = assets::SpriteBank::load(p->string(), *pal))
+            if (auto b = assets::SpriteBank::load(*p, *pal))
                 if (auto tw = SprFont::from_bank(std::move(*b)))
                     ui_font->set_hires_twin(std::move(*tw));
         }
     }
     if (auto p = vfs.resolve("Graphics/TooltipFont.spr")) {
-        if (auto b = assets::SpriteBank::load(p->string(), *pal))
+        if (auto b = assets::SpriteBank::load(*p, *pal))
             tip_font = SprFont::from_bank(std::move(*b));
     }
     // Help\Tooltips.{idx,dat} hover captions (3). Index format
@@ -233,7 +254,7 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // and the fallback literals in the verb tables carry the captions.
     if (auto ip = vfs.resolve("Help/Tooltips.idx")) {
         if (auto dp = vfs.resolve("Help/Tooltips.dat")) {
-            if (auto t = assets::load_tooltips(ip->string(), dp->string()))
+            if (auto t = assets::load_tooltips(*ip, *dp))
                 tooltips = std::move(*t);
         }
     }
@@ -245,45 +266,45 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // 0x738F00) stays a register-B surface.
     if (auto ip = vfs.resolve("Help/Help.idx")) {
         if (auto dp = vfs.resolve("Help/Help.dat")) {
-            if (auto t = assets::load_help(ip->string(), dp->string()))
+            if (auto t = assets::load_help(*ip, *dp))
                 help_topics = std::move(*t);
         }
     }
     if (!help_topics.empty())
         std::printf("[app] Help.dat: %zu topics\n", help_topics.size());
     if (auto p = vfs.resolve("Graphics/Menu/Main Menu.bmp"))
-        menu_bmp = assets::load_bmp8(p->string());
+        menu_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/Scenarios.bmp"))
-        page_scen_bmp = assets::load_bmp8(p->string());
+        page_scen_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/Load Game.bmp"))
-        page_load_bmp = assets::load_bmp8(p->string());
+        page_load_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/Hall Of Fame1.bmp"))
-        page_hof_bmp = assets::load_bmp8(p->string());
+        page_hof_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/Hall Of Fame2.bmp"))
-        page_hof2_bmp = assets::load_bmp8(p->string());
+        page_hof2_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/New Game Menu.bmp"))
-        page_new_bmp = assets::load_bmp8(p->string());
+        page_new_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/Change Details.bmp"))
-        page_details_bmp = assets::load_bmp8(p->string());
+        page_details_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/Game Options.bmp"))
-        page_options_bmp = assets::load_bmp8(p->string());
+        page_options_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/Short Game.bmp"))
-        page_short_bmp = assets::load_bmp8(p->string());
+        page_short_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/Advanced Options.bmp"))
-        page_adv_bmp = assets::load_bmp8(p->string());
+        page_adv_bmp = assets::load_bmp8(*p);
     if (auto p = vfs.resolve("Graphics/Menu/multiplayer.bmp"))
-        page_mp_bmp = assets::load_bmp8(p->string());
+        page_mp_bmp = assets::load_bmp8(*p);
     // Tutorials page 11 backdrop (builder 0x639D00).
     if (auto p = vfs.resolve("Graphics/Menu/Tutorial.bmp"))
-        page_tut_bmp = assets::load_bmp8(p->string());
+        page_tut_bmp = assets::load_bmp8(*p);
     if (menu_bmp) {
         // All 13 page BMPs ship near-identical ramps; the Main Menu palette
         // decodes the shared button faces.
         const assets::Palette mpal = assets::Palette::from_entries(menu_bmp->palette);
         if (auto p = vfs.resolve("Graphics/Menu/Menu Buttons.spr"))
-            menu_buttons = assets::SpriteBank::load(p->string(), mpal);
+            menu_buttons = assets::SpriteBank::load(*p, mpal);
         if (auto p = vfs.resolve("Graphics/Menu/Flags.spr"))
-            menu_flags = assets::SpriteBank::load(p->string(), mpal);
+            menu_flags = assets::SpriteBank::load(*p, mpal);
     }
     if (!ui_font)
         std::fprintf(stderr, "[app] TextFont.spr missing - pixel font fallback\n");
@@ -291,13 +312,11 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // Sprites.spr: window chrome + the in-game cursor set (§2.2/§5.2 — arrow
     // fr 8, pocket-watch busy fr 25-36).
     if (auto p = vfs.resolve("Graphics/Sprites.spr"))
-        ui_chrome = assets::SpriteBank::load(p->string(), *pal);
+        ui_chrome = assets::SpriteBank::load(*p, *pal);
 
     // Portrait catalog (Heads.dat + Faces\*.spr).
-    // Two authoring palettes: head banks (skin ramps) follow the menu page BMP
-    // palette; outfit banks (suits/hats/shirts in the assembly file table)
-    // follow game.pal. Validated visually via --dump-portraits (natural skin,
-    // dark suits, coloured shirts/ties across all 62 heads).
+    // The front end's Menu\Faces are drawn on the page BMP's colour table, all 13
+    // pages' the same one (0x6352F0, 0x646AB0); the game's Interface\* on game.pal.
     {
         assets::Palette hp = *pal;
         if (page_details_bmp || menu_bmp) {
@@ -310,8 +329,8 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         auto fb = vfs.resolve("Graphics/Interface/640/Faces");
         if (hd && fd)
             heads_cat = assets::HeadsCatalog::load(
-                hd->string(), fd->string(), hp, *pal,
-                fb ? fb->string() : std::string());
+                *hd, *fd, hp, *pal,
+                fb ? *fb : std::filesystem::path());
         // The book's portraits on the 800 rung compose from the 800 art
         // at its own 80-px cell (Interface\800\Faces; 72x74 vs 56x59 frames),
         // not the 640-size Menu faces blown up 1.25x.
@@ -319,13 +338,13 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         auto fd8 = vfs.resolve("Graphics/Interface/800/Faces");
         if (hd8 && fd8)
             heads_cat_hi = assets::HeadsCatalog::load(
-                hd8->string(), fd8->string(), *pal, *pal, std::string());
+                *hd8, *fd8, *pal, *pal, std::filesystem::path());
         // The 640 rung's book art, Interface\640\Heads.dat + Faces on game.pal
         // (as the 800 twin above), not the front end's Menu faces.
         auto hd6 = vfs.resolve("Graphics/Interface/640/Heads.dat");
         if (hd6 && fb)
             heads_cat_640 = assets::HeadsCatalog::load(
-                hd6->string(), fb->string(), *pal, *pal, std::string());
+                *hd6, *fb, *pal, *pal, std::filesystem::path());
         // 0x5FDF90 loads the twin manager
         // dword_7AFA04 from "%sHatless Heads.dat" under the same rung prefix
         // (this+4588 = Graphics\Interface\<640|800>\) and cell (64 / 80);
@@ -337,12 +356,12 @@ bool AppAssets::load(const platform::Vfs& vfs) {
         auto hl = vfs.resolve("Graphics/Interface/640/Hatless Heads.dat");
         if (hl && fd)
             hatless_cat = assets::HeadsCatalog::load(
-                hl->string(), fd->string(), hp, *pal,
-                fb ? fb->string() : std::string());
+                *hl, *fd, hp, *pal,
+                fb ? *fb : std::filesystem::path());
         auto hl8 = vfs.resolve("Graphics/Interface/800/Hatless Heads.dat");
         if (hl8 && fd8)
             hatless_cat_hi = assets::HeadsCatalog::load(
-                hl8->string(), fd8->string(), *pal, *pal, std::string());
+                *hl8, *fd8, *pal, *pal, std::filesystem::path());
         if (heads_cat)
             std::printf("[app] Heads.dat: %zu heads, %zu categories\n",
                         heads_cat->heads().size(), heads_cat->categories().size());
@@ -353,9 +372,9 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // Clock window banks (CLOCK.spr 50 fr +
     // ClockButtons.spr 10 fr, decoded against game.pal).
     if (auto p = vfs.resolve("Graphics/CLOCK.spr"))
-        clock_bank = assets::SpriteBank::load(p->string(), *pal);
+        clock_bank = assets::SpriteBank::load(*p, *pal);
     if (auto p = vfs.resolve("Graphics/ClockButtons.spr"))
-        clock_btns = assets::SpriteBank::load(p->string(), *pal);
+        clock_btns = assets::SpriteBank::load(*p, *pal);
 
     // T17 medium-map POI banks (art half): Dots.spr
     // faction rings for the book map's unit layer, Headquarters.spr HQ/POI
@@ -367,18 +386,18 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // present/views/poi_icons.h (probe: Dots 23 fr, Headquarters 39 fr,
     // MEDMAP_VEHICLES 120 fr).
     if (auto p = vfs.resolve("Graphics/Buttons.spr"))   // (0x4A5630)
-        msgbox_buttons = assets::SpriteBank::load(p->string(), *pal);
+        msgbox_buttons = assets::SpriteBank::load(*p, *pal);
     if (auto p = vfs.resolve("Graphics/Arrows.spr"))   // (0x6FE510)
-        arrows_bank = assets::SpriteBank::load(p->string(), *pal);
+        arrows_bank = assets::SpriteBank::load(*p, *pal);
     if (auto p = vfs.resolve("Graphics/Dots.spr"))
-        dots_bank = assets::SpriteBank::load(p->string(), *pal);
+        dots_bank = assets::SpriteBank::load(*p, *pal);
     if (auto p = vfs.resolve("Graphics/Headquarters.spr"))
-        hq_bank = assets::SpriteBank::load(p->string(), *pal);
+        hq_bank = assets::SpriteBank::load(*p, *pal);
     // The pictures of a custom game's fifth to eighth gang (poi_icons.h numbers them).
     if (dots_bank && dots_bank->size() == present::poi::kDotsFrames) present::add_gang_frames(*dots_bank, {0});
     if (hq_bank && hq_bank->size() == present::poi::kHqFrames) present::add_gang_frames(*hq_bank, {9, 13, 34, 17});
     if (auto p = vfs.resolve("Graphics/MEDMAP_VEHICLES.spr"))
-        medmap_bank = assets::SpriteBank::load(p->string(), *pal);
+        medmap_bank = assets::SpriteBank::load(*p, *pal);
     // The Rooftop view's tile banks: mediumroofs.tyl
     // = 89 pairs x (A, B) 20x20, no header (map[500]/[501]); medborders.tyl
     // = a 4-byte count (13) + 13 x 20x20 (map+0x784, fr 0-7 read).
@@ -394,9 +413,9 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // @005C24FB; its all-zero pages 71-79 are the null pages the draw
     // skips); lowborders.tyl = a 4-byte count (8) + 8 x 32x32 (map+0x764).
     if (auto p = vfs.resolve("Graphics/Map Graphics/maptiles.tyl"))
-        plan_tiles = assets::TileBank::load_fixed(p->string(), 32, 32, *pal);
+        plan_tiles = assets::TileBank::load_fixed(*p, 32, 32, *pal);
     if (auto p = vfs.resolve("Graphics/Map Graphics/EcoOverlay.tyl"))
-        eco_tiles = assets::TileBank::load_fixed(p->string(), 32, 32, *pal);
+        eco_tiles = assets::TileBank::load_fixed(*p, 32, 32, *pal);
     if (auto raw = vfs.read("Graphics/Map Graphics/lowborders.tyl"))
         if (raw->size() > 4) {
             raw->erase(raw->begin(), raw->begin() + 4);
@@ -410,13 +429,13 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // Business popup furniture (BuildingWindow.spr: 26x25 buttons, photo
     // placeholder fr 9, stars fr 10/11).
     if (auto p = vfs.resolve("Graphics/BuildingWindow.spr"))
-        bizwin_bank = assets::SpriteBank::load(p->string(), *pal);
+        bizwin_bank = assets::SpriteBank::load(*p, *pal);
     // WindowIcons.spr: the icon-strip art. The
     // business popup uses strip style 7 = fr 6 (four 24px action slots) +
     // fr 8 filler tile + per-slot overlays fr 64-67 (latched) / 68-71
     // (disabled plates).
     if (auto p = vfs.resolve("Graphics/WindowIcons.spr"))
-        winicons_bank = assets::SpriteBank::load(p->string(), *pal);
+        winicons_bank = assets::SpriteBank::load(*p, *pal);
     // Its filter buttons for a custom game's fifth to eighth gang (poi_icons.h, gang_filter).
     if (winicons_bank && winicons_bank->size() == present::poi::kWindowIcons && (*winicons_bank)[81].w >= 240) {
         // The strip has the gangs' circles in one row: cut the red and the blue one out as pictures of their own.
@@ -440,18 +459,18 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     }
     // 106: Graphics\TagButtons.spr (0x68DD00, string @007BAB64).
     if (auto p = vfs.resolve("Graphics/TagButtons.spr"))
-        tag_buttons = assets::SpriteBank::load(p->string(), *pal);
+        tag_buttons = assets::SpriteBank::load(*p, *pal);
     // The message reader's button bar (factory
     // case 21 layout 0x69AB90 loads Graphics\MessageButtons.spr: fr0 eye +
     // bin plate, fr1 nav plate, fr2-7 pressed, fr8-13 disabled).
     if (auto p = vfs.resolve("Graphics/MessageButtons.spr"))
-        msg_buttons = assets::SpriteBank::load(p->string(), *pal);
+        msg_buttons = assets::SpriteBank::load(*p, *pal);
 
     // Management clipboard piece banks (640 set,
     // decoded against game.pal — the in-game display palette).
     auto load_ibank = [&](const char* name) -> std::optional<assets::SpriteBank> {
         if (auto p = vfs.resolve(std::string("Graphics/Interface/640/") + name))
-            return assets::SpriteBank::load(p->string(), *pal);
+            return assets::SpriteBank::load(*p, *pal);
         return std::nullopt;
     };
     // The 800 art set — the presentation ladder's hi rung ([MSS]
@@ -460,7 +479,7 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // indices (badge fr66->67 etc.) are handled at their draw sites.
     auto load_ibank8 = [&](const char* name) -> std::optional<assets::SpriteBank> {
         if (auto p = vfs.resolve(std::string("Graphics/Interface/800/") + name))
-            return assets::SpriteBank::load(p->string(), *pal);
+            return assets::SpriteBank::load(*p, *pal);
         return std::nullopt;
     };
     mg_ll = load_ibank("LieutenantsLeftScreen.spr");
@@ -532,7 +551,7 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // fr0 = the strip that patches the book's bottom edge with the
     // watch/strap band).
     if (auto p = vfs.resolve("Graphics/Interface/800/newspaper1024.bmp"))
-        desk1024_bmp = assets::load_bmp8(p->string());
+        desk1024_bmp = assets::load_bmp8(*p);
     mh_pagebottom = load_ibank8("PAGEBOTTOM.spr");
     // The Loading / Prison backdrops (0x62F890). A missing file leaves
     // the slot empty: black (0x62C960 fills with no surface).
@@ -543,7 +562,7 @@ bool AppAssets::load(const platform::Vfs& vfs) {
             "Graphics/Prison800.bmp", "Graphics/Prison1024.bmp"};
         for (std::size_t i = 0; i < 6; ++i)
             if (auto p = vfs.resolve(kBackdrop[i]))
-                backdrop_bmp[i] = assets::load_bmp8(p->string());
+                backdrop_bmp[i] = assets::load_bmp8(*p);
     }
     hi_ok = mh_ll && mh_ll1 && mh_lr && mh_lr1 && mh_lwr1;
     if (!hi_ok)
@@ -554,7 +573,7 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // Newspaper page assets: full-page BMP +
     // NewsScreen piece banks + the three SP fonts (50/40/29 px).
     if (auto p = vfs.resolve("Graphics/Interface/640/NEWSPAPER.bmp"))
-        news_bmp = assets::load_bmp8(p->string());
+        news_bmp = assets::load_bmp8(*p);
     news_bank = load_ibank("NewsScreen.spr");
     news1_bank = load_ibank("NewsScreen1.spr");
     sav_bank = load_ibank("SaveAndLoad.spr");
@@ -562,7 +581,7 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // Hi twins for the news/save spreads (the 800 newspaper.bmp is
     // the same layout re-authored at 800x600).
     if (auto p = vfs.resolve("Graphics/Interface/800/newspaper.bmp"))
-        news8_bmp = assets::load_bmp8(p->string());
+        news8_bmp = assets::load_bmp8(*p);
     mh_news = load_ibank8("NewsScreen.spr");
     mh_news1 = load_ibank8("NewsScreen1.spr");
     mh_sav = load_ibank8("SaveAndLoad.spr");
@@ -584,35 +603,23 @@ bool AppAssets::load(const platform::Vfs& vfs) {
     // UI sounds (Sound.dat loader preloads Click/NotValid/
     // IncommingMessage as static .raw buffers).
     if (auto p = vfs.resolve("Sound/Click.raw"))
-        snd_click = platform::load_raw_sound(p->string());
+        snd_click = platform::load_raw_sound(*p);
     if (auto p = vfs.resolve("Sound/NotValid.raw"))
-        snd_invalid = platform::load_raw_sound(p->string());
+        snd_invalid = platform::load_raw_sound(*p);
     if (auto p = vfs.resolve("Sound/IncommingMessage.raw"))
-        snd_message = platform::load_raw_sound(p->string());
+        snd_message = platform::load_raw_sound(*p);
 
     // ---- authentic sound events ----
     // The packed Sound.dat archive (played by def INDEX through the authentic
     // event->clip tables in game/sound_events) + the Log.dat pan curve.
     if (auto p = vfs.resolve("Sound/Sound.dat"))
-        sound_dat = assets::SoundDat::load(p->string());
+        sound_dat = assets::SoundDat::load(*p);
     if (sound_dat)
         std::printf("[app] Sound.dat: %zu clips @ %d Hz\n", sound_dat->size(),
                     sound_dat->sample_rate());
 
     // Anim shapes for the movement core (frame counts + stride bytes per facing).
-    if (people) {
-        anim_shapes.resize(people->anim_count());
-        for (std::size_t a = 0; a < people->anim_count(); ++a) {
-            const assets::PeopleAnim& anim = people->anim(a);
-            anim_shapes[a].resize(anim.size());
-            for (std::size_t f = 0; f < anim.size(); ++f) {
-                core::AnimFacingShape sh;
-                sh.n_frames = static_cast<std::uint8_t>(anim[f].frames.size());
-                sh.strides.assign(anim[f].rates.begin(), anim[f].rates.end());
-                anim_shapes[a][f] = std::move(sh);
-            }
-        }
-    }
+    if (people) anim_shapes = shapes_of(*people);
 
     // Business names for the info panel (the weekly economy itself runs on the
     // scenario's own section-1 state inside the World).
@@ -638,7 +645,8 @@ std::string AppAssets::first_missing_sim_table() const {
     // The binaries the sim reads: the name pools, the portrait catalog, the
     // PeopleSprites pools + anim shapes, the vehicle aux part table.
     if (!names_dat) return "Data\\Names\\Names.dat";
-    if (!heads_cat) return "Interface\\640\\Heads.dat";
+    // And its Faces folder. A damaged file can read as a list without a single face.
+    if (!heads_cat || heads_cat->heads().empty()) return "Graphics\\Menu\\Heads.dat";
     if (!people) return people_file.name;
     if (!furniture) return "graphics\\VehicleAndStreetFurnitureSprites.dat";
     return {};

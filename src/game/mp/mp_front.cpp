@@ -30,7 +30,12 @@ void MpFront::browse(bool on) {
 bool MpFront::host(const std::string& session_name, const PlayerInfo& me, const MatchRules& rules,
                    std::string& error) {
     if (!ready(error) || !game_->host(host_settings(), me, rules, error)) return false;
-    hosting(session_name.empty() ? me.name + "'s game" : session_name);
+    // B47: a name the lobby would see nothing of (online_room.cpp, utf8) is no name.
+    const bool blank = std::none_of(session_name.begin(), session_name.end(), [](char ch) {
+        const auto c = static_cast<unsigned char>(ch);
+        return c > 0x20 && (c < 0x7F || c > 0xA0) && c != 0xAD;
+    });
+    hosting(blank ? me.name + "'s game" : session_name);
     return true;
 }
 
@@ -125,6 +130,11 @@ void MpFront::leave() {
     if (game_) game_->leave();
     beacon_.close();
     beacon_open_ = false;
+}
+
+void MpFront::quit() {
+    leave();
+    room_.finish(1000);
 }
 
 void MpFront::update(std::uint64_t now_ms) {

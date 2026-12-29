@@ -1,3 +1,4 @@
+#include "game/ui/book/captions.h"
 #include "game/ui/book/clipboard_panel.h"
 #include "game/ui/book/book_screen.h"
 
@@ -87,6 +88,7 @@ void BookScreen::draw(FrameContext& fc) {
         clip.right_mode != BookRight::Diplomacy && clip.right_mode != BookRight::Ledger &&
         clip.right_mode != BookRight::Court)
         map.post_tips(paint.ps, mx, my);
+    if (!bx_.confirm.active) post_captions(paint.ps);
 
     if (clip.left_mode == BookLeft::Map ||
         clip.left_mode == BookLeft::Graphs) {
@@ -170,6 +172,7 @@ void BookScreen::draw(FrameContext& fc) {
     // The lawyer's crime-type strip 743-753 rides the right pass
     // (0x471280 psL75-81) over whatever right page is up.
     lawyer.draw_type_strip(paint);
+    gang.draw_report_strip(paint, mx, my);
     // FU1: the specialists' money clip rides the same right pass (0x471280), over
     // whatever right page is up.
     gang.draw_front(paint);
@@ -311,6 +314,53 @@ bool BookScreen::live(const PageSpace& cps, float mx, float my) const {
         page_live(map, cps, mx, my))
         return true;
     return false;
+}
+
+void BookScreen::post_captions(const PageSpace& ps) const {
+    BookState& st = bx_.st;
+    const auto& tips = bx_.app.assets.tooltips;
+    const auto post = [&](const Widget* w, const Caption& c) {
+        if (w == nullptr || c.row < 0) return;
+        const auto row = static_cast<std::size_t>(c.row);
+        if (row >= tips.size() || tips[row].empty()) return;
+        const auto px = [&ps](int n) { return static_cast<int>(static_cast<float>(n) * ps.s); };
+        int x = w->rect.x + px(5), y = w->rect.y - px(10);
+        if (c.at == TipAt::RightOf) x = w->rect.x + w->rect.w + px(5);
+        if (c.at == TipAt::LeftOf) x = ps.ox + px(ps.hi ? c.x8 : c.x6);
+        if (c.at == TipAt::Tab) x = w->rect.x + w->rect.w + px(10);
+        if (c.at != TipAt::Button) y = w->rect.y + (c.at == TipAt::Tab ? w->rect.h / 2 : 0);
+        tip_post(st, w->id, x, y, tips[row], BookState::kTipPlate);
+    };
+    const auto left = [&](const auto& page) {
+        WidgetList wl;
+        page_layout(page, ps, wl, mx_, my_);
+        if (const Widget* w = wl.at(mx_, my_)) post(w, left_caption(st, w->id));
+    };
+    const auto right = [&](const auto& page) {
+        WidgetList wl;
+        page_layout(page, ps, wl, mx_, my_);
+        if (const Widget* w = wl.at(mx_, my_)) post(w, right_caption(st, w->id));
+    };
+    {
+        WidgetList wl;
+        chrome.tail().layout(ps, wl);
+        if (const Widget* w = wl.at(mx_, my_))
+            if (w->id == kClipOpenId) post(w, Caption{113});   // 0x7A62DA "Clipboard"
+    }
+    switch (st.left_mode) {
+        case BookLeft::Gang: left(gang); break;
+        case BookLeft::Lawyer: left(lawyer); break;
+        case BookLeft::Accountant: left(accountant); break;
+        case BookLeft::Diplomacy: left(diplomacy); break;
+        default: break;
+    }
+    switch (st.right_mode) {
+        case BookRight::Hoods:
+        case BookRight::Personnel: right(hire); break;
+        case BookRight::Resources: right(resources); break;
+        case BookRight::Ledger: right(ledger); break;
+        default: break;
+    }
 }
 
 void BookScreen::focus_widgets(const FrameContext& fc,

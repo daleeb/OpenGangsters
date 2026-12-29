@@ -1,6 +1,7 @@
 #include "assets/furniture/furniture.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -136,7 +137,7 @@ std::optional<FurnitureBank> FurnitureBank::parse(const std::vector<std::uint8_t
     return bank;
 }
 
-std::optional<FurnitureBank> FurnitureBank::load(const std::string& path, const Palette& pal) {
+std::optional<FurnitureBank> FurnitureBank::load(const std::filesystem::path& path, const Palette& pal) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(f),

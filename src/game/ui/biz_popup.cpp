@@ -33,21 +33,6 @@ const SprFont* font_ptr(const AppAssets& a) {
     return a.ui_font ? &*a.ui_font : nullptr;
 }
 
-// Widget 100 is retail's Commence / Cease Trading. The populate 0x6B10A0 sets its
-// state byte +288: 2 (disabled) under works (vt+0xC8 != 0), else `(flags & 0x100) != 0`
-// (vt+0x88: 1 = trading, the latched face).
-int trading_slot_state(const core::Cell* cell) {
-    if (!cell) return 2;
-    if (cell->works_state != 0) return 2;
-    return (cell->order_flags & 0x100) != 0 ? 1 : 0;
-}
-
-// REPAIR-01: 0x6B10A0's +0x121 byte, widget 101 Repair Business: 2 with no works on, else 1 while
-// they are paid for (0x529440).
-int repair_slot_state(const core::Cell* cell) {
-    if (!cell || cell->works_state == 0) return 2;
-    return cell->works_funded ? 1 : 0;
-}
 
 }  // namespace
 
@@ -66,6 +51,61 @@ int occ_half_stars(int organisation, int business) {
         case 27: return 0x00;
         default: return 10;   // CAPTURE-RESIDUE: heap addresses / untraced frames
     }
+}
+
+// 0x6B10A0's default arm (+0x1C0): every kind of place but outside town (10), a municipal building (8) and an
+// alley (12) has the picture. Streets are the recode's own card.
+bool has_picture(const CellInfo& info) {
+    return info.is_business || (info.type >= 1 && info.type <= 7) || info.type == 9;
+}
+
+bool BizPopupWindow::strip_for(const Selection& s, const core::Cell* cell) const {
+    return cell != nullptr && has_picture(s.info) && wq_.biz_run(cell);
+}
+
+const core::Cell* BizPopupWindow::place_cell(const Selection& s) const {
+    return has_picture(s.info) ? wq_.biz_cell(s.fc, s.fr) : nullptr;
+}
+
+BizPopupWindow::Occupier BizPopupWindow::occupier_of(const Selection& s, const core::Cell* cell) const {
+    Occupier o;
+    if (!cell || !has_picture(s.info)) return o;
+    const core::World& w = app_.world;
+    const int me = human_gang_idx(w);
+    const bool known = wq_.biz_known(cell);
+    o.ours = wq_.biz_run(cell);
+    // 0x6B1840: a warehouse you don't know "just looks like a warehouse", without the line.
+    o.line = cell->type != 6 || known;
+    const auto& all = w.entities().all();
+    const auto alive = [&](std::uint32_t index1) {
+        return index1 > 0 && index1 <= all.size() && all[index1 - 1].kind == core::EntityKind::Person && all[index1 - 1].alive
+                   ? &all[index1 - 1]
+                   : nullptr;
+    };
+    o.person = alive(cell->runner_entity);
+    int run_gang = cell->runner_gang;
+    if (run_gang < 0 && cell->premises && cell->premises->ill_type <= 14) run_gang = cell->premises->owner_gang;
+    if (!o.person && run_gang >= 0)   // a runner-less gang cell: its command (class 30)
+        o.person = alive(w.designated_boss_index1(static_cast<std::size_t>(run_gang)));
+    if (o.person && (o.person->raw_tag < 26 || o.person->raw_tag > 31)) o.person = nullptr;
+    if (!o.person && cell->occupied && run_gang < 0) {
+        o.keeper = w.keeper_person(*cell);
+        const core::World::OwnerInfo oi = w.owner_at(cell->fine_col, cell->fine_row);
+        if (oi.kind == core::World::OwnerInfo::Kind::Civilian) o.keeper_name = oi.name;
+    }
+    o.shown = o.person != nullptr || !o.keeper_name.empty();
+    // +0x170 := 0 for the player's own command (city+0x210), but in his headquarters (gang +0x2D0 / +0x2D2) 1.
+    if (o.person && me >= 0) {
+        const auto mine = static_cast<std::size_t>(me);
+        const core::GangDef& g = w.gangs()[mine];
+        const bool command = o.person == alive(w.designated_boss_index1(mine));
+        const bool hq = cell->type == 2 && cell->premises && cell->premises->ill_type == 10 &&
+                        cell->fine_col == g.hq_col && cell->fine_row == g.hq_row;
+        if (command && !hq) o.shown = false;
+    }
+    // 0x6B1840 @0x6B1DFD: "This business is empty." of a place not known: this[92] = 0.
+    if (!known && (cell->type == 2 || cell->type == 4)) o.shown = false;
+    return o;
 }
 
 const BizSnap& BizPopupWindow::populate_snap(const core::Cell* cell) const {
@@ -95,8 +135,7 @@ bool BizPopupWindow::confirm_page(const BizLayout& L) const {
 // The rows the body prints: the business / premises text, or on a confirm page the question.
 std::vector<BizLine> BizPopupWindow::body_rows_for(const Selection& s,
                                                    const core::Cell* cell) const {
-    const bool strip = s.info.is_business && cell != nullptr && wq_.biz_run(cell);
-    if (strip && (state.mode == 2 || state.mode == 3 || state.mode == 5)) {
+    if (strip_for(s, cell) && (state.mode == 2 || state.mode == 3 || state.mode == 5)) {
         std::vector<BizLine> q;
         for (const std::string& l : wrap_text(font_ptr(app_.assets), state.confirm_text, kBizW - 8))
             q.push_back({l, {10, 10, 10, 255}});
@@ -111,7 +150,12 @@ std::vector<BizLine> BizPopupWindow::body_rows_for(const Selection& s,
     std::vector<BizLine> out;
     for (auto& row : rows) {
         if (row.runs.empty()) {
-            out.push_back(std::move(row));
+            if (row.text.empty() || !row.value.empty() || !row.cols.empty() || !font ||
+                font->text_width(row.text) <= width) {
+                out.push_back(std::move(row));
+            } else {
+                for (const auto& line : wrap_text(font, row.text, width)) out.push_back({line, row.col});
+            }
             continue;
         }
         std::string text = row.text;
@@ -157,16 +201,13 @@ BizLayout BizPopupWindow::layout_for(const Selection& s,
     // knownness. Not ours -> retail mode 6 + slot style 0: a plain view
     // with no strip/triplet.
     // STRIP-01: vt+0x5C is an occupier of ours; a shop we only protect gets the plain view.
-    L.strip = s.info.is_business && cell != nullptr && wq_.biz_run(cell);
-    // Photo for the building family (populate's full path sets the photo
-    // flag; the 8/10/12 one-liners and the recode's road/lot cards never
-    // had one).
-    L.photo = s.info.is_business || s.info.type == 2 || s.info.type == 4 ||
-              s.info.type == 6 || s.info.type == 7;
+    L.strip = strip_for(s, cell);
+    L.photo = has_picture(s.info);
     L.content_y = L.strip ? kBizStripH : 0;
     L.header_x = L.photo ? 70 : 4;
-    // 0x6B1840 L176/579/734 sets the body cursor below the buttons.
-    L.body_y = L.content_y + (L.photo ? 75 : 22);
+    // 0x6B1840 L176/579/734 sets the body cursor below the buttons; the one-liners of a place without
+    // the picture stand at (0, 0) (L163).
+    L.body_y = L.content_y + (L.photo ? 75 : 0);
     L.body_rows = static_cast<int>(body_rows_for(s, cell).size());
     int bottom = L.body_y + L.body_rows * row_h_;
     if (state.mode == 4 && L.strip) {
@@ -200,10 +241,7 @@ void BizPopupWindow::draw(FrameContext& fc) {
     // the type-2/4 building family too, not just businesses).
     const core::Cell* cell = wq_.biz_cell(s.fc, s.fr);
     const BizLayout L = layout_for(s, cell);
-    // Intel gate for this popup (title/owner/star surfaces).
-    const bool gate_family =
-        s.info.is_business || s.info.type == 2 || s.info.type == 4;
-    const bool intel = !gate_family || wq_.biz_known(cell);
+
     const int ch = L.ch;
     if (state.x < 0) { state.x = 12.0f; state.y = 58.0f; }   // seed (4,47)
     state.x = std::clamp(
@@ -216,13 +254,20 @@ void BizPopupWindow::draw(FrameContext& fc) {
     // Title picks (0x6B3C90): entity name; type 12 -> "An alley"; municipal
     // buildings keep their civic label. Business/building types print
     // aUnknown until scouted (the vt+0x90 gate).
-    const std::string title =
-        !intel                      ? "Unknown"
-        : !s.info.kind_name.empty() ? s.info.kind_name
-        : s.info.is_business        ? "Business"
-        : s.info.type == 8          ? "Municipal Building"
+    std::string title =
+        !s.info.kind_name.empty() ? s.info.kind_name
+        : s.info.is_business      ? "Business"
+        : s.info.type == 8        ? "Municipal Building"
         : (s.info.type == 12 || s.info.type == 13) ? "An alley"
                                                    : "City ground";
+    if (cell && s.info.type != 12 && s.info.type != 13 && (has_picture(s.info) || s.info.type == 8 || s.info.type == 10))
+        title = wq_.biz_ours(cell) ? wq_.cell_get_name(*cell) : wq_.rooftop_chip_text(*cell);   // the same type switch (0x754570)
+    if (cell && s.info.type != 2 && wq_.biz_run(cell)) {   // +0x1A0: our shop fronts for the block's premises
+        const core::Cell* c = wq_.biz_cell(cell->fine_col / 5 * 5 + 2, cell->fine_row / 5 * 5 + 2);
+        if (c && c->type == 2 && c->premises && c->premises->tile_col == cell->fine_col &&
+            c->premises->tile_row == cell->fine_row)
+            title += " (Front)";
+    }
     draw_chrome_window(out, A, S, x, y, kBizW, ch, title);
     const int cx0 = x + 4 * S, cy0 = y + 21 * S;
     const BizActionGates ga =
@@ -236,8 +281,8 @@ void BizPopupWindow::draw(FrameContext& fc) {
         // plates. Shut/sell went LIVE under the shared disposal
         // gate; their confirm mode latches the face.
         const int slot_states[4] = {
-            trading_slot_state(cell),     // 100 Commence / Cease Trading (0x6B10A0)
-            repair_slot_state(cell),      // 101 Repair Business (0x6B10A0)
+            ga.trade,                     // 100 Commence / Cease Trading (0x6B10A0)
+            ga.repair,                    // 101 Repair Business (0x6B10A0)
             !ga.shut_ok        ? 2
             : state.mode == 2  ? 1
                                : 0,       // 102 shut down
@@ -293,31 +338,15 @@ void BizPopupWindow::draw(FrameContext& fc) {
     // BuildingWindow.spr carries no other photo and no per-venue-kind bank
     // exists anywhere in the retail assets, so the constant "butchers"
     // plate under Unknown titles IS the retail model (not an intel leak,
-    // and no blank plate either). The known occupied venue shows its
-    // runner's face (the same composed head the book shows for that
-    // person). Identity rider (ledger2 row 7 consumer): the FACE is
-    // person identity — the portrait additionally needs the runner
-    // IDENTITY-KNOWN to the human (person +0x84 bits), not just
-    // the cell bit; a known building run by an unscouted rival keeps the
-    // fr9 placeholder (the retail 0x6B4BC0 "selectable" branch).
-    const int human = human_gang_idx(app_.world);
-    const core::Entity* occupier = nullptr;
-    if (L.photo && intel && cell && cell->runner_entity != 0) {
-        const auto& all_e = app_.world.entities().all();
-        const std::size_t ri =
-            static_cast<std::size_t>(cell->runner_entity - 1);
-        if (ri < all_e.size()) {
-            const core::Entity& re = all_e[ri];
-            // 0x6B4BC0 @0x6B4C2E / @0x6B4C33 tests the class byte 1Ah-1Fh: accountants
-            // and lawyers (26 / 27) and the command (30) show their face too
-            // (group B).
-            if (re.kind == core::EntityKind::Person && re.alive && re.raw_tag >= 26 &&
-                re.raw_tag <= 31 && re.identity_known_to(human))
-                occupier = &re;
-        }
-    }
-    const assets::Sprite* occ_head =
-        occupier ? portrait_(occupier->id + 1) : nullptr;
+    // and no blank plate either). B02: whoever runs the place is shown, the shopkeepers and the
+    // rivals' people too, known or not (0x6B4BC0 tests +0x170 alone; the home cell's
+    // knownness only decides about the nickname).
+    const Occupier occ = occupier_of(s, cell);
+    const core::Entity* const face = !occ.line || !occ.shown ? nullptr
+                                     : occ.person            ? occ.person
+                                     : occ.keeper            ? &*occ.keeper
+                                                             : nullptr;
+    const assets::Sprite* occ_head = face ? portrait_(*face) : nullptr;
     if (L.photo && occ_head) {
         draw_sprite_scaled(out, *occ_head, cx0, cyc, 64 * S, 64 * S);
     } else if (L.photo && bizwin_bank && bizwin_bank->size() > 9) {
@@ -335,26 +364,18 @@ void BizPopupWindow::draw(FrameContext& fc) {
     // "avg(fire, drive)" read with stealth for driving was wrong on both
     // bytes). Skill bytes are authored 0..63 (the 0x627A20 runner formula
     // divides the same two-skill sum by 126), so >>2 is the retail banding;
-    // a band past the 16-entry table: occ_half_stars (retail reads its stack frame, no
-    // clamp;).
-    // Occupier = the cell's runner person.
-    if (L.photo && intel && cell && cell->runner_entity != 0 && bizwin_bank &&
-        bizwin_bank->size() > 11) {
-        const auto& all_e = app_.world.entities().all();
-        const std::size_t ri =
-            static_cast<std::size_t>(cell->runner_entity - 1);
-        if (ri < all_e.size()) {
-            const core::Entity& re = all_e[ri];
-            // Star rating = the occupier's skills — identity intel, gated
-            // with the portrait (the same step-3 branch).
+    // a band past the 16-entry table: occ_half_stars (retail reads its stack frame, no clamp;).
+    // Only of a man of ours in a place of ours: the populate rates inside its +0x150 arm.
+    if (L.photo && occ.ours && occ.shown && occ.person && bizwin_bank && bizwin_bank->size() > 11) {
+        {
+            const core::Entity& re = *occ.person;
             // 0x6B10A0 @0x6B15F0-@0x6B15FE rates classes 28-29 or 31;
             // the gang's command (class 30, the recode's raw_tag-31 boss) gets none.
+            const auto& all_e = app_.world.entities().all();
             const bool command = is_gang(re.gang) &&
-                                 app_.world.designated_boss_index1(
-                                     static_cast<std::size_t>(re.gang)) == ri + 1;
-            if (re.kind == core::EntityKind::Person && re.alive && !command &&
-                (re.raw_tag == 28 || re.raw_tag == 29 || re.raw_tag == 31) &&
-                re.identity_known_to(human)) {
+                                 app_.world.designated_boss_index1(static_cast<std::size_t>(re.gang)) ==
+                                     static_cast<std::size_t>(&re - all_e.data()) + 1;
+            if (!command && (re.raw_tag == 28 || re.raw_tag == 29 || re.raw_tag == 31)) {
                 // +0x1A8 is the populate's snapshot, with retail's unclamped table read.
                 if (stars_ == -2) stars_ = occ_half_stars(re.organisation, re.business);
                 const int hs = stars_;
@@ -378,7 +399,7 @@ void BizPopupWindow::draw(FrameContext& fc) {
         // ---- 26x25 triplet (408 sack / 409 Return to Base / 410 rate) at the §8.3
         // rects; frame groups 0-2 / 3-5 / 6-8 = normal/pressed/disabled
         // (§8.8).
-        const bool wage_live = ga.manager != SIZE_MAX;
+        const bool wage_live = ga.pay_ok;
         const int frames[3] = {!ga.sack_ok       ? 2
                                : state.mode == 5 ? 1
                                                  : 0,      // 408 sack
@@ -407,7 +428,8 @@ void BizPopupWindow::draw(FrameContext& fc) {
         //Else "Don't know who's running this place, boss.", ink 0. No
         // "Owner:" text and no gang / City / mood suffix exist in the exe (the recode's
         // "Owner: ... (cowed)" line is retired with CellInfo::owner_text / attach_owner).
-        {
+        // B05: only where the original has the line.
+        if (occ.line) {
             const auto& pal = A.pal;
             int ink_index = 0;
             const std::string hdr = header_text(s, ink_index);
@@ -439,6 +461,20 @@ void BizPopupWindow::draw(FrameContext& fc) {
                 int tx = ui_font->text_width(l.text);
                 for (int k = 0; k < 5; ++k) tx = (tx / 16 + 1) * 16;
                 ui_font->draw(out, cx0 + (4 + tx) * S, ty, l.value, l.col, S);
+            }
+            if (l.icons != 0 && bizwin_bank && bizwin_bank->size() > 14) {   // 0x6B51C0: frames 12, 14, 13
+                static constexpr int kCrate[3][3] = {{40, 5, 12}, {90, 10, 14}, {140, 10, 13}};
+                for (int k = 0; k < 3; ++k) {
+                    if ((l.icons >> k & 1) == 0) continue;
+                    const goc::assets::Sprite& pic = (*bizwin_bank)[static_cast<std::size_t>(kCrate[k][2])];
+                    if (pic.w > 0)
+                        draw_sprite_scaled(out, pic, cx0 + kCrate[k][0] * S, ty + kCrate[k][1] * S, pic.w * S, pic.h * S);
+                }
+            }
+            for (int tx = l.cols.empty() ? 0 : ui_font->text_width(l.text); const std::string& col : l.cols) {
+                for (int k = 0; k < 3; ++k) tx = (tx / 16 + 1) * 16;
+                ui_font->draw(out, cx0 + (4 + tx) * S, ty, col, l.col, S);
+                tx += ui_font->text_width(col);
             }
             ty += kBizRowH * S;
         }
@@ -528,8 +564,7 @@ int BizPopupWindow::help_id_at(const FrameContext& fc, float x, float y) const {
 int BizPopupWindow::widget_at(const Selection& s, float mx, float my,
                               int S) const {
     if (!s.active || state.x < 0 || state.dragging) return 0;
-    const core::Cell* cell =
-        s.info.is_business ? wq_.biz_cell(s.fc, s.fr) : nullptr;
+    const core::Cell* cell = place_cell(s);
     const BizLayout L = layout_for(s, cell);
     if (!L.strip) return 0;
     const int cx0 = static_cast<int>(state.x) + 4 * S;
@@ -546,8 +581,7 @@ int BizPopupWindow::widget_at(const Selection& s, float mx, float my,
         // and the click use (they were hard-wired disabled here, so their
         // captions 78 / 79 never armed).
         const BizActionGates ga = wq_.biz_action_gates(s.fc, s.fr);
-        const int states[4] = {trading_slot_state(cell), repair_slot_state(cell), ga.shut_ok ? 0 : 2,
-                               ga.sell_ok ? 0 : 2};
+        const int states[4] = {ga.trade, ga.repair, ga.shut_ok ? 0 : 2, ga.sell_ok ? 0 : 2};
         return states[slot] == 2 ? 0 : 100 + slot;
     }
     // Triplet tooltips ride the PIXEL mask (the tooltip
@@ -591,8 +625,7 @@ void BizPopupWindow::draw_caption(FrameContext& fc) const {
     present::Framebuffer& out = fc.fb;
     const Selection& s = fc.sel;
     const int S = fc.wnd_scale;
-    const core::Cell* cell =
-        s.info.is_business ? wq_.biz_cell(s.fc, s.fr) : nullptr;
+    const core::Cell* cell = place_cell(s);
     const BizLayout L = layout_for(s, cell);
     const int cx0 = static_cast<int>(state.x) + 4 * S;
     const int cy0 = static_cast<int>(state.y) + 21 * S;
@@ -637,44 +670,29 @@ void BizPopupWindow::commit_wage(const Selection& s) {
     (void)r;   // No "Wage set" line
 }
 
+std::string BizPopupWindow::gangster_name(const core::Entity& e) const {
+    std::string f, n, l;
+    (void)wq_.person_triple(e, f, n, l);
+    const core::Cell* home = wq_.biz_cell(e.home_col, e.home_row);
+    const bool known = home && wq_.biz_known(home);
+    return known && !n.empty() ? f + " \"" + n + "\" " + l : f + " " + l;
+}
+
 std::string BizPopupWindow::header_text(const Selection& s, int& ink_index) const {
     std::string hdr;
     ink_index = 0;
-    const core::World& w = app_.world;
-    const core::Cell* m = wq_.biz_cell(s.fc, s.fr);
-    if (m && (m->master_col != 0xFFFF || m->master_row != 0xFFFF))
-        m = wq_.biz_cell(m->master_col, m->master_row);
-    const int hg = static_cast<int>(human_gang_slot(w));
-    const auto& all = w.entities().all();
-    const core::Entity* occ = nullptr;
-    if (m && m->runner_entity > 0 && m->runner_entity <= all.size() &&
-        all[m->runner_entity - 1].alive)
-        occ = &all[m->runner_entity - 1];
-    int run_gang = m ? m->runner_gang : -1;
-    if (m && run_gang < 0 && m->premises && m->premises->ill_type <= 14)
-        run_gang = m->premises->owner_gang;
-    if (!occ && run_gang >= 0) {   // a runner-less gang cell: its command (class 30)
-        const std::uint32_t b1 = w.designated_boss_index1(static_cast<std::size_t>(run_gang));
-        if (b1 > 0 && b1 <= all.size() && all[b1 - 1].alive) occ = &all[b1 - 1];
-    }
-    if (occ && occ->raw_tag >= 26 && occ->raw_tag <= 31) {
-        std::string f, n, l;
-        (void)wq_.person_triple(*occ, f, n, l);
-        const core::Cell* home = wq_.biz_cell(occ->home_col, occ->home_row);
-        const bool known = home && wq_.biz_known(home);
-        hdr = known && !n.empty() ? f + " \"" + n + "\" " + l : f + " " + l;
-        ink_index = occ->paid_wage() + 20 < static_cast<std::int16_t>(occ->wage_demand) ? 176 : 21;
-    } else if (m && m->occupied) {
-        const core::World::OwnerInfo oi = w.owner_at(s.fc, s.fr, hg);
-        if (oi.kind == core::World::OwnerInfo::Kind::Civilian) {
-            hdr = oi.name;   // first + last (owns the keeper's record)
-            ink_index = 21;
-        }
+    const Occupier o = occupier_of(s, wq_.biz_cell(s.fc, s.fr));
+    if (o.shown && o.person) {
+        const core::Entity& occ = *o.person;
+        hdr = gangster_name(occ);
+        ink_index = occ.paid_wage() + 20 < static_cast<std::int16_t>(occ.wage_demand) ? 176 : 21;
+    } else if (o.shown) {
+        hdr = o.keeper_name;   // first + last
+        ink_index = 21;
     }
     if (hdr.empty()) {
-        const bool owned = run_gang == hg && hg >= 0;
-        hdr = owned ? "You don't have anyone running this business."
-                    : "Don't know who's running this place, boss.";
+        hdr = o.ours ? "You don't have anyone running this business."
+                     : "Don't know who's running this place, boss.";
         ink_index = 0;
     }
     return hdr;
@@ -699,8 +717,7 @@ void BizPopupWindow::spin_repeat(const platform::InputFrame& in, double dt,
     if (in.lmb_down && !book_open && state.mode == 4 && sel.active &&
         state.x >= 0) {
         const int S = fc.wnd_scale;
-        const core::Cell* cell =
-            sel.info.is_business ? wq_.biz_cell(sel.fc, sel.fr) : nullptr;
+        const core::Cell* cell = place_cell(sel);
         const BizLayout L = layout_for(sel, cell);
         if (L.cluster_y > 0) {
             const int cx0 = static_cast<int>(state.x) + 4 * S;
@@ -749,8 +766,7 @@ int BizPopupWindow::hit(const FrameContext& fc, float mx3, float my3) const {
     const Selection& sel = fc.sel;
     if (!sel.active || state.x < 0) return -1;
     const int S = fc.wnd_scale;
-    const core::Cell* cell =
-        sel.info.is_business ? wq_.biz_cell(sel.fc, sel.fr) : nullptr;
+    const core::Cell* cell = place_cell(sel);
     const BizLayout L = layout_for(sel, cell);
     const float ow = static_cast<float>((kBizW + 8) * S);
     const float oh = static_cast<float>((L.ch + 25) * S);
@@ -769,7 +785,7 @@ int BizPopupWindow::hit(const FrameContext& fc, float mx3, float my3) const {
             if (mx3 >= cx0 && mx3 < cx0 + 96 * S) {
                 const int slot = static_cast<int>(mx3 - cx0) / (24 * S);
                 const BizActionGates ga3 = wq_.biz_action_gates(sel.fc, sel.fr);
-                const int states[4] = {trading_slot_state(cell), repair_slot_state(cell),
+                const int states[4] = {ga3.trade, ga3.repair,
                                        ga3.shut_ok ? 0 : 2,
                                        ga3.sell_ok ? 0 : 2};
                 want = states[slot] == 2 ? 9 : 8;
@@ -781,9 +797,8 @@ int BizPopupWindow::hit(const FrameContext& fc, float mx3, float my3) const {
             // 26x25 triplet (408 sack / 409 Return to Base / 410 rate): each gates
             // like its click. The cursor rides the PIXEL mask like the
             // click (0x6A1420 discipline).
-            const bool ours3 = wq_.biz_action_gates(sel.fc, sel.fr).sack_ok;
-            const bool live3[3] = {
-                ours3, ours3, wq_.biz_manager(sel.fc, sel.fr) != SIZE_MAX};
+            const BizActionGates g3 = wq_.biz_action_gates(sel.fc, sel.fr);
+            const bool live3[3] = {g3.sack_ok, g3.sack_ok, g3.pay_ok};
             for (int i = 0; i < 3; ++i)
                 if (btn_mask_hit(i, mx3, my3, cx0, cyc, S))
                     want = live3[i] ? 8 : 9;
@@ -803,8 +818,7 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
     Selection& sel = fc.sel;
     if (!sel.active || state.x < 0) return false;
     const int S = fc.wnd_scale;
-    const core::Cell* cell =
-        sel.info.is_business ? wq_.biz_cell(sel.fc, sel.fr) : nullptr;
+    const core::Cell* cell = place_cell(sel);
     const BizLayout L = layout_for(sel, cell);
     const float ow = static_cast<float>((kBizW + 8) * S);
     const float oh = static_cast<float>((L.ch + 25) * S);
@@ -896,7 +910,7 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
             // 'd' widget 100: Commence / Cease Trading (0x6B3DE0 case 'd'). State 1 (trading)
             // -> 0x407112(x, y, 0); state 0 -> 0x407112(x, y, 1); state 2 (under works) is a
             // dead slot (0x6B0CF0) and does nothing.
-            const int st = trading_slot_state(cell);
+            const int st = wq_.biz_action_gates(sel.fc, sel.fr).trade;
             if (st != 2) {
                 // BIZ-02: the toggle's own re-populate (0x6B10A0: +0x140 := 1, +0x1C8 := his pay)
                 // drops a pay being edited in the original.
@@ -910,7 +924,7 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
         } else if (slot == 1) {
             // REPAIR-01 (BIZ-03): 'e' widget 101, the hammer: Repair Business (0x6B3DE0 case 'e'
             // -> 0x4084B3(x, y, on)). Was a Collect order, which is given on the planner.
-            const int st = repair_slot_state(cell);
+            const int st = wq_.biz_action_gates(sel.fc, sel.fr).repair;
             if (st != 2) {
                 if (app_.world.fix_original_bugs()) save_wage_page(sel);
                 app_.cmd.set_repair({cell->fine_col, cell->fine_row, st == 0});
@@ -954,8 +968,7 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
                 save_wage_page(sel);   // 0x6B3DE0 case 408
                 state.mode = 5;
                 state.confirm_text = "Do you really want to sack " +
-                                     wq_.member_label(ga.manager, roster_) +
-                                     "?";
+                                     gangster_name(app_.world.entities().all()[ga.manager]) + "?";
                 cues_.play(UiCue::Click);
             } else {
                 cues_.play(UiCue::Invalid);
@@ -976,7 +989,7 @@ bool BizPopupWindow::click(FrameContext& fc, float click_x, float click_y) {
             // 410: manager-wage page toggle (1; live only with
             // our own manager occupying); leaving commits (§8.5).
             const std::size_t mi = wq_.biz_manager(sel.fc, sel.fr);
-            if (mi == SIZE_MAX) {
+            if (!wq_.biz_action_gates(sel.fc, sel.fr).pay_ok) {
                 // Disabled -> the deny cue (retail has no text).
                 cues_.play(UiCue::Invalid);
             } else if (state.mode == 4) {

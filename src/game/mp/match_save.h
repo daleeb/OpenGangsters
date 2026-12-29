@@ -53,6 +53,7 @@ struct MatchSave {
     std::uint8_t seat = 0;        // the owner's
     net::Key16 key{};
     std::uint8_t playing = 0;     // the players still in the match
+    std::uint8_t out = 0;         // of these, the beaten who only watch (B39; 0 in a file before it)
     Checkpoint at;
     std::vector<std::uint8_t> city;   // a GOCS file (save_world_state)
 };

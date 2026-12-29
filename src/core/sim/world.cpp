@@ -298,6 +298,9 @@ bool World::load(const std::vector<goc::data::Section>& sections, bool save_dial
         c->occupied = 1;
         c->occ_phase = m.tick44;   // 0x44CC60 reads +0x44 first (section 5 sub-list 8; the section-15 tag 15 the same, 0x5A3140)
         c->occ_phase_set = 1;      // serial 0 at a scenario start: the counter = the authored byte
+        if (m.has_m)
+            c->occ_who = {m.id, m.face_bits, m.ethnic, m.first_name, m.second_name,
+                          static_cast<std::uint8_t>(m.gender_bit ? 2 : 1)};
         for (int g = 0; g < kGangs; ++g) {   // the record holds the original's four
             c->occ_hostility[g] = m.hostility[g];
             c->occ_fear[g] = m.fear[g];
@@ -789,6 +792,8 @@ void World::bind_stock_hosts() {
         if (!c || !c->is_business() || c->master_col != 0xFFFF ||
             c->master_row != 0xFFFF)
             continue;
+        // B21: 0x664E30 (0x524500 L23) asks the four gangs before city +0x24, the list section 15 goes to,
+        // so a section-15 record with the same id does not hide the gang's own man.
         for (std::size_t i = 0; i < all.size(); ++i) {
             const Entity& e = all[i];
             if (e.id != l.occupier_id || e.kind != EntityKind::Person) continue;
@@ -796,8 +801,8 @@ void World::bind_stock_hosts() {
                 e.gang >= 0) {
                 c->runner_gang = static_cast<std::int8_t>(e.gang);
                 c->runner_entity = static_cast<std::uint32_t>(i) + 1;
+                break;
             }
-            break;
         }
     }
 }
@@ -1160,6 +1165,13 @@ void World::reset_session_state() {
     // overlay and the GOCS loader then set the stream their own way, as before.
     heavy_phase_ = false;
     rng_->seed(kBootSeed);
+    // The press walkers draw on a stream of their own, a demoted lieutenant's grudge waits for the next
+    // Begin, and a dead man's message is never read: none of them may reach the next city, which a
+    // match compares part by part. The detail clock is JusticeSystem::clear's.
+    movement_.reset_press_rng();
+    for (auto& l : all_gangs(demote_grudge_)) l.clear();
+    mail_.clear();
+    police_latch_.clear();
 }
 
 // The shared post-load bind tail (scenario load + generated new game).
@@ -3099,6 +3111,7 @@ int World::advance(double real_dt_seconds, const FrameClock* fast) {
         // recode's 0x4C3AA0 delete). The human's Buys too, ahead of
         // the members' resets and delete_human_week_orders below.
         settle_week_buys();
+        file_week_end_results();
         const auto takings_pre = run_weekly_takings_reports();
         // The members' weekly resets (0x460300: demand ratchet, loyalty step,
         // leave test) ahead of the finance cores. Retail's gang weekly
@@ -3262,6 +3275,7 @@ int World::advance(double real_dt_seconds, const FrameClock* fast) {
             fc.reporters = &reporters_;
             fc.politics = &politics_;
             fc.telemetry = &telemetry_;
+            fc.before_raze = [this](std::size_t i) { memo_razed_building(i); };
             fire_.weekly_pre_works(fc, *rng_);
             stage("wk:firepre");
             // S41: the head of the same cell weekly 0x6272B0 - a dead
@@ -3328,6 +3342,7 @@ int World::advance(double real_dt_seconds, const FrameClock* fast) {
                     mover->nodes.clear();
                 }
                 traffic_.push_rider_call(t);
+                traffic_.set_truck_mounted(t, false);   // B79: as the errand's last phase, or it never drives again
                 traffic_.release_van_422100(t);
             } else remove_car_from_world(t);
         }
@@ -6050,9 +6065,9 @@ int World::demote_lieutenant(std::size_t unit) {
     // 0x67D3D0 f.36 (@0x67D430) runs vt+0x158 on him: 0x48D8F0 for a class-31 lieutenant
     // (arms, cars to the garage tail, his +0x114 and +0x1A0 men to the pool, the +0x1E0 held to
     // +0x15C, his +0x1C0 heads re-made on the pool); a class-28 head (not a page tab in retail)
-    // takes 0x4D9720 alone. His order is kept (0x4A4610 copies +0x54 into the new hood).
-    // Residual (people_ai-11 s8): the +0x200 booked orders (f.37-f.79) die with the record in
-    // retail; the recode's OrderSystem queue keeps them.
+    // takes 0x4D9720 alone. His order is kept (0x4A4610 copies +0x54 into the new hood); the
+    // +0x200 booked orders (f.37-f.79) go with the record.
+    plan_clear_team(unit);
     if (all[unit].type_index == 31) {
         release_lieutenant_lists(static_cast<std::size_t>(all[unit].gang), unit, false, false);
     } else {
@@ -6082,6 +6097,22 @@ int World::demote_lieutenant(std::size_t unit) {
     return all[unit].wage;
 }
 
+void World::plan_clear_team(std::size_t unit_index) {
+    const auto& all = entities_.all();
+    if (unit_index >= all.size() || all[unit_index].gang < 0) return;
+    const auto g = static_cast<std::size_t>(all[unit_index].gang);
+    if (g >= week_plans_.size()) return;
+    const auto l1 = static_cast<std::uint32_t>(unit_index) + 1;
+    auto& es = week_plans_[g].entries;
+    es.erase(std::remove_if(es.begin(), es.end(),
+                            [&](const CapturedOrder& c) {
+                                return c.unit_index1 == l1 ||
+                                       (c.unit_index1 > 0 && c.unit_index1 <= all.size() &&
+                                        top_crew_head(c.unit_index1) == l1);
+                            }),
+             es.end());
+}
+
 bool World::demote_team_member(std::size_t unit) {
     if (!human_member_live(unit)) return false;
     Entity& p = entities_.all_mutable()[unit];
@@ -6098,14 +6129,39 @@ bool World::card_kill(std::size_t unit) {
     // so a dead, not-yet-delisted tab holder is killed again (released, delisted, the voice).
     if (!human_member_live(unit) && !human_member_tab(unit)) return false;
     gang_kill_member_hits(unit);   // gapai: 0x6D8360's arms, while he is still listed
+    const std::uint32_t l1 = static_cast<std::uint32_t>(unit) + 1;
+    empty_specialist_post(unit);
+    if (am[unit].raw_tag == 28 && am[unit].type_index == 31 && am[unit].gang >= 0) {
+        // vt+0x154 = 0x48D170 -> vt+0x158 = 0x48D8F0: arms, cars, men and heads back to the gang.
+        plan_clear_team(unit);
+        release_lieutenant_lists(static_cast<std::size_t>(am[unit].gang), unit, true, true);
+    }
     am[unit].alive = false;
-    // The card's execution releases his team here (below), so his
+    // The card's execution releases his team here, so his
     // tab goes with it (CHOICE: retail's 0x680730 path after the voice is not read).
     am[unit].delisted = true;
-    const std::uint32_t l1 = static_cast<std::uint32_t>(unit) + 1;
-    release_team_men(l1);   // The team release (0x48D8F0)
+    release_team_men(l1);   // Whoever still names him
     lieutenant_areas_.erase(l1);
     return true;
+}
+
+// 0x6D8360 (@0x6D8382 / its lawyer arm) and 0x6D80A0 on the gang's accountant or lawyer: the
+// command's +0x488 / +0x48C := 0 and his vt+8 (0x4C13C0 / 0x762300): his car onto the command's
+// garage list +0x19C, the lawyer's booked orders +0xF0 freed.
+void World::empty_specialist_post(std::size_t unit) {
+    auto& all = entities_.all_mutable();
+    if (unit >= all.size()) return;
+    Entity& e = all[unit];
+    if (e.gang < 0 || static_cast<std::size_t>(e.gang) >= gangs_.size()) return;
+    const auto g = static_cast<std::size_t>(e.gang);
+    const auto i1 = static_cast<std::uint32_t>(unit) + 1;
+    GangDef& gd = gangs_[g];
+    if (gd.accountant_index1 != i1 && gd.attorney_index1 != i1) return;
+    plan_clear_unit(g, unit);
+    for (const std::size_t c : car_list(g, i1)) driving_.unlink_staff_rider(entities_, unit, c);
+    hand_back_head_stock(g, e);
+    if (gd.accountant_index1 == i1) gd.accountant_index1 = 0;
+    if (gd.attorney_index1 == i1) gd.attorney_index1 = 0;
 }
 
 // gapai: the loyalty / fear / hostility arms of 0x6D8360 (Gang_kill_member, thunk 0x4061EA), which
@@ -6799,6 +6855,7 @@ bool World::set_prisoner_action(std::size_t abduction_index, int action,
             const bool unlinked =
                 vg >= 0 && vg < gang_slots() &&
                 captive_unlinked_6D80A0(vg, ab.captive_index1 - 1, &lieutenant_off);
+            empty_specialist_post(ab.captive_index1 - 1);
             captive.alive = false;   // off the lists first (0x6D80A0)
             captive.action = 13;
             if (unlinked) captive.delisted = true;   // No page tab
@@ -8424,6 +8481,7 @@ void World::police_disband_squads() {
         const auto list = static_cast<SquadList>(l);
         std::size_t pos = 0;
         while (pos < police_squads_.squads(list).size()) {
+            police_take_squad_car(police_squads_.squads(list)[pos].head_index1);
             const PoliceSquad s = police_squads_.squads(list)[pos];
             const std::size_t hi = s.head_index1 - 1;
             // Lane gapmisc r10: 0x7425E0 @L267-@L279 runs the queue
@@ -8571,6 +8629,20 @@ void World::police_issue_investigation_car(std::uint32_t head1) {
     if (rng_) (void)rng_->next_u32();   // 0x614E10 L170
     traffic_.adopt_gang_car(entities_, i);
     sq->car_index1 = static_cast<std::uint32_t>(i) + 1;
+}
+
+// 0x7425E0 @0x742795-@0x742810, ahead of the disband test: every squad gives its car back at the
+// week's end (its riders out, the car off the map, +0xB8 := 0), the one that stays on too. The car
+// itself goes with police_release_investigation_cars.
+void World::police_take_squad_car(std::uint32_t head1) {
+    PoliceSquad* sq = police_squads_.find(head1);
+    if (!sq || sq->car_index1 == 0) return;
+    const std::uint32_t car1 = std::exchange(sq->car_index1, 0);
+    auto& all = entities_.all_mutable();
+    if (car1 > all.size()) return;
+    for (std::size_t i = 0; i < all.size(); ++i)
+        if (all[i].kind == EntityKind::Person && all[i].vehicle_index1 == car1) reset_drop_ride(i);
+    all[car1 - 1].driver_index1 = 0;
 }
 
 // A squad that is gone (disbanded, its head fallen with no man to take over) gives its car back
@@ -9409,8 +9481,10 @@ void World::police_form_details(bool new_city) {
                               static_cast<int>(pool.size() - next);
         const int budget = police_beat_budget(committed);
         last_patrol_budget_ = budget;
-        const int rw = static_cast<int>(grid_->width()) / 4;
-        const int rh = static_cast<int>(grid_->height()) / 4;
+        // B14: a custom city's last regions in the east and south are what is left of four by four blocks.
+        const int city_w = static_cast<int>(grid_->width()), city_h = static_cast<int>(grid_->height());
+        const int rw = (city_w + 3) / 4;
+        const int rh = (city_h + 3) / 4;
         struct BeatRegion {
             int weight = 0;
             int share = 0;
@@ -9477,6 +9551,7 @@ void World::police_form_details(bool new_city) {
                     for (int by = 0; by < 4; ++by) {
                         const int col = rx * 4 + bx;
                         const int row = ry * 4 + by;
+                        if (col >= city_w || row >= city_h) continue;
                         heat += grid_->block_events(static_cast<std::uint32_t>(col),
                                                     static_cast<std::uint32_t>(row))
                                     .heat;
@@ -9780,9 +9855,8 @@ void World::run_fbi_payroll_crackdown() {
     auto& all = entities_.all_mutable();
     if (!fbi.payroll_crackdown) {
         int n = 0;
-        for (const Entity& e : all)
-            if (e.kind == EntityKind::Person && e.alive &&
-                (e.raw_tag == 17 || e.raw_tag == 18) &&
+        for (const Entity& e : all)   // the replaced records (is_police) are no officers
+            if (is_police(e) && e.alive && (e.raw_tag == 17 || e.raw_tag == 18) &&
                 (e.payroll_flags & kPayrollPaidBits) != 0)
                 ++n;
         if (n > 100) fbi.payroll_crackdown = true;
@@ -9830,9 +9904,8 @@ void World::run_fbi_payroll_crackdown() {
                     auto& pool = police_squads_.pool();
                     pool.erase(std::remove(pool.begin(), pool.end(), o1), pool.end());
                 }
-                orders_.clear(o1 - 1);
-                o.alive = false;
                 o.payroll_flags = 0;
+                destroy_person(o1 - 1);   // 0x574530, then vt+8: he leaves the city at once
             }
         }
         politics_.employed_police[g] = static_cast<std::int32_t>(law.payroll.size());
@@ -10042,7 +10115,8 @@ void World::run_telegram_builders() {
         t.pos_r = rep ? rep->fine_row : cr;
         t.sub_x = rep ? rep->sub_x : 0;
         t.sub_y = rep ? rep->sub_y : 0;
-        t.from = telegram_from(ev.reporter_index1, cc, cr);
+        t.from = telegram_from(ev.reporter_index1, ev.site_c != 0xFFFF ? ev.site_c : cc,
+                               ev.site_r != 0xFFFF ? ev.site_r : cr);
         t.location = telegram_location_60c590(cc, cr);
         char msg[128];
         switch (ev.kind) {
@@ -10089,17 +10163,7 @@ void World::run_telegram_builders() {
                         telegram_feed_.gen_mute()[static_cast<std::size_t>(
                             TelegramFeed::mute_slot(slot_c))])
                         continue;
-                    // T1: the seen man's forename / surname from retail's getters.
-                    PersonName pn;
-                    if (!person_name_parts(names_, all_s[ev.seen_index1 - 1], pn) ||
-                        pn.first.empty()) {
-                        person_display_parts(names_, all_s[ev.seen_index1 - 1].id, pn.first,
-                                             pn.sur);   // The two cells
-                    }
-                    const std::string& nick = pn.first;
-                    const std::string& rest = pn.sur;
-                    std::string nm = "\"" + nick + "\"";
-                    if (!rest.empty()) nm += " " + rest;
+                    const std::string nm = person_signature(names_, all_s[ev.seen_index1 - 1]);
                     const char ink = static_cast<char>(
                         kGangInk[slot_c >= 0 && slot_c < gang_slots() ? static_cast<std::size_t>(slot_c) : 0]);
                     t.message = std::string("I've just seen ") + "\n\x02" +
@@ -10222,6 +10286,10 @@ void World::emit_seen_rival_posts(const std::vector<WitnessPost>& posts) {
         ev.kind = TelegramKind::SeenRival;
         ev.inbox_gang = static_cast<std::int8_t>(p.owner_gang);
         ev.reporter_index1 = 0;   // the site reports
+        if (grid_ && p.cell_index < grid_->cells().size()) {
+            ev.site_c = static_cast<std::uint16_t>(grid_->cells()[p.cell_index].fine_col);
+            ev.site_r = static_cast<std::uint16_t>(grid_->cells()[p.cell_index].fine_row);
+        }
         ev.seen_gang = static_cast<std::int8_t>(e.gang);
         ev.seen_index1 = static_cast<std::uint32_t>(p.src_index1);
         ev.cell_c = e.fine_col;   // 0x481000's Location = the SEEN man
@@ -10569,56 +10637,24 @@ std::string World::telegram_location(int fc, int fr, bool title_zones) const {
 // retail site-occupier identity.
 std::string World::telegram_from(std::uint32_t reporter_index1, int fc,
                                  int fr) const {
-    // `compose` takes the two cells (a forename may hold a space, "Li Jian");
-    // retail never splits a joined name.
-    const auto compose = [](const char* rank, const std::string& nick,
-                            const std::string& rest) -> std::string {
-        std::string out = rank;
-        if (!nick.empty()) out += " \"" + nick + "\"";
-        if (!rest.empty()) out += " " + rest;
-        return out;
-    };
     const auto& all = entities_.all();
-    if (reporter_index1 > 0 && reporter_index1 <= all.size()) {
-        const Entity& e = all[reporter_index1 - 1];
-        const char* rank = e.raw_tag == 31   ? "Boss"
-                           : e.raw_tag == 28 ? "Lieutenant"
-                           : e.raw_tag == 26 ? "Accountant"
-                           : e.raw_tag == 27 ? "Lawyer"
-                                             : "Gangster";
-        // T1: retail's getters (person_identity.h), the same triple the book shows; the
-        // quoted slot keeps the forename (the convention above), whole ("Li Jian").
-        PersonName pn;
-        if (person_name_parts(names_, e, pn) && !pn.first.empty()) {
-            std::string o = rank;
-            o += " \"" + pn.first + "\"";
-            if (!pn.sur.empty()) o += " " + pn.sur;
-            return o;
-        }
-        std::string df, ds;
-        person_display_parts(names_, e.id, df, ds);
-        return compose(rank, df, ds);
+    const auto alive = [&](std::uint32_t index1) {
+        return index1 > 0 && index1 <= all.size() && all[index1 - 1].kind == EntityKind::Person;
+    };
+    if (alive(reporter_index1)) return person_signature(names_, all[reporter_index1 - 1]);
+    const Cell* c = grid_ && fc >= 0 && fr >= 0 ? grid_->at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr)) : nullptr;
+    if (c && c->master_col != 0xFFFF)
+        if (const Cell* m = grid_->at(c->master_col, c->master_row)) c = m;
+    if (!c) return "The crew";
+    if (alive(c->runner_entity)) return person_signature(names_, all[c->runner_entity - 1]);
+    int g = c->runner_gang;
+    if (g < 0 && c->premises && c->premises->ill_type <= 14) g = c->premises->owner_gang;
+    if (g >= 0 && static_cast<std::size_t>(g) < gangs_.size()) {   // a place without a runner: the gang's command
+        const std::uint32_t boss = designated_boss_index1(static_cast<std::size_t>(g));
+        if (alive(boss)) return person_signature(names_, all[boss - 1]);
     }
-    // Site reporter: the keeper of the cell (owner-display seed formula —
-    // the SAME identity owner_at shows for the cell).
-    if (grid_ && fc >= 0 && fr >= 0) {
-        const Cell* c = grid_->at(static_cast<std::uint32_t>(fc),
-                                  static_cast<std::uint32_t>(fr));
-        if (c && c->master_col != 0xFFFF) {
-            const Cell* m = grid_->at(c->master_col, c->master_row);
-            if (m) c = m;
-        }
-        if (c) {
-            const std::uint32_t seed =
-                (static_cast<std::uint32_t>(c->fine_row) << 16) | c->fine_col;
-            const bool female = ((seed * 2654435761u) >> 7 & 7u) == 0;
-            std::string fore, sur;
-            if (!names_ || !names_->pick_name_parts(seed, female, fore, sur) || fore.empty())
-                identity_fallback_parts(seed, fore, sur);
-            return compose("Keeper", fore, sur);
-        }
-    }
-    return "The crew";
+    const OwnerInfo o = owner_at(c->fine_col, c->fine_row);
+    return o.name.empty() ? "The crew" : o.name;
 }
 
 // GOC_QA_FORCE_RAID value grammar (QA harness knob, TEST-ONLY — the
@@ -11681,7 +11717,7 @@ void World::pump_police_raid_squads(int scale) {
             std::find(travelling.begin(), travelling.end(), sq.id) != travelling.end();
         if (entered) {
             if (!raid_site_ok(sq)) {
-                execute_police_raid(sq);   // no building: nothing there to raid
+                execute_police_raid(sq, /*refused=*/true);   // 0x584940 phase 1: the done bit alone
                 continue;
             }
             raid_arrive(sq);
@@ -12124,9 +12160,9 @@ void World::raid_arrive(RaidSquad& sq) {
 // suite pins). The notify-22 telegram is raid_arrive's, at the dwell's start.
 // Officers then walk home through the pulled-officer shepherd; the squad
 // object disbands in phase Return.
-void World::execute_police_raid(RaidSquad& sq) {
-    Cell* target = grid_ ? grid_->at_mutable(sq.target_col, sq.target_row)
-                         : nullptr;
+void World::execute_police_raid(RaidSquad& sq, bool refused) {
+    Cell* target = grid_ && !refused ? grid_->at_mutable(sq.target_col, sq.target_row)
+                                     : nullptr;
     const bool premises_live = target && target->premises &&
                                target->premises->ill_type <= 14;
     // The FBI laundering/fencing raid (0x4F6220 -> 0x4F6ED0) targets
@@ -13654,7 +13690,8 @@ void World::run_weekly_knowledge() {
             movement_.set_controlled(ab.captive_index1 - 1, false);
             ab.status = 1;
         }
-        for (int g = 0; g < gang_slots(); ++g) {
+        // gang_slots() is never below 4, a custom city can have 2 or 3 gangs.
+        for (int g = 0; g < gang_slots() && static_cast<std::size_t>(g) < gangs_.size(); ++g) {
             const std::uint32_t boss1 = gang_boss_index1_[static_cast<std::size_t>(g)];
             const Entity* boss = (boss1 != 0 && boss1 <= mut.size()) ? &mut[boss1 - 1] : nullptr;
             const bool convicted = (gangs_[static_cast<std::size_t>(g)].human && boss_convicted_[seat_slot(g)]) ||
@@ -13796,6 +13833,7 @@ bool World::install_premises(std::uint32_t fc, std::uint32_t fr, int ill_type,
     pr.ill_type = static_cast<std::uint8_t>(ill_type);
     pr.size = static_cast<std::uint8_t>(80 + rng_->below(41));  // ctor rand%41+80
     pr.status = 4;                                              // being set up
+    c->works_funded = true;                                     // 0x556110's stanza (0x529420)
     pr.count = static_cast<std::uint8_t>(rec.setup_weeks > 0 ? rec.setup_weeks : 1);
     pr.pool = static_cast<std::uint32_t>(setup_money > 0 ? setup_money : 0);
     pr.owner_gang = static_cast<std::int8_t>(gang);
@@ -13888,6 +13926,7 @@ bool World::install_illegal(std::uint32_t fc, std::uint32_t fr, int type, int ga
     c->cls = CellClass::Building;
     // 0x556110 -> 0x7265D0, before switching to state 4.
     if (!c->works_marked) set_under_works_mask(*c, c->works_state == 3);
+    c->works_marked = c->works_funded = true;   // 0x529450(1), 0x529420
     pr.status = 4;
     pr.count = static_cast<std::uint8_t>(rec.setup_weeks > 0 ? rec.setup_weeks : 1);
     pr.pool = static_cast<std::uint32_t>(money > 0 ? money : 0);
@@ -14128,27 +14167,40 @@ World::DisposalRefusal World::disposal_gate(std::uint32_t fc, std::uint32_t fr,
     // requires an owner of tag 28/30, so the bit rots unsettled. The recode
     // keeps the existing "business you run" gate on both, refusing where
     // retail would silently never settle — the doctrine.)
-    const bool run_family = (c->is_business() && c->type != 5) ||
+    const bool run_family = (c->is_business() && c->type != 5) || c->type == 1 || c->type == 2 ||
                             c->type == 6 || c->type == 7;
     const bool ours =
         c->runner_gang == gang ||
+        (c->type == 2 && c->premises && c->runner_entity == 0 && c->premises->owner_gang == gang) ||
         (c->runner_entity > 0 &&
          c->runner_entity <= entities_.size() &&
          entities_.all()[c->runner_entity - 1].gang == gang &&
          entities_.all()[c->runner_entity - 1].alive);
     // The human HQ office arm (@006B178B: the type-2 ill-type-0x0A cell at
     // the gang command's HQ coords disables the family) — the recode's HQ
-    // family is the type-5 master / the Office premises.
-    if (c->type == 5 || (c->premises && c->premises->ill_type == 10))
+    // family is the type-5 master / the Office premises. B116: another Office can be shut.
+    const bool headquarters =
+        c->type == 5 || (c->premises && c->premises->ill_type == 10 &&
+                         (static_cast<std::size_t>(gang) >= gangs_.size() ||
+                          (c->fine_col == gangs_[static_cast<std::size_t>(gang)].hq_col &&
+                           c->fine_row == gangs_[static_cast<std::size_t>(gang)].hq_row)));
+    if (headquarters)
         return ours ? DisposalRefusal::OwnHeadquarters
                     : DisposalRefusal::NotYours;
     if (!run_family || !ours) return DisposalRefusal::NotYours;
+    // B116: 0x6B10A0's other rules: neither for the front of the block's premises (the cell its (2, 2) cell
+    // names, +0x56 / +0x58), and no Shut Down for an empty place (+0x178), a lot among them.
+    const Cell* hidden = grid_->at(c->fine_col / 5u * 5u + 2u, c->fine_row / 5u * 5u + 2u);
+    if (hidden && hidden != c && (hidden->type == 2 || hidden->type == 4) && hidden->premises &&
+        hidden->premises->tile_col == c->fine_col && hidden->premises->tile_row == c->fine_row)
+        return DisposalRefusal::HostsPremises;
+    if (!sell && (c->vacant || c->type == 1)) return DisposalRefusal::Empty;
     if (c->pending_disposal() == 1) return DisposalRefusal::AlreadyShutting;
     if (c->pending_disposal() == 2) return DisposalRefusal::AlreadySelling;
     // Sell on a premises master refuses (populate rule d @006B1716: type-2
     // masters never sell — nobody buys the racket; shut razes it instead,
     // 0x557AF0's type-2 arm with the illegal-table -64).
-    if (sell && c->premises && c->premises->ill_type <= 14)
+    if (sell && (c->type == 2 || (c->premises && c->premises->ill_type <= 14)))
         return DisposalRefusal::HostsPremises;
     return DisposalRefusal::Ok;
 }
@@ -14218,7 +14270,7 @@ int World::cell_quote_value(std::uint32_t fc, std::uint32_t fr) const {
     const Cell* c = disposal_master(
         const_cast<CityGrid*>(grid_ ? &*grid_ : nullptr), fc, fr);
     if (!c || !economy_) return 0;
-    if (c->type == 6 || c->type == 7) return sale_value_at(fc, fr, false);
+    if (c->type == 1 || c->type == 6 || c->type == 7) return sale_value_at(fc, fr, false);
     if (!c->is_business() || !economy_->valid_kind(c->biz_kind)) return 0;
     return static_cast<int>(std::max<std::int64_t>(0, ai_legal_price(*c)));
 }
@@ -14232,6 +14284,7 @@ int World::sale_value_at(std::uint32_t fc, std::uint32_t fr, bool fresh_keeper) 
     // no sub-kind. The banked sale is vt+0xE8 = 0x527890, `vt+0xAC(0); return vt+0xE0(15)`: the
     // occupier is torn down FIRST (the null arm sets the vacant bit), so the settle's figure
     // (`fresh_keeper`) is the vacant arm; the panel / confirm quote reads the live flag.
+    if (c->type == 1) return std::max(0, economy_->quote_empty_land(c->land_value));   // 0x527530
     if (c->type == 6)
         return std::max(0, Economy::quote_premises(c->land_value, fresh_keeper ? true : c->vacant));
     if (c->type == 7)
@@ -14329,6 +14382,12 @@ void World::weekly_sale_pass() {
         if ((c.order_flags & 0x200) == 0) continue;
         if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
         if (c.type < 1 || c.type > 10) continue;
+        if (c.type == 1) {   // a lot's occupier is the command itself
+            const int v = gang_sell_cell_6D8E60(c, c.runner_gang);
+            if (v >= 0 && static_cast<std::size_t>(c.runner_gang) < last_week_.gang_net.size())
+                last_week_.gang_net[static_cast<std::size_t>(c.runner_gang)] += v;
+            continue;
+        }
         if (c.runner_entity == 0 || c.runner_entity > entities_.size()) continue;
         const Entity& r = entities_.all()[c.runner_entity - 1];
         const int g = r.gang;
@@ -14348,6 +14407,16 @@ void World::weekly_sale_pass() {
 // through it too).
 int World::gang_sell_cell_6D8E60(Cell& c, int g) {
     if (!grid_ || g < 0 || static_cast<std::size_t>(g) >= gangs_.size()) return -1;
+    if (c.type == 1) {   // B116, a lot of the command's: vt+0xE8 0x527890, the holder goes, the land's price
+        if (c.runner_entity != 0 || c.runner_gang != g) return -1;
+        const int v = sale_value_at(c.fine_col, c.fine_row, true);
+        gangs_[static_cast<std::size_t>(g)].cash += v;
+        gangs_[static_cast<std::size_t>(g)].ledger.sales_income += v;
+        vacate_cell(*grid_, c);
+        telemetry_.count_sale(v);
+        sim_log("disposal: g%d SOLD lot (%u,%u) for $%d", g, c.fine_col, c.fine_row, v);
+        return v;
+    }
     if (c.runner_entity == 0 || c.runner_entity > entities_.size() || c.runner_gang != g)
         return -1;
     const Entity& r = entities_.all()[c.runner_entity - 1];
@@ -14387,6 +14456,7 @@ int World::gang_sell_cell_6D8E60(Cell& c, int g) {
     c.occupied = 1;               // the fresh keeper
     tick_cells_valid_ = false;    // 0x626FA0 can install without lot churn
     c.occ_phase_set = 0;          // (the shop hook below sets his +0x44 byte; the pre-v277 branch rolls none)
+    c.occ_who = {};
     if (const auto shop = shop_keeper_hook()) {
         // 0x626FA0 builds the keeper with the init 0x5A2CD0 (its draws on the
         // world stream, the owner pairs for the four gangs, the +0x20 baseline at block (0, 0))
@@ -14687,7 +14757,7 @@ void World::push_week_stat() {
         if (h.gang_power.empty()) continue;   // no series (the graphs page's test)
         ++frames;
         for (std::size_t g = 0; g < n && g < h.gang_assets.size(); ++g) {
-            if (gangs_[g].active) continue;
+            if (!command_gone(g)) continue;
             h.gang_assets[g] = 0;
             if (g < h.gang_territory.size()) h.gang_territory[g] = 0;
             if (g < h.gang_manpower.size()) h.gang_manpower[g] = 0;
@@ -14717,6 +14787,28 @@ const char* const kHireLast[] = {
 // group), or the civilian occupier person whose 4 per-gang attitude stats sit
 // on the cell. Civilian names come from the real Names.dat pools with a
 // deterministic per-cell pick (stable across frames/reloads).
+std::optional<Entity> World::keeper_person(const Cell& c) const {
+    if (c.occupied == 0 || c.occ_who.gender == 0 || !grid_) return std::nullopt;
+    Entity e;
+    e.kind = EntityKind::Person;
+    e.raw_tag = 15;
+    // CHOICE: a generated city counts no ids for its first keepers; the number only picks among the clothes
+    // of his trade (0x53D690: srand(id + city+0x16E0)), so the place stands in for it.
+    e.id = c.occ_who.id != 0 ? c.occ_who.id
+                             : 0x40000000u + static_cast<std::uint32_t>(grid_->cell_index_of(c));
+    e.face_bits = c.occ_who.face_bits;
+    e.ethnic = c.occ_who.ethnic;
+    e.first_name = c.occ_who.first_name;
+    e.second_name = c.occ_who.second_name;
+    e.gender = c.occ_who.gender;
+    e.fine_col = c.fine_col;
+    e.fine_row = c.fine_row;
+    e.home_col = static_cast<std::uint8_t>(c.fine_col);
+    e.home_row = static_cast<std::uint8_t>(c.fine_row);
+    e.has_home = true;
+    return e;
+}
+
 World::OwnerInfo World::owner_at(int fine_col, int fine_row,
                                  int toward_gang) const {
     OwnerInfo out;
@@ -14759,7 +14851,10 @@ World::OwnerInfo World::owner_at(int fine_col, int fine_row,
     const std::uint32_t seed =
         (static_cast<std::uint32_t>(c->fine_row) << 16) | c->fine_col;
     const bool female = ((seed * 2654435761u) >> 7 & 7u) == 0;   // ~1 in 8
-    if (names_) out.name = names_->pick_full_name(seed, female);
+    if (names_) {
+        if (const auto k = keeper_person(*c)) out.name = person_full_name(names_, *k);
+        if (out.name.empty()) out.name = names_->pick_full_name(seed, female);
+    }
     if (out.name.empty()) {
         // No Names.dat (tests without an install): the hire-pool fallback.
         out.name = std::string(kHireFirst[(seed * 2246822519u) %
@@ -16742,15 +16837,27 @@ Outcome World::evaluate_match_outcome() {
         now[g] = evaluate_gang_outcome(g);
         won = won || outcome_is_win(now[g]);
     }
+    const auto settle = [&](std::size_t g) {
+        if (!gangs_[g].human || seat_outcome_[g] != Outcome::None || now[g] == Outcome::None) return;
+        seat_outcome_[g] = now[g];
+        sim_log("match: gang %zu '%s' result %d (week %u)", g, gangs_[g].name.c_str(),
+                static_cast<int>(now[g]), week_);
+    };
+    for (std::size_t g = 0; g < gangs_.size() && g < gang_slots(); ++g) settle(g);
+    // B16: whoever has nobody against him once this week's losers are counted has won now, not a week later,
+    // as in 0x65FA00, where the gangs that fall are taken out before 0x666F40 asks.
+    if (!won && victory_.type != kGoalNone) {
+        for (std::size_t g = 0; g < gangs_.size() && g < gang_slots(); ++g)
+            if (gangs_[g].human && seat_outcome_[g] == Outcome::None && gang_unopposed(g)) now[g] = Outcome::WinEliminate;
+        for (std::size_t g = 0; g < gangs_.size() && g < gang_slots(); ++g) {
+            won = won || (gangs_[g].human && seat_outcome_[g] == Outcome::None && now[g] == Outcome::WinEliminate);
+            settle(g);
+        }
+    }
     Outcome session = Outcome::None, last_loss = Outcome::None;
     bool playing = false;
     for (std::size_t g = 0; g < gangs_.size() && g < gang_slots(); ++g) {
         if (!gangs_[g].human) continue;
-        if (seat_outcome_[g] == Outcome::None && now[g] != Outcome::None) {
-            seat_outcome_[g] = now[g];
-            sim_log("match: gang %zu '%s' result %d (week %u)", g, gangs_[g].name.c_str(),
-                    static_cast<int>(now[g]), week_);
-        }
         if (seat_outcome_[g] == Outcome::None) playing = true;
         else if (outcome_is_lose(seat_outcome_[g])) last_loss = seat_outcome_[g];
         if (session == Outcome::None && outcome_is_win(now[g])) session = now[g];
@@ -16771,6 +16878,25 @@ Outcome World::evaluate_match_outcome() {
     return playing ? Outcome::None : last_loss;
 }
 
+// liveOpp (0x666F40): an enabled rival (city+524+g)
+// counts only while at least ONE side's stance byte (gang+1211+idx,
+// GangDef::stance) is non-zero — i.e. not a mutual Alliance. Mutual
+// allies are no opposition: Scene1's opening (gangs 0-2 allied, all at
+// War with gang 3) wins Eliminate Competition once gang 3 falls with
+// both alliances standing. Gangs past the 4-slot stance book (the
+// recode's lifted gang limit) carry no stance bytes and always count.
+// MP-03: a beaten person is no opposition, whatever his gang still has.
+bool World::gang_unopposed(std::size_t human) const {
+    for (std::size_t g = 0; g < gangs_.size(); ++g) {
+        if (g == human || seat_out(static_cast<int>(g)) || !gangs_[g].active) continue;
+        const bool mutual_allies = g < gang_slots() && human < gang_slots() &&
+                                   gangs_[g].stance[human] == kStanceAlliance &&
+                                   gangs_[human].stance[g] == kStanceAlliance;
+        if (!mutual_allies) return false;
+    }
+    return true;
+}
+
 Outcome World::evaluate_gang_outcome(std::size_t human) {
 
     // Per-gang weekly stats row: money, territory (blocks), manpower. The row
@@ -16778,7 +16904,7 @@ Outcome World::evaluate_gang_outcome(std::size_t human) {
     // rating (the objectives text is "possess %s in assets"); the
     // bankrupt test below still reads the raw treasury +1300.
     const std::size_t n = gangs_.size();
-    const std::vector<std::int64_t> money = gang_wealth_ratings();
+    std::vector<std::int64_t> money = gang_wealth_ratings();
     std::vector<std::int64_t> territory(n, 0);
     std::vector<std::int64_t> manpower(n, 0);
     // Manpower: the row's gang+1320 member count (0x6D8B80 — the
@@ -16806,27 +16932,16 @@ Outcome World::evaluate_gang_outcome(std::size_t human) {
         for (std::size_t g = 0; g < n; ++g)
             territory[g] = grid_->claimed_blocks(static_cast<int>(g));
     }
-
-    // liveOpp (0x666F40): an enabled rival (city+524+g)
-    // counts only while at least ONE side's stance byte (gang+1211+idx,
-    // GangDef::stance) is non-zero — i.e. not a mutual Alliance. Mutual
-    // allies are no opposition: Scene1's opening (gangs 0-2 allied, all at
-    // War with gang 3) wins Eliminate Competition once gang 3 falls with
-    // both alliances standing. Gangs past the 4-slot stance book (the
-    // recode's lifted gang limit) carry no stance bytes and always count.
-    const auto mutual_allies = [&](std::size_t a, std::size_t b) {
-        return a < gang_slots() && b < gang_slots() &&
-               gangs_[a].stance[b] == kStanceAlliance &&
-               gangs_[b].stance[a] == kStanceAlliance;
-    };
-    // MP-03: a beaten person is no opposition and nobody's rival for the goal, whatever his gang still has.
-    const auto rival = [&](std::size_t g) { return g != human && !seat_out(static_cast<int>(g)); };
-    int live_opp = 0;
+    // B15: a gang that is gone, or whose leader is dead, has zeros in the row (0x43B370): it is nobody's
+    // rival, and a dead leader reaches none of the goals that are measured by it.
     for (std::size_t g = 0; g < n; ++g)
-        if (rival(g) && gangs_[g].active && !mutual_allies(g, human)) ++live_opp;
+        if (command_gone(g)) money[g] = territory[g] = manpower[g] = 0;
+
+    // MP-03: a beaten person is nobody's rival for the goal, whatever his gang still has.
+    const auto rival = [&](std::size_t g) { return g != human && !seat_out(static_cast<int>(g)); };
     // ---- the win checks ----------------------------------------------------
     const int type = victory_.type;
-    if (live_opp == 0 && type != kGoalNone) return Outcome::WinEliminate;   // With no goal, play on
+    if (type != kGoalNone && gang_unopposed(human)) return Outcome::WinEliminate;   // With no goal, play on
 
     // Type 0 (the standard game): the human holding City Hall (+1228) and
     // the go-straight counter (+1256 > 2). Short-game types
@@ -17341,20 +17456,38 @@ void World::weekly_premises_cell(Cell& cell, bool report) {
                          ? &gangs_[static_cast<std::size_t>(pr.owner_gang)]
                          : nullptr;
 
+    // B130: the rollover pays the week (0x5511A0 -> 0x6EC580) before it counts the works (0x557A40 ->
+    // 0x6ED000); the settle 0x4CD2E0 (no report) counts first. 0x6ED5C0: a place being worked on, or shut
+    // by one of the window bits, takes nothing in.
+    const bool works_at_pay = pr.status != 0;
+    const bool shut_at_pay = (cell.order_flags & 0xE0) != 0;
+
     // Setup (status 4) / guard (1..3) countdown: pool/count installments
     // debit the owning gang's treasury each week (§6.2). Ledger routing
     // per the works machine (17 §1.3): new construction (status 4) hits
     // the setup lane +0x508, repairs/guards the protection lane +0x504.
-    if (pr.count > 0) {
-        const std::uint32_t inst = pr.pool / pr.count;
-        if (owner) {
+    // B130: a gang's place counts down only while the works are paid for (0x6ED000 inside
+    // 0x529440); one run by a lieutenant, or by nobody, runs the plain weekly 0x527640, unpaid.
+    const bool lieutenant = cell.runner_entity > 0 && cell.runner_entity <= entities_.size() &&
+                            entities_.all()[cell.runner_entity - 1].alive &&
+                            entities_.all()[cell.runner_entity - 1].raw_tag == 31;
+    if (pr.count > 0 && owner && !lieutenant && !cell.works_marked) {   // the first week's goods go back
+        GangDepot& d = owner->depot;
+        d.inbox[0] += pr.liquor;
+        d.inbox[1] += pr.stolen;
+        d.inbox[2] += pr.cfeit;
+        pr.liquor = pr.stolen = pr.cfeit = 0;
+    }
+    if (pr.count > 0 && (!owner || lieutenant || cell.works_funded)) {
+        const std::uint32_t inst = owner && !lieutenant ? pr.pool / pr.count : 0;
+        if (inst > 0) {
             owner->cash -= static_cast<std::int64_t>(inst);
             if (pr.status == 4)
                 owner->ledger.setup_paid += static_cast<std::int64_t>(inst);
             else
                 owner->ledger.protection_paid +=
                     static_cast<std::int64_t>(inst);
-            if (report && inst > 0 && pr.owner_gang >= 0 &&
+            if (report && pr.owner_gang >= 0 &&
                 static_cast<std::size_t>(pr.owner_gang) <
                     last_week_.gang_net.size())
                 last_week_.gang_net[static_cast<std::size_t>(pr.owner_gang)] -=
@@ -17365,6 +17498,9 @@ void World::weekly_premises_cell(Cell& cell, bool report) {
         if (pr.count == 0) {
             // 0x6ED000 -> 0x558EC0,109-114 -> 0x726670 L39.
             if (owner && cell.type == 2 && pr.status == 4) cell.tile_skip_mask = 0;
+            if (pr.status == 4) cell.works_marked = false;   // a repair's cell copy ends in works_tick_cell
+            cell.works_funded = false;
+            pr.pool = 0;
             pr.status = 0;   // OPERATIONAL
             // 0x6ED000's gang branch sets 0x100 at count 0 (the recode pays the
             // installments only with an owner; the count runs on that branch only).
@@ -17481,7 +17617,8 @@ void World::weekly_premises_cell(Cell& cell, bool report) {
     ic.takings = runner ? static_cast<std::int16_t>(runner->wage) : 0;
     ic.front_owner = pr.owner_gang;
     ic.hq_hosted = runner == nullptr;
-    ic.being_setup = pr.status != 0;
+    ic.being_setup = report ? works_at_pay : pr.status != 0;
+    ic.shut = report ? shut_at_pay : (cell.order_flags & 0xE0) != 0;
     if (pr.ill_type == 12) ic.liquor_stock = pr.liquor;
     const IllegalResult res = economy_->evaluate_illegal(ic);
     pr.income = static_cast<std::int16_t>(res.income);
@@ -21444,10 +21581,10 @@ void World::ai_attack_income(std::size_t g, std::size_t target_gang, int child,
             case 2: {
                 // GA26: 0x73C3B0 f.620-f.623 / 0x73DEE0 f.480-f.481 size the bitmap
                 // 0x404CEB() x 0x404CEB() - the city width twice (40 x 40 on a 40 x 32
-                // city) - and set each site's block in it.
+                // city) - and set each site's block in it. B19: a custom city can be higher than wide.
                 OrderArea blocks;
                 blocks.resize(static_cast<std::uint16_t>(grid_->width()),
-                              static_cast<std::uint16_t>(grid_->width()));
+                              static_cast<std::uint16_t>(std::max(grid_->width(), grid_->height())));
                 for (const std::uint32_t s : sites)
                     blocks.set(static_cast<int>((s & 0xFFFF) / 5u),
                                static_cast<int>((s >> 16) / 5u));
@@ -22333,6 +22470,8 @@ bool World::succession_survive(std::size_t g, std::uint32_t old_b1, const std::s
         // The new 0x844 command's ctor 0x6CAB20 zeroes +0x4CB..+0x4CD: not
         // campaigning, in slot g as well (C19 4b read +0x4CB 0 on the new command).
         politics_.campaigning[s] = false;
+        // B17: `this[315] = 0` (+0x4EC): the headlines his predecessor had are open to him again.
+        news_latch_[s] = 0;
         d.active = true;
         d.human = false;
         d.elim_week = 0;
@@ -22648,7 +22787,11 @@ void World::run_weekly_succession() {
             if (boss_gone) fallen_bosses = 1;
         }
         const bool broke = me.cash < 0;
-        const bool empty = strength[g] == 0;
+        // B18: a gang with a living, unconvicted leader goes on (0x65FA00 tests his life state, the
+        // convicted byte +0x4CD and the cash, no head count). The count before the loop knows neither a
+        // leader under arrest nor a gang split off in this same pass.
+        const bool led = b1 > 0 && b1 <= all.size() && !boss_gone;
+        const bool empty = !led && strength[g] == 0;
         if (!boss_gone && !broke && !empty) continue;
         // 0x6D1410's head books a cat-20 record (0x439920 via
         // 0x4033F5 @L288) for a command whose treasury +1300 is negative —
@@ -22976,6 +23119,40 @@ void World::settle_week_buys() {
         visit.insert(visit.end(), group.begin(), group.end());
     }
     orders_.settle_week_buys(entities_, visit);
+}
+
+// 0x48E140 -> 0x49B700: every order still open at the rollover gets its page in Last
+// Week's Orders before the weekly resets delete it: each man's (0x4C7DE0), the lieutenant's own,
+// then the records of his +0x258 no man was handed (+0x54 == 0: 7 while he is arrested,
+// else 2). CHOICE: the players' gangs only; no computer gang's page is read.
+void World::file_week_end_results() {
+    const auto& all = entities_.all();
+    for (std::size_t g = 0; g < gangs_.size() && g < gang_slots(); ++g) {
+        if (!gangs_[g].human) continue;
+        orders_.settle_recruit_results(static_cast<int>(g));
+        std::vector<std::size_t> visit = weekly_reset_order(g);
+        for (std::size_t i = 0; i < all.size(); ++i)   // the command's person is on no list
+            if (all[i].kind == EntityKind::Person && all[i].gang == static_cast<int>(g) &&
+                std::find(visit.begin(), visit.end(), i) == visit.end())
+                visit.push_back(i);
+        for (const std::size_t i : visit) {
+            orders_.file_week_end_results(i);
+            if (i >= all.size() || !all[i].alive) continue;
+            for (const TeamSchedule& t : team_scheds_) {
+                if (t.gang != static_cast<int>(g) || t.head1 != i + 1) continue;
+                for (const TeamRecord& r : t.recs) {
+                    const Order& o = r.c.order;
+                    if (r.handed || o.kind == OrderKind::GoTo || o.kind == OrderKind::ReturnToBase ||
+                        (o.flags & kOrderReport) == 0)
+                        continue;
+                    orders_.log_order_result(i, all[i], o.kind, o.dest_col, o.dest_row,
+                                             all[i].arrested ? std::uint8_t{kResultArrested}
+                                                             : std::uint8_t{kResultOutOfTime},
+                                             {}, o.target_index1, &o.area, o.serial, false, order_terms(o));
+                }
+            }
+        }
+    }
 }
 
 // Weekly crew morale (Person_weeklyReset 0x460300 steps 6-8).
@@ -26416,8 +26593,11 @@ void World::run_ai_think() {
                         // none for g3 (self byte 1). Its intel on itself is never
                         // rebuilt (0x6D6070 skips the self slot), so the only
                         // orders are the 29 scouts, kind 12, seeded at its own HQ:
-                        // this is how a gang comes to know the city.
+                        // this is how a gang comes to know the city. The original's own byte is never
+                        // above Cease-fire; a custom game that starts at war writes War there for the
+                        // drift, and with it task 26 would order a hit on the gang's own boss.
                         for (std::size_t i = 0; i < gangs_.size() && i < gang_slots(); ++i) {
+                            if (i == g && gangs_[g].stance[i] > kStanceCeaseFire) continue;
                             if (!gangs_[i].active || covered[i] ||
                                 gangs_[g].stance[i] < kStanceCeaseFire)
                                 continue;
@@ -26438,8 +26618,9 @@ void World::run_ai_think() {
                     // (H): 0x73A3D0 plan only while the target's command exists and
                     // its life state (+0x24 & 0x38000000) is clear; `active` stands for the
                     // non-null command, command_dying for the life test.
+                    // Never his own gang at war (task 23 above plants none; a game of 1.6 can hold one).
                     if (gangs_[g].stance[tg] < kStanceCeaseFire || !gangs_[tg].active ||
-                        command_dying(tg)) {
+                        (tg == g && gangs_[g].stance[tg] > kStanceCeaseFire) || command_dying(tg)) {
                         for (auto& c : t.children) strat.destroy(std::move(c));
                         t.children.clear();
                         t.planned = true;

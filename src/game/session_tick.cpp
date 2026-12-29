@@ -170,8 +170,10 @@ void SessionTick::rollover(std::uint32_t week_before) {
         clip.pers_tab = 0;   // 0x5FC8F0 L67 on the week's re-created panel
         clip.pers_card_tab = -1;   // GU27: and +14084 := 1 (L75): the rebuild fills
         clip.pers_dirty = true;
-        // 0x5FD8A0 L85 -> 0x751230, the week's book build refills the snitch tabs.
-        ui::book::snitch_fill_tabs(clip, world);
+        // The same window build: 0x5FC8F0 -> 0x74E8D0 (own tab, no snitch, no offer, no toggles),
+        // then 0x5FD8A0 L85 -> 0x751230 fills the tabs with the snitches of this week.
+        ui::book::diplomacy_begin(clip, world);
+        ui::book::new_map_window(clip);
         // No autosave here. Retail's weekly save is the management screen's exit
         // (0x5E4500 state 4-6: the Begin YES 0x5EE440 and the Ctrl+Q quit, both ahead of the
         // leave), so it is written at Begin / on the quit chord (write_weekly_autosave, called

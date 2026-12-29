@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,7 @@ public:
     SmkPlayer& operator=(const SmkPlayer&) = delete;
 
     // Open a .smk file; false when missing/corrupt (caller skips playback).
-    bool open(const std::string& path);
+    bool open(const std::filesystem::path& path);
     void close();
     bool is_open() const { return smk_ != nullptr; }
 

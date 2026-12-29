@@ -494,7 +494,8 @@ bool PedRouter::crossing_leg(const PedPos& f, const PedPos& t, int a6) {
     const int fx = f.x, fy = f.y, tx = t.x;
     const int v30 = sgn(tx - fx);
     const int lo_c = std::min(fx, tx) / 5, hi_c = std::max(fx, tx) / 5;
-    int v7 = 39, v6 = 0;
+    // B69: the original's cities have 32 rows, and the course of a river that is not there lies below the last row.
+    int v7 = std::max(39, static_cast<int>(g_.height())), v6 = 0;
     for (int c = lo_c; c <= hi_c; ++c) {
         if (c < 0 || static_cast<std::size_t>(c) >= rc_.row.size()) continue;
         const auto ci = static_cast<std::size_t>(c);

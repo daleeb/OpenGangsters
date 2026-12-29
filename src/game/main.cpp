@@ -15,6 +15,7 @@
 #include "game/instance_guard.h"
 #include "game/run_log.h"
 #include "game/update_check.h"
+#include "net/web.h"
 #if defined(__APPLE__)
 #include "platform/sdl/sdl_platform.h"
 #endif
@@ -25,6 +26,10 @@
 #endif
 #include <windows.h>
 #include <dbghelp.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -136,6 +141,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(write_crash_dump);
 #endif
+    goc::net::keep_openssl();
 #if defined(_WIN32) && defined(GOC_GUI_SUBSYSTEM)
     // A windowed build opens no console. Started from a terminal, it writes to
     // that terminal's console, so --dump-* output and the log still show;
@@ -220,6 +226,16 @@ int main(int argc, char** argv) {
                 "folder - the save slots and settings.ini are "
                 "last-writer-wins (R2-08)\n");
         }
+    }
+#else
+    // B118: the same with a locked file for each number. The system lets go of it when the program ends.
+    for (cfg.instance = 1; cfg.instance < 9; ++cfg.instance) {
+        const std::string name = ".running-" + std::to_string(cfg.instance);
+        const int f = open(name.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+        if (f < 0) break;                                  // a folder nobody can write to: no saves either
+        if (flock(f, LOCK_EX | LOCK_NB) == 0) break;       // open until the end
+        close(f);
+        cfg.second_instance = true;
     }
 #endif
 

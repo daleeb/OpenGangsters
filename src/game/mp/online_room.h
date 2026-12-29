@@ -43,6 +43,7 @@ public:
     void host(const std::string& name, const std::string& build, const RoomFacts& facts);
     void change(const RoomFacts& facts);
     void close();                              // takes the line away; safe when there is none
+    void finish(int most_ms);                  // the program ends: waits so long for the lobby to hear of it
     void expect_calls(bool on) { expect_ = on; }   // a player is missing: listen more often
     State state() const { return state_; }
     const std::string& code() const { return code_; }   // empty = none
@@ -67,6 +68,7 @@ private:
     void ask(Ask what, const std::string& action, const std::string& body);
     void tell(const std::string& action, const std::string& body);   // the answer does not matter
     void on_answer(Ask what, long status, const std::string& text);
+    bool on_goodbye(const net::WebEvent& e);
     void on_signals(const net::Json& list, net::Transport* t);
     std::string facts_json(bool all) const;
     std::string send_json(bool host) const;
@@ -83,6 +85,7 @@ private:
 
     Ask asking_ = Ask::none;
     int ask_id_ = 0, orphan_ = 0;              // orphan_: an "open" whose game was closed meanwhile
+    int closing_ = 0;                          // the "close" that is under way
     std::uint64_t ask_by_ = 0, next_ = 0, busy_until_ = 0;
     std::size_t sending_ = 0;                  // of out_: in the request under way
     int fails_ = 0;

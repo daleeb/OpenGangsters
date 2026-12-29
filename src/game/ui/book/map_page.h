@@ -116,6 +116,7 @@ private:
     // The book's City Plan child exists (0x414BA0 builds it on a
     // map page with none; the refresh-all 0x4EB070 runs at that create).
     mutable bool plan_child_live_ = false;
+    mutable std::uint32_t plan_window_ = 0;   // the management window it was built in (BookState::map_window)
     bool armed_live(const PageSpace& ps, float mx, float my) const;
     void armed_click(const PageSpace& ps, float cx, float cy) const;
     // The unarmed, layer-off press - the City Plan child's block

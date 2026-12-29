@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <utility>
 #include <sstream>
 
@@ -58,7 +59,7 @@ std::optional<std::vector<std::vector<int>>> parse_counted(const std::string& te
 
 // The table's text through 0x701470's rule (plain Data\X.txt first,
 // the decoded X.xtx as the fallback); `err` names the file and why on a miss.
-std::optional<std::string> read_table(const std::string& data_dir, std::uint32_t addr,
+std::optional<std::string> read_table(const std::filesystem::path& data_dir, std::uint32_t addr,
                                       const char* retail_name, DataLoadError* err) {
     // The literal at `addr` keeps the spelling 0x701470 left in it.
     RetailName& literal =
@@ -84,7 +85,7 @@ std::optional<HitDamageTables> HitDamageTables::parse(const std::string& hit_tex
     return t;
 }
 
-std::optional<HitDamageTables> HitDamageTables::load_from_dir(const std::string& data_dir,
+std::optional<HitDamageTables> HitDamageTables::load_from_dir(const std::filesystem::path& data_dir,
                                                               DataLoadError* err) {
     // 0x5A8200: "Data\Hit Table.txt" @0x5A8238, "Data\Damage Table.txt" @0x5A8300.
     auto hit = read_table(data_dir, 0x7A3E28, "Hit Table.txt", err);
@@ -155,7 +156,7 @@ std::optional<CrimeTable> CrimeTable::parse(const std::string& text) {
     return t;
 }
 
-std::optional<CrimeTable> CrimeTable::load_from_dir(const std::string& data_dir,
+std::optional<CrimeTable> CrimeTable::load_from_dir(const std::filesystem::path& data_dir,
                                                     DataLoadError* err) {
     // 0x650EE0 @0x6523AC: "Data\crime.txt".
     auto text = read_table(data_dir, 0x7B9D20, "crime.txt", err);

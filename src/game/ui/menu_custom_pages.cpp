@@ -15,6 +15,7 @@
 #include "game/mods.h"
 #include "game/page_transitions.h"
 #include "game/settings.h"
+#include "game/spr_font.h"
 #include "game/ui/bug_fixes.h"
 #include "game/ui/hud_style.h"
 #include "game/ui/menu_screen.h"
@@ -74,9 +75,9 @@ void MenuScreen::open_setup() {
     preset_naming_ = preset_asked_ = false;
     setup_note_.clear();
     setup_.folder = preset_folder;
-    setup_.load_presets();
     setup_.mod_folder = mod_folder;
     if (setup_.maps.empty() && setup_.shops.empty()) first_setup();   // else it is as the player left it
+    setup_.load_presets();
     egg_reset_asked_ = false;
     read_eggs();
     read_mods();
@@ -103,7 +104,7 @@ void MenuScreen::first_setup() {
 
 void MenuScreen::open_lobby_setup() {
     open_setup();
-    setup_memo_ = setup_.memo();
+    setup_own_ = setup_;
     const mp::MatchRules& r = mp_->game()->lobby().rules;
     setup_.match = true;
     if (setup_tab_ == CustomSetup::kEggs) setup_tab_ = 0;
@@ -118,8 +119,10 @@ void MenuScreen::open_lobby_setup() {
 
 void MenuScreen::close_lobby_setup() {
     transitions_.begin(10, [this] {
-        setup_.match = false;
-        setup_.recall(setup_memo_);
+        if (setup_own_) setup_ = std::move(*setup_own_);
+        setup_own_.reset();
+        setup_.load_presets();   // one may have been saved or deleted there
+        setup_.load_mods();
         to_page_now(mp_->phase() == mp::MpGame::Phase::idle ? MenuPage::Multiplayer : MenuPage::Lobby);
     });
 }
@@ -253,7 +256,8 @@ void MenuScreen::draw_custom(present::Framebuffer& fb) {
     }
     std::string help = n > 0 ? setup_rows_[static_cast<std::size_t>(told)].help : std::string();
     if (over(kTabX, kPresetY, kTabW, 40)) help = setup_.preset_help();
-    else if (setup_tab_ == CustomSetup::kEggs && n == 0) help = eggs_help();
+    else if (setup_tab_ == CustomSetup::kEggs && n == 0)
+        help = eggs_help(egg_page_, eggs_.may_lead(egg_character(egg_picked_)), egg_reset_asked_);
     if (!setup_note_.empty()) help = setup_note_;
     const auto lines = wrap_static_lines([&](const std::string& t) { return font.text_width(t, ps.s); }, help,
                                          ps.W(kPanelW - 24));
@@ -429,7 +433,7 @@ bool MenuScreen::activate_custom(const MenuWidget& w) {
         std::error_code ec;
         std::filesystem::create_directories(mod_folder, ec);
         if (!hooks.open_folder(std::filesystem::absolute(mod_folder, ec)))
-            setup_note_ = "The folder could not be opened: " + std::filesystem::absolute(mod_folder, ec).string();
+            setup_note_ = "The folder could not be opened: " + to_font_bytes(std::filesystem::absolute(mod_folder, ec));
     } else if (w.id >= kIdSetupPrev0 && w.id < kIdSetupPrev0 + kRows) {
         const int row = w.id - kIdSetupPrev0;
         turn_setup_row(row, setup_rows_[static_cast<std::size_t>(m.scroll + row)].at - 1);

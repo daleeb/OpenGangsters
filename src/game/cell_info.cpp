@@ -65,22 +65,12 @@ std::optional<CellInfo> make_cell_info(const CityGrid& grid,
             info.kind_name = "Warehouse";
             info.type_text = "Just looks like a warehouse boss.";
             return info;
-        case 7: {  // charity (soup kitchen / church / orphanage)
-            // The classifier splits the popup line — the retail
-            // popup text builder 0x6B1840 carries the kitchen string
-            // verbatim; kitchens are the one purchasable charity kind.
-            const int sub =
-                grid.charity_subkind(cell->fine_col, cell->fine_row);
-            if (sub == 0) {
-                info.kind_name = "Soup kitchen";
-                info.type_text = cell->runner_gang >= 0
-                                     ? "Our soup kitchen - the locals "
-                                       "appreciate it."
-                                     : "It's just a soup kitchen boss.";
-            } else {
-                info.kind_name = "Charity";
-                info.type_text = "A charitable institution.";
-            }
+        case 7: {  // B120: 0x6B1840's line by the sub-kind (0x404237); kitchens are the one kind a gang can buy
+            const int sub = grid.charity_subkind(cell->fine_col, cell->fine_row);
+            info.kind_name = sub == 0 ? "Soup kitchen" : sub == 1 ? "Church" : "Orphanage";
+            info.type_text = sub == 0   ? "It's just a soup kitchen boss."
+                             : sub == 1 ? "It's just a church boss."
+                                        : "It's the orphanage boss.";
             return info;
         }
         case 2:
@@ -113,7 +103,7 @@ std::optional<CellInfo> make_cell_info(const CityGrid& grid,
     }
     if (cell->cls == goc::core::CellClass::Lot) {
         info.kind_name = "Vacant Lot";
-        info.type_text = "Empty land - ripe for development.";
+        info.type_text = "This business is empty.";   // a Lot is always vacant (0x5274F0)
         return info;
     }
     if (!cell->is_business()) {

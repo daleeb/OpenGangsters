@@ -54,6 +54,8 @@ void PageTransitions::filter_input(platform::InputFrame& in, const FadeSite& dfl
             if (key_events_ <= kDiItems)
                 keys_.push_back(KeyEvt{Kind::Text, 0, in.text});
         }
+        if (!in.place_keys.empty() && key_events_ <= kDiItems)
+            keys_.push_back(KeyEvt{Kind::Place, 0, in.place_keys});   // the same presses as in the text
         if (site.frontend) {
             // Win32 queue: every click keeps its own coordinates.
             if (in.clicked) fe_clicks_.push_back(ClickAt{in.click_x, in.click_y});
@@ -72,6 +74,7 @@ void PageTransitions::filter_input(platform::InputFrame& in, const FadeSite& dfl
         in.qa_book_toggle = false;
         in.backspace = false;
         in.text.clear();
+        in.place_keys.clear();
         in.keys.clear();
         // The gamepad is input too (its buttons reach the action
         // table, its d-pad pans the street and walks the focus ring).
@@ -96,6 +99,7 @@ void PageTransitions::filter_input(platform::InputFrame& in, const FadeSite& dfl
                     case Kind::Space: in.space = true; break;
                     case Kind::Backspace: in.backspace = true; break;
                     case Kind::Text: in.text += e.text; break;
+                    case Kind::Place: in.place_keys += e.text; break;
                 }
             }
         }

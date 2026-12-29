@@ -125,6 +125,7 @@ inline constexpr int kRdGenMuteId0 = 104;   // 6 generation mutes
 inline constexpr int kRdNavId0 = 408;       // 6 bar buttons
 // With more than four gangs a colour's button has two halves: the lower one is the gang four colours on.
 inline constexpr int kRdMoreMuteId0 = 414;
+inline constexpr bool is_bar_button(int id) { return id >= kRdNavId0 && id < kRdNavId0 + 6; }
 
 // The client height (strip + body + bar) of a body of body_h px.
 inline constexpr int reader_client_h(int body_h) {

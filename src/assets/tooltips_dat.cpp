@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -52,7 +53,7 @@ std::optional<std::vector<std::string>> parse_tooltips(
 }
 
 std::optional<std::vector<std::string>> load_tooltips(
-    const std::string& idx_path, const std::string& dat_path) {
+    const std::filesystem::path& idx_path, const std::filesystem::path& dat_path) {
     std::ifstream fi(idx_path, std::ios::binary);
     std::ifstream fd(dat_path, std::ios::binary);
     if (!fi || !fd) return std::nullopt;
@@ -64,7 +65,7 @@ std::optional<std::vector<std::string>> load_tooltips(
 }
 
 std::optional<std::vector<std::string>> load_help(
-    const std::string& idx_path, const std::string& dat_path) {
+    const std::filesystem::path& idx_path, const std::filesystem::path& dat_path) {
     auto topics = load_tooltips(idx_path, dat_path);
     if (!topics) return std::nullopt;
     // 0x589F90: '~' (0x7E) -> '\n' on every topic fetch.

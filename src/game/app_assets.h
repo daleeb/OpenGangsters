@@ -60,6 +60,14 @@ inline PeopleBankFile people_bank_file(bool german, bool ram_24mib) {
                      : PeopleBankFile{0x7A4B98, "graphics\\PeopleSprites3.dat"};
 }
 
+// A people file and what the simulation reads of it: the frames and strides of every movement.
+struct PeopleFile {
+    assets::PeopleBank bank;
+    core::AnimBankShape shapes;
+};
+core::AnimBankShape shapes_of(const assets::PeopleBank& bank);
+std::optional<PeopleFile> load_people(const platform::Vfs& vfs, const PeopleBankFile& file, const assets::Palette& pal);
+
 struct AppAssets {
     // The host language flag (retail dword_902860 == 7, read by the app layer
     // before load(); false in every test and tool). The RAM test always passes on a host the

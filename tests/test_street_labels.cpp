@@ -321,7 +321,7 @@ GOC_TEST(u1_press_on_a_drawn_person_labels_him) {
     goc::game::ui::ChipState chip;
     goc::game::ui::BizPopupWindow popup(
         *r.book.ctx, *r.book.wq, r.book.cues,
-        [](std::uint32_t) -> const goc::assets::Sprite* { return nullptr; },
+        [](const goc::core::Entity&) -> const goc::assets::Sprite* { return nullptr; },
         r.book.st.roster);
     auto fc = r.frame();
     goc::platform::InputFrame in;
@@ -565,7 +565,7 @@ GOC_TEST(u1_drag_box_labels_the_people_inside) {
     goc::game::ui::ChipState chip;
     goc::game::ui::BizPopupWindow popup(
         *r.book.ctx, *r.book.wq, r.book.cues,
-        [](std::uint32_t) -> const goc::assets::Sprite* { return nullptr; },
+        [](const goc::core::Entity&) -> const goc::assets::Sprite* { return nullptr; },
         r.book.st.roster);
     const goc::game::ActionFrame none;
     const double dt = 1.0 / 60.0;
@@ -659,7 +659,7 @@ GOC_TEST(u1_press_and_box_skip_men_indoors_and_aboard) {
     goc::game::ui::ChipState chip;
     goc::game::ui::BizPopupWindow popup(
         *r.book.ctx, *r.book.wq, r.book.cues,
-        [](std::uint32_t) -> const goc::assets::Sprite* { return nullptr; },
+        [](const goc::core::Entity&) -> const goc::assets::Sprite* { return nullptr; },
         r.book.st.roster);
     const goc::game::ActionFrame none;
     const auto drag = [&](float fx, float fy, float tx, float ty) {
@@ -774,4 +774,41 @@ GOC_TEST(u1_armed_click_targets_the_man_under_the_press) {
     r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues);
     EXPECT(r.book.cues.rows.empty());
     EXPECT_EQ(goc::game::armed_mode_of(pick), 0);
+}
+
+// GitHub #12: 0x708EA0: a press on any shop names its trade at once, known or not; "Unknown" is for an illegal business
+// (type 2) the gang has not found out about.
+GOC_TEST(g12_a_shop_nobody_visited_shows_its_trade) {
+    LabelRig r("g12_label");
+    if (skip(r)) return;
+    auto& w = r.book.world;
+    const auto& g = *w.grid();
+    goc::game::ui::ChipState chip;
+    goc::game::ui::BizPopupWindow popup(
+        *r.book.ctx, *r.book.wq, r.book.cues,
+        [](const goc::core::Entity&) -> const goc::assets::Sprite* { return nullptr; }, r.book.st.roster);
+    for (auto& e : const_cast<goc::core::EntityStore&>(w.entities()).all_mutable())
+        if (e.kind == EntityKind::Person) e.custody = true;   // nobody in front of the houses
+    int shops = 0, unknown = 0;
+    for (const auto& c : g.cells()) {
+        if (c.type != 3 || c.master_col != 0xFFFF || c.master_row != 0xFFFF || c.known_to(r.book.human()) || shops >= 5) continue;
+        float fx = 0.0f, fy = 0.0f;
+        goc::game::ui::RooftopWindow::world_to_focus(96 * c.fine_col + 48, 96 * c.fine_row + 48, fx, fy);
+        r.cam.set_focus(fx, fy);
+        auto fc = r.frame();
+        goc::platform::InputFrame in;
+        in.clicked = true;
+        in.click_x = static_cast<float>(fc.fb.w) / 2.0f;
+        in.click_y = static_cast<float>(fc.fb.h) / 2.0f;
+        chip = {};
+        r.street.world_click(fc, in, chip, popup, false);
+        if (!chip.active) continue;
+        const auto* m = goc::game::resolve_master(g, *g.at(static_cast<std::uint32_t>(chip.fc), static_cast<std::uint32_t>(chip.fr)));
+        if (!m || m->type != 3 || m->known_to(r.book.human()) || r.book.wq->biz_ours(m)) continue;
+        ++shops;
+        unknown += chip.label == "Unknown";
+        EXPECT_EQ(chip.label, r.book.wq->cell_get_name(*m));
+    }
+    std::printf("  %d shops pressed\n", shops);
+    EXPECT(shops > 0 && unknown == 0);
 }

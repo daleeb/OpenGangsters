@@ -93,9 +93,24 @@ struct BizHover {
 
 class BizPopupWindow final : public Screen {
 public:
-    // The cached composed portrait for a stable seed (the book's face
-    // cache — the popup's occupier plate shows the same head).
-    using PortraitFn = std::function<const assets::Sprite*(std::uint32_t)>;
+    // The composed portrait of a person (the book's face cache: the popup's occupier plate shows the
+    // same head).
+    using PortraitFn = std::function<const assets::Sprite*(const core::Entity&)>;
+
+    // B02 / B05: who runs the shown place, as the populate 0x6B10A0 takes them.
+    struct Occupier {
+        const core::Entity* person = nullptr;   // vt+0xA8: a gang's own ...
+        std::optional<core::Entity> keeper;     // ... or the shopkeeper (class 15)
+        std::string keeper_name;                // his name (also when who he is is not on record)
+        bool shown = false;                     // +0x170: his face and name; else one of the two fixed lines
+        bool ours = false;                      // +0x150: vt+0x5C, the place is run by the player
+        bool line = false;                      // 0x6B1840 calls 0x6B4BC0 for this kind of place at all
+    };
+    Occupier occupier_of(const Selection& s, const core::Cell* cell) const;
+    // B116: +0x1C0 && +0x150: the buttons stand in the window of every kind of place that we run.
+    bool strip_for(const Selection& s, const core::Cell* cell) const;
+    const core::Cell* place_cell(const Selection& s) const;   // the master cell of a place with a picture
+    std::string gangster_name(const core::Entity& e) const;   // 0x6B4BC0's (and the sack question's) name
 
     // `roster` = the book's roster rows (the sack-confirm name slot reads them live).
     BizPopupWindow(const AppContext& app, const WorldQueries& wq,

@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <set>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -358,9 +359,6 @@ GOC_TEST(cg16_mod_broken_files_are_refused) {
     const std::size_t lv = economics_column("LV Max"), type = economics_column("Type");
     refused("economics.txt", edit_fields("economics.txt", 40, [&](auto& f) { f[lv] = "900"; }), "LV Max is 900");
     refused("economics.txt", edit_fields("economics.txt", 40, [&](auto& f) { f[type] = "5"; }), "must stay");
-    refused("economics.txt", edit_fields("economics.txt", 40, [](auto& f) {
-                if (f[0] == "Warehouse") f[0] = "Depot";
-            }), "must keep the name \"Warehouse\"");
     refused("economics.txt", "hello", "has no line of column names");
     refused("illegal economics.txt", first_lines(stock("illegal economics.txt"), 9), "the game needs 15");
     refused("Hit Table.txt", edit_numbers("Hit Table.txt", [&](auto& v) { drop(v, 5); }), "numbers, the game needs 82");
@@ -1107,4 +1105,51 @@ GOC_TEST(cg16_mod_links_are_not_followed) {
     EXPECT_EQ(mods.load("mine").size(), 1u);
     std::error_code ec;
     fs::remove(link, ec);
+}
+
+// B31: a mod that only changes the number of customers changes the money too, so the week's sums may pass 16 bits.
+GOC_TEST(b31_a_mods_customers_are_money) {
+    CustomRig rig("b31");
+    if (!rig.ok) { std::puts("  (skipped: no install)"); return; }
+    ModsDir mods("b31");
+    for (const char* column : {"CC", "CC Min", "CC Max", "bref"}) {
+        const std::size_t c = economics_column(column);
+        const fs::path name = std::string("more ") + column;
+        spit(mods.dir / name / "economics.txt", edit_fields("economics.txt", 40, [&](auto& f) { f[c] = std::to_string(std::atoi(f[c].c_str()) + 1); }));
+        EXPECT(start(rig, "new:" + std::to_string(kSeed), mods.load(name.string())));
+        std::printf("  %s: %d\n", column, rig.world.economy()->state().money_stops_at_top);
+        EXPECT(rig.world.economy()->state().money_stops_at_top);
+    }
+}
+
+// B30: a mod's street names are drawn from its own list, however short, and so are nearly all of the city's.
+GOC_TEST(b30_the_streets_have_the_mods_names) {
+    CustomRig rig("b30");
+    if (!rig.ok) { std::puts("  (skipped: no install)"); return; }
+    ModsDir mods("b30");
+    std::string ver, hor;
+    for (int i = 0; i < 20; ++i) {
+        ver += "Modver" + std::string(1, static_cast<char>('a' + i)) + "\r\n";
+        hor += "Modhor" + std::string(1, static_cast<char>('a' + i)) + "\r\n";
+    }
+    spit(mods.dir / "streets" / "Street.ver", ver);
+    spit(mods.dir / "streets" / "Street.hor", hor);
+    EXPECT(start(rig, "new:" + std::to_string(kSeed), mods.load("streets")));
+    const auto share = [](const std::vector<std::string>& names, const char* mine) {
+        std::size_t named = 0, own = 0;
+        std::set<std::string> kinds;
+        for (const std::string& n : names) {
+            if (n.empty()) continue;
+            ++named;
+            const std::size_t at = n.find(mine);
+            if (at == std::string::npos) continue;
+            ++own;
+            kinds.insert(n);
+        }
+        std::printf("  %zu streets with a name, %zu of the mod's, %zu different\n", named, own, kinds.size());
+        return std::pair{own * 10 >= named * 5, kinds.size()};
+    };
+    const auto v = share(rig.world.grid()->street_names_vertical(), "Modver"), h = share(rig.world.grid()->street_names_horizontal(), "Modhor");
+    EXPECT(v.first && v.second >= 10);
+    EXPECT(h.first && h.second >= 10);
 }

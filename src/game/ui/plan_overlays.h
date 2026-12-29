@@ -26,7 +26,7 @@ struct PlanRowClock {
     static void advance(int block_rows) {
         int& r = row();
         ++r;
-        if (r == block_rows) r = 0;
+        if (r >= block_rows) r = 0;   // B94: a custom city before this one can have had more rows
     }
 };
 

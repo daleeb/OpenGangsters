@@ -29,6 +29,7 @@
 
 #include <filesystem>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +52,7 @@ struct DataFile {
     std::string text;
     std::string opened;      // the name that was read (shown spelling)
     bool decoded = false;    // true when the XTX transform was applied
+    std::string instead_of;  // B143: the file the original would read, left because it is no usable table
     std::vector<Attempt> attempts;
 
     bool ok() const { return status == Status::Ok; }
@@ -103,6 +105,9 @@ DataFile read_data_file(const std::filesystem::path& path);
 std::filesystem::path resolve_nocase(const std::filesystem::path& root, std::string_view rel);
 
 const char* data_status_text(DataFile::Status s);
+
+// The bytes of a file under `root`, as they are.
+std::optional<std::vector<std::uint8_t>> read_whole_file(const std::filesystem::path& root, const std::string& rel);
 
 // Why a table load failed, for the log and the menu banner.
 struct DataLoadError {

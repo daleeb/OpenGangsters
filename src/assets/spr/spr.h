@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -24,7 +25,7 @@ struct Sprite {
 
 class SpriteBank {
 public:
-    static std::optional<SpriteBank> load(const std::string& path, const Palette& pal);
+    static std::optional<SpriteBank> load(const std::filesystem::path& path, const Palette& pal);
     static std::optional<SpriteBank> decode(const std::vector<std::uint8_t>& data,
                                             const Palette& pal);
 

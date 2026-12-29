@@ -1117,7 +1117,13 @@ public:
                           std::uint16_t dest_row, std::uint8_t code,
                           const std::vector<std::uint32_t>& names_index1 = {},
                           std::uint32_t target_index1 = 0,
-                          const OrderArea* area = nullptr, std::uint16_t serial = 0);
+                          const OrderArea* area = nullptr, std::uint16_t serial = 0,
+                          bool list = true, const OrderTerms& terms = {});
+    // 0x4C7DE0 at the rollover: a page for the order a man still holds, by its kind, and one for
+    // each order behind it (Extort's own report is report_extort_area_nibbles).
+    void file_week_end_results(std::size_t entity_index);
+    bool recruit_listed(int gang, std::uint32_t target_index1, std::uint8_t recruit_class) const;
+    void settle_recruit_results(int gang);   // before file_week_end_results: the codes of the orders that ended in the week
     // 0x4CDDA0 the sweep over a Collect order's blocks, the cells of
     // the report's person list (order_system.cpp).
     std::vector<std::pair<std::uint16_t, std::uint16_t>> collect_report_cells(
@@ -1386,9 +1392,12 @@ private:
     // The exec's gate (0x4C5F70 at the phase-0 / phase-1 sites). 0x4C5F70 reads the +0x114 list
     // whatever the crew byte (an empty list passes) and 0x4C8A70 L57 copies every order set; the
     // recode's goal-orders (auto-issued with no schedule bit 0x20: a flee walk, a look's shoot)
-    // are goals in retail, which neither copy nor gate, so they keep the crew > 1 test.
+    // are goals in retail, which neither copy nor gate, so they keep the crew > 1 test. A way home
+    // is an order (kind 16) whoever gives it: 0x4CED60 L58 / L67 waits for the men and 0x4C5810
+    // hands them the walk, with no look at its flags.
     static bool retail_order(const Order& o) {
-        return (o.flags & kOrderAutoIssued) == 0 || (o.flags & kOrderReport) != 0;
+        return (o.flags & kOrderAutoIssued) == 0 || (o.flags & kOrderReport) != 0 ||
+               o.kind == OrderKind::ReturnToBase;
     }
     bool exec_gate_applies(const Entity& e, const Order& o) const {
         return !e.squad.empty() && exec_gate_kind(o.kind) && (o.crew > 1 || retail_order(o));
@@ -1577,6 +1586,10 @@ public:   // (also the pins' door)
         const Slot* s = slot_for(i);
         if (!s || s->goal_gen != s->q.generation() || s->kill_shot1 == ~std::uint32_t{0})
             return false;
+        // An order changed in place (a hold, a trip home) keeps its generation but is no Kill any more,
+        // and its goals went with the change (0x4616D0).
+        const Order* o = s->q.current();
+        if (!o || o->kind != OrderKind::KillPerson) return false;
         if (target1) *target1 = s->kill_shot1;
         return true;
     }
@@ -1694,6 +1707,14 @@ private:
     // Kill in kOrderPhaseKillSearch; true when the order is over.
     bool kill_search(Slot& s, Entity& e, Order& o, const Entity& target,
                      MovementSystem& movement, const EntityStore& entities);
+    // The same goal's phases 0, 2 and 3 for a gang's hunter who runs it (a head, 28 / 31): Chase = his gang sees the man,
+    // go after him; Wait = the walk of these phases goes on; Failed = he lost him under an order given on the street.
+    enum class KillPursuit { Chase, Wait, Failed };
+    KillPursuit kill_pursuit(Slot& s, Entity& e, Order& o, const Entity& target, std::uint32_t ti1,
+                             MovementSystem& movement);
+    // 0x60B2D0 + 0x608B00: from (pc, pr) toward `man` by at most `px`, then the nearest street cell.
+    void step_toward_60B2D0(const Entity& man, int sub_x, int sub_y, int px, const MovementSystem& movement, int& pc,
+                            int& pr) const;
     // 0x4E2130: the search's next walk point from (col, row, sub) toward `man` (null =
     // the nearest bar not yet picked, 0x60B950 on the order's bitmap).
     void kill_search_point(const Entity& e, int col, int row, int sub_x, int sub_y,

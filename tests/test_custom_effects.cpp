@@ -1052,7 +1052,8 @@ GOC_TEST(cg16_effect_rackets) {
     const auto earned = [&](Rule rule, int percent) {
         EXPECT(start(rig, rules_with({{Rule::People, 500}, {Rule::Hoods, 12}, {rule, percent}})));
         const int open = open_rackets(rig.world, 2);
-        rig.weeks(1, 400);
+        // The week they are set up in brings nothing: it is paid (0x6EC580) before the works are counted (0x6ED000).
+        rig.weeks(2, 400);
         const long income = rig.world.last_week().illegal_income;
         std::printf("  rule %-2d %3d%%: %d rackets open, they earn $%ld a week\n", static_cast<int>(rule), percent,
                     open, income);

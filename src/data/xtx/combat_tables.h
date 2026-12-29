@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -23,7 +24,7 @@ public:
                                                 const std::string& damage_text);
     // Loads "Hit Table.txt" and "Damage Table.txt" from data_dir through
     // read_data_file (0x5A8200 @0x5A8238 / 0x5A8300; 0x701470's .txt-first rule).
-    static std::optional<HitDamageTables> load_from_dir(const std::string& data_dir,
+    static std::optional<HitDamageTables> load_from_dir(const std::filesystem::path& data_dir,
                                                         DataLoadError* err = nullptr);
 
     // Base hit % (sub_5A80A0 semantics): 0 when row < 0 or range out of bounds.
@@ -61,7 +62,7 @@ class CrimeTable {
 public:
     static std::optional<CrimeTable> parse(const std::string& text);
     // "crime.txt" through read_data_file (0x650EE0 @0x6523AC).
-    static std::optional<CrimeTable> load_from_dir(const std::string& data_dir,
+    static std::optional<CrimeTable> load_from_dir(const std::filesystem::path& data_dir,
                                                    DataLoadError* err = nullptr);
 
     std::size_t size() const { return rows_.size(); }

@@ -22,6 +22,7 @@
 #include "core/rules/rule_tables.h"
 #include "core/sim/save_state.h"
 #include "data/xtx/scenario_manifest.h"
+#include "game/app_assets.h"
 #include "game/app_context.h"
 #include "game/mp/match_save.h"
 #include "game/mp/match_setup.h"
@@ -173,6 +174,12 @@ private:
     // both for StartResult.
     bool check_mod(const CustomGamePtr& custom);
     std::string mod_problem_;
+    // B115: the people file of the match's language when that is not this PC's.
+    std::unique_ptr<const PeopleFile> other_people_;
+    bool use_other_people_ = false;
+    // B135: the original's save `file` ("save:" scenes). A game that goes on from one keeps a copy of it, and its
+    // scene has the copy's name: `scene` gets it.
+    std::optional<std::vector<std::uint8_t>> original_save(const std::string& file, std::string& scene) const;
     CustomGamePtr played_;
     std::shared_ptr<const core::CustomTables> custom_;
     core::World& world_;

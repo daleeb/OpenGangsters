@@ -1,6 +1,7 @@
 #include "assets/pal/palette.h"
 
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -30,7 +31,7 @@ std::optional<Palette> Palette::parse_jasc(const std::vector<std::uint8_t>& byte
     return pal;
 }
 
-std::optional<Palette> Palette::load_jasc(const std::string& path) {
+std::optional<Palette> Palette::load_jasc(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(f)),

@@ -8,6 +8,7 @@
 #include <system_error>
 
 #include "platform/vfs/vfs.h"
+#include "util/path_text.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -42,9 +43,6 @@ bool iequals(std::string_view a, std::string_view b) {
     return true;
 }
 
-fs::path utf8_path(std::string_view s) {
-    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
 
 // "C:\Games\Gangsters\" -> "C:\Games\Gangsters"; a drive root keeps its slash.
 std::string_view drop_trailing_separators(std::string_view s) {
@@ -73,7 +71,7 @@ std::optional<fs::path> parse_installed_ini(std::string_view text) {
             value = value.substr(1, value.size() - 2);
         value = drop_trailing_separators(value);
         if (value.empty()) return std::nullopt;
-        return utf8_path(value);
+        return util::text_path(value);
     }
     return std::nullopt;
 }

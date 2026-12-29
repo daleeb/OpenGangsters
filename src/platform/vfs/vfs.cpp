@@ -7,6 +7,8 @@
 #include <system_error>
 #include <utility>
 
+#include "util/path_text.h"
+
 namespace goc::platform {
 namespace fs = std::filesystem;
 
@@ -41,7 +43,7 @@ std::optional<fs::path> Vfs::resolve(const std::string& rel) const {
         if (seg.empty() || seg == ".") continue;
 
         std::error_code ec;
-        fs::path direct = cur / seg;
+        fs::path direct = cur / util::text_path(seg);
         if (fs::exists(direct, ec)) {
             cur = direct;
             continue;
@@ -50,17 +52,7 @@ std::optional<fs::path> Vfs::resolve(const std::string& rel) const {
         const std::string want = to_lower(seg);
         bool found = false;
         for (fs::directory_iterator it(cur, ec), end; it != end && !ec; it.increment(ec)) {
-            // string() throws on MSVC for a name the narrow code
-            // page cannot hold. Such an entry cannot be the narrow `seg`
-            // either, so it is passed over (one stray file used to turn every
-            // lookup of a missing name in its folder into an exception).
-            std::string name;
-            try {
-                name = it->path().filename().string();
-            } catch (const std::exception&) {
-                continue;
-            }
-            if (to_lower(std::move(name)) == want) {
+            if (to_lower(util::path_text(it->path().filename())) == want) {
                 cur = it->path();
                 found = true;
                 break;

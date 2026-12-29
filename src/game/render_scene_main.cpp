@@ -104,16 +104,16 @@ int main(int argc, char** argv) {
 
     auto palPath = vfs.resolve("Graphics/game.pal");
     if (!palPath) { std::fprintf(stderr, "no game.pal\n"); return 1; }
-    auto pal = assets::Palette::load_jasc(palPath->string());
+    auto pal = assets::Palette::load_jasc(*palPath);
     if (!pal) { std::fprintf(stderr, "palette parse failed\n"); return 1; }
 
     auto tylPath = vfs.resolve("Graphics/Map Graphics/locations.tyl");
     if (!tylPath) { std::fprintf(stderr, "no locations.tyl\n"); return 1; }
-    auto tiles = assets::TileBank::load_locations(tylPath->string(), *pal);
+    auto tiles = assets::TileBank::load_locations(*tylPath, *pal);
     if (!tiles) { std::fprintf(stderr, "locations.tyl decode failed\n"); return 1; }
     auto datPath = vfs.resolve("Graphics/Map Graphics/locations.dat");
     if (!datPath) { std::fprintf(stderr, "no locations.dat\n"); return 1; }
-    auto templates = assets::LocationsDat::load(datPath->string());
+    auto templates = assets::LocationsDat::load(*datPath);
     if (!templates) { std::fprintf(stderr, "locations.dat parse failed\n"); return 1; }
     std::printf("locations.tyl: %zu tiles, locations.dat: %zu templates\n",
                 tiles->size(), templates->size());
@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
     // Street furniture (optional layer; high-mem bank = Sprites.dat).
     std::optional<assets::FurnitureBank> furniture;
     if (auto fPath = vfs.resolve("Graphics/VehicleAndStreetFurnitureSprites.dat")) {
-        furniture = assets::FurnitureBank::load(fPath->string(), *pal);
+        furniture = assets::FurnitureBank::load(*fPath, *pal);
         if (furniture)
             std::printf("furniture bank: %zu types, %zu sprites\n",
                         furniture->type_count(), furniture->sprite_count());
@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
     // Person sprites (optional layer).
     std::optional<assets::PeopleBank> people;
     if (auto pPath = vfs.resolve("Graphics/PeopleSprites.dat")) {
-        people = assets::PeopleBank::load(pPath->string(), *pal);
+        people = assets::PeopleBank::load(*pPath, *pal);
         if (people)
             std::printf("people bank: %zu types, %zu anims, %zu sprites\n",
                         people->type_count(), people->anim_count(), people->sprite_count());
@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
     // Fire/damage decal bank (optional layer).
     std::optional<assets::DamageBank> damage;
     if (auto dPath = vfs.resolve("Graphics/Damage.dat")) {
-        damage = assets::DamageBank::load(dPath->string(), *pal);
+        damage = assets::DamageBank::load(*dPath, *pal);
         if (damage)
             std::printf("damage bank: %zu state recs, %zu framesets (%zu frames)\n",
                         damage->states().size(), damage->framesets().size(),

@@ -131,6 +131,7 @@
 #include "game/ui/fast_forward_lock.h"
 #include "platform/audio/audio.h"
 #include "platform/sdl/sdl_platform.h"
+#include "platform/update_check.h"
 #include "platform/double_click.h"
 #include "platform/host_language.h"
 #include "platform/stall_watchdog.h"
@@ -139,6 +140,7 @@
 #include "present/views/gang_text.h"
 #include "present/views/iso_view.h"
 #include "present/views/poi_icons.h"
+#include "util/path_text.h"
 #include "util/png.h"
 
 namespace goc::game {
@@ -229,7 +231,7 @@ int run(const AppConfig& cfg) {
             platform::show_fatal_error("OpenGangsters", what);
         return 1;
     };
-    const std::string game_dir = vfs.root().string();
+    const std::string game_dir = util::path_text(vfs.root());
 
     // --- art + data tables (scene-independent) ---
     // game/app_assets owns the loads (palette, tiles, fonts, the
@@ -289,8 +291,8 @@ int run(const AppConfig& cfg) {
     snd.dat = sound_dat ? &*sound_dat : nullptr;
     snd.service.set_sound_dat(snd.dat);
     {
-        std::string log_path;
-        if (auto p = vfs.resolve("Data/Log.dat")) log_path = p->string();
+        std::filesystem::path log_path;
+        if (auto p = vfs.resolve("Data/Log.dat")) log_path = *p;
         snd.service.set_pan_curve(PanCurve::from_file_or_synthetic(log_path));
         // The UI raws' buffer volume = Log.dat entry 2000 (0x6A57B0).
         ui_cues.set_gain(ui::ui_raw_gain(snd.service.pan_curve()));
@@ -379,11 +381,6 @@ int run(const AppConfig& cfg) {
     audio.set_music_volume(static_cast<float>(mixer_boot.cd_vol) / 255.0f);
     audio.set_sfx_muted(mixer_boot.sfx_mute);
     audio.set_music_muted(mixer_boot.cd_mute);
-    // /R6: the human leader's DEFAULT_GENDER identity bit routes their
-    // barks/screams/death voice to the Female sample set.
-    snd.service.set_human_leader_female(
-        settings.get_int("DEFAULT_GENDER", 0) != 0);
-    snd.leader_female = settings.get_int("DEFAULT_GENDER", 0) != 0;
 
     // ---- the session lifecycle (game/session) ----------------------
     // Every world build — the scenario/save/tutorial loader, the procedural
@@ -532,6 +529,17 @@ int run(const AppConfig& cfg) {
     ui::MenuScreen menu(app_ctx, catalog, transitions, display, audio, ui_cues,
                         hof, hof_highlight);
     auto& menu_state = menu.state;
+    // B143: what an older mod left in the Data folder: the tables it changes, and those nobody can read.
+    for (const std::string& table : data::check_tables(vfs.root()))
+        std::printf("[app] %s is a mod's table: its numbers are used\n", table.c_str());
+    for (const data::LeftTable& t : data::left_tables())
+        std::fprintf(stderr, "[app] %s %s: %s is read instead. An older mod may have left it there; delete it or give it "
+                     "another name and this line goes away\n", t.file.c_str(),
+                     t.broken ? "cannot be read" : "is not a whole table", t.used.c_str());
+    if (std::string banner = left_tables_banner(data::left_tables(), run_log_active()); !banner.empty()) {
+        menu_state.status = std::move(banner);
+        menu_state.status_t = 12.0;
+    }
     // multiplayer. Nothing of it runs before the player opens the Multiplayer page.
     mp::MpFront mp_front({cfg.mp_this_pc,
                           static_cast<std::uint16_t>(cfg.mp_port ? cfg.mp_port : net::kDefaultPort),
@@ -658,7 +666,14 @@ int run(const AppConfig& cfg) {
     ui::book::BookScreen book_screen{
         ui::book::BookContext{app_ctx, wq, ui_cues, clip, book_confirm,
                               ui::book::book_inks(app_assets),
-                              [&](int reason) { snd.play_refusal(reason); },
+                              [&](int reason) {   // B134: in the voice of whoever leads the gang now
+                                  const auto g = world.local_gang();
+                                  const std::uint32_t boss =
+                                      g < 0 ? 0 : world.designated_boss_index1(static_cast<std::size_t>(g));
+                                  const auto& all = world.entities().all();
+                                  snd.play_refusal(reason, boss > 0 && boss <= all.size() &&
+                                                               person_female(all[boss - 1]));
+                              },
                               [&](int reason, bool female) { snd.play_refusal(reason, female); }},
         ui::book::BookShell{manifest, scene_name, session},
         ui::book::ChromeShell{help_mode, help_popup, spine_hover, drag},
@@ -708,12 +723,8 @@ int run(const AppConfig& cfg) {
     };
     // The business popup's occupier plate is always the InterfaceƠ bank at 64 px
     // (0x6B4BC0: dword_7C0018), whatever rung the book last drew at.
-    auto popup_face = [&](std::uint32_t seed) -> const assets::Sprite* {
-        for (const core::Entity& e : world.entities().all())
-            if (e.id != 0 && e.id + 1 == seed)
-                return ui::book::popup_portrait(
-                    clip, app_assets, e, ui::book::face_seed_bias(world), &world);
-        return nullptr;
+    auto popup_face = [&](const core::Entity& e) -> const assets::Sprite* {
+        return ui::book::popup_portrait(clip, app_assets, e, ui::book::face_seed_bias(world), &world);
     };
     auto clip_portrait = [&](std::size_t ent_idx) -> const assets::Sprite* {
         const auto& all = world.entities().all();
@@ -733,7 +744,7 @@ int run(const AppConfig& cfg) {
     // state the world click, the Esc ladder and the dump pins still write.
     ui::BizPopupWindow biz_popup{
         app_ctx, wq, ui_cues,
-        [&](std::uint32_t seed) { return popup_face(seed); },
+        [&](const core::Entity& e) { return popup_face(e); },
         clip.roster};
     auto& biz = biz_popup.state;
     ui::BizCaptionWindow biz_captions{biz_popup};
@@ -2007,6 +2018,8 @@ int run(const AppConfig& cfg) {
     // 103 / 104 footprint press opens the Rooftop / Street view on the
     // footprint centre (0x4EB730, vt+0x74 mode 4: no flash).
     ui::CityPlanWindow city_plan{app_assets};
+    rooftop.legends.set_face(popup_face);
+    city_plan.legends.set_face(popup_face);
     const present::IsoView* city_plan_owner = nullptr;
     const auto open_city_plan = [&]() {
         if (!world.grid() || !view_ptr || city_plan.active()) return;
@@ -2207,12 +2220,28 @@ int run(const AppConfig& cfg) {
             cam.set_focus(fx, fy);
         }
     };
+    // 0x752BD0: the business window of a cell, asked for by a rooftop's name plate (the book's map or the view).
+    const auto open_business_window = [&](int fc, int fr) -> bool {
+        if (!world.grid() || !wq.economics()) return false;
+        const auto info = make_cell_info(*world.grid(), *wq.economics(), fc, fr, world.economy());
+        if (!info) return false;
+        biz_popup.save_wage_page(sel);   // BIZ-02
+        sel.active = true;
+        sel.fc = fc;
+        sel.fr = fr;
+        sel.info = *info;
+        sel.location = world.location_text(fc, fr);
+        biz.mode = 1;
+        biz.confirm_text.clear();
+        return true;
+    };
     // The open city's world pass + its input phases.
     ui::StreetScreen street{world, wq, app_assets, rooftop, city_plan};
     {
         ui::StreetHooks sh{open_city_plan, leave_city_plan, open_rooftop,
                            close_rooftop, {}};
         sh.cheat_used = [&]() { EggWatch::cheat_used(settings); };
+        sh.open_business = [&](int fc, int fr) { (void)open_business_window(fc, fr); };
         // The clock rect the Order Box steps aside from
         // (dword_7C0020 +0..+12: the berth and Clock.spr fr 48's size,
         // 0x74DE10), at the clock's chrome tier.
@@ -2246,7 +2275,9 @@ int run(const AppConfig& cfg) {
         else if (id == 104) cmd.watch_leave_vehicle(c);
     };
     // SetTarget / 0x4A8C90's write of the man's +0x84 0x800000.
+    // B40: not in a match, where World::set_watch_scatter takes no mark (world.h) and the refusal would sound.
     watch_windows.scatter_mark = [&](std::size_t man, bool on) {
+        if (world.multiplayer()) return;
         const StopUnitCmd c{0, static_cast<std::uint32_t>(man)};
         if (on) cmd.watch_scatter_mark(c);
         else cmd.watch_scatter_clear(c);
@@ -2425,6 +2456,7 @@ int run(const AppConfig& cfg) {
     // SessionTick below.)
     double play_seconds = 0.0;   // --shot-after: in-game seconds this session
     bool auto_shot_done = false;
+    bool legal_book_was_open = false;   // The book's rising edge
     auto reset_session_ui = [&]() {
         // The book's entity indices and the face cache go with
         // the old store (the Clipboard among them).
@@ -2434,7 +2466,8 @@ int run(const AppConfig& cfg) {
         book_screen.map.legends.forget_kinds();
         // 0x5FC8F0 -> 0x74E8D0 then the book build's fill 0x751230 (the world's info counts
         // were filled at the load, World::snitch_fill_all).
-        ui::book::snitch_fill_tabs(clip, world);
+        ui::book::diplomacy_begin(clip, world);
+        legal_book_was_open = false;   // 0x5FD8A0 -> 0x6C9640: the loaded game's own list
         // The sound observer's snapshots are the old store's.
         snd.reset_session();
         // The window list is rebuilt with the session (0x72BA90).
@@ -2447,6 +2480,7 @@ int run(const AppConfig& cfg) {
         sel.active = false;
         chip.active = false;
         // The street window is rebuilt with the session.
+        street.reset();   // B104
         quit_dialog.close();
         world_strip.state.title.clear();
         title_fc = title_fr = -1;
@@ -2689,6 +2723,7 @@ int run(const AppConfig& cfg) {
     // session's UI and restart pick, rescan Continue.
     auto enter_menu_at_black = [&] {
         state = AppState::Menu;
+        transitions.forget_input();
         menu_state.page = MenuPage::Main;   // keep name/options
         if (mp_in_play) mp_leave();         // the match was played to its end
         // A session ended by the retail teardown 0x72C570 (a tutorial's
@@ -2736,7 +2771,7 @@ int run(const AppConfig& cfg) {
     // The Loading / Prison backdrop (0x62F890 chooser; 0x62C4D0 bind,
     // 0x62C960 blit). Evaluated once at the bind, painted over the page frame
     // at the present tail while up.
-    bool legal_book_was_open = false;   // The book's rising edge
+
     const std::optional<assets::Bmp8>* backdrop_art = nullptr;
     bool backdrop_up = false;
     auto raise_backdrop = [&]() {
@@ -2857,7 +2892,7 @@ int run(const AppConfig& cfg) {
             if (!test_wav_tried) {
                 test_wav_tried = true;
                 if (auto tp = vfs.resolve("Sound/Test.wav"))
-                    test_wav = platform::load_wav_sound(tp->string());
+                    test_wav = platform::load_wav_sound(*tp);
             }
             if (!test_wav.valid()) return false;
             test_handle = audio.loop_start(test_wav, 1.0f, 1.0f);
@@ -2906,12 +2941,12 @@ int run(const AppConfig& cfg) {
     menu.hooks.continue_cold = [&]() {
         bool resumed = false;
         std::string cont_fail_detail;   // F2 diagnosis
-        const std::filesystem::path apath = catalog.continue_target;
+        const std::string& apath = catalog.continue_target;
         std::string ascene;
         std::uint32_t aweek = 0;
         std::uint32_t agw = 0, agh = 0;
         if (!apath.empty() &&
-            core::peek_save_state(apath.string(), &ascene, &aweek, &agw,
+            core::peek_save_state(apath, &ascene, &aweek, &agw,
                                   &agh)) {
             // F3 / F4: the file load is Session::start_save, the one
             // the menu's "gocsave:" pick takes: the gates that need no world
@@ -2919,7 +2954,7 @@ int run(const AppConfig& cfg) {
             // from the save's own inputs, and the session's knobs are the
             // save's (an older file takes the menu's, as before).
             const Session::StartResult cr = session.start_save(
-                apath.string(), menu_state.economy % 3, menu_state.opponents,
+                apath, menu_state.economy % 3, menu_state.opponents,
                 leader_name());
             if (cr.started) {
                 park_camera_at_hq();
@@ -2929,11 +2964,11 @@ int run(const AppConfig& cfg) {
                 // too (it was only ever set by start_scene).
                 session_restart_pick = restart_pick_for_scene(ascene);
                 state = AppState::Playing;
+                session_ending = false;   // the last game may have ended in this program run
                 cmd.set_paused({false});
                 resume_planning_book();
                 std::printf("[menu] CONTINUE -> %s week %u (%s)\n",
-                            ascene.c_str(), aweek,
-                            apath.filename().string().c_str());
+                            ascene.c_str(), aweek, apath.c_str());
                 echo_sim_config("continue");
                 resumed = true;
             } else if (cr.rebuilt && world.grid() && agw != 0 &&
@@ -2945,8 +2980,7 @@ int run(const AppConfig& cfg) {
                                    std::to_string(agh) +
                                    " CITY (CLI MAP-SIZE SESSION)";
                 std::printf("[menu] CONTINUE REFUSED <- %s | %s\n",
-                            apath.filename().string().c_str(),
-                            cont_fail_detail.c_str());
+                            apath.c_str(), cont_fail_detail.c_str());
             }
         }
         if (!resumed && state == AppState::Menu) {
@@ -2967,6 +3001,7 @@ int run(const AppConfig& cfg) {
             std::string error;
             return platform::open_file_url(manual_file_url(folder), error);
         };
+    if (update_check_allowed(cfg)) menu.hooks.open_page = &platform::open_url;   // a person is playing, not a script
     // The quit-confirm Yes: the loop exits at black (retail 0x5A8D40 Yes).
     menu.hooks.quit = [&]() { running = false; };
     // The ICS sprite-check MessageBoxA (0x635480 @0x6358D3).
@@ -2986,11 +3021,6 @@ int run(const AppConfig& cfg) {
         hof = hof_load();
         hof_highlight = -1;
         return true;
-    };
-    // The leader's voice set follows the R6 gender bit.
-    menu.hooks.leader_female = [&](bool female) {
-        snd.service.set_human_leader_female(female);
-        snd.leader_female = female;
     };
 
     // The autoplay boot is a session build too (it had kept only the
@@ -3191,6 +3221,12 @@ int run(const AppConfig& cfg) {
             manual_plate = ui::plate_lines(t);
             manual_plate_t = seconds;
         };
+        if (!m && mp_front.phase() == Phase::building) {
+            // B43: the host's city did not open here. He has been told and sends it again, a few times.
+            if (!notice.empty()) plate(notice, 6.0);
+            mp_strip = ui::missing_strip(*mp_front.game(), mp_names);
+            return;
+        }
         if (!m || !m->stopped().empty()) {
             if (world.outcome() != core::Outcome::None) return;   // over anyway
             mp_farewell = m ? ui::plate_lines(m->stopped()) : notice.empty() ? "The multiplayer game has ended." : notice;
@@ -3303,6 +3339,8 @@ int run(const AppConfig& cfg) {
                 const double d = std::chrono::duration<double>(t - last).count();
                 last = t;
                 mp_frame();
+                if (state == AppState::Menu && mp_front.phase() == mp::MpGame::Phase::playing && transitions.active())
+                    if (const auto swap = transitions.skip()) swap();   // into the match, which has begun
                 if (state == AppState::Playing) {
                     session_tick.rollover(session_tick.step(d, perf_sim, true));
                     session_tick.sound_feed(cam, fb, d);
@@ -3643,11 +3681,10 @@ int run(const AppConfig& cfg) {
                     play_seconds, auto_shot_done);
             }
             if (want_auto_shot) {
-                const std::string shot =
-                    (std::filesystem::temp_directory_path() /
-                     "gangsters_shot.png")
-                        .string();
-                if (util::write_png_rgba(shot, fb.w, fb.h, fb_bytes())) {
+                const std::filesystem::path shot_file =
+                    std::filesystem::temp_directory_path() / "gangsters_shot.png";
+                const std::string shot = util::path_text(shot_file);
+                if (util::write_png_rgba(shot_file, fb.w, fb.h, fb_bytes())) {
                     if (book)
                         std::printf("[app] screenshot -> %s\n",
                                     shot.c_str());
@@ -3823,6 +3860,9 @@ int run(const AppConfig& cfg) {
             }
         } else {
             // ---------- PLAYING ----------
+            // The street answers clicks before it is drawn: a click that was kept over a fade comes in
+            // the first frame of a new city, whose view is not the last one's.
+            street.view = view_ptr.get();
             // The glide flight is input-MODAL (dword_7B3B7C) —
             // game input is eaten while the camera flies; numpad-5 aborts
             // glide AND pending flip (retail DIK 0x4C, 0x707EB0 — the only
@@ -3878,6 +3918,7 @@ int run(const AppConfig& cfg) {
             // scan 0x62D850 L126): keys, the speed keys, the LMB+RMB slam and the cheat matcher reach
             // every window, the clock keeps the pointer, the arrow scroll is behind the
             // street's hover gate (0x709380).
+            const bool quit_had_keys = quit_dialog.active();
             if (quit_dialog.active()) {
                 const int qS = std::max(1, frame.wnd_scale);
                 const bool qd_chord = in.lmb_down && in.rmb_down;
@@ -3946,7 +3987,7 @@ int run(const AppConfig& cfg) {
                 // The street's Esc block also closes the Order
                 // Box and empties the selection (0x709380 L449).
                 mc.street = [&] {
-                    sel.active = false;
+                    biz_popup.close_window(sel);   // B106
                     street.esc_block();
                 };
                 // No finished session survives (the outcome ends it at the
@@ -3956,7 +3997,7 @@ int run(const AppConfig& cfg) {
                         // Only the street window 0x709380 reads Esc; the Rooftop
                         // 0x754E30 and City Plan 0x4EC770 read none.
                     } else {
-                        sel.active = false;
+                        biz_popup.close_window(sel);   // B106
                         street.esc_block();
                     }
 
@@ -4040,18 +4081,7 @@ int run(const AppConfig& cfg) {
             if (clip.biz_open_fc >= 0 && world.grid() && wq.economics()) {
                 const int bfc = clip.biz_open_fc, bfr = clip.biz_open_fr;
                 clip.biz_open_fc = clip.biz_open_fr = -1;
-                if (auto info = make_cell_info(*world.grid(), *wq.economics(), bfc, bfr,
-                                               world.economy())) {
-                    biz_popup.save_wage_page(sel);   // BIZ-02
-                    sel.active = true;
-                    sel.fc = bfc;
-                    sel.fr = bfr;
-                    sel.info = *info;
-                    sel.location = world.location_text(bfc, bfr);
-                    biz.mode = 1;
-                    biz.confirm_text.clear();
-                    biz_over_book = true;
-                }
+                if (open_business_window(bfc, bfr)) biz_over_book = true;
             }
 
             // Window drags follow the held mouse (original latches the offset;
@@ -4134,9 +4164,14 @@ int run(const AppConfig& cfg) {
 
             // ---- the view-swap keys + the Rooftop / City
             // Plan client input (StreetScreen::view_input) --------
+            const bool on_a_window = [&] {
+                if (clip.open || (!rooftop.active() && !city_plan.active())) return false;
+                const auto top = overlays.topmost(frame, in.mouse_x, in.mouse_y);
+                return top && *top != ui::WindowId::Strip && !ui::is_tooltip(*top);
+            }();
             street.view_input(frame, act, in, clip.open,
                               state == AppState::Playing,
-                              window_hit.has_value(), dt);
+                              window_hit.has_value(), dt, in.clicked && watch_windows.double_click(), on_a_window);
             // The street window's teardown / re-layout around a
             // Rooftop / City Plan swap (0x707460 / 0x7073D0).
             street.view_swap(frame, in, pick);
@@ -4200,6 +4235,10 @@ int run(const AppConfig& cfg) {
                             if (cfg.autoplay || world.scheduler().paused() ||
                                 world.scheduler().speed_level() < 3)
                                 return;
+                            // B123: these letters are for the line that is being written.
+                            if (mp_chat.open() || (rooftop.active() && rooftop.legends.has_keyboard()) ||
+                                (city_plan.active() && city_plan.legends.has_keyboard()))
+                                return;
                             const auto k = window.poll_speed_keys(!clip.open);
                             const int step = k.up - k.down;
                             if (step)
@@ -4250,7 +4289,9 @@ int run(const AppConfig& cfg) {
             // dword_7C0034 = 0 at the window's init (0x43DDB0 -> 0x738F70); the clock stays
             // hidden until the book closes (0x738C50 L55).
             if (week_end.active) clock.shown = false;
-            if (week_end.active) {
+            // B105: Return is the quit dialog's / the match's question first, and once the way out has begun
+            // (city+0x16D0, which nothing takes back in the original) this window stays as it is.
+            if (week_end.active && !quit_had_keys && !mp_leave_box.active() && !transitions.active()) {
                 // 0x43DE20: RETURN / the OK button act on their RELEASE; the UI click plays on the press.
                 if (week_end_window.update(frame, in, false)) ui_cues.play(ui::UiCue::Click);
                 week_end.t += dt;
@@ -4332,6 +4373,18 @@ int run(const AppConfig& cfg) {
                 legal_book_was_open = clip.open;
                 if (clip.open) book_screen.lawyer.snapshot_legal();
             }
+            // 0x7045F0, the frame after the plate was raised. The plate comes from the
+            // open book (Game Options), so this runs before the book's frame ends below.
+            if (new_city_wait > 0 && --new_city_wait == 0) {
+                switch (new_city_route(world.description().has_value(), world.tutorial())) {
+                    case NewCityRoute::EndToScenarios: end_session_to_menu(MenuPage::Scenarios); break;
+                    case NewCityRoute::EndToTutorials: end_session_to_menu(MenuPage::Tutorials); break;
+                    case NewCityRoute::Regenerate:
+                        book_confirm = BookConfirm{};
+                        transitions.begin(10, [&] { start_scene("new:", true); });
+                        break;
+                }
+            }
             if (clip.open) {
                 // Fullscreen management book replaces the world view.
                 // In live play the book only opens
@@ -4411,17 +4464,6 @@ int run(const AppConfig& cfg) {
             // (sub_72C570 end reels), then show the banner (spec §2/§4).
             // Outcome 1 (a tutorial's week-1/2 rollover, 0x65FA00) is not a
             // verdict: the main loop goes straight to the teardown, no banner / HoF / reel.
-            // 0x7045F0, the frame after the plate was raised.
-            if (new_city_wait > 0 && --new_city_wait == 0) {
-                switch (new_city_route(world.description().has_value(), world.tutorial())) {
-                    case NewCityRoute::EndToScenarios: end_session_to_menu(MenuPage::Scenarios); break;
-                    case NewCityRoute::EndToTutorials: end_session_to_menu(MenuPage::Tutorials); break;
-                    case NewCityRoute::Regenerate:
-                        book_confirm = BookConfirm{};
-                        transitions.begin(10, [&] { start_scene("new:", true); });
-                        break;
-                }
-            }
             if (world.outcome() == core::Outcome::Aborted) {
                 if (!mp_in_play) cmd.set_paused({true});
                 end_session_to_menu(world.tutorial() ? MenuPage::Tutorials
@@ -4524,6 +4566,7 @@ int run(const AppConfig& cfg) {
         }
         if (cfg.max_frames > 0 && frames >= cfg.max_frames) break;
     }
+    mp_front.quit();   // B46
     audio.stop_music();
     soundtrack.stop();
     // Exit writes no MIXER_* key (WM_DESTROY 0x72CBD0 L336 only restores the user's OS

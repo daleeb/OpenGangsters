@@ -734,6 +734,9 @@ public:
     // same-cell re-placement (retail re-heads him through setPos) is not seen.
     static constexpr std::uint32_t kChainNone = 0xFFFFFFFFu;
     static constexpr std::uint32_t kChainOff = 0xFFFFFFFEu;
+    static std::uint32_t chain_key(const Entity& e) {
+        return e.on_map() ? (static_cast<std::uint32_t>(e.fine_row) << 16) | e.fine_col : kChainOff;
+    }
     void sync_chains() const {
         if (chain_key_.size() < entities_.size()) {
             chain_key_.resize(entities_.size(), kChainNone);
@@ -742,9 +745,7 @@ public:
         for (std::size_t i = 0; i < entities_.size(); ++i) {
             const Entity& e = entities_[i];
             if (e.kind != EntityKind::Person) continue;
-            const std::uint32_t key =
-                e.on_map() ? (static_cast<std::uint32_t>(e.fine_row) << 16) | e.fine_col
-                           : kChainOff;
+            const std::uint32_t key = chain_key(e);
             if (key != chain_key_[i]) {
                 chain_key_[i] = key;
                 chain_seq_[i] = ++chain_counter_;
@@ -765,6 +766,20 @@ public:
     }
     // Save / load (GOCS v161): the stamps and the counter. restore_chains re-derives the keys
     // from the loaded positions, so the next sync sees no change.
+    // B67: a save syncs nothing (it must not change the city it is made of), so what the next sync would still
+    // stamp goes along: {index, the cell he was stamped for}.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> chain_unsynced() const {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
+        for (std::size_t i = 0; i < entities_.size(); ++i) {
+            const std::uint32_t had = i < chain_key_.size() ? chain_key_[i] : kChainNone;
+            if (entities_[i].kind == EntityKind::Person && had != chain_key(entities_[i]))
+                out.emplace_back(static_cast<std::uint32_t>(i), had);
+        }
+        return out;
+    }
+    void set_chain_unsynced(std::uint32_t i, std::uint32_t had) {
+        if (i < chain_key_.size()) chain_key_[i] = had;
+    }
     std::uint32_t chain_counter() const { return chain_counter_; }
     const std::vector<std::uint32_t>& chain_stamps() const { return chain_seq_; }
     void restore_chains(std::uint32_t counter, std::vector<std::uint32_t> stamps) {
@@ -775,9 +790,7 @@ public:
         for (std::size_t i = 0; i < entities_.size(); ++i) {
             const Entity& e = entities_[i];
             if (e.kind != EntityKind::Person) continue;
-            chain_key_[i] = e.on_map()
-                                ? (static_cast<std::uint32_t>(e.fine_row) << 16) | e.fine_col
-                                : kChainOff;
+            chain_key_[i] = chain_key(e);
         }
     }
 

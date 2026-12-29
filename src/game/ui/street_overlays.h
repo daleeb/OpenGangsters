@@ -90,6 +90,7 @@ private:
     const AppAssets& assets_;
     bool placed_ = false;
     int px_ = 0, py_ = 0;                 // dragged outer position (design px)
+    int seen_w_ = 0, seen_h_ = 0;         // the picture's size at the last update (B107)
     bool face_down_ = false;              // +0x118 bit 0x80
     bool ret_latch_ = false;              // +388
     bool pressed_ = false;                // +392

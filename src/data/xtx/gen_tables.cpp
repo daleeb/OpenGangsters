@@ -61,7 +61,7 @@ struct IntStream {
 // 0x701470's rule (read_data_file): a ".txt" path reads the plain
 // file and falls back to the decoded ".xtx"; an ".xtx" path reads that decoded
 // and falls back to the plain ".txt".
-std::optional<std::string> read_decoded(const std::string& path) {
+std::optional<std::string> read_decoded(const std::filesystem::path& path) {
     DataFile f = read_data_file(std::filesystem::path(path));
     if (!f.ok()) return std::nullopt;
     return std::move(f.text);
@@ -100,7 +100,7 @@ std::optional<CartTable> CartTable::parse(const std::string& text) {
     return out;
 }
 
-std::optional<CartTable> CartTable::load(const std::string& path) {
+std::optional<CartTable> CartTable::load(const std::filesystem::path& path) {
     auto text = read_decoded(path);
     if (!text) return std::nullopt;
     return parse(*text);
@@ -151,7 +151,7 @@ std::optional<CharGenTable> CharGenTable::parse(const std::string& text) {
     return out;
 }
 
-std::optional<CharGenTable> CharGenTable::load(const std::string& path) {
+std::optional<CharGenTable> CharGenTable::load(const std::filesystem::path& path) {
     auto text = read_decoded(path);
     if (!text) return std::nullopt;
     return parse(*text);
@@ -207,7 +207,7 @@ std::optional<HoodsTable> HoodsTable::parse(const std::string& text) {
     return out;
 }
 
-std::optional<HoodsTable> HoodsTable::load(const std::string& path) {
+std::optional<HoodsTable> HoodsTable::load(const std::filesystem::path& path) {
     auto text = read_decoded(path);
     if (!text) return std::nullopt;
     return parse(*text);

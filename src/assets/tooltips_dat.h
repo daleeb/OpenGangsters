@@ -13,6 +13,7 @@
 // of duplicated strings (the shipped table is 547 rows / 5,708 blob bytes).
 #pragma once
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,7 +29,7 @@ std::optional<std::vector<std::string>> parse_tooltips(
 
 // Load + parse; nullopt when either file is missing/unreadable or corrupt.
 std::optional<std::vector<std::string>> load_tooltips(
-    const std::string& idx_path, const std::string& dat_path);
+    const std::filesystem::path& idx_path, const std::filesystem::path& dat_path);
 
 // Help\Help.{idx,dat} — the HELP topic pages (index loader
 // 0x589EA0, topic fetch 0x589F90; the .idx shares the tooltips index
@@ -36,6 +37,6 @@ std::optional<std::vector<std::string>> load_tooltips(
 // topic read; topic ids are the 0x593080 context-help id space
 // (answers/coverage_06_10: 230/400/418../700.. resolve here).
 std::optional<std::vector<std::string>> load_help(
-    const std::string& idx_path, const std::string& dat_path);
+    const std::filesystem::path& idx_path, const std::filesystem::path& dat_path);
 
 }  // namespace goc::assets

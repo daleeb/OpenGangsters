@@ -122,6 +122,9 @@ std::size_t this_week_card_entry(const core::World& w, std::size_t gang, std::si
 // kind's 0x5B7AD0 area arm ("Territory selected" / "Select territory"), else
 // the place. Empty when it names nothing.
 std::string booked_card_target_line(const WorldQueries& wq, const core::Order& o);
+// The two lines under "Order: ..." on a report card (0x6C8710).
+void order_sheet_lines(const WorldQueries& wq, const core::World& w, const core::Order& o, std::string& third,
+                       std::string& fourth);
 
 // The shell-owned state the page reads (held by reference).
 struct GangShell {
@@ -274,6 +277,8 @@ public:
     void draw(const BookPaint& p, float mx, float my) const;
     void draw_front(const BookPaint& p) const;
     void draw_verbs(const BookPaint& p, float mx, float my) const;
+    // The report's strip over the right page (Deaths, Other Gangs, Prisoners), whatever page it is.
+    void draw_report_strip(const BookPaint& p, float mx, float my) const;
 
 private:
     // The sack / kill confirm for a team member (ids 109 / 110; 0x67CAA0 /
@@ -291,6 +296,11 @@ private:
     // closes. Refused: the reason is voiced, a -10 trim goes back into the
     // card's selection and the card stays up.
     void book_card(std::size_t hg, std::size_t unit, const core::Order& o) const;
+    void edit_booked(std::size_t hg, std::size_t mi, std::size_t sel_ent) const;
+    void edit_report_order(std::size_t entry) const;   // 225 (0x4AEC50)
+    void retry_order(std::size_t result) const;        // 228 (0x4AF560)
+    std::vector<std::uint8_t> booked_selection(const core::Order& o) const;
+    void browse_to_last(std::size_t hg) const;
     // The duplicate-order box's three exits and the shared tails. `card_refused` is
     // book_card's refusal tail (voice, the -10 trim, status); `card_booked` its success tail
     // (the planes, the browse to the new record, the card closes).

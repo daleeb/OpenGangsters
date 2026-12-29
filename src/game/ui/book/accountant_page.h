@@ -20,6 +20,10 @@ namespace goc::assets {
 struct Sprite;
 }
 
+namespace goc::core {
+struct Order;
+}
+
 namespace goc::game::ui::book {
 
 // The record ids (0x5E84B0 switch cases; the 0x591250 hit records).
@@ -49,6 +53,10 @@ inline constexpr std::array<int, 16> kAcctIntPips = {
 inline constexpr int acct_ring_index(int slot, int w) {
     return ((slot - w) % 16 + 16) % 16;
 }
+
+// This Week's Orders' Edit Order on the accountant's Audit (0x4AEC50 -> setMode(7, 2) -> 0x5B5340
+// case 0x18): his page with the Orders strip and the Audit card on the same person.
+void accountant_card_restore(const BookContext& bx, const core::Order& o);
 
 struct AccountantHooks {
     // The composed portrait for an entity (the book's face cache).

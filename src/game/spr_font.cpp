@@ -4,6 +4,8 @@
 #include <climits>
 #include <cmath>
 
+#include "util/path_text.h"
+
 namespace goc::game {
 
 using goc::assets::Rgba;
@@ -346,19 +348,22 @@ void SprFont::draw_centred(goc::present::Framebuffer& fb, int cx, int y,
 // UTF-8 / wide, so a file-derived label maps here: U+0020-007E and
 // U+00A0-00FF as-is, the 27 cp1252 specials to their 0x80-0x9F bytes,
 // anything else (and malformed UTF-8) to '?'.
+namespace {
+struct Special {
+    char32_t u;
+    unsigned b;
+};
+constexpr Special kSpecial[27] = {
+    {0x20AC, 0x80}, {0x201A, 0x82}, {0x0192, 0x83}, {0x201E, 0x84},
+    {0x2026, 0x85}, {0x2020, 0x86}, {0x2021, 0x87}, {0x02C6, 0x88},
+    {0x2030, 0x89}, {0x0160, 0x8A}, {0x2039, 0x8B}, {0x0152, 0x8C},
+    {0x017D, 0x8E}, {0x2018, 0x91}, {0x2019, 0x92}, {0x201C, 0x93},
+    {0x201D, 0x94}, {0x2022, 0x95}, {0x2013, 0x96}, {0x2014, 0x97},
+    {0x02DC, 0x98}, {0x2122, 0x99}, {0x0161, 0x9A}, {0x203A, 0x9B},
+    {0x0153, 0x9C}, {0x017E, 0x9E}, {0x0178, 0x9F}};
+}  // namespace
+
 std::string utf8_to_font_bytes(std::string_view s) {
-    struct Special {
-        char32_t u;
-        unsigned b;
-    };
-    static constexpr Special kSpecial[27] = {
-        {0x20AC, 0x80}, {0x201A, 0x82}, {0x0192, 0x83}, {0x201E, 0x84},
-        {0x2026, 0x85}, {0x2020, 0x86}, {0x2021, 0x87}, {0x02C6, 0x88},
-        {0x2030, 0x89}, {0x0160, 0x8A}, {0x2039, 0x8B}, {0x0152, 0x8C},
-        {0x017D, 0x8E}, {0x2018, 0x91}, {0x2019, 0x92}, {0x201C, 0x93},
-        {0x201D, 0x94}, {0x2022, 0x95}, {0x2013, 0x96}, {0x2014, 0x97},
-        {0x02DC, 0x98}, {0x2122, 0x99}, {0x0161, 0x9A}, {0x203A, 0x9B},
-        {0x0153, 0x9C}, {0x017E, 0x9E}, {0x0178, 0x9F}};
     std::string out;
     out.reserve(s.size());
     std::size_t i = 0;
@@ -394,9 +399,21 @@ std::string utf8_to_font_bytes(std::string_view s) {
     return out;
 }
 
-std::string to_font_bytes(const std::filesystem::path& p) {
-    const std::u8string u = p.u8string();
-    return utf8_to_font_bytes(
-        std::string_view(reinterpret_cast<const char*>(u.data()), u.size()));
+std::string to_font_bytes(const std::filesystem::path& p) { return utf8_to_font_bytes(util::path_text(p)); }
+
+std::string font_bytes_to_utf8(std::string_view s) {
+    std::string out;
+    for (const char ch : s) {
+        const auto b = static_cast<unsigned char>(ch);
+        char32_t u = b;
+        for (const Special& sp : kSpecial)
+            if (sp.b == b) u = sp.u;
+        if (u < 0x80) out += ch;
+        else if (u < 0x800) out += {static_cast<char>(0xC0 | (u >> 6)), static_cast<char>(0x80 | (u & 0x3F))};
+        else out += {static_cast<char>(0xE0 | (u >> 12)), static_cast<char>(0x80 | ((u >> 6) & 0x3F)),
+                     static_cast<char>(0x80 | (u & 0x3F))};
+    }
+    return out;
 }
+
 }  // namespace goc::game

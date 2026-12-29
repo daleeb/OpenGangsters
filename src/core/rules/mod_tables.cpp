@@ -32,7 +32,7 @@ constexpr ModFileKind kKinds[] = {
 
 // The businesses of economics.txt, record by record. The city's builders go by a record's place, its
 // structural type and its size, and the streets' art exists for these only.
-constexpr std::size_t kBusinesses = 171;
+constexpr std::size_t kBusinesses = data::kBusinessKinds;
 constexpr char kTypes[] =
     "000000000000000000000000000000030000000000000000000000000000000000045000000000000000000000000000000000"
     "600000000000000111111111111111111111191181111111c2b07a000000000000002";
@@ -40,12 +40,8 @@ constexpr char kSizes[] =
     "111133111111111311131111113111181111111111111111311111111111111111188113131111131111111111111113311111"
     "331111113111111999999999999999999999999999999999189199999999999999998";
 static_assert(sizeof kTypes == kBusinesses + 1 && sizeof kSizes == kBusinesses + 1);
-constexpr struct { std::size_t first; int group; } kGroups[] = {{0, 0},   {117, 1}, {150, 2}, {151, 3},
-                                                                {152, 4}, {153, 5}, {156, 6}, {170, 7}};
-// The game finds these by name (business_rows.h).
-constexpr struct { std::size_t at; const char* name; } kNamed[] = {
-    {150, "Empty Land"}, {151, "Residential"}, {152, "Warehouse"}, {153, "Soup kitchen"},
-    {156, "City Hall"},  {170, "Tenement block"}};
+constexpr const auto& kGroups = data::kBusinessGroups;
+
 
 struct Range { long long lo, hi; };
 
@@ -363,9 +359,7 @@ bool check_economics(Check& c, const std::string& text) {
         if (t.empty() || t.front() == '#') continue;
         const std::vector<std::string> f = tab_fields(lines[i]);
         const std::string name = f.front();
-        if (std::none_of(name.begin(), name.end(),
-                         [](unsigned char ch) { return std::isalpha(ch) != 0; }))
-            continue;   // a count of a group's businesses
+        if (!data::is_business_line(lines[i])) continue;   // a count of a group's businesses
         const std::string at = "line " + std::to_string(i + 1) + " (\"" + name.substr(0, 40) + "\")";
         if (row >= kBusinesses)
             return c.fail("has more than the game's " + std::to_string(kBusinesses) + " businesses");
@@ -390,9 +384,7 @@ bool check_economics(Check& c, const std::string& text) {
             if (k >= f.size() || f[k].empty() || f[k].size() > 64)
                 return c.fail(at + ": column \"" + w + "\" needs a text of up to 64 letters");
         }
-        for (const auto& named : kNamed)
-            if (row == named.at && name != named.name)
-                return c.fail(at + " must keep the name \"" + named.name + "\"");
+
         ++row;
     }
     if (row != kBusinesses)
@@ -421,9 +413,7 @@ bool check_illegal(Check& c, const std::string& text) {
         if (t.empty() || t.front() == '#') continue;
         std::vector<std::string> f = tab_fields(lines[i]);
         std::erase(f, std::string{});
-        if (std::none_of(f.front().begin(), f.front().end(),
-                         [](unsigned char ch) { return std::isalpha(ch) != 0; }))
-            continue;
+        if (!data::is_business_line(lines[i])) continue;
         const std::string at = "line " + std::to_string(i + 1) + " (\"" + f.front().substr(0, 40) + "\")";
         if (f.size() != 27) return c.fail(at + " needs a name, 21 numbers and 5 texts, split by tabs");
         for (std::size_t k = 0; k < 21; ++k) {
@@ -623,16 +613,22 @@ bool ModTables::changes_money(const data::EconomyTables& own) const {
     if (market_share)
         for (int owned = 1; owned <= 40; ++owned)
             if (market_share->factor(owned) != own.market_share.factor(owned)) return true;
-    const auto rows_differ = [](const auto& mine, const auto& theirs) {
+    // The columns a week's income and costs are made of (Economy::weekly_income, weekly_cost, illegal_income).
+    const auto rows_differ = [](const auto& mine, const auto& theirs, const auto& more) {
         if (!mine) return false;
         if (mine->size() != theirs.size()) return true;
-        for (std::size_t i = 0; i < theirs.size(); ++i)
-            if ((*mine)[i].inherent_profit != theirs[i].inherent_profit ||
-                (*mine)[i].inherent_costs != theirs[i].inherent_costs)
+        for (std::size_t i = 0; i < theirs.size(); ++i) {
+            const auto &a = (*mine)[i], &b = theirs[i];
+            if (a.inherent_profit != b.inherent_profit || a.inherent_costs != b.inherent_costs ||
+                a.profit_group != b.profit_group || a.bref != b.bref || more(a) != more(b))
                 return true;
+        }
         return false;
     };
-    return rows_differ(economics, own.economics) || rows_differ(illegal_economics, own.illegal_economics);
+    return rows_differ(economics, own.economics,
+                       [](const data::EconomicsRow& r) { return std::array{r.city_capacity, r.cc_min, r.cc_max}; }) ||
+           rows_differ(illegal_economics, own.illegal_economics,
+                       [](const data::IllegalEconRow& r) { return r.cc_group; });
 }
 
 }  // namespace goc::core

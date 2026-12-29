@@ -6,12 +6,14 @@
 #include <charconv>
 #include <climits>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <sstream>
 
 #include "game/ui/book_layout.h"
 #include "game/ui/book_tables.h"
+#include "util/path_text.h"
 
 namespace goc::game::ui {
 
@@ -277,6 +279,8 @@ bool valid(const Entry& e, const Tokens& v) {
         if ((e.kind == Kind::Short || e.kind == Kind::Berth) &&
             (x < SHRT_MIN || x > SHRT_MAX))
             return false;
+        if ((e.ptr == &kOptKnobTravel6 || e.ptr == &kOptKnobTravel8) && x < 1)
+            return false;   // the volume pages divide by them
     }
     return true;
 }
@@ -439,11 +443,11 @@ LayoutLoadResult apply_layout_text(std::string_view text) {
     return res;
 }
 
-LayoutLoadResult load_layout_file(const std::string& path) {
+LayoutLoadResult load_layout_file(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) {
         LayoutLoadResult r;
-        r.errors.push_back("cannot open " + path);
+        r.errors.push_back("cannot open " + util::path_text(path));
         return r;
     }
     const std::string text{std::istreambuf_iterator<char>(f),

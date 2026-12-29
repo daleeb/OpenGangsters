@@ -619,11 +619,16 @@ private:
     // Stage 3: the F.B.I. weekly 0x4F4340's custody walk (+0xB0).
     void fbi_custody_walk(EntityStore& entities, std::vector<GangDef>* gangs,
                           JusticeWeekly& out);
-    void docket_pass(EntityStore& entities, std::uint8_t owner,
+    // 0x80 and 0x40 cleared on a suspect (0x485030 verdict 1, 0x724DD0): his cell opens at once and
+    // the gang weekly that follows (0x6CFB30, 0x460300) takes him in at the headquarters.
+    void free_suspect(EntityStore& entities, std::uint32_t idx1, const std::vector<GangDef>* gangs,
+                      JusticeWeekly& out);
+    void docket_pass(EntityStore& entities, const std::vector<GangDef>* gangs, std::uint8_t owner,
                      JusticeWeekly& out, IRng& rng);
     // 0x724DD0's arm for a crime deleted in state 3 (thunk 0x40381E,
     // both dockets' "Crime deleted"): its suspects' wanted bit 0x40 cleared.
-    void release_dropped_suspects(const CrimeEvent& c, EntityStore& entities);
+    void release_dropped_suspects(const CrimeEvent& c, EntityStore& entities,
+                                  const std::vector<GangDef>* gangs, JusticeWeekly& out);
     // The police investigation squad's weekly 0x7425E0, its
     // goal-33 arm (@0x742FE4-@0x74325F), over the police docket's Investigating crimes.
     void police_investigation_weekly(EntityStore& entities, JusticeWeekly& out, IRng& rng);

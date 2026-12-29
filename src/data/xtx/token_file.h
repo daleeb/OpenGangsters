@@ -48,6 +48,8 @@ public:
         while (is_ws(v7) && i) i &= read1(v7);
         if (v7 == '#') {
             bool v3 = read1(v6);
+            // B77: the file ends on the '#'. The original steps back onto it and recurses for ever.
+            if (!v3) return false;
             bool again = v6 == 13;   // LABEL_14: a CR right after '#'
             if (!again) {
                 do {

@@ -135,3 +135,23 @@ GOC_TEST(page_transitions_idle_is_transparent) {
     t.apply(px.data(), 2);
     EXPECT(px == src);
 }
+
+// B124: while the window is minimised no frame is shown and no fade runs; what waited behind it happens at once, one time.
+GOC_TEST(b124_a_minimised_window_does_not_wait_for_the_fade) {
+    for (const bool half_way : {false, true}) {
+        PageTransitions t;
+        int runs = 0;
+        t.begin(10, [&runs] { ++runs; });
+        if (half_way) t.tick(kFrame);
+        EXPECT(t.active() && !t.at_black());
+        const auto swap = t.skip();
+        EXPECT(static_cast<bool>(swap));
+        if (swap) swap();
+        EXPECT_EQ(runs, 1);
+        EXPECT(!t.active() && !t.take_pending());
+        InputFrame in;
+        in.escape = true;
+        t.filter_input(in);
+        EXPECT(in.escape);   // the next page gets its input
+    }
+}

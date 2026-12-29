@@ -318,11 +318,11 @@ GOC_TEST(pt9_booked_card_lines_follow_retail) {
     k.dest_row = lead.fine_row;
     k.target_index1 = static_cast<std::uint32_t>(s.rival) + 1;
     k.target_id = r.world.entities().all()[s.rival].id;
-    EXPECT_EQ(book::booked_card_target_line(*r.wq, k), r.wq->person_rank_name(s.rival));
+    EXPECT_EQ(book::booked_card_target_line(*r.wq, k), r.wq->person_line(s.rival));
     Order rc = k;
     rc.kind = OrderKind::Recruit;
     rc.recruit_class = 29;   // The record's own byte (0x5B3440 L675); a classless one reads "Recruit"
-    EXPECT_EQ(book::booked_card_target_line(*r.wq, rc), r.wq->person_rank_name(s.rival));
+    EXPECT_EQ(book::booked_card_target_line(*r.wq, rc), r.wq->person_line(s.rival));
     // The Recruit's second line: the class of the man it is for.
     EXPECT_EQ(book::booked_card_order_line(r.world, rc), std::string("Recruit a hood"));
     // Re-pin (was core::order_name = "Kill person"): 0x5B3440 L1131 -> 0x5AA9B0 page 22 = "Kill".

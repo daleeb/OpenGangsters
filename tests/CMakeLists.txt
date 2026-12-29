@@ -393,6 +393,20 @@ add_executable(goc_tests
     test_lane_w51l50.cpp
     test_lane_gapui.cpp
     test_lane_gapbook.cpp
+    test_bugs17_book.cpp
+    test_bugs17_window.cpp
+    test_bugs17_setup.cpp
+    test_bugs17_city.cpp
+    test_bugs17_van.cpp
+    test_bugs17_match.cpp
+    test_bugs17_rules.cpp
+    test_bugs17_police.cpp
+    test_bugs17_street.cpp
+    test_bugs17_ui.cpp
+    test_bugs17_custom.cpp
+    test_bugs17_orders.cpp
+    test_bugs17_reports.cpp
+    test_bugs17_files.cpp
     test_lane_cards.cpp
     test_lane_w51l44.cpp
     test_lane_w51l44.cpp

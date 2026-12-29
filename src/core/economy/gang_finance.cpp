@@ -37,6 +37,20 @@ void works_tick_cell(Cell& c, std::vector<GangDef>& gangs, std::vector<long>* ga
                                  // (0x52D330 — weekly_warehouse_pass)
     if (c.master_col != 0xFFFF || c.master_row != 0xFFFF)
         return;     // parts forward works state to their master
+    if (c.type == 2 && c.premises && c.premises->ill_type <= 14) {
+        // B130: one +0x35 / +0x38 in the original. 0x6ED000 has counted already (World::weekly_premises_cell);
+        // the cell's copy, which the fire's look goes by, follows.
+        c.works_marked = true;
+        if (c.premises->count >= c.works_weeks) return;   // unpaid
+        c.works_weeks = c.premises->count;
+        if (c.works_weeks == 0) {
+            c.works_bit14 = false;   // 0x6ED000 L119
+            c.works_state = 0;
+            c.works_marked = false;
+            c.works_pool = 0;
+        }
+        return;
+    }
     GangDef* owner = (c.runner_gang >= 0 &&
                       static_cast<std::size_t>(c.runner_gang) < gangs.size())
                          ? &gangs[static_cast<std::size_t>(c.runner_gang)]
@@ -293,6 +307,7 @@ void warehouse_tick_cell(Cell& c, std::vector<GangDef>& gangs, EntityStore& enti
         // = business-setup installments + GUN crate installments").
         // The crate-pool PRODUCER (the retail import surface
         // 0x74DF90/0x74E2C0) stays an unbuilt UI — register note.
+        if (!c.works_funded) return;   // B130: 0x52D330 counts inside 0x529440, too
         const std::uint32_t inst = c.works_pool / c.works_weeks;
         if (inst > 0) {
             gang.cash -= inst;
@@ -718,6 +733,37 @@ int warehouse_capacity(const Cell& c, int commodity,
     // lane count the liquor + stolen words against 10·Cap.
     return 10 * cap - ceil100(c.biz_stock_liquor) -
            ceil100(c.biz_stock_stolen);
+}
+
+CratePanel crate_panel(const Cell& c, const data::EconState& econ) {
+    CratePanel out;
+    std::array<bool, 3> takes{};
+    std::array<int, 3> units{c.biz_stock_liquor, c.biz_stock_stolen, c.biz_stock_cfeit};
+    int cap = 0;
+    if (c.type == 2) {
+        if (!c.premises || c.premises->ill_type >= econ.illegal_records.size()) return out;
+        const auto& rec = econ.illegal_records[c.premises->ill_type];
+        takes = {rec.liquor != 0, rec.stolen != 0, rec.counterfeit != 0};
+        units = {c.premises->liquor, c.premises->stolen, c.premises->cfeit};
+        cap = rec.capacity;
+    } else {
+        const std::size_t kind = c.type == 6 ? static_cast<std::size_t>(econ.group_starts[4]) : c.biz_kind;
+        if ((c.type != 3 && c.type != 5 && c.type != 6 && c.type != 9) || kind >= econ.records.size()) return out;
+        const auto& rec = econ.records[kind];
+        takes = {rec.liquor != 0, rec.stolen != 0, rec.cfeit != 0};
+        if (c.type == 6) takes = {true, true, true};
+        cap = rec.capacity;
+    }
+    constexpr std::array<int, 3> kWorth{1, 2, 10};
+    for (std::size_t k = 0; k < out.size(); ++k) {
+        if (!takes[k]) continue;
+        out[k].crates = ceil100(units[k]);
+        out[k].room = k == 2 ? cap - out[k].crates
+                             : 10 * cap - (takes[0] ? ceil100(units[0]) : 0) - (takes[1] ? ceil100(units[1]) : 0);
+        out[k].value = kWorth[k] * units[k];
+        out[k].shown = c.type == 6 || out[k].crates != 0 || out[k].room != 0;
+    }
+    return out;
 }
 
 FrontStock legal_front_stock(const Cell& c, const data::EconState& econ) {

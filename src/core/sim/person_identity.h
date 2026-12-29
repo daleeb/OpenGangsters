@@ -173,4 +173,16 @@ inline std::string person_full_name(const data::NamesDat* names, const Entity& e
     return person_display_name(names, e.id);
 }
 
+// How a person signs a message and stands in a sighting (0x480360 .. 0x481860): `Forename "Nick" Surname`, "%s \"%s\" %s"
+// over vt+0x70 / +0x12C / +0x74, for the classes 26..31 (0x712D30: only they have a nickname); anybody else
+// `Forename Surname`.
+inline std::string person_signature(const data::NamesDat* names, const Entity& e) {
+    PersonName n;
+    if (!person_name_parts(names, e, n) || n.first.empty()) return person_display_name(names, e.id);
+    std::string out = n.first;
+    if (e.raw_tag >= 26 && e.raw_tag <= 31 && !n.nick.empty()) out += " \"" + n.nick + "\"";
+    if (!n.sur.empty()) out += " " + n.sur;
+    return out;
+}
+
 }  // namespace goc::core

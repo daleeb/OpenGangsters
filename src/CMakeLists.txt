@@ -19,6 +19,7 @@ add_library(goc_data STATIC
     data/codec/dat_codec.cpp
     data/xtx/xtx.cpp
     data/xtx/data_file.cpp
+    data/xtx/table_copies.cpp
     data/xtx/xtx_tables.cpp
     data/xtx/constants.cpp
     data/xtx/combat_tables.cpp
@@ -240,6 +241,7 @@ add_library(goc_game STATIC
     game/ui/book/gang_tabs.cpp
     game/ui/book/accountant_page.cpp
     game/ui/book/payroll_card.cpp
+    game/ui/book/captions.cpp
     game/ui/book/clipboard_panel.cpp
     game/ui/book/setup_picker.cpp
     game/ui/book/gang_page.cpp
@@ -268,6 +270,7 @@ add_library(goc_game STATIC
     game/ui/menu_saves_page.cpp
     game/ui/menu_online_page.cpp
     game/ui/menu_screen.cpp
+    game/ui/discord_link.cpp
     game/ui/update_notice.cpp
     game/ui/status_plate.cpp
     game/ui/msg_reader.cpp
@@ -303,6 +306,9 @@ add_executable(OpenGangsters
     game/app.cpp)
 target_include_directories(OpenGangsters PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(OpenGangsters PRIVATE goc_core goc_present goc_platform goc_game goc_util)
+if(WIN32)
+    target_sources(OpenGangsters PRIVATE game/res/OpenGangsters.rc)   # the program's icon
+endif()
 # No console window (GOC_GUI_SUBSYSTEM): the Windows subsystem, still entered
 # through main(); main.cpp borrows the parent terminal's console when there is one.
 if(WIN32 AND GOC_GUI_SUBSYSTEM)

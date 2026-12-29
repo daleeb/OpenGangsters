@@ -22,6 +22,7 @@
 #include "game/easter_eggs.h"
 #include "game/settings.h"
 #include "game/ui/bug_fixes.h"
+#include "game/ui/discord_link.h"
 #include "game/ui/hud_style.h"
 #include "game/ui/page_space.h"
 #include "game/ui/scaled_blit.h"
@@ -396,18 +397,16 @@ const assets::Sprite* MenuScreen::leader_portrait() {
         (static_cast<std::uint64_t>(state.gender != 0 ? 1 : 0) << 32);
     if (key != portrait_key_) {
         // The identity's own parts (the store's DEFAULT_HAIR..MOUTH via
-        // 0x63A550) on the head; boss suit for the male pools, the female
-        // wardrobes carry the composer's occupation-30 class (3) — the
-        // male class 6 resolves to the msf.spr lavaliere-ribbon glyph on
-        // female wardrobes (QA note).
+        // 0x63A550) on the head. B01: 0x63A550 makes a person of occupation 30 with id 0 whatever the
+        // gender; 0x53D690 dresses 30 from the bosses' wardrobe (class 3) and rolls it off srand(id).
         assets::Appearance a;
         a.head = state.head_id;
         a.hair = static_cast<std::uint32_t>(state.hair);
         a.eyes = static_cast<std::uint32_t>(state.eyes);
         a.nose = static_cast<std::uint32_t>(state.nose);
         a.mouth = static_cast<std::uint32_t>(state.mouth);
-        a.outfit_class = state.gender != 0 ? 3 : 6;
-        a.seed = 1 + state.head_id;   // deterministic under-layer rolls
+        a.outfit_class = 3;
+        a.seed = 0;
         portrait_img_ = heads_cat->compose(a, 64);
         portrait_key_ = key;
     }
@@ -444,7 +443,7 @@ void MenuScreen::brief_show_page(int idx) {
         brief_slide_bmp_.reset();
         const std::string& bmp = pages[static_cast<std::size_t>(idx)].bmp;
         if (auto p = app_.vfs.resolve(bmp))
-            brief_slide_bmp_ = assets::load_bmp8(p->string());
+            brief_slide_bmp_ = assets::load_bmp8(*p);
         brief_slide_idx_ = idx;
     }
     audio_.voice_stop();
@@ -453,10 +452,13 @@ void MenuScreen::brief_show_page(int idx) {
     if (!wav.empty()) {
         if (auto p = app_.vfs.resolve(wav)) {
             const platform::SoundBuffer nar =
-                platform::load_wav_sound(p->string());
+                platform::load_wav_sound(*p);
             if (nar.valid()) brief_voice_live_ = audio_.voice_start(nar);
         }
     }
+    // B34, CHOICE: without a narration (sound off, no device, no file) the buttons are there at once. The
+    // original waits for the end of a voice that never started (see tick), and the page has no other way out.
+    if (!brief_voice_live_) state.brief_armed = true;
 }
 
 void MenuScreen::apply_dump_page(const MenuDumpPage& dp) {
@@ -567,7 +569,7 @@ void MenuScreen::tick(double dt) {
     // p18 narration watch (Menu_frameTick 0x63BD00): the nav buttons build only when
     // the narration handle (+0x11E8) is not -1 and has stopped (0x730F80), then the handle is
     // released. With sound off or a missing WAV the handle stays -1 (0x7301E0 writes
-    // it only on success, L161), so the buttons never appear.
+    // it only on success, L161), so the original's buttons never appear; ours do (B34, brief_show_page).
     if (state.page == MenuPage::Briefing && !state.brief_armed &&
         brief_gate(brief_voice_live_, audio_.voice_playing())) {
         state.brief_armed = true;
@@ -747,6 +749,14 @@ void MenuScreen::layout(const FrameContext& fc) {
             // 0x635480 @0x6354C2-@0x6354DD - Menu Buttons frame
             // 10 at (9, 434) (57x20), inert, only when the MMX flag latched.
             if (ms.mmx_badge) add_decor(kIdDecor, 9, 434, 57, 20, 10);
+            {
+                MenuWidget link;
+                link.id = kIdDiscord;
+                link.discord = true;
+                link.label = kDiscordLabel;
+                link.rect = discord_link_rect(ps, app_.assets.ui_font ? &*app_.assets.ui_font : nullptr);
+                ws.push_back(link);
+            }
             break;
         }
         case MenuPage::Scenarios:
@@ -1117,7 +1127,6 @@ void MenuScreen::cancel_restore() {
         settings.set_str("DEFAULT_FIRSTNAME", m.first);
         settings.set_str("DEFAULT_NICKNAME", m.nick);
         settings.set_str("DEFAULT_SECONDNAME", m.last);
-        if (hooks.leader_female) hooks.leader_female(m.gender != 0);
     } else if (m.page == MenuPage::GameOptions) {
         // R2: the whole options blob back to page entry (incl.
         // gametype + Short Game targets — the original restored all ten
@@ -1341,10 +1350,7 @@ void MenuScreen::update(FrameContext& fc, const platform::InputFrame& in) {
                 --cp;
                 changed = true;
             }
-            while (m.focus_id == kIdEditCityNumber && target->starts_with('0')) {   // no city has the number 0
-                target->erase(0, 1);
-                cp = std::max(0, cp - 1);
-            }
+
             // Arrow-key caret movement (residual): left/right step a
             // glyph, home/end jump - the Win32 EDIT keys the original
             // fields got for free. Text-free, so no EN_CHANGE persistence;
@@ -1360,9 +1366,19 @@ void MenuScreen::update(FrameContext& fc, const platform::InputFrame& in) {
                     case platform::Key::End:
                         cp = static_cast<int>(target->size());
                         break;
+                    case platform::Key::Delete:   // B36: the EDIT control's
+                        if (cp < static_cast<int>(target->size())) {
+                            target->erase(static_cast<std::size_t>(cp), 1);
+                            changed = true;
+                        }
+                        break;
                     default: break;
                 }
                 m.caret_t = 0.0;
+            }
+            while (m.focus_id == kIdEditCityNumber && target->starts_with('0')) {   // no city has the number 0
+                target->erase(0, 1);
+                cp = std::max(0, cp - 1);
             }
             m.caret_pos = cp;
             if (changed) {
@@ -1476,6 +1492,12 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
         }
     } else if (w.id == kIdHallOfFame) {
         to_page(MenuPage::HallOfFame);
+    } else if (w.id == kIdDiscord) {
+        std::printf("[menu] opens %s\n", kDiscordUrl);
+        if (hooks.open_page && !hooks.open_page(kDiscordUrl)) {
+            m.status = kDiscordNoBrowser;
+            m.status_t = 12.0;
+        }
     } else if (w.id == kIdCredits && m.page == MenuPage::Main) {
         // The credits reel (skippable); silently no-op when the video files
         // are absent. Retail Menu_playCredits fades out step 10
@@ -1659,8 +1681,6 @@ void MenuScreen::activate(const MenuWidget& w, float click_x) {
                                                         : m.head_m));
         save_face_parts();
         place_portrait();
-        // The leader's voice set follows the bit.
-        if (hooks.leader_female) hooks.leader_female(m.gender != 0);
     } else if (w.id == kIdResPrev || w.id == kIdResNext) {
         // Screen Resolution cycler (the retail F7 row): step through the
         // display-filtered list and apply LIVE (windowed resize,
@@ -1863,9 +1883,10 @@ void MenuScreen::draw(FrameContext& fc) {
     // user asked for it). Title page only, so the other pages stay as retail.
     if (ui_font && ms.page == MenuPage::Main) {
         const int sh = std::max(1, ps.W(1));   // dark shadow: the art is busy here
-        ui_font->draw_centred(mfb, ps.X(320) + sh, ps.Y(468) + sh, "OpenGangsters by KeenAsGreen",
+        const int y = std::min(ps.Y(468), ps.Y(480) - sh - ui_font->line_height(ts));   // whole at 640x480, too
+        ui_font->draw_centred(mfb, ps.X(320) + sh, y + sh, "OpenGangsters by KeenAsGreen",
                               Rgba{0, 0, 0, 255}, ts);
-        ui_font->draw_centred(mfb, ps.X(320), ps.Y(468), "OpenGangsters by KeenAsGreen",
+        ui_font->draw_centred(mfb, ps.X(320), y, "OpenGangsters by KeenAsGreen",
                               Rgba{215, 215, 215, 255}, ts);
     }
     // Static labels (the original creates these as label controls; rects
@@ -2327,6 +2348,10 @@ void MenuScreen::draw(FrameContext& fc) {
                               w.enabled ? Rgba{10, 10, 10, 255}
                                         : Rgba{110, 110, 110, 255},
                               ts);
+            continue;
+        }
+        if (w.discord) {
+            draw_discord_link(mfb, ps, ui_font ? &*ui_font : nullptr, b, hover, hover && ms.lmb_down);
             continue;
         }
         if (w.picture) {

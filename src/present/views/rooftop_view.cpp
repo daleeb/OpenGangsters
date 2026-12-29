@@ -455,7 +455,7 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
         for (const goc::core::Entity& e : *entities)
             if (e.fine_col >= mc0 && e.fine_row >= mr0 && e.fine_col < vc1 &&
                 e.fine_row < vr1 &&
-                !(e.kind == goc::core::EntityKind::Person && (e.aboard || e.custody)))
+                !(e.kind == goc::core::EntityKind::Person && (e.aboard || e.custody || e.detached)))   // B82
                 vis.push_back(&e);
         std::stable_sort(vis.begin(), vis.end(),
                          [](const goc::core::Entity* a, const goc::core::Entity* b) {

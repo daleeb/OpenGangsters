@@ -162,6 +162,7 @@ ActionFrame ActionFrame::route(const platform::InputFrame& in) {
     flag_on(in.lmb_down && in.rmb_down, Flag::ChordLR);
     for (Key k : in.keys) emit(ev, SourceKind::Key, K(k));
     for (char c : in.text) emit(ev, SourceKind::Char, C(c));
+    for (char c : in.place_keys) emit(ev, SourceKind::Char, C(c));
     for (PadButton b : in.pad) emit(ev, SourceKind::Pad, P(b));
     return af;
 }
@@ -195,6 +196,7 @@ void eat_glide_input(platform::InputFrame& in) {
     in.qa_book_toggle = false;
     in.space = false;
     in.text.clear();
+    in.place_keys.clear();
     in.keys.clear();
     in.pad.clear();
     in.pan_x = in.held_pan_x = 0.0f;

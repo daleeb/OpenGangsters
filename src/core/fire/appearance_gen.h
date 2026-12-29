@@ -85,6 +85,16 @@ struct AppearanceRegistry {
 // state-4 new builds carry the ground-only construction slab.
 void set_under_works_mask(Cell& c, bool rebuild);
 
+// B66: a footprint part's works fields, which the original keeps on the master alone.
+inline void clear_works(Cell& c) {
+    c.works_weeks = 0;
+    c.works_state = 0;
+    c.works_funded = false;
+    c.works_marked = false;
+    c.works_pool = 0;
+    c.works_bit14 = false;
+}
+
 // 0x726670 (byte-exact port): ALWAYS clears the mask; when works_state == 3
 // re-rolls defLo/defHi + the whole level body reusing the existing level
 // count (guard 3 <= n <= 5; the roof stays in the SAME variant group; attic

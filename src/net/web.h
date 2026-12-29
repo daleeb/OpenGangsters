@@ -52,6 +52,10 @@ public:
     virtual void poll(std::vector<WebEvent>& out) = 0;
 };
 
+// First thing in the program (B138). A thread can still wait for the network when it ends: OpenSSL must not be
+// taken down under it, and only its first user can see to that. Nothing where OpenSSL is not used.
+bool keep_openssl();
+
 // Null where this build has no web connection (not Windows, and built without multiplayer).
 std::unique_ptr<Web> make_web(const WebServer& server, const std::string& user_agent);
 

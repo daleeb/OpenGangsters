@@ -177,6 +177,11 @@ inline constexpr std::uint8_t kOrderPhaseKillSearch = 5;
 // phase takes an unused number.
 inline constexpr std::uint8_t kOrderPhaseKillStrike = 6;
 
+// The same goal with the man out of his gang's sight (0x5DF4C0 cases 2 and 3): 7 walks to the place where he was last
+// seen, 8 from there up to 20 cells toward him. Both walk to the slot's chase cell.
+inline constexpr std::uint8_t kOrderPhaseKillTrail = 7;
+inline constexpr std::uint8_t kOrderPhaseKillNear = 8;
+
 // Order-refusal reason codes (PlayOrderRefusedSpeech 0x5BBEE0):
 // resource refusals -1..-12 mapped to the Samples\{Male|Female}\*.wav barks.
 // Exposed on the order feedback so the audio layer can voice them.
@@ -414,8 +419,9 @@ public:
     // overwrite drops it. The pending queue is never cleared.
     // Kidnap phase 6's held captive (Stop(0, 12000) on the target, @0x4C8992-@0x4C89C2) needs
     // the OrderSystem and is not made here.
-    void suspend_current() {
-        if (!current_ || !(current_->flags & kOrderReport)) return;
+    // `keep_unbooked`: the player's Wait keeps a street order too (OrderSystem::wait_hold).
+    void suspend_current(bool keep_unbooked = false) {
+        if (!current_ || (!keep_unbooked && !(current_->flags & kOrderReport))) return;
         Order o = *current_;
         o.interrupted.reset();  // 0x568F20 clears the goals
         const auto kind = static_cast<unsigned>(o.kind);

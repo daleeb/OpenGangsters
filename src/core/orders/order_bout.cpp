@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 
+#include "core/entity/idle_pose.h"
 #include "core/entity/person_arms.h"
 #include "core/entity/person_class.h"
 #include "core/fire/fire_system.h"
@@ -80,30 +81,11 @@ void stop_end_reset_set(Entity& e) {
 // action 6 and set 8; 1 / 2: rand(0x2CC) & 0x3F, 0 -> 5, else 2. Then +0x59 := 0x4084C2(set, action) and the frame is
 // zeroed when the new row is not longer than it. The draws are the stream's next_u32.
 void bout_idle_pick(Entity& e, IRng& rng, const BoutTables& t) {
-    if (e.action == 20 || e.action == 19) return;
-    const std::uint8_t orig = e.action;
-    const int variant = e.sprite_row & 3;
-    if (e.anim_set == 8) {
-        if (orig == 6) {
-            e.action = 7;
-        } else if ((rng.next_u32() & 7u) != 0) {
-            e.action = 8;
-            if (orig != 7) e.action = 7;
-        }
-    } else if (variant == 0) {
-        const std::uint32_t r = rng.next_u32() & 0x3Fu;
-        if (r == 0) e.action = (e.id & 3u) != 0 ? 5 : 4;
-        else e.action = r >= 10 ? 2 : 5;
-    } else if (variant == 3) {
-        if (e.walk_bits & Entity::kWalkKerb) {
-            e.action = 2;
-        } else {
-            e.action = 6;
-            e.anim_set = 8;
-        }
-    } else {
-        e.action = (rng.next_u32() & 0x3Fu) != 0 ? 2 : 5;
-    }
+    IdlePose pose{e.anim_set, e.action};
+    if (!idle_pick(pose, e.sprite_row & 3, (e.walk_bits & Entity::kWalkKerb) != 0, e.id, [&rng] { return rng.next_u32(); }))
+        return;
+    e.anim_set = pose.anim_set;
+    e.action = pose.action;
     if (t.actions) e.anim_id = t.actions->anim_for(e.anim_set, e.action);
     const int n = bout_anim_frames(t, e.anim_id, e.facing);
     if (n <= e.frame) e.frame = 0;
@@ -1083,21 +1065,16 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
     };
     // E: the leader's vt+0xB0 (0x6F22D0 f.4014): 0x4E0A60 for a class 28 / 31 leader is
     // his own top goal 13 (0x5DE500) or any of his +0x114 men's vt+0xB0 (recursive); every other
-    // class 0x5DE500 alone. CAPTURE (kept as the old leader-alone test, kLeaderVtB0Staff false):
-    // the man running this arm is himself in goal 13 AND in his leader's +0x114 list, so the
-    // literal read makes `leader.vt+0xB0` true for every hood that has a leader: such a hood never
-    // pops here, and a pair broken by a sidestep (each side's mirror check sets opp 0, phase 7, and
-    // the re-target finds nobody) stands frozen in phase 7 until the weekly person reset, which
-    // freezes every crew order behind it (the close_combat_every_fight_ends gate goes red). A live
-    // run must show whether a retail hood with a +0xBC head pops or freezes after his fight's
-    // pairing breaks (watch his goal stack / action over 60 ticks after a sidestep).
-    constexpr bool kLeaderVtB0Staff = false;
+    // class 0x5DE500 alone. The man running this arm is himself in goal 13 AND in his leader's
+    // +0x114 list, so a hood with a leader does not pop here: he keeps goal 13 (phase 7, nobody,
+    // his stamina) until the leader's next order copy (0x4D7B90 -> 0x568CF0) or the weekly reset.
+    // The leader's gather test (0x4C5F70 case 0xD) passes him, and "the whole crew is beaten"
+    // (0x4E1AC0) counts him, also when the men went down one after another.
     const std::function<bool(std::uint32_t, int)> leader_vt_b0 = [&](std::uint32_t l1, int depth) {
         if (l1 == 0 || l1 > all.size()) return false;
         if (in_close_combat(l1 - 1)) return true;
-        if (!kLeaderVtB0Staff || depth > 2 || !(person_class(all[l1 - 1], l1, world_.gang_command) == 28 ||
-                           person_class(all[l1 - 1], l1, world_.gang_command) == 31))
-            return false;
+        const int cls = person_class(all[l1 - 1], l1, world_.gang_command);
+        if (depth > 2 || (cls != 28 && cls != 31)) return false;
         for (const std::uint32_t m : roster_staff(all, l1))
             if (leader_vt_b0(m, depth + 1)) return true;
         return false;

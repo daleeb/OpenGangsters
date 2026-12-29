@@ -71,6 +71,9 @@ private:
     float mx_ = -1.0f, my_ = -1.0f;
 };
 
+// `text` in rows no wider than `width`, broken at spaces where it can be.
+std::vector<std::string> break_rows(const SprFont& font, const std::string& text, int width, float scale);
+
 // The chat. F12 writes to everybody, F9 / F10 / F11 to one of the others, in the order of their gangs;
 // Enter sends, Tab or Esc closes. (The original: 0x625D70, 0x625FB0; F9 is the manual outside a match.)
 class ChatBox {
@@ -92,7 +95,7 @@ public:
     void draw(present::Framebuffer& fb, const SprFont& font, const SeatNames& names) const;
 
 private:
-    bool open_ = false;
+    bool open_ = false, gone_ = false;   // gone_: he who was to read it has left; nothing is sent (B111)
     int to_ = -1;
     std::string text_;
     std::deque<std::string> lines_;

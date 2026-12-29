@@ -23,6 +23,7 @@
 
 namespace goc::core {
 struct CrimeEvent;
+struct Order;
 struct OrderResult;
 class World;
 }
@@ -65,6 +66,11 @@ inline constexpr int kLawTypes = 11;
 // The strip's crime types (caps 342-352) as recode order kinds.
 std::uint8_t law_type_order(int t);
 int law_order_type(std::uint8_t order_type);   // -1 = not a strip type
+// The Bribe Officials card's pick (World::BribeTarget's order) of an order's class byte; -1 = none.
+int law_official_index(std::uint8_t cls);
+// This Week's Orders' Edit Order on an order of the lawyer's (0x4AEC50 -> setMode(8, 2) -> 0x5B5340
+// cases 0x19 / 0x1A): his page with the Orders strip and that order's card, filled in.
+void lawyer_card_restore(const BookContext& bx, const core::Order& o);
 
 class LawyerPage {
 public:

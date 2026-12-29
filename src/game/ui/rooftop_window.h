@@ -17,8 +17,7 @@
 //    (4,21) and the map starts at y 45 (kOriginX / kOriginY below);
 //  * the drag-pan rides the recode's map-drag button (RMB, as the street)
 //    with retail's sign (0x753C80: cam += mouse - anchor);
-//  * the per-click name label / business popup (0x754420 -> 0x754570 /
-//    0x752BD0) and the picker modes (+528) are not ported;
+//  * the picker modes (+528) are not ported;
 //  * the view centre for Space is the map rect's centre.
 #pragma once
 
@@ -75,7 +74,7 @@ public:
     void open(const core::CityGrid& grid, int world_x, int world_y, int fbw,
               int fbh, int S, bool flash);
     // The view's legend windows go with it; a new view opens them anew (0x707B80).
-    void close() { active_ = false; fp_armed_ = false; fp_x0_ = -1; legends.close_all(); }
+    void close() { active_ = false; fp_armed_ = false; fp_x0_ = -1; plate_on_ = plate_hold_ = false; legends.close_all(); }
     // The world point at the map's centre (Space -> the Street view).
     void centre_world(int fbw, int fbh, int S, int& wx, int& wy) const;
     // The sound listener's world point (0x754E30): the view centre
@@ -99,6 +98,15 @@ public:
     // A client press at screen (x,y): with the footprint armed this is
     // 0x753FD0 — true + the world point the Street view opens on.
     bool click(float x, float y, int S, int& wx, int& wy);
+
+    // B04: 0x754E30 -> 0x754420, every frame the left button is held on the client: the name
+    // plate of the lot under the pointer (`name`, 0x754570) for 4 s. True with (fc, fr) = its business
+    // window is asked for: a press on the plate, or the double click on the lot of the last plate.
+    // `fresh` = the button went down on the client this frame; `name` = "" for a cell that gets no plate.
+    using PlateName = std::function<std::string(int fc, int fr)>;
+    bool plate_input(const core::CityGrid& grid, float x, float y, int S, bool down, bool fresh, bool dbl,
+                     const PlateName& name, int& fc, int& fr);
+    const std::string& plate() const { static const std::string none; return plate_on_ ? plate_ : none; }
 
     void draw(present::Framebuffer& fb, int S, const core::CityGrid& grid,
               const std::vector<core::Entity>* entities, int local_gang,
@@ -140,6 +148,12 @@ private:
     bool dragging_ = false;
     MapDrag drag_;
     int last_cw_ = 0, last_ch_ = 0;
+    // this[88..99]: the plate (map px), its lot, the 4 s, the press edge; dword_902C6C the last plate's lot.
+    std::string plate_;
+    int pl_x_ = 0, pl_y_ = 0, pl_w_ = 0, pl_h_ = 0, pl_fc_ = 0, pl_fr_ = 0;
+    int last_fc_ = -1, last_fr_ = -1;
+    double plate_left_ = 0.0;
+    bool plate_on_ = false, plate_hold_ = false, plate_edge_ = true;
     mutable present::Framebuffer scratch_;
 };
 

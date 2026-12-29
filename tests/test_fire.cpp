@@ -845,10 +845,13 @@ GOC_TEST(fire_weekly_ruins_conversion) {
     w.fire().cell_violence_event(fc, c->fine_col, c->fine_row, 1, 0, rng);
     EXPECT_EQ(static_cast<int>(c->works_state), 3);
 
+    const std::size_t levels0 = c->levels.size();
     w.debug_run_fire_week();
     EXPECT_EQ(static_cast<int>(c->type), 1);            // ruins Lot
     EXPECT_EQ(static_cast<int>(c->closed_weeks), 4);    // rubble cooldown
-    EXPECT_EQ(c->levels.size(), 1u);                    // ground stump look
+    // B60: 0x527A40 -> 0x61FF10 -> 0x7264F0 copies the whole stack and its burnt mask onto the Lot.
+    EXPECT_EQ(c->levels.size(), levels0);
+    EXPECT_EQ(static_cast<int>(c->tile_skip_mask), (1 << levels0) - 1);
     EXPECT_EQ(w.econ_state()
                   ->records[static_cast<std::size_t>(kind)]
                   .number_present,

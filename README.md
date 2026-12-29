@@ -32,7 +32,7 @@ and on the Mac.
 
 ### Windows
 
-Get `OpenGangsters-Setup-1.6.exe` from the [Releases](../../releases) page and run it.
+Get `OpenGangsters-Setup-1.7.exe` from the [Releases](../../releases) page and run it.
 
 The setup:
 
@@ -45,7 +45,7 @@ No Visual C++ redistributable or other runtime is needed.
 
 ### Linux (64-bit)
 
-Get `OpenGangsters-1.6-linux-x86_64.tar.gz` from the same page, unpack it anywhere and run `./OpenGangsters`. SDL3 comes
+Get `OpenGangsters-1.7-linux-x86_64.tar.gz` from the same page, unpack it anywhere and run `./OpenGangsters`. SDL3 comes
 in the archive. OpenSSL 3 is needed and part of every current distribution.
 
 The game folder comes from a Windows install, a Wine prefix, or the GOG.com installer unpacked with `innoextract`.
@@ -57,7 +57,7 @@ You can also start it with `--game-root <folder>`. Saves and settings go to `~/.
 
 ### macOS 11 or later (Apple silicon and Intel)
 
-Get `OpenGangsters-1.6-macos.zip` from the same page, unpack it and open `OpenGangsters.app`. The app is not signed with
+Get `OpenGangsters-1.7-macos.zip` from the same page, unpack it and open `OpenGangsters.app`. The app is not signed with
 an Apple Developer ID, so macOS blocks it the first time: close the warning, open *System Settings > Privacy & Security*,
 scroll down to the message about OpenGangsters and click *Open Anyway*.
 
@@ -121,7 +121,8 @@ network. Allow it, or nobody can join.
 **Join:**
 
 - In the same house, the game appears by itself on the Multiplayer page.
-- Over the internet, open *Internet Games* and pick a game, or enter the host's invite code.
+- Over the internet, open *Internet Games* and pick a game, or enter the host's invite code. Players meet on
+  [our Discord server](https://discord.gg/YncaKDpaSv).
 - By address, type the host's address. Over the internet, the host must first open UDP port 31998 on his router.
 
 If an internet game cannot be reached, a router is in the way. Mobile networks and some companies' and schools' networks
@@ -149,7 +150,7 @@ Matches*.
 *Check for Updates* on the main menu asks GitHub whether there is a newer version. Nothing is sent until you press it.
 
 Each press sends one request to `api.github.com`, asking for the latest OpenGangsters release. The request carries the
-game's version (`User-Agent: OpenGangsters/1.6`) and nothing else: no ID, no statistics, no cookies. Like any web
+game's version (`User-Agent: OpenGangsters/1.7`) and nothing else: no ID, no statistics, no cookies. Like any web
 request, it shows GitHub your IP address. If a newer version is out, a line on the main menu says so; click it to open
 the release page in your browser. The game never downloads or installs anything itself.
 
@@ -178,6 +179,9 @@ the Finder and type `~/Library/Application Support/OpenGangsters`.
 **A game won't start (LOAD FAILED).** The red banner names the data file that could not be read. `log.txt` in the
 saves folder (`%APPDATA%\OpenGangsters` on Windows, `~/.local/share/OpenGangsters` on Linux,
 `~/Library/Application Support/OpenGangsters` on macOS) has the details: the file names tried and why each failed. The previous run's log is kept as `log.old.txt`. Include it when you report a problem.
+
+**Something else is wrong, or I have a question.** Ask on [Discord](https://discord.gg/YncaKDpaSv) or open an
+[issue](../../issues). `log.txt` and a saved game from just before the problem help most.
 
 **F9 says there is no Manual.pdf.** The manual comes with the GOG.com release of the original game. Put `Manual.pdf` in
 the game folder (the one with the `Graphics` folder inside it).
@@ -227,9 +231,10 @@ The script:
 3. stages the files and writes `dist\OpenGangsters-Setup-<version>.exe`.
 
 The wizard's pictures are `installer/images/*.bmp`, made from `installer/sidepanel.jpg` and `installer/cornerimage.jpg`
-by `python installer/make_wizard_images.py` (needs Pillow). Re-run it after changing either picture. The setup and
-shortcut icon `installer/icon.ico` and the macOS icon `installer/icon.icns` are made from `installer/icon.jpg` by
-`python installer/make_icon.py`.
+by `python installer/make_wizard_images.py` (needs Pillow). Re-run it after changing either picture. The icon
+of the game and its shortcuts is `src/game/res/OpenGangsters.ico` (inside the program; `installer/icon.ico` is the same
+file), the setup's own is `installer/setup.ico`, and the macOS icon `installer/icon.icns` is made from
+`installer/icon.png` by `python installer/make_icon.py`.
 
 ## Source layout
 

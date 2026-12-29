@@ -345,10 +345,17 @@ GOC_TEST(ord7_teamsched17_donate_walks_in_through_phase_2_before_the_countdown) 
         if (variant == 1) o.flags |= goc::core::kOrderNoDistract;
         w->orders().clear(donor);
         w->orders().assign(donor, o);
-        bool saw2 = false, saw3 = false, three_before_two = false, wait_cleared = false;
+        bool saw2 = false, saw3 = false, three_before_two = false, wait_cleared = false, held = false;
         for (int t = 0; t < 3000 && w->orders().queue(donor)->has_current(); ++t) {
             w->debug_run_ticks(1);
             for (const Order* cur : {w->orders().queue(donor)->current()}) {
+                // 0x4DC130: the hold (kind 0x1E) is his current order and the donation waits behind it,
+                // its bit 8 cleared (B08: until Continue, not until the next hand-out).
+                if (cur && cur->kind == OrderKind::GuardPosition && !w->orders().queue(donor)->pending().empty()) {
+                    const Order& behind = w->orders().queue(donor)->pending().front();
+                    held = behind.kind == OrderKind::DeliverMoney;
+                    wait_cleared = wait_cleared || (behind.flags & goc::core::kOrderNoDistract) == 0;
+                }
                 if (!cur || cur->kind != OrderKind::DeliverMoney) continue;
                 if (cur->phase() == 2) saw2 = true;
                 if (cur->phase() == 3) {
@@ -365,7 +372,9 @@ GOC_TEST(ord7_teamsched17_donate_walks_in_through_phase_2_before_the_countdown) 
             EXPECT(saw2);
             EXPECT(saw3);
         } else {
-            EXPECT(wait_cleared || w->orders().queue(donor)->has_current() == false);
+            EXPECT(wait_cleared);
+            EXPECT(held);
+            EXPECT(!saw3);
         }
     }
 }

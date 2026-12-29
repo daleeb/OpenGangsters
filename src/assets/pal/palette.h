@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -17,7 +18,7 @@ struct Rgba {
 
 class Palette {
 public:
-    static std::optional<Palette> load_jasc(const std::string& path);
+    static std::optional<Palette> load_jasc(const std::filesystem::path& path);
     static std::optional<Palette> parse_jasc(const std::vector<std::uint8_t>& bytes);
     // Build from raw entries (e.g. a BMP's embedded palette; menu .spr banks
     // are re-palettized against the active page BMP).

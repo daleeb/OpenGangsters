@@ -1,5 +1,6 @@
 #include "data/names/names_dat.h"
 
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -52,7 +53,7 @@ std::optional<NamesDat> NamesDat::parse(const Bytes& d) {
     return out;
 }
 
-std::optional<NamesDat> NamesDat::load(const std::string& path) {
+std::optional<NamesDat> NamesDat::load(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     Bytes raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());

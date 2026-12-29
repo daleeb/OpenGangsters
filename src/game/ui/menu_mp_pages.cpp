@@ -14,6 +14,7 @@
 #include "game/settings.h"
 #include "game/ui/book_tables.h"
 #include "game/ui/hud_style.h"
+#include "game/ui/match_panel.h"
 #include "game/ui/menu_screen.h"
 #include "game/ui/page_space.h"
 #include "game/ui/scaled_blit.h"
@@ -414,7 +415,7 @@ void MenuScreen::layout_lobby() {
         wd.selected = state.focus_id == kIdEditMpChat;
     }
     if (host) mp_add(kIdPagePrimary, 64, 440, 128, 24, "Start Game",
-                     g.start_problem().empty() && (!mp_own_time_ || !open || mp_minutes_good()));
+                     g.start_problem().empty() && (!mp_own_time_ || l.saved_week != 0 || !open || mp_minutes_good()));
     else mp_add(kIdPagePrimary, 64, 440, 128, 24, g.ready() ? "Not Ready" : "Ready", open);
     mp_add(kIdPageCancel, 448, 440, 128, 24, "Leave Game", true);
 }
@@ -713,15 +714,19 @@ void MenuScreen::draw_mp(present::Framebuffer& fb) {
         text(476, kRuleY + kRulePitch * 5, line, room.state() == State::failing ? kGold : room.code().empty() ? kGrey : kWhite);
     }
     y = kTalkY;
-    for (std::string t : mp_talk_) {
-        while (!t.empty() && font.text_width(t, ts) > ps.W(500)) t.pop_back();
+    std::vector<std::string> talk;
+    for (const std::string& t : mp_talk_)
+        for (std::string& part : break_rows(font, t, ps.W(500), ts)) talk.push_back(std::move(part));
+    if (talk.size() > kTalkLines) talk.erase(talk.begin(), talk.end() - kTalkLines);
+    for (const std::string& t : talk) {
         text(76, y, t);
         y += kTalkPitch;
     }
     if (g.phase() == Phase::lobby) text(76, 418, "Say:", kGrey);
     panel(62, 322, 516, g.is_host() ? 42 : 18);
     if (g.is_host()) {
-        const std::string problem = mp_own_time_ && g.phase() == Phase::lobby && !mp_minutes_good()
+        // B35: a saved match has its own planning time, and no field for another.
+        const std::string problem = mp_own_time_ && l.saved_week == 0 && g.phase() == Phase::lobby && !mp_minutes_good()
                                         ? "The planning time can be 1 to " + std::to_string(kMostMinutes) + " minutes."
                                         : g.start_problem();
         centred(320, 325, g.phase() != Phase::lobby ? "" : problem.empty() ? "Everyone is ready." : problem);

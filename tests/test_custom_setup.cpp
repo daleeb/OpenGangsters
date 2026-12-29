@@ -737,6 +737,10 @@ GOC_TEST(cg16_page_texts_fit) {
         EXPECT(lines(p.help, 456) <= 2);
     }
     for (const auto& g : goc::game::ui::bug_groups()) fits(g.title, 540);
+    using Egg = MenuScreen::EggPage;   // B37
+    for (const Egg page : {Egg::Leaders, Egg::Historical, Egg::Hoods, Egg::Files, Egg::Secrets})
+        for (const bool lead : {false, true})
+            for (const bool asked : {false, true}) EXPECT(lines(MenuScreen::eggs_help(page, lead, asked), 456) <= 2);
 }
 
 GOC_TEST(cg16_bug_list_opens_from_both_places) {
@@ -869,4 +873,48 @@ GOC_TEST(review_a_held_slider_keeps_its_row) {
     in.zoom_mul = 0.8f;   // let go: the list moves again
     r.step(in);
     EXPECT(r.menu->state.scroll > 0);
+}
+
+// B110: "Normal" on a ready-made map is a value of its own. Back in a new city it is the ordinary one.
+GOC_TEST(b110_reset_this_page_takes_the_maps_attitude_back) {
+    CustomSetup s;
+    s.maps = {{"Scene1", "Little Italy"}};
+    s.shops = {"Bakery"};
+    const int rivals = static_cast<int>(RulePage::Rivals);
+    s.turn(s.rows(0)[0], 1);
+    EXPECT(!s.new_city());
+    for (const auto& r : s.rows(rivals))
+        if (r.kind == goc::game::ui::SetupRow::Kind::Rule && r.rule == Rule::Attitude) {
+            s.turn(r, 2);
+            break;
+        }
+    s.reset(0);
+    EXPECT(s.new_city());
+    int changes = 0;
+    for (int t = 0; t < CustomSetup::kTabs; ++t) changes += s.changes(t);
+    EXPECT(changes == 0 && !s.rules.changed());
+    EXPECT(s.preset_name() == CustomSetup{}.preset_name());
+}
+
+// B32: a business that no new city has (a typing error, another language's name) is named and left out of the game.
+GOC_TEST(b32_a_preset_with_an_unknown_business_says_so) {
+    namespace fs = std::filesystem;
+    const fs::path dir = goctest::temp_fixture_dir("b32_presets");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    CustomRules r;
+    r.set_amount("Bakery", 200);
+    r.set_amount("Bakrey", 300);
+    std::ofstream(dir / "Bread.txt", std::ios::binary) << r.text();
+    CustomSetup s;
+    s.shops = {"Bakery", "Laundry"};
+    s.folder = dir;
+    s.load_presets();
+    for (int i = 0; i < 40 && s.preset_name() != "Bread"; ++i) s.turn_preset(1);
+    EXPECT(s.preset_name() == "Bread");
+    EXPECT(s.preset_help().find("Bakrey") != std::string::npos);
+    EXPECT_EQ(s.rules.amounts().size(), std::size_t{1});
+    EXPECT(s.rules.changed());
+    fs::remove_all(dir, ec);
 }

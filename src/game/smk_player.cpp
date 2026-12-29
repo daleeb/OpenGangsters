@@ -1,6 +1,9 @@
 #include "game/smk_player.h"
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 
 extern "C" {
 #include "smacker.h"
@@ -21,9 +24,12 @@ void SmkPlayer::close() {
     decode_error_ = false;
 }
 
-bool SmkPlayer::open(const std::string& path) {
+bool SmkPlayer::open(const std::filesystem::path& path) {
     close();
-    smk s = smk_open_file(path.c_str(), SMK_MODE_MEMORY);
+    std::ifstream f(path, std::ios::binary);
+    const std::vector<unsigned char> file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (file.empty()) return false;
+    smk s = smk_open_memory(file.data(), static_cast<unsigned long>(file.size()));
     if (!s) return false;
 
     unsigned long w = 0, h = 0, frames = 0, cur = 0;

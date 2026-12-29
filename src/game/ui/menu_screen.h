@@ -127,6 +127,7 @@ enum : int {
     kIdNewCustomGame, kIdBugFixes, kIdEditCityNumber, kIdSetupPresetPrev, kIdSetupPresetNext,
     kIdEditPresetName, kIdPresetSave, kIdPresetDelete, kIdModNew, kIdModFolder,
     kIdOwnLeader, kIdExtra,
+    kIdDiscord,
     kIdSetupTab0, kIdSetupPrev0 = kIdSetupTab0 + 12, kIdSetupNext0 = kIdSetupPrev0 + 13,
     kIdSetupSlide0 = kIdSetupNext0 + 13, kIdSetupEnd = kIdSetupSlide0 + 13,
     kIdListBase = 200,     // + row index
@@ -319,6 +320,7 @@ struct MenuWidget {
     int scroll_part = 0;
     int s_page = 1;
     const assets::Sprite* picture = nullptr;   // The control is this picture, framed when `selected`
+    bool discord = false;    // the link to the Discord server (discord_link.h)
     int widget = -1;         // index of its ui::Widget (-1 = disabled)
 };
 
@@ -336,6 +338,8 @@ struct MenuHooks {
     std::function<void(const std::string& pick, std::shared_ptr<const core::CustomGame> custom)> start_custom;
     // Show a folder in the system's file manager; false = it did not open. Not set: the button is off.
     std::function<bool(const std::filesystem::path& folder)> open_folder;
+    // Shows a web page in the player's browser; false = none opened. Not set (scripted runs): the link does nothing.
+    std::function<bool(const std::string& url)> open_page;
     // Quit-confirm Yes: at black (the loop exits there).
     std::function<void()> quit;
     // The paper of page Extra.
@@ -345,8 +349,7 @@ struct MenuHooks {
     // HoF Clear Yes: rewrite the DefaultHST seeds + reload the records
     // (0x646FA0); false = refused (the invalid cue plays).
     std::function<bool()> hof_clear;
-    // The leader's DEFAULT_GENDER voice set (barks/screams/refusals).
-    std::function<void(bool female)> leader_female;
+
     // The retail ICS sprite-check MessageBoxA (MB_OK, no icon).
     std::function<void(const std::string& title, const std::string& text)>
         message_box;
@@ -372,6 +375,9 @@ assets::Rgba gang_swatch(int colour);
 
 class MenuScreen final : public Screen {
 public:
+    enum class EggPage : std::uint8_t { Leaders, Historical, Hoods, Files, Secrets };
+    // The help under the open Easter Eggs page; `may_lead`: the picked one can be the player's leader.
+    static const char* eggs_help(EggPage page, bool may_lead, bool reset_asked);
     ~MenuScreen() override;
     // `hof` / `hof_highlight` = the Hall of Fame records + the newest
     // personal row (read live; the session's scorer owns them);
@@ -595,12 +601,10 @@ private:
     bool activate_custom(const MenuWidget& w);   // false = not one of these pages' controls
     int setup_rows_top() const;              // the first row's place, lower where the tab has pages
     // The tab Easter Eggs (menu_egg_pages.cpp).
-    enum class EggPage : std::uint8_t { Leaders, Historical, Hoods, Files, Secrets };
     void read_eggs();                        // what was found, and no more than that in the settings
     void layout_eggs();
     void draw_eggs(present::Framebuffer& fb);
     void draw_egg_tip(present::Framebuffer& fb);      // over everything else on the page
-    std::string eggs_help() const;
     bool activate_eggs(const MenuWidget& w);          // false = not one of the tab's controls
     core::CharacterId egg_character(int tile) const;  // on the open page
     bool egg_known(core::CharacterId who) const;
@@ -613,7 +617,7 @@ private:
     assets::Sprite egg_paper_;
     std::map<int, assets::Sprite> character_pictures_;
     CustomSetup setup_;
-    std::string setup_memo_;                 // the page's own settings while it shows a match's
+    std::optional<CustomSetup> setup_own_;   // the page as it was, while it shows a match's settings
     int setup_tab_ = 0;
     int setup_touched_ = 0;                  // the row turned last: the help line's, with no row under the pointer
     float setup_mouse_x_ = -1.0f, setup_mouse_y_ = -1.0f;

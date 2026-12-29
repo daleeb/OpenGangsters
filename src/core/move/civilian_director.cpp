@@ -1007,10 +1007,13 @@ void CivilianDirector::update_one(Civ& c, EntityStore& entities, MovementSystem&
     Entity& e = all[c.entity_index];
     if (!e.on_map()) return;
 
-    // Explicit orders take precedence over the wander loop.
-    if (orders) {
-        const OrderQueue* q = orders->queue(c.entity_index);
-        if (q && q->has_current()) {
+    // Explicit orders take precedence over the wander loop. So do the run from a gunman (goal 5,
+    // 0x5DBF30) and a fist fight (goal 13, 0x4E0C90): both empty his goal stack (0x5631B0) without
+    // an order of their own, and when they end he starts a new errand as after an order.
+    const bool on_reaction = e.flee_from1 != 0 || movement.pinned(c.entity_index);
+    if (orders || on_reaction || c.yielded) {
+        const OrderQueue* q = orders ? orders->queue(c.entity_index) : nullptr;
+        if (on_reaction || (q && q->has_current())) {
             step_tick(e, c.entity_index);   // CIVACT: +0x44 (0x5D2740 L505), his order's goals run
             if (!c.yielded) {
                 // CIVACT: the flee 0x5DBF30 (and every order start) empties the goal stack
@@ -1116,6 +1119,13 @@ void CivilianDirector::update_one(Civ& c, EntityStore& entities, MovementSystem&
         return true;
     };
 
+    // A fight can start and end between two of his updates. It emptied the goal stack (0x5631B0), the
+    // act with the walk under it, so an act whose walk is gone goes too: its picture is not coming back.
+    if (c.act_stage != 0 && c.mode == Mode::Walking) {
+        const MovementSystem::WalkProbe p = movement.walk_probe(c.entity_index);
+        if (p.has_agent && !p.directed && !p.done) act_clear(c, movement);
+    }
+
     // CIVACT: +0x44 steps once per update that finds a goal on his stack (0x5D2740 L505;
     // the empty-stack phase-1 arms return before it): the act or its detour, the
     // errand's walk goals, or the Stop goal.
@@ -1190,7 +1200,21 @@ void CivilianDirector::update_one(Civ& c, EntityStore& entities, MovementSystem&
 
     // Walking: the walk's goals ended. 0x5D2740 phase 1, taken whether or
     // not the walker reached the door.
-    if (!movement.goto_done(c.entity_index)) return;
+    if (!movement.goto_done(c.entity_index)) {
+        // No walk in flight and none finished: it was taken from him (a run or a fight saved by an
+        // older version). Empty stack: a new errand from where he stands.
+        const MovementSystem::WalkProbe p = movement.walk_probe(c.entity_index);
+        if (!p.has_agent || p.directed || p.done) return;
+        c.building_col = e.fine_col;
+        c.building_row = e.fine_row;
+        c.mode = Mode::Inside;
+        c.code = 0;
+        c.stop12 = false;
+        c.rest_ticks = -1;
+        c.onlook_rest = -1;
+        if (!start_errand()) c.rest_ticks = 64;
+        return;
+    }
     if (c.onlook_rest >= 0) {
         // B: the join's Stop is under the walk (0x5DD910): it is the top goal
         // now (case 1), not the empty-stack arms below. The walk's last pop ran vt+0x80 (the

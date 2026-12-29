@@ -103,6 +103,9 @@ private:
     int preset_count() const;
     const SetupPreset& preset_at(int i) const;
     core::CustomRules preset_rules(int i, const core::CustomRules& now) const;
+    // Takes the amounts of businesses out that a new city here cannot have: a preset's typing error, or its names
+    // are another language's. Their names.
+    std::vector<std::string> drop_unknown(core::CustomRules& r) const;
     int preset_of(const core::CustomRules& r) const;
     bool mod_brings(const char* file) const;                   // the chosen mod has a table of its own
 };

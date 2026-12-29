@@ -44,7 +44,5 @@ void payroll_card_layout(const BookContext& bx, const PageSpace& ps, WidgetList&
 // The card (0x4747C0 0x475570). `portrait` = the book's face cache.
 void payroll_card_draw(const BookContext& bx, const BookPaint& p,
                        const std::function<const assets::Sprite*(std::size_t)>& portrait);
-// The button's caption row when the pointer is over it, else -1.
-int payroll_card_caption(const BookContext& bx, const PageSpace& ps, float mx, float my);
 
 }  // namespace goc::game::ui::book

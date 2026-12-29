@@ -1,7 +1,9 @@
 #include "game/mp/online_room.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <utility>
 
 namespace goc::game::mp {
@@ -125,7 +127,10 @@ void OnlineRoom::want_code(bool on) {
 void OnlineRoom::close() {
     if (host_ && web_) {
         if (asking_ == Ask::open) orphan_ = ask_id_;
-        else if (!token_.empty()) tell("close", secret_json());
+        else if (!token_.empty()) {
+            closing_ = next_id_;
+            tell("close", secret_json());
+        }
     }
     if (guest_ && web_ && !ticket_.empty()) tell("guest", ",\"ticket\":" + json_quote(ticket_) + ",\"done\":true");
     host_ = guest_ = back_ = expect_ = false;
@@ -135,6 +140,35 @@ void OnlineRoom::close() {
     for (std::string* s : {&room_, &token_, &code_, &ticket_, &enter_room_, &enter_code_, &problem_}) s->clear();
     call_ = 0;
     forget();
+}
+
+// The answer to an "open" whose game is gone, which is closed at once, or to a "close".
+bool OnlineRoom::on_goodbye(const net::WebEvent& e) {
+    if (closing_ != 0 && e.id == closing_) {
+        closing_ = 0;
+        return true;
+    }
+    if (orphan_ == 0 || e.id != orphan_) return false;
+    orphan_ = 0;
+    Json a;
+    if (net::parse_json(e.text, a) && !a["token"].text.empty()) {
+        closing_ = next_id_;
+        tell("close", ",\"room\":" + json_quote(a["room"].text) + ",\"token\":" + json_quote(a["token"].text));
+    }
+    return true;
+}
+
+// B46: a request runs on a thread of its own, which ends with the program.
+void OnlineRoom::finish(int most_ms) {
+    using Clock = std::chrono::steady_clock;
+    const auto until = Clock::now() + std::chrono::milliseconds(most_ms);
+    while (web_ && (orphan_ != 0 || closing_ != 0) && Clock::now() < until) {
+        std::vector<net::WebEvent> events;
+        web_->poll(events);
+        for (const net::WebEvent& e : events)
+            if (e.kind == net::WebEvent::Kind::reply) (void)on_goodbye(e);
+        if (orphan_ != 0 || closing_ != 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 
 // ---- the guest --------------------------------------------------------------------------------------
@@ -155,7 +189,8 @@ void OnlineRoom::enter(const std::string& room, const std::string& code) {
 
 void OnlineRoom::failed(const char* why) {
     if (fails_++ == 0) std::printf("[online] the lobby: %s\n", why);
-    next_ = now_ + std::min(kRetryMostMs, kRetryMs << std::min(fails_ - 1, 4));
+    // B45: while a player is missing he calls every few seconds, and only for some minutes.
+    next_ = now_ + std::min(expect_ ? kRetryMs : kRetryMostMs, kRetryMs << std::min(fails_ - 1, 4));
 }
 
 void OnlineRoom::on_signals(const Json& list, net::Transport* t) {
@@ -258,13 +293,7 @@ void OnlineRoom::update(std::uint64_t now_ms, net::Transport* transport, bool ca
     web_->poll(events);
     for (const net::WebEvent& e : events) {
         if (e.kind != net::WebEvent::Kind::reply) continue;
-        if (orphan_ != 0 && e.id == orphan_) {
-            orphan_ = 0;
-            Json a;
-            if (net::parse_json(e.text, a) && !a["token"].text.empty())
-                tell("close", ",\"room\":" + json_quote(a["room"].text) + ",\"token\":" + json_quote(a["token"].text));
-            continue;
-        }
+        if (on_goodbye(e)) continue;
         if (ask_id_ == 0 || e.id != ask_id_) continue;
         const Ask what = std::exchange(asking_, Ask::none);
         ask_id_ = 0;

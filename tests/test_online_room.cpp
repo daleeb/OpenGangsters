@@ -153,6 +153,35 @@ GOC_TEST(mp15_10_a_hosted_game_at_the_lobby) {
     EXPECT(r.server.asked.empty());
 }
 
+// B46: a host who closes the program says so before it ends, also when the answer to his "open" is still on its way.
+GOC_TEST(b46_the_lobby_hears_that_the_program_ends) {
+    {
+        Rig r;
+        r.room.host("g", "1.5.0", facts());
+        r.run(3000);
+        r.room.close();
+        r.room.finish(1000);
+        EXPECT_EQ(r.server.heard("close").size(), 1u);
+    }
+    {
+        Rig r;
+        r.room.host("g", "1.5.0", facts());
+        for (int i = 0; i < 100 && r.server.heard("open").empty(); ++i) r.run(20);
+        r.room.close();
+        r.room.finish(1000);
+        const auto closed = r.server.heard("close");
+        EXPECT(closed.size() == 1 && closed[0]["token"].text == kSecret);
+    }
+    Rig r;   // a lobby that does not answer holds the program up for no longer than asked
+    r.room.host("g", "1.5.0", facts());
+    r.run(3000);
+    r.server.silent = true;
+    r.room.close();
+    const auto t0 = std::chrono::steady_clock::now();
+    r.room.finish(50);
+    EXPECT(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+}
+
 GOC_TEST(mp15_10_changes_while_the_room_opens_reach_the_lobby) {
     Rig r;
     RoomFacts f = facts();

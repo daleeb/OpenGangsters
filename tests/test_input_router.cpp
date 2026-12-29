@@ -1,5 +1,6 @@
 // pins: the InputRouter's one binding table, the explicit
 // modal stack (the old Esc ladder's order) and the PickMode variant.
+#include <string>
 #include <variant>
 #include <vector>
 
@@ -274,4 +275,19 @@ GOC_TEST(input_router_wasd_pans_on_the_street_only) {
     const ActionFrame af = ActionFrame::route(book);
     EXPECT(af.fired(Action::BookArmoury, kCtxBookPage));
     EXPECT_EQ(book.pan_y, 0.0f);
+}
+
+// B117: a key known by its place on the keyboard (InputFrame::place_keys) does what the typed letter does, so the
+// numbers of a French keyboard and the letters of a Russian one work.
+GOC_TEST(b117_a_key_works_by_its_place) {
+    for (const char c : std::string("12345678bchpvw[],.")) {
+        InputFrame typed, placed;
+        typed.text = std::string(1, c);
+        placed.place_keys = std::string(1, c);
+        const ActionFrame a = ActionFrame::route(typed), b = ActionFrame::route(placed);
+        EXPECT(!a.events().empty());
+        EXPECT_EQ(a.events().size(), b.events().size());
+        for (std::size_t i = 0; i < a.events().size() && i < b.events().size(); ++i)
+            EXPECT(a.events()[i].action == b.events()[i].action && a.events()[i].ctx == b.events()[i].ctx);
+    }
 }

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,7 +33,7 @@ public:
     // nullopt when the walk overruns).
     static std::optional<NamesDat> parse(const Bytes& decompressed);
     // Load + decompress Data\Names\Names.dat.
-    static std::optional<NamesDat> load(const std::string& path);
+    static std::optional<NamesDat> load(const std::filesystem::path& path);
     // The compressed file's bytes (read through the 0x701470 route).
     static std::optional<NamesDat> from_file_bytes(const Bytes& raw);
 

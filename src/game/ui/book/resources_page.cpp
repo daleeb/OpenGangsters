@@ -432,7 +432,7 @@ const std::optional<assets::SpriteBank>& ResourcesPage::money_clip() const {
         if (a.pal)
             if (const auto path =
                     bx_.app.vfs.resolve("Graphics/Interface/640/MoneyClip.spr"))
-                money_clip_ = assets::SpriteBank::load(path->string(), *a.pal);
+                money_clip_ = assets::SpriteBank::load(*path, *a.pal);
     }
     return money_clip_;
 }

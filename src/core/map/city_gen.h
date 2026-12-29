@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -179,12 +180,18 @@ struct CityGenParams {
     bool generator_pre_v301 = false;   // separate design and appearance streams
     bool generator_pre_v299 = false;   // isolated crew draws before the H replay boundary
     bool generator_pre_v294 = false;   // pre-R4 runner after the rosters on
+    // Custom games of 1.6: four priests in any city, a headquarters on any building where the search finds
+    // no block, and a mod's street names drawn as if it had as many as the original.
+    bool generator_pre_v308 = false;
+    bool mod_street_ver = false, mod_street_hor = false;   // these names are a mod's
     SpyPatrol::PickObserver debug_before_spy_pick{};
     // A custom game's settings, or null. The generator takes the river, the railway, the business
     // districts, how many of each business and every gang's start from them (in place of starting_cash
     // and starting_crew). `constants` and the other tables come already changed (rule_tables.h).
     const CustomRules* rules = nullptr;
-    std::uint8_t player_gangs = 1;   // with `rules`: a bit for each gang that gets a player's start
+    // A bit for each gang a person plays: he gets a player's start (with `rules`), and the city's people and
+    // the computer gangs begin toward him as toward a player (B70: 0x46B7C0 clears +0x5FC of every such slot).
+    std::uint8_t player_gangs = 1;
 };
 
 // Lane GAPMISC r2: one generated class-35 newspaper org's init draws. Step 18 of 0x654C50
@@ -220,6 +227,7 @@ struct GeneratedBoot {
     std::array<Entity, 10> hoods{};
     std::vector<Entity> reserve;
     std::vector<std::string> vertical_pool, horizontal_pool;
+    std::uint32_t vertical_lines = 509, horizontal_lines = 448;   // the draw's range: the original's files
     std::vector<Entity> spies;
     SpyPatrol patrol;
     std::uint32_t warmup_rng_state = 0;
@@ -299,7 +307,7 @@ struct CityGenResult {
 
 // Load the Data\Street.ver / Street.hor name pools (plain text, one name per
 // line). Returns false when a file is missing/unreadable.
-bool load_street_pools(const std::string& data_dir,
+bool load_street_pools(const std::filesystem::path& data_dir,
                        std::vector<std::string>& ver_pool,
                        std::vector<std::string>& hor_pool);
 

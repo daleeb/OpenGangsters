@@ -8,6 +8,7 @@
 #include "core/sim/save_state.h"
 #include "core/sim/world.h"
 #include "game/command_log.h"
+#include "util/path_text.h"
 
 namespace goc::game::mp {
 
@@ -410,7 +411,9 @@ void MpGame::gone(net::PeerId peer, net::EndReason why) {
     const int seat = it->second.seat;
     guests_.erase(it);
     if (seat < 0) return;
-    if (phase_ == Phase::playing && match_ && match_->stopped().empty() && !scene_.empty() && !over_ &&
+    // B42: the others don't stand still for one who was only watching.
+    const bool watched = world_ && world_->seat_out(seat);
+    if (phase_ == Phase::playing && match_ && match_->stopped().empty() && !scene_.empty() && !over_ && !watched &&
         (why == net::EndReason::lost || why == net::EndReason::failed)) {
         notice_ = lobby_.seats[static_cast<std::size_t>(seat)].name + " has lost the connection.";
         match_->seat_away(seat);
@@ -526,10 +529,10 @@ bool MpGame::kick(int seat) {
 
 std::string MpGame::start_problem() const {
     if (!host_ || phase_ != Phase::lobby) return "Only the host can start the match.";
-    // A saved match in which everybody else has given up goes on as it did: against the computer.
-    const bool alone = saved_ && std::none_of(lobby_.seats.begin(), lobby_.seats.end(), [](const LobbySeat& s) {
-        return s.kind == SeatKind::away;
-    });
+    // A saved match in which everybody else has given up or is beaten goes on as it did: against the computer.
+    bool alone = saved_.has_value();
+    for (std::size_t g = 0; alone && g < lobby_.seats.size(); ++g)
+        alone = lobby_.seats[g].kind != SeatKind::away || ((saved_->out >> g) & 1);
     if (humans() < 2 && !alone) return "Waiting for another player to join.";
     // The host is ready when he starts.
     for (const LobbySeat& s : lobby_.seats)
@@ -774,6 +777,8 @@ void MpGame::save_match() {
         s.seat = lobby_.your_seat;
         s.key = my_key_;
         s.playing = match_->week_status().playing;
+        for (std::size_t g = 0; g < kMaxSeats; ++g)
+            if (world_->seat_out(static_cast<int>(g))) s.out = static_cast<std::uint8_t>(s.out | (1u << g));
         s.at = std::move(c.at);
         s.city = std::move(c.bytes);
         if (write_match_save(save_dir_, s, why)) return;
@@ -790,7 +795,7 @@ bool MpGame::copy_city(CityCopy& out) {
     char name[48];
     std::snprintf(name, sizeof name, "city-%016llx-%d.tmp", static_cast<unsigned long long>(building_.match_id), seat());
     const auto file = dir / name;
-    const bool ok = core::save_world_state(*world_, scene_, file.string()) && read_file(file, out.bytes);
+    const bool ok = core::save_world_state(*world_, scene_, util::path_text(file)) && read_file(file, out.bytes);
     std::filesystem::remove(file, ec);
     out.at = match_->checkpoint();
     out.at.scene = scene_;
@@ -1020,7 +1025,7 @@ void MpGame::keep_differing_city() {
     char name[64];
     std::snprintf(name, sizeof name, "differed-%016llx-week%u.sav", static_cast<unsigned long long>(building_.match_id),
                   world_->week());
-    (void)core::save_world_state(*world_, scene_, (save_dir_ / name).string());
+    (void)core::save_world_state(*world_, scene_, util::path_text(save_dir_ / name));
     std::printf("[mp] this PC's city differed from the host's; kept as %s\n", name);
 }
 

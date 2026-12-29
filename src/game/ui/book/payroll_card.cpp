@@ -149,9 +149,4 @@ void payroll_card_draw(const BookContext& bx, const BookPaint& p,
     p.put_hotB(btn_bank(a, ps.hi), btn_fr(ps.hi, has_attorney(w) ? 0 : 2), kBPayBtn);
 }
 
-int payroll_card_caption(const BookContext& bx, const PageSpace& ps, float mx, float my) {
-    if (bx.st.pay_card == SIZE_MAX || !has_attorney(bx.app.world)) return -1;
-    return btn_hit(bx.app.assets, ps).over(mx, my) ? kPayCardDismissCap : -1;
-}
-
 }  // namespace goc::game::ui::book

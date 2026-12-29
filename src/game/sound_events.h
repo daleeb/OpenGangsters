@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -69,8 +70,7 @@ std::string assault_rel_path(bool female, bool killed);
 // rip ships the police lines male-only: Female\ lacks Freeze/Raid2; the stock
 // gang walks are male), civilians split ~50/50 on a stable identity hash
 // (id ^ appearance GROUP - packs 4 variants per
-// group). The human leader is overridden via DEFAULT_GENDER through
-// SoundEventService::set_human_leader_female.
+// group). A leader speaks by his own record like anybody else (B134).
 bool person_female(const core::Entity& e);
 
 // ---- order kind -> bark picks (the 0x401F32 call-site table) ----------------
@@ -196,7 +196,7 @@ struct LogCurve {
     std::vector<std::int16_t> v;   // 5000 centibel entries, -10000..0
     bool valid() const { return v.size() == 5000; }
 };
-std::optional<LogCurve> load_log_curve(const std::string& path);
+std::optional<LogCurve> load_log_curve(const std::filesystem::path& path);
 std::optional<LogCurve> parse_log_curve(const std::vector<std::uint8_t>& bytes);
 // The shipped file's exact shape: clamp(trunc(3600*log10(i/5000)), -10000, 0).
 LogCurve synth_log_curve();
@@ -231,7 +231,7 @@ inline constexpr int kSpeechMaxDist = 535;
 // Convenience wrapper binding the curve to the pan/volume conversions.
 class PanCurve {
 public:
-    static PanCurve from_file_or_synthetic(const std::string& path);
+    static PanCurve from_file_or_synthetic(const std::filesystem::path& path);
     static PanCurve synthetic();
 
     std::int16_t at(int i) const;         // clamped index 0..4999
@@ -336,9 +336,6 @@ public:
         dat_ = dat;
         board_.set_dat(dat);
     }
-    // R6/ DEFAULT_GENDER identity bit for the human gang's designated
-    // boss - overrides person_female() for that one entity.
-    void set_human_leader_female(bool f) { leader_female_ = f; }
 
     // Observe the world, advance the speech queue, refresh loop wants, and
     // return the one-shots to play this frame. `world` is only read; the
@@ -398,6 +395,9 @@ public:
         cell_sites_.clear();
         cell_grid_ = nullptr;
         cell_block_c_ = cell_block_r_ = -1000000;
+        slots_ = SpeechSlots{};   // B133: nothing said in the old city is heard in the new one
+        stream_busy_ = false;
+        stream_left_ = 0.0;
     }
     // Pending speech slots (SoundMgr +0x2810 / +0x2814 / +0x2818 named).
     std::size_t queued_speech() const {
@@ -497,11 +497,7 @@ private:
     // Sound.dat byte +14, which 0x6AB330 turns into the voice's loop flag
     // (ev+10 |= 8). Without the file the old loops stand.
     bool clip_loops(int def) const;
-    // person_female() + the human-leader DEFAULT_GENDER override (by index).
-    bool female_of(const core::Entity& e, std::size_t idx) const {
-        if (leader_female_ && human_boss_index1_ == idx + 1) return true;
-        return person_female(e);
-    }
+    static bool female_of(const core::Entity& e, std::size_t) { return person_female(e); }
     std::uint32_t rnd() { return rng_.next_u32(); }
 
     PanCurve curve_ = PanCurve::synthetic();
@@ -536,8 +532,7 @@ private:
     bool primed_ = false;
     bool planning_ = false;      // the last update was one under SoundListener::planning
     bool speech_ok_ = true;
-    bool leader_female_ = false;            // DEFAULT_GENDER
-    std::uint32_t human_boss_index1_ = 0;   // refreshed per update
+
     core::Msvc1998Rng rng_{0x51D5EEDu};
     core::Msvc1998Rng second_rng_{0x2B7E151u};
     core::Msvc1998Rng cell_rng_{0x6A9BD0u};   // the type-0 cell pick's rand() & 7 (presentation)

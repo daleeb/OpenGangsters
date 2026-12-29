@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -115,7 +116,7 @@ public:
     static std::optional<GameConstants> parse(const std::string& text);
     // Load Data\Constants.txt through read_data_file (0x72AED0 @0x72AEF3; plain
     // .txt first, the .xtx decoded as the fallback - 0x701470, no content sniff).
-    static std::optional<GameConstants> load_from_dir(const std::string& data_dir,
+    static std::optional<GameConstants> load_from_dir(const std::filesystem::path& data_dir,
                                                       DataLoadError* err = nullptr);
 
     std::size_t size() const { return values_.size(); }

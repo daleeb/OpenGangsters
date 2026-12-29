@@ -5,6 +5,7 @@
 // pinned by the golden harness (the menu_* dumps + the planning leg's menu
 // shots) and the lane's local A/B (43 interactive menu shots).
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -46,7 +47,8 @@ using goctest::menu::Rig;
 // The main page's ONE layout: the 192x24 buttons at the builder rects
 // (0x635480: X=224, 40px pitch from y=87) on the 800 rung, and the widget
 // list holds exactly the ENABLED items in item order (Multiplayer is a
-// dropped-arch row: drawn, never routed). Nine, New Custom Game second.
+// dropped-arch row: drawn, never routed). Nine, New Custom Game second;
+// then the link to the Discord server (ours, kIdDiscord).
 GOC_TEST(menu_screen_main_layout_and_widget_list) {
     Rig r("layout");
     r.step({});
@@ -54,7 +56,8 @@ GOC_TEST(menu_screen_main_layout_and_widget_list) {
     // + the inert MMX badge decor (0x635480 @0x6354C2, frame 10), only on a CPU
     // with MMX (CPUID bit 23, 0x7688E0): an Apple silicon Mac has none.
     EXPECT_EQ(r.menu->items().size(),
-              std::size_t{9} + (goc::game::ui::host_has_mmx() ? 1u : 0u));
+              std::size_t{10} + (goc::game::ui::host_has_mmx() ? 1u : 0u));
+    EXPECT(r.menu->items().back().id == kIdDiscord);
     const MenuWidget* ng = r.item(kIdNewGame);
     EXPECT(ng != nullptr);
     if (ng) {
@@ -583,4 +586,65 @@ GOC_TEST(menu_name_edit_allow_tables_0x642230) {
         EXPECT(!MenuScreen::name_char_allowed(kIdEditLast, c));
     }
     EXPECT_EQ(MenuScreen::kNameMax, std::size_t{13});
+}
+
+// The Discord link of the title page (the user's wish, 2026-12-29): between Quit and the last line at every window
+// size, on that page only; a click opens the invite, and without a browser the menu shows the address.
+GOC_TEST(discord_link_on_the_title_page) {
+    goctest::menu::PaintRig r("discord");
+    if (!r.ok) { std::printf("  (skipped: no install)\n"); return; }
+    std::vector<std::string> opened;
+    bool browser = true;
+    r.menu->hooks.open_page = [&](const std::string& url) {
+        opened.push_back(url);
+        return browser;
+    };
+    constexpr goc::assets::Rgba kBadge{88, 101, 242, 255}, kMark{255, 255, 255, 255};
+    for (const auto& [w, h] : {std::pair{640, 480}, {800, 600}, {1280, 720}, {1920, 1080}, {3840, 2160}}) {
+        r.fb.w = w;
+        r.fb.h = h;
+        r.fb.px.assign(static_cast<std::size_t>(w) * h, goc::assets::Rgba{0, 0, 0, 255});
+        r.menu->state.page = MenuPage::Main;
+        r.step({});
+        const auto ps = goc::game::ui::canvas_space(w, h);
+        const auto* link = r.item(kIdDiscord);
+        const auto* quit = r.item(kIdQuit);
+        EXPECT(link && link->enabled && quit);
+        if (!link || !quit) return;
+        const auto b = link->rect;
+        EXPECT(b.y >= quit->rect.y + quit->rect.h + ps.W(2) && b.y + b.h <= ps.Y(468) - ps.W(2));
+        EXPECT(b.x > ps.X(100) && b.x + b.w < ps.X(540));
+        EXPECT(std::abs(2 * b.x + b.w - 2 * ps.X(320)) <= 2);
+        r.paint(MenuPage::Main);
+        const int badge = r.count(kBadge, b.x, b.y, b.w, b.h), mark = r.count(kMark, b.x, b.y, ps.W(26), b.h);
+        const int box = ps.W(26) * b.h;
+        std::printf("  %dx%d: %d,%d %dx%d, badge %d%%, mark %d%%\n", w, h, b.x, b.y, b.w, b.h, 100 * badge / box, 100 * mark / box);
+        EXPECT(badge > box * 4 / 10 && mark > box * 15 / 100);
+        // The last line stands whole on the page, clear of the link.
+        constexpr goc::assets::Rgba kLine{215, 215, 215, 255};
+        const int page_end = ps.Y(480), left = ps.X(200), wide = ps.X(440) - ps.X(200);
+        EXPECT_EQ(r.count(kLine, left, page_end - 1, wide, 1), 0);
+        EXPECT(r.count(kLine, left, b.y + b.h, wide, page_end - b.y - b.h) > 200);
+        EXPECT_EQ(r.count(kLine, left, b.y + b.h, wide, 1), 0);
+        const std::size_t before = opened.size();
+        r.click_win(static_cast<float>(b.x + b.w / 2), static_cast<float>(b.y + b.h / 2));
+        EXPECT_EQ(opened.size(), before + 1);
+        EXPECT(r.menu->state.page == MenuPage::Main && !r.transitions.active() && r.quits == 0);
+    }
+    for (const auto& url : opened) EXPECT(url == "https://discord.gg/YncaKDpaSv");
+    EXPECT(r.menu->state.status.empty());
+    browser = false;
+    const auto b = r.item(kIdDiscord)->rect;
+    r.click_win(static_cast<float>(b.x + 3), static_cast<float>(b.y + 3));
+    EXPECT(r.menu->state.status.find("https://discord.gg/YncaKDpaSv") != std::string::npos && r.menu->state.status_t > 5.0);
+    // A script's run has no browser to open: the click is only noted.
+    r.menu->state.status.clear();
+    r.menu->hooks.open_page = nullptr;
+    r.click_win(static_cast<float>(b.x + 3), static_cast<float>(b.y + 3));
+    EXPECT(r.menu->state.status.empty());
+    for (const MenuPage page : {MenuPage::NewGame, MenuPage::HallOfFame, MenuPage::GameOptions, MenuPage::Multiplayer}) {
+        r.menu->state.page = page;
+        r.step({});
+        EXPECT(r.item(kIdDiscord) == nullptr);
+    }
 }

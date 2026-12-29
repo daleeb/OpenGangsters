@@ -25,6 +25,7 @@
 #include "core/sim/sim_log.h"
 #include "core/sim/world.h"
 #include "core/rules/characters.h"
+#include "util/path_text.h"
 
 namespace goc::core {
 namespace {
@@ -1405,7 +1406,21 @@ constexpr char kMagic[4] = {'G', 'O', 'C', 'S'};
 //       Pre-v306: every goal begun, the rest closed, as before.
 //   v307 (recode): a custom game's block ends with {u8 its leader, 3 x u8 its crew} (CharacterId, 0 none);
 //       bit 64 of the v193 layout byte says that the money cheat was used. Pre-v307: none, not.
-constexpr std::uint32_t kVersion = 307;
+//   v308 (1.7): {u32 n, n x {u32 cell index, u16 liquor, u16 stolen, u16 counterfeit}} over the warehouses
+//       (type 6) that hold something (0x52C360 +100 / +102 / +104 / +108: the original saves them for every
+//       cell), then {u32 m, m x u32 prisoner record}, the prisoners already tested this week, in a match only
+//       (the original does not save that mark), then per result of Last Week's Orders in log order the order
+//       copy's own terms {u32 flags, i32 money, u8 crew (0 unknown), u8 set-up mode, u8 type, u8 recruit class,
+//       u8 target place, u8 target org, u16 front col, u16 front row} (0x437DC0: the node holds the
+//       whole order, which Retry issues again), then {u32 n, n x {u32 entity index, u32 cell}}, the people whose
+//       placement stamp (v161) is still to be renewed and the cell it was given for: the save no longer renews
+//       them, which changed the city it was made of, then {u32 n, n x {u32 cell, u32 id, u32 face, u8 ethnic group,
+//       u8 first name, u8 surname, u8 gender}}, who keeps each shop (Cell::occ_who), then {u32 n, n x u16}, the
+//       serials (v213) of the orders in the settle's book (v95). Pre-v308: the warehouses and
+//       the keepers as the base city has them, those serials 0, no
+//       marks, the terms unknown, every stamp renewed, and the block claims counted again from what is held
+//       (a set-up on several lots, a warehouse or a soup kitchen left some behind for good).
+constexpr std::uint32_t kVersion = 308;
 
 // v305: a custom game's block, with room to spare for what the menu can make of it.
 constexpr std::uint32_t kMaxRulesText = 32 * 1024, kMaxModFile = 1024 * 1024;
@@ -1747,7 +1762,7 @@ struct BufReader {
     bool ok = true;
     GangSlots slots;
     bool open(const std::string& path) {
-        std::ifstream f(path, std::ios::binary);
+        std::ifstream f(util::text_path(path), std::ios::binary);
         if (!f) return false;
         buf.assign(std::istreambuf_iterator<char>(f),
                    std::istreambuf_iterator<char>());
@@ -4749,11 +4764,11 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
             o.put<std::uint8_t>(static_cast<std::uint8_t>(g->cells()[i].gang_tiers));
             if (slots.n > kGangs) o.put<std::uint8_t>(static_cast<std::uint8_t>(g->cells()[i].gang_tiers >> 8));
         }
-        w.entities_.sync_chains();
         o.put<std::uint32_t>(w.entities_.chain_counter());
-        const auto& st = w.entities_.chain_stamps();
-        o.put<std::uint32_t>(static_cast<std::uint32_t>(st.size()));
-        for (const std::uint32_t v : st) o.put<std::uint32_t>(v);
+        // All of them, 0 for a man no sync has seen yet: a new city and its restored copy read alike.
+        const std::size_t n = w.entities_.size();
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(n));
+        for (std::size_t i = 0; i < n; ++i) o.put<std::uint32_t>(w.entities_.chain_stamp(i));
     }
     mk("v161");
     // ---- v163 tail (L41): Civ::code, one byte per civ in civs order.
@@ -5686,13 +5701,17 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
     mk("v273");
     // ---- v274 tail (lane squads r16): the slots' goal-12 flavours (Slot::stop12_hold / stop12_crew).
     {
+        // The same test as the v257 tail: a Stop of an order that was replaced is no Stop any more.
+        const auto flavoured = [](const auto& sl) {
+            return sl.stop12 && sl.stop12_gen == sl.q.generation() && (sl.stop12_hold || sl.stop12_crew);
+        };
         std::uint32_t n = 0;
         for (const auto& sl : w.orders_.slots_)
-            if (sl.stop12 && (sl.stop12_hold || sl.stop12_crew)) ++n;
+            if (flavoured(sl)) ++n;
         o.put<std::uint32_t>(n);
         for (std::size_t k = 0; k < w.orders_.slots_.size(); ++k) {
             const auto& sl = w.orders_.slots_[k];
-            if (!(sl.stop12 && (sl.stop12_hold || sl.stop12_crew))) continue;
+            if (!flavoured(sl)) continue;
             o.put<std::uint32_t>(static_cast<std::uint32_t>(k));
             o.put<std::uint8_t>(static_cast<std::uint8_t>((sl.stop12_hold ? 1u : 0u) |
                                                           (sl.stop12_crew ? 2u : 0u)));
@@ -6189,6 +6208,59 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
         }
     }
     mk("v306");
+    // ---- v308 tail: the warehouses' goods, and the prisoners a match has tested this week.
+    {
+        std::vector<std::pair<std::uint32_t, const Cell*>> stores;
+        if (w.grid_) {
+            const auto& cells = w.grid_->cells();
+            for (std::size_t i = 0; i < cells.size(); ++i)
+                if (cells[i].type == 6 && (cells[i].biz_stock_liquor | cells[i].biz_stock_stolen | cells[i].biz_stock_cfeit) != 0)
+                    stores.emplace_back(static_cast<std::uint32_t>(i), &cells[i]);
+        }
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(stores.size()));
+        for (const auto& [idx, c] : stores) {
+            o.put<std::uint32_t>(idx);
+            o.put<std::uint16_t>(c->biz_stock_liquor);
+            o.put<std::uint16_t>(c->biz_stock_stolen);
+            o.put<std::uint16_t>(c->biz_stock_cfeit);
+        }
+        std::vector<std::uint32_t> tested;
+        if (w.multiplayer())
+            for (std::size_t k = 0; k < w.orders_.abductions_.size(); ++k)
+                if (w.orders_.abductions_[k].checked_this_week) tested.push_back(static_cast<std::uint32_t>(k));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(tested.size()));
+        for (const std::uint32_t k : tested) o.put<std::uint32_t>(k);
+        for (const OrderResult& r : w.orders_.result_log_) {
+            const OrderTerms& t = r.terms;
+            o.put<std::uint32_t>(t.flags);
+            o.put<std::int32_t>(t.money);
+            for (const std::uint8_t b : {t.crew, t.setup_mode, t.bkind, t.recruit_class, t.target_place, t.target_org})
+                o.put<std::uint8_t>(b);
+            o.put<std::uint16_t>(t.front_col);
+            o.put<std::uint16_t>(t.front_row);
+        }
+        const auto unsynced = w.entities_.chain_unsynced();
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(unsynced.size()));
+        for (const auto& [idx, had] : unsynced) {
+            o.put<std::uint32_t>(idx);
+            o.put<std::uint32_t>(had);
+        }
+        std::vector<std::uint32_t> keepers;
+        if (w.grid_)
+            for (std::size_t i = 0; i < w.grid_->cells().size(); ++i)
+                if (w.grid_->cells()[i].occ_who.gender != 0) keepers.push_back(static_cast<std::uint32_t>(i));
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(keepers.size()));
+        for (const std::uint32_t i : keepers) {
+            const Cell::KeeperWho& k = w.grid_->cells()[i].occ_who;
+            o.put<std::uint32_t>(i);
+            o.put<std::uint32_t>(k.id);
+            o.put<std::uint32_t>(k.face_bits);
+            for (const std::uint8_t b : {k.ethnic, k.first_name, k.second_name, k.gender}) o.put<std::uint8_t>(b);
+        }
+        o.put<std::uint32_t>(static_cast<std::uint32_t>(w.orders_.buy_book_.size()));
+        for (const OrderSystem::BuyBookEntry& b : w.orders_.buy_book_) o.put<std::uint16_t>(b.order.serial);
+    }
+    mk("v308");
     // Hash mode (debug_save_section_hashes): the marks are recorded off the
     // finished image; hand the bytes out and skip checksum + file IO.
     if (g_hash_mode) {
@@ -6204,7 +6276,7 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
 }
 
 bool replace_save_file(const std::string& path, const std::vector<std::uint8_t>& image) {
-    const std::filesystem::path place(path);
+    const std::filesystem::path place = util::text_path(path);
     std::filesystem::path beside = place;
     beside += ".tmp";
     std::error_code ec;
@@ -6221,9 +6293,10 @@ bool replace_save_file(const std::string& path, const std::vector<std::uint8_t>&
     return false;
 }
 
-void drop_replaced_save(const std::string& old, const std::string& now) {
+void drop_replaced_save(const std::string& old_file, const std::string& now) {
     std::error_code ec;
-    if (old.empty() || std::filesystem::equivalent(old, now, ec) || ec) return;
+    const std::filesystem::path old = util::text_path(old_file);
+    if (old.empty() || std::filesystem::equivalent(old, util::text_path(now), ec) || ec) return;
     // SAVE-05: one that somebody holds open stays. The slot lists the newer of the two (named_slot_find).
     for (int go = 0; go < 10; ++go) {
         if (go) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -6362,6 +6435,18 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
         if (gw != w.grid_->width() || gh != w.grid_->height() ||
             gc != static_cast<std::uint32_t>(w.grid_->cell_count()))
             return false;
+    }
+    // B63: up to v307 a set-up on several lots, a warehouse or a soup kitchen left claims on its block that
+    // nothing took back. The counters are set right at the end of the load; two blocks of the shipped maps
+    // are one higher than what is held there, and stay so.
+    std::vector<PerGang<int>> v308_authored;
+    if (version < 308 && w.grid_) {
+        v308_authored = held_claims(*w.grid_);
+        for (std::size_t b = 0; b < v308_authored.size(); ++b)
+            for (std::size_t g = 0; g < slots.size(); ++g)
+                v308_authored[b][g] = (*w.grid_->block_claims(static_cast<std::uint32_t>(b % w.grid_->width()),
+                                                              static_cast<std::uint32_t>(b / w.grid_->width())))[g] -
+                                      v308_authored[b][g];
     }
     // v24: the generation identity — consumed by the CALLER's regeneration
     // chain via peek_generation_identity (a "New City #" scene is already
@@ -6986,7 +7071,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 c.runner_gang = -1;
                 c.runner_entity = 0;
                 c.biz_prot_demand = 0;
-                c.occupied = 0;  c.occ_phase_set = 0;
+                c.occupied = 0;  c.occ_phase_set = 0;  c.occ_who = {};
                 c.works_weeks = 0;
                 c.works_state = 0;
                 c.works_funded = false;
@@ -10378,6 +10463,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
         if (version >= 123) {
             const std::uint32_t n = in.get<std::uint32_t>();
             if (!in.ok || n > pe.size()) return false;
+            for (Entity& e : pe) e.evade_tax = false;   // the list is the whole truth: a base save has its own
             for (std::uint32_t k = 0; k < n; ++k) {
                 const std::uint32_t ix = in.get<std::uint32_t>();
                 if (!in.ok || ix >= pe.size()) return false;
@@ -10714,6 +10800,11 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 s.crime_serial = in.get<std::uint32_t>();
                 s.rec_col = in.get<std::uint16_t>();
                 s.rec_row = in.get<std::uint16_t>();
+                // B14: before v308 a beat's region was counted without the city's last rows.
+                if (const int h = w.grid_ ? static_cast<int>(w.grid_->height()) : 0;
+                    version < 308 && l == static_cast<std::size_t>(SquadList::Patrol) && h >= 4 && h % 4 != 0 &&
+                    (s.rec_col & 0x8000) && s.rec_row != 0xFFFF)
+                    s.rec_row = static_cast<std::uint16_t>(s.rec_row / (h / 4) * ((h + 3) / 4) + s.rec_row % (h / 4));
                 const std::uint32_t nm = in.get<std::uint32_t>();
                 if (!in.ok || s.head_index1 > all.size() || nm > all.size()) return false;
                 for (std::uint32_t m = 0; m < nm; ++m) s.members.push_back(in.get<std::uint32_t>());
@@ -11783,7 +11874,8 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
         for (std::uint32_t q = 0; q < n; ++q) {
             const std::uint32_t k = in.get<std::uint32_t>();
             const std::uint8_t f = in.get<std::uint8_t>();
-            if (!in.ok || k >= v13_slots.size() || !v13_slots[k].stop12) return false;
+            if (!in.ok || k >= v13_slots.size()) return false;
+            if (!v13_slots[k].stop12) continue;   // 1.6 wrote a row for a replaced order's Stop, too
             v13_slots[k].stop12_hold = (f & 1u) != 0;
             v13_slots[k].stop12_crew = (f & 2u) != 0;
         }
@@ -12321,8 +12413,9 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             const auto target = in.get<std::uint32_t>();
             if (!in.ok || self >= v13_slots.size() || target > w.entities_.size()) return false;
             auto* slot = &v13_slots[self];
-            if (slot->kill_shot1 != ~std::uint32_t{0} || !slot->q.current() ||
-                slot->q.current()->kind != OrderKind::KillPerson) return false;
+            // 1.6 also wrote a row for a man held in the middle of his Kill: his order is none any more.
+            if (!slot->q.current() || slot->q.current()->kind != OrderKind::KillPerson) continue;
+            if (slot->kill_shot1 != ~std::uint32_t{0}) return false;
             slot->kill_shot1 = target;
         }
     } else {
@@ -12452,6 +12545,61 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             if (!in.ok || idx >= w.entities_.size() || bits == 0) return false;
             v306_marks.emplace_back(idx, bits);
         }
+    }
+    // ---- v308 tail: the warehouses' goods (the base city's own are not the saved ones), the tested prisoners.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> v308_unsynced;   // applied with the v161 stamps
+    if (version >= 308) {
+        if (w.grid_)
+            for (Cell& c : w.grid_->cells_mutable())
+                if (c.type == 6) c.biz_stock_liquor = c.biz_stock_stolen = c.biz_stock_cfeit = 0;
+        const auto n = in.get<std::uint32_t>();
+        if (!in.ok || n > (w.grid_ ? w.grid_->cells().size() : 0)) return false;
+        for (std::uint32_t k = 0; k < n; ++k) {
+            const auto idx = in.get<std::uint32_t>();
+            if (!in.ok || idx >= w.grid_->cells().size()) return false;
+            Cell& c = w.grid_->cells_mutable()[idx];
+            c.biz_stock_liquor = in.get<std::uint16_t>();
+            c.biz_stock_stolen = in.get<std::uint16_t>();
+            c.biz_stock_cfeit = in.get<std::uint16_t>();
+        }
+        const auto m = in.get<std::uint32_t>();
+        if (!in.ok || m > v13_abductions.size()) return false;
+        for (std::uint32_t k = 0; k < m; ++k) {
+            const auto a = in.get<std::uint32_t>();
+            if (!in.ok || a >= v13_abductions.size()) return false;
+            v13_abductions[a].checked_this_week = true;
+        }
+        for (OrderResult& r : v45_results) {
+            OrderTerms& t = r.terms;
+            t.flags = in.get<std::uint32_t>() & kTermFlags;
+            t.money = in.get<std::int32_t>();
+            for (std::uint8_t* b : {&t.crew, &t.setup_mode, &t.bkind, &t.recruit_class, &t.target_place, &t.target_org})
+                *b = in.get<std::uint8_t>();
+            t.front_col = in.get<std::uint16_t>();
+            t.front_row = in.get<std::uint16_t>();
+        }
+        const auto nu = in.get<std::uint32_t>();
+        if (!in.ok || nu > w.entities_.all().size()) return false;
+        for (std::uint32_t k = 0; k < nu; ++k) {
+            const auto idx = in.get<std::uint32_t>();
+            v308_unsynced.emplace_back(idx, in.get<std::uint32_t>());
+        }
+        if (w.grid_)
+            for (Cell& c : w.grid_->cells_mutable()) c.occ_who = {};
+        const auto nk = in.get<std::uint32_t>();
+        if (!in.ok || nk > (w.grid_ ? w.grid_->cells().size() : 0)) return false;
+        for (std::uint32_t k = 0; k < nk; ++k) {
+            const auto idx = in.get<std::uint32_t>();
+            if (!in.ok || idx >= w.grid_->cells().size()) return false;
+            Cell::KeeperWho& who = w.grid_->cells_mutable()[idx].occ_who;
+            who.id = in.get<std::uint32_t>();
+            who.face_bits = in.get<std::uint32_t>();
+            for (std::uint8_t* b : {&who.ethnic, &who.first_name, &who.second_name, &who.gender}) *b = in.get<std::uint8_t>();
+        }
+        const auto nb = in.get<std::uint32_t>();
+        if (!in.ok || nb != w.orders_.buy_book_.size()) return false;
+        for (OrderSystem::BuyBookEntry& b : w.orders_.buy_book_) b.order.serial = in.get<std::uint16_t>();
+        if (!in.ok) return false;
     }
     // A gang command has one +0x7C, the gang's word; an earlier file's personal word on
     // the designated boss has no retail counterpart (no GOCS bump).
@@ -12965,6 +13113,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             if (people[i].kind == EntityKind::Person) v161_stamps[i] = ++v161_counter;
     }
     w.entities_.restore_chains(v161_counter, std::move(v161_stamps));
+    for (const auto& [idx, had] : v308_unsynced) w.entities_.set_chain_unsynced(idx, had);
     // The session start's book build refills the snitches' transient info counts (not saved).
     w.snitch_fill_all();
     if (!v303_counts.empty()) {   // a multiplayer image keeps the week's own counts: every peer agrees
@@ -12994,6 +13143,33 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
     // 0x49C890 leaves (it changes nothing in a plan booked since).
     for (auto& plan : w.week_plans_)
         for (CapturedOrder& c : plan.entries) w.reduce_booked_area(c.order);
+    if (!v308_authored.empty()) {
+        const auto held = held_claims(*w.grid_);
+        for (std::size_t b = 0; b < held.size(); ++b) {
+            auto& claims = *w.grid_->block_claims_mutable(static_cast<std::uint32_t>(b % w.grid_->width()),
+                                                          static_cast<std::uint32_t>(b / w.grid_->width()));
+            for (std::size_t g = 0; g < slots.size(); ++g)
+                claims[g] = static_cast<std::uint8_t>(std::clamp(held[b][g] + v308_authored[b][g], 0, 255));
+        }
+    }
+    if (version < 308 && w.fix_original_bugs_) w.traffic_.unmount_released_vans();
+    // B130: up to v307 a set-up was not marked as paid, and a repaired illegal place kept the cell's own
+    // copy of the works for ever.
+    if (version < 308 && w.grid_)
+        for (Cell& c : w.grid_->cells_mutable()) {
+            if (c.works_state == 4 && c.works_weeks > 0) c.works_funded = true;
+            if (c.type != 2 || !c.premises || c.premises->ill_type > 14) continue;
+            const CellPremises& pr = *c.premises;
+            if (pr.status == 4 && pr.count > 0) {
+                c.works_funded = true;
+            } else if (pr.count > 0) {
+                c.works_weeks = pr.count;
+            } else if (pr.status == 0 && c.works_state != 0) {
+                clear_works(c);
+                c.tile_skip_mask = 0;
+                c.fire_flags = 0;
+            }
+        }
     return true;
 }
 
@@ -13029,7 +13205,7 @@ bool peek_save_state(const std::string& path, std::string* scene_out,
                      std::uint32_t* week_out, std::uint32_t* grid_w_out,
                      std::uint32_t* grid_h_out) {
     Reader in;
-    in.f.open(path, std::ios::binary);
+    in.f.open(util::text_path(path), std::ios::binary);
     if (!in.f) return false;
     char magic[4];
     in.raw(magic, 4);
@@ -13136,7 +13312,7 @@ std::uint32_t current_save_version() { return kVersion; }
 bool peek_generation_identity(const std::string& path, SaveGenIdentity* out) {
     if (out) *out = SaveGenIdentity{};
     Reader in;
-    in.f.open(path, std::ios::binary);
+    in.f.open(util::text_path(path), std::ios::binary);
     if (!in.f) return false;
     char magic[4];
     in.raw(magic, 4);

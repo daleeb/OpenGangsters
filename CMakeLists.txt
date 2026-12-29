@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(OpenGangsters
-    VERSION 1.6
+    VERSION 1.7
     DESCRIPTION "Faithful C++/x64 reimplementation of Gangsters: Organised Crime"
     LANGUAGES C CXX)   # C: the vendored libsmacker decoder
 

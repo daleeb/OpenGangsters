@@ -519,10 +519,13 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Web> make_web(const WebServer& server, const std::string& user_agent) {
-    // A thread may still wait for the network when the program ends: OpenSSL must not be taken down under it.
+bool keep_openssl() {
     static const bool ready = OPENSSL_init_ssl(OPENSSL_INIT_NO_ATEXIT, nullptr) == 1;
-    if (!ready) return nullptr;
+    return ready;
+}
+
+std::unique_ptr<Web> make_web(const WebServer& server, const std::string& user_agent) {
+    if (!keep_openssl()) return nullptr;
     return std::make_unique<OpensslWeb>(server, user_agent);
 }
 

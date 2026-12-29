@@ -1800,9 +1800,13 @@ void IsoView::draw_marker_shadow(Framebuffer& fb, const Camera& cam,
 
 bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
                           const goc::core::Entity& e, bool flip) const {
-    if (!people_ || !people_->valid_row(e.sprite_row) || !people_->valid_anim(e.anim_id))
-        return false;
-    const goc::assets::PeopleAnim& anim = people_->anim(e.anim_id);
+    if (!people_ || !people_->valid_row(e.sprite_row)) return false;
+    IdlePoses::Shown now{e.anim_id, e.frame};
+    if (entities_ && !entities_->all().empty() && &e >= entities_->all().data() &&
+        &e < entities_->all().data() + entities_->all().size())
+        if (IdlePoses::Shown idle; idle_.pose(e, static_cast<std::size_t>(&e - entities_->all().data()), *people_, idle)) now = idle;
+    if (!people_->valid_anim(now.anim_id)) return false;
+    const goc::assets::PeopleAnim& anim = people_->anim(now.anim_id);
     if (anim.empty()) return false;
     // Flipped view: the opposite-facing row (retail obj+0x10, maintained as
     // (dir+8)&15 / (dir+4)&7 per the anim set's facing count — 0x5D7BE0).
@@ -1811,7 +1815,7 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
     if (facing >= anim.size()) facing = 0;
     const goc::assets::PeopleFacing& fac = anim[facing];
     if (fac.frames.empty()) return false;
-    const std::size_t frame = (e.frame < fac.frames.size()) ? e.frame : 0;
+    const std::size_t frame = (now.frame < fac.frames.size()) ? now.frame : 0;
     const goc::assets::PeoplePart& part = fac.frames[frame];
 
     const int fw = static_cast<int>(grid_.fine_width());
@@ -1872,6 +1876,9 @@ bool IsoView::draw_person(Framebuffer& fb, const Camera& cam,
                 // the street look) is non-zero.
                 draw_gang_marker(fb, cam, 0, p, 0, ax, ay);
             }
+        } else if (e.raw_tag >= 26 && e.raw_tag <= 31 && e.alive && seen_by_local(e)) {
+            // The same arm for a hood without a gang (code 15): D[5], the white ring.
+            draw_marker(fb, cam, 5, 0, ax, ay);
         }
         if (e.raw_tag == 19 || e.raw_tag == 20)
             draw_marker(fb, cam, 4, 0, ax, ay);
@@ -2050,8 +2057,7 @@ bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
 // opaque hit wins.
 bool IsoView::pick_cell(float screen_x, float screen_y, const Framebuffer& fb,
                         const Camera& cam, int& fine_col, int& fine_row) const {
-    if (!screen_to_cell(screen_x, screen_y, fb, cam, fine_col, fine_row))
-        return false;
+    const bool on_map = screen_to_cell(screen_x, screen_y, fb, cam, fine_col, fine_row);
     const bool flip = cam.flipped();
     const int fw = static_cast<int>(grid_.fine_width());
     const int fh = static_cast<int>(grid_.fine_height());
@@ -2062,93 +2068,79 @@ bool IsoView::pick_cell(float screen_x, float screen_y, const Framebuffer& fb,
         std::floor((screen_x - fb.w * 0.5f) / z + rcam.x()));
     const int iy = static_cast<int>(
         std::floor((screen_y - fb.h * 0.5f - rcam.centre_dy()) / z + rcam.y()));
-    const int view_sel = flip ? 1 : 0;
 
-    // Painted vertical span of a stack in 32px rows above the anchor;
-    // flat ground templates span 5-6 rows, built stacks 7+.
-    const auto stack_span = [&](const goc::core::Cell& c) -> int {
-        int span = 0;
-        for (std::size_t l = 0; l < c.levels.size(); ++l) {
-            const int tidx = c.levels[l];
-            if (!templates_.valid(tidx)) continue;
-            const goc::assets::TemplateGrid& g0 =
-                templates_[static_cast<std::size_t>(tidx)].views[view_sel];
-            const int rows =
-                g0.cols > 0
-                    ? g0.rows
-                    : templates_[static_cast<std::size_t>(tidx)].views[0].rows;
-            const int lift = l < c.level_lifts.size() ? c.level_lifts[l] : 0;
-            span = std::max(span, lift + rows);
-        }
-        return span;
+    // B80: the original's renderer notes the owner of every tile it draws and the press reads it
+    // (0x708470 -> 0x403F08 = 0x709140). Here the same question is put to the cells afterwards: of all
+    // that render() draws at this pixel - the cut-away's floors only, in its order - the last one.
+    const auto paints = [&](int tidx, int lift, int view, int a3, int a4) -> bool {   // draw_template's placement
+        if (!templates_.valid(tidx)) return false;
+        const auto& views = templates_[static_cast<std::size_t>(tidx)].views;
+        const goc::assets::TemplateGrid& gv = views[static_cast<std::size_t>(view)];
+        const goc::assets::TemplateGrid& g = gv.cols > 0 ? gv : views[0];
+        const int G = ix >= 0 ? ix / 32 : (ix - 31) / 32;
+        const int gc = G - a3;
+        if (gc < 0 || gc >= g.cols) return false;
+        const auto& col = g.grid[static_cast<std::size_t>(gc)];
+        const int even = (gc & 1) == 0 ? 1 : 0;
+        const int v51 = (a3 & 1) ? 0 : even - 1;
+        const int ty_base = iy + 16 * (G & 1);
+        const int row_f = ty_base >= 0 ? ty_base / 32 : (ty_base - 31) / 32;
+        const int gr = row_f - (a4 - (g.rows - even) - lift - v51);
+        if (gr < 0 || gr >= static_cast<int>(col.size())) return false;
+        const std::int32_t at = col[static_cast<std::size_t>(gr)];
+        if (at <= 0 || static_cast<std::size_t>(at) >= atlas_.size()) return false;
+        const goc::assets::Tile& t = atlas_[static_cast<std::size_t>(at)];
+        const int tx = ix - 32 * G, ty = ty_base - 32 * row_f;
+        return tx < t.w && ty < t.h && t.pixels[static_cast<std::size_t>(ty) * t.w + tx].a != 0;
     };
-    // Does the cell's tile stack paint an opaque pixel at render-frame
-    // (ix,iy)? Mirrors draw_template's placement math for the mode view.
-    const auto stack_covers = [&](const goc::core::Cell& c, int rfc,
-                                  int rfr) -> bool {
-        const int a3 = 3 * (rfc + rfr);
-        const int num = 3 * (rfr - rfc);
-        const int a4 = (num >= 0) ? (num + 1) / 2 : num / 2;
-        const int gc = (ix >= 0 ? ix / 32 : (ix - 31) / 32) - a3;
-        if (gc < 0) return false;
-        for (std::size_t l = 0; l < c.levels.size(); ++l) {
-            const int tidx = c.levels[l];
-            if (!templates_.valid(tidx)) continue;
-            const goc::assets::TemplateGrid& gv =
-                templates_[static_cast<std::size_t>(tidx)].views[view_sel];
-            const goc::assets::TemplateGrid& g =
-                gv.cols > 0 ? gv
-                            : templates_[static_cast<std::size_t>(tidx)].views[0];
-            if (g.cols <= 0 || gc >= g.cols) continue;
-            const auto& col = g.grid[static_cast<std::size_t>(gc)];
-            const int G = a3 + gc;
-            const int even = (gc & 1) == 0 ? 1 : 0;
-            const int v51 = (a3 & 1) ? 0 : even - 1;
-            const int lift =
-                l < c.level_lifts.size() ? static_cast<int>(c.level_lifts[l]) : 0;
-            const int ty_base = iy + 16 * (G & 1);
-            const int row_f = ty_base >= 0 ? ty_base / 32 : (ty_base - 31) / 32;
-            const int gr = row_f - (a4 - (g.rows - even) - lift - v51);
-            if (gr < 0 || gr >= static_cast<int>(col.size())) continue;
-            const std::int32_t atlas_idx = col[static_cast<std::size_t>(gr)];
-            if (atlas_idx <= 0 ||
-                static_cast<std::size_t>(atlas_idx) >= atlas_.size())
-                continue;
-            const goc::assets::Tile& t = atlas_[static_cast<std::size_t>(atlas_idx)];
-            const int tx = ix - 32 * G;
-            const int ty = ty_base - 32 * row_f;
-            if (tx < 0 || tx >= t.w || ty < 0 || ty >= t.h) continue;
-            if (t.pixels[static_cast<std::size_t>(ty) * t.w + tx].a != 0)
-                return true;
+    const auto drawn = [&](const goc::core::Cell& c, int cut, int a3, int a4) -> bool {   // draw_content's cell
+        const std::size_t n = cut < 0 ? c.levels.size() : std::min(c.levels.size(), static_cast<std::size_t>(cut));
+        for (std::size_t l = 0; l < n; ++l) {
+            int tidx = c.levels[l];
+            if (cut >= 0 && l + 1 == n) {
+                const std::uint16_t def = l > 0 ? c.def_tile_lo : c.def_tile_hi;
+                if (def != 0xFFFF && templates_.valid(def)) tidx = def;
+            }
+            if (paints(tidx, l < c.level_lifts.size() ? c.level_lifts[l] : 0, flip ? 1 : 0, a3, a4)) return true;
+            if ((c.tile_skip_mask & (1u << l)) && !cut_single_keep(cut)) {
+                const int cap = l == 0 ? 537 : l + 2 < c.levels.size() ? 538 : l + 2 == c.levels.size() ? 539 : -1;
+                if (cap > 0 && paints(cap, 0, 0, a3, a4)) return true;
+            }
         }
         return false;
     };
-
-    // Candidate walk in RENDER-frame diagonals (the draw order's "in front"
-    // = higher render-frame d), converted back to grid indices per probe.
-    const int rc0 = flip ? fw - 1 - fine_col : fine_col;
-    const int rr0 = flip ? fh - 1 - fine_row : fine_row;
-    const int s0 = rc0 + rr0, d0 = rr0 - rc0;
-    for (int j = 8; j >= 1; --j) {          // front-most candidate wins
-        const int d = d0 + j;
-        for (int si = 0; si >= -1; --si) {  // draw order: higher s on top
-            const int s = s0 + si;
-            if (((s + d) & 1) != 0) continue;   // diamond lattice parity
-            const int rcc = (s - d) / 2, rrr = (s + d) / 2;
-            const int cc = flip ? fw - 1 - rcc : rcc;
-            const int rr = flip ? fh - 1 - rrr : rrr;
-            if (cc < 0 || rr < 0 || cc >= fw || rr >= fh) continue;
-            const goc::core::Cell* cand =
-                grid_.at(static_cast<std::uint32_t>(cc),
-                         static_cast<std::uint32_t>(rr));
-            if (cand == nullptr) continue;
-            if (stack_span(*cand) < 7) continue;   // built cells only
-            if (!stack_covers(*cand, rcc, rrr)) continue;
-            fine_col = cc;
-            fine_row = rr;
-            return true;
+    const CutWedge wedge = cutaway_ ? cut_wedge(cam, fb.w, fb.h) : CutWedge{};
+    const int fence = (rail_col_ == std::numeric_limits<int>::max() || !flip) ? rail_col_ : fw - 1 - rail_col_;
+    const int column = ix >= 0 ? ix / 32 : (ix - 31) / 32;
+    const goc::core::Cell* best = nullptr;
+    std::array<int, 4> best_key{};
+    // Only the diagonals whose templates (a3 = 3 * diagonal) can reach the column; no two cells share a key.
+    const int last = column >= 0 ? std::min(column / 3, fw + fh - 2) : -1;
+    for (int diag = std::max(0, (column - kPickCols + 2) / 3); diag <= last; ++diag)
+        for (int rfc = std::max(0, diag - (fh - 1)); rfc <= std::min(diag, fw - 1); ++rfc) {
+            const int rfr = diag - rfc;
+            const goc::core::Cell* cell = grid_.at(static_cast<std::uint32_t>(flip ? fw - 1 - rfc : rfc),
+                                                   static_cast<std::uint32_t>(flip ? fh - 1 - rfr : rfr));
+            if (!cell || cell->levels.empty()) continue;
+            const goc::core::Cell& c = *cell;
+            const int a3 = 3 * diag;
+            const bool slab_style = c.shape >= 0x38 && c.shape != 0xFF;
+            const bool ground = c.type == 0 && !slab_style && c.levels.size() <= 1;
+            const std::array<int, 4> key{ground ? 0 : 1, !ground && rfc < fence ? 1 : 0, rfr - rfc, diag};
+            if (best && key < best_key) continue;
+            if (ground && (c.tile_skip_mask & 1u)) continue;
+            const int num = 3 * (rfr - rfc);
+            const int a4 = (num >= 0) ? (num + 1) / 2 : num / 2;
+            if (!drawn(c, ground || !cutaway_ ? -1 : cut_levels(c, wedge), a3, a4)) continue;
+            best = &c;
+            best_key = key;
         }
-    }
+    // Bare street: the point on the ground, not the tile piece that covers it.
+    if (!best || (best->type == 0 && on_map &&
+                  grid_.at(static_cast<std::uint32_t>(fine_col), static_cast<std::uint32_t>(fine_row))->type == 0))
+        return on_map;
+    fine_col = best->fine_col;
+    fine_row = best->fine_row;
     return true;
 }
 

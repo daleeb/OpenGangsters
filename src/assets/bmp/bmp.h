@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -19,6 +20,6 @@ struct Bmp8 {
     std::array<Rgba, 256> palette{};   // the BMP's embedded 256-entry palette
 };
 
-std::optional<Bmp8> load_bmp8(const std::string& path);
+std::optional<Bmp8> load_bmp8(const std::filesystem::path& path);
 
 }  // namespace goc::assets

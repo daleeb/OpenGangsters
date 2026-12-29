@@ -26,6 +26,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -50,7 +51,7 @@ struct CartAttackType {
 class CartTable {
 public:
     static std::optional<CartTable> parse(const std::string& text);
-    static std::optional<CartTable> load(const std::string& path);
+    static std::optional<CartTable> load(const std::filesystem::path& path);
 
     std::size_t size() const { return types_.size(); }
     const CartAttackType& type(std::size_t i) const { return types_[i]; }
@@ -82,7 +83,7 @@ struct CharGenRecord {
 class CharGenTable {
 public:
     static std::optional<CharGenTable> parse(const std::string& text);
-    static std::optional<CharGenTable> load(const std::string& path);
+    static std::optional<CharGenTable> load(const std::filesystem::path& path);
 
     std::size_t size() const { return recs_.size(); }
     const CharGenRecord& record(std::size_t i) const { return recs_[i]; }
@@ -120,7 +121,7 @@ struct HoodRecord {
 class HoodsTable {
 public:
     static std::optional<HoodsTable> parse(const std::string& text);
-    static std::optional<HoodsTable> load(const std::string& path);
+    static std::optional<HoodsTable> load(const std::filesystem::path& path);
 
     std::size_t size() const { return recs_.size(); }
     const HoodRecord& record(std::size_t i) const { return recs_[i]; }

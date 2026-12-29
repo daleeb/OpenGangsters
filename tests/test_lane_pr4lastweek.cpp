@@ -93,7 +93,8 @@ struct Rig {
 
 }  // namespace
 
-// An area order's last-week entry carries the order's area and lights it; the map does not move (no camera move in 0x4ADB50 / 0x6C8710).
+// An area order's last-week entry carries the order's area, lights it and moves the map there (0x6C8710's last call,
+// 0x5B79B0: the middle of the lit cells).
 GOC_TEST(pr4lw_area_order_entry_centres_on_its_area) {
     Rig g("pr4lw_area");
     if (!g.stage()) {
@@ -113,7 +114,9 @@ GOC_TEST(pr4lw_area_order_entry_centres_on_its_area) {
     const auto f = goc::core::order_result_focus(n, fw);
     EXPECT_EQ(f.first, 57);   // the box (10..12) middle block 11 -> its centre cell 5 * 11 + 2
     EXPECT_EQ(f.second, 57);
-    const auto cx0 = g.r.st.map_cx, cy0 = g.r.st.map_cy;
+    const auto at = [&](int c) {
+        return static_cast<float>(g.r.st.map_zoom >= goc::game::ui::kBookMapRoofLevel ? 96 * c : 480 * (c / 5));
+    };
     g.show_last();
     g.layout();
     EXPECT(g.r.st.rep_map_key >= 0);
@@ -124,8 +127,8 @@ GOC_TEST(pr4lw_area_order_entry_centres_on_its_area) {
     };
     EXPECT(lit(50, 50) && lit(54, 54) && lit(60, 60) && lit(64, 64));   // blocks (10,10), (12,12)
     EXPECT(!lit(55, 55) && !lit(0, 0));                                  // block (11,11) is no part
-    EXPECT_EQ(g.r.st.map_cx, cx0);   // retail lights the area; it does not scroll to it
-    EXPECT_EQ(g.r.st.map_cy, cy0);
+    EXPECT_EQ(g.r.st.map_cx, at(57));
+    EXPECT_EQ(g.r.st.map_cy, at(57));
     // (re-pinned by lane choices; 0x437DC0 @0x437E3A-@0x437E5A): the node's key
     // is the order's serial, not the reporter / kind / area: one order's copies (one serial, the
     // same area width) merge into one node; another order is a new node.
@@ -140,13 +143,13 @@ GOC_TEST(pr4lw_area_order_entry_centres_on_its_area) {
     ol.log_order_result(g.mine, g.me(), OrderKind::Explore, 0xFFFF, 0xFFFF,
                         goc::core::kResultFailed, {}, 0, &b, 502);
     EXPECT_EQ(ol.result_log().size(), n0 + 2);
-    // A cell order lights its own cell (the map stays put).
+    // A cell order lights its own cell.
     ol.log_order_result(g.mine, g.me(), OrderKind::BombBusiness, 50, 51, goc::core::kResultFailed);
     g.show_last();
     g.layout();
     EXPECT(g.r.st.rep_hl.size() == static_cast<std::size_t>(fw) * fh &&
            g.r.st.rep_hl[static_cast<std::size_t>(51) * fw + 50] != 0);
-    EXPECT_EQ(g.r.st.map_cx, cx0);
+    EXPECT(g.r.st.map_cx < at(57));
     // Closing the tab drops the plane.
     g.r.st.report_tab = -1;
     g.layout();
@@ -216,8 +219,6 @@ GOC_TEST(pr4lw_collect_retry_follows_the_person_list) {
     if (!cb.ok()) return;
     auto* grid = const_cast<goc::core::CityGrid*>(g.r.world.grid());
     auto& ol = g.r.world.orders();
-    const int fw = static_cast<int>(grid->fine_width());
-    const int fh = static_cast<int>(grid->fine_height());
     auto* shop = grid->at_mutable(cb.col, cb.row);
     // 1. The shop was collected: nothing listed, a failed Collect has nothing to retry.
     for (int y = cb.by * 5; y < cb.by * 5 + 5; ++y)
@@ -244,25 +245,22 @@ GOC_TEST(pr4lw_collect_retry_follows_the_person_list) {
            std::make_pair(static_cast<std::uint16_t>(cb.col), static_cast<std::uint16_t>(cb.row)));
     g.show_last();
     EXPECT(g.has(book::kRepRetryId));
-    // 3. Retry re-issues the same order: Collect, over the listed shop's block, staged.
+    // 3. Retry books the same order again (0x4AF560 -> 0x5B9A00 -> 0x5B9C00): Collect, over the
+    // listed shop's block; no card opens.
+    g.r.world.set_planning_enabled(true);
+    g.r.world.enter_planning();
+    g.show_last();
+    const auto& es = g.r.world.week_plan(static_cast<std::size_t>(g.me().gang)).entries;
+    const std::size_t n0 = es.size();
     EXPECT(g.press(book::kRepRetryId));
-    EXPECT(g.r.st.book_open);
-    EXPECT_EQ(g.r.st.report_tab, -1);
-    EXPECT_EQ(g.r.st.order_pending, static_cast<int>(OrderKind::CollectProtection));
-    EXPECT(g.r.st.target_staged);
-    EXPECT_EQ(g.r.st.area_sel_kind, static_cast<int>(OrderKind::CollectProtection));
-    EXPECT_EQ(g.r.st.area_sel.size(), static_cast<std::size_t>(fw) * fh);
-    std::size_t lit = 0;
-    bool in_block = true;
-    for (int y = 0; y < fh; ++y)
-        for (int x = 0; x < fw; ++x)
-            if (g.r.st.area_sel.size() > static_cast<std::size_t>(y) * fw + x &&
-                g.r.st.area_sel[static_cast<std::size_t>(y) * fw + x]) {
-                ++lit;
-                if (x / 5 != cb.bx || y / 5 != cb.by) in_block = false;
-            }
-    EXPECT_EQ(lit, static_cast<std::size_t>(25));
-    EXPECT(in_block);
+    EXPECT(!g.r.st.book_open);
+    EXPECT_EQ(g.r.st.order_pending, -1);
+    EXPECT_EQ(es.size(), n0 + 1);
+    if (es.size() == n0 + 1) {
+        EXPECT(es.back().order.kind == OrderKind::CollectProtection);
+        EXPECT_EQ(es.back().order.area.count(), 1);
+        EXPECT(es.back().order.area.test(cb.bx, cb.by));
+    }
     // 4. A node of an old save (no list) stays grey, as before the lane.
     g.r.st.book_open = false;
     ol.log_order_result(g.mine, g.me(), OrderKind::CollectProtection, 7, 8,

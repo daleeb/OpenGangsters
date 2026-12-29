@@ -34,7 +34,7 @@ std::optional<ActionsTable> ActionsTable::parse(const std::string& text) {
     return t;
 }
 
-std::optional<ActionsTable> ActionsTable::load(const std::string& path) {
+std::optional<ActionsTable> ActionsTable::load(const std::filesystem::path& path) {
     // 0x701470's rule (0x48A6B0 is handed "graphics\\actions.txt",
     // 0x650EE0 @0x65261D): plain .txt first, the decoded .xtx as the fallback.
     const DataFile f = read_data_file(std::filesystem::path(path));

@@ -12,6 +12,7 @@
 #include "game/update_check.h"
 #include "platform/shell_open.h"
 #include "platform/vfs/vfs.h"
+#include "util/path_text.h"
 
 namespace goc::game {
 
@@ -21,10 +22,7 @@ std::string manual_failed_banner(bool log_active) {
     return s;
 }
 
-std::string path_utf8(const std::filesystem::path& p) {
-    const std::u8string u = p.u8string();
-    return std::string(u.begin(), u.end());
-}
+std::string path_utf8(const std::filesystem::path& p) { return util::path_text(p); }
 
 namespace {
 

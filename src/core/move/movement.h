@@ -97,6 +97,7 @@ public:
     // leave the main stream alone. Saved in GOCS v59.
     IRng& press_rng() { return press_rng_; }
     const Msvc1998Rng& press_rng_state() const { return press_rng_; }
+    void reset_press_rng() { press_rng_ = Msvc1998Rng{kPressSeed}; }
     void set_private_stream(std::size_t entity_index, bool on);
     void set_seed_store(const EntityStore* store) { seed_store_ = store; }
     const EntityStore* seed_store() const { return seed_store_; }   // test read
@@ -824,7 +825,8 @@ private:
     const CityGrid* grid_ = nullptr;
     const data::ActionsTable* actions_ = nullptr;
     AnimBankShape shapes_;
-    Msvc1998Rng press_rng_{0x2E3u};
+    static constexpr std::uint32_t kPressSeed = 0x2E3u;
+    Msvc1998Rng press_rng_{kPressSeed};
     const EntityStore* seed_store_ = nullptr;   // the path roll's index
     const CivilianDirector* door_finder_ = nullptr;   // S39: 0x564060's 0x6071E0
     std::function<bool(std::size_t)> vt80_order_gate_;   // Part 2

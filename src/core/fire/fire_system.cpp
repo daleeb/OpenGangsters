@@ -392,7 +392,7 @@ void FireSystem::street_molotov(const FireContext& ctx, const Projectile& p,
             const bool neighbours = ctx.grid && ctx.grid->fix_original_bugs();
             if (e.fine_col != p.col + (neighbours ? pass % 3 - 1 : 0) ||
                 e.fine_row != p.row + (neighbours ? pass / 3 - 1 : 0)) continue;
-            if (e.aboard || e.custody) continue;
+            if (e.aboard || e.custody || e.detached) continue;   // B62: off the map for good
             const int dx = 96 * static_cast<int>(e.fine_col) + e.sub_x - px;
             const int dy = 96 * static_cast<int>(e.fine_row) + e.sub_y - py;
             if ((dx < 0 ? -dx : dx) >= 40 || (dy < 0 ? -dy : dy) >= 40)
@@ -719,8 +719,8 @@ long long FireSystem::apply_damage(const FireContext& ctx, Cell& master,
         const int tier = r <= 1 ? 10 : (r <= 3 ? 15 : 20);
         const long long x = static_cast<long long>(tier) * m * (skill + 63) *
                             roll_80_100(rng);                       // rand 0x267
-        int weeks =
-            master.works_weeks + static_cast<int>(x / 102400) + 1;
+        int weeks =   // +0x35, which holds a set-up's weeks as well
+            std::max<int>(master.works_weeks, master.premises->count) + static_cast<int>(x / 102400) + 1;
         // (lane gaps1to1): the cap tests `v14 == 1` -> 5, `v14 > 3`
         // -> 10, else 8 (0x6EE290), so a size-0 record caps at 8 (its tier is 10).
         const int cap = r == 1 ? 5 : (r > 3 ? 10 : 8);
@@ -1674,15 +1674,20 @@ void FireSystem::convert_to_ruins(const FireContext& ctx, Cell& master) {
         const int g = master.premises->owner_gang;
         if (g >= 0 && g < kMaxGangs && rec.owned_per_gang[static_cast<std::size_t>(g)] > 0)
             --rec.owned_per_gang[static_cast<std::size_t>(g)];
-    } else if (ctx.econ && master.is_business()) {
-        const int kind = (master.type == 9)
-                             ? static_cast<int>(ctx.econ->group_starts[7])
-                             : master.biz_kind;
+    } else if (ctx.econ && (master.is_business() || master.type == 6 || master.type == 7)) {
+        // B59: one debit for a warehouse's nine buildings (case 4) and for a charity (case 5) too, floor 32.
+        const bool business = master.is_business();
+        const int kind = master.type == 6 ? static_cast<int>(ctx.econ->group_starts[4])
+                       : master.type == 7 ? static_cast<int>(ctx.econ->group_starts[5]) +
+                                                grid.charity_subkind(master.fine_col, master.fine_row)
+                       : master.type == 9 ? static_cast<int>(ctx.econ->group_starts[7])
+                                          : master.biz_kind;
         if (kind >= 0 &&
             static_cast<std::size_t>(kind) < ctx.econ->records.size()) {
             auto& np =
                 ctx.econ->records[static_cast<std::size_t>(kind)].number_present;
-            if (np >= 64) np -= 64;
+            if (!business) np = np < 96 ? 32 : np - 64;
+            else if (np >= 64) np -= 64;
         }
     }
 
@@ -1691,6 +1696,7 @@ void FireSystem::convert_to_ruins(const FireContext& ctx, Cell& master) {
 
     const std::size_t blk =
         grid.cell_index_of(master) / 25;
+    const bool warehouse = master.type == 6;   // before the first tile changes
     const auto ruin = [&](Cell& c) {
         // teardown: the burn removes the racket marker and any
         // premises occupier — their gangs' knownness bits drop. The land
@@ -1727,7 +1733,7 @@ void FireSystem::convert_to_ruins(const FireContext& ctx, Cell& master) {
         c.order_flags = 0x100;         // Each new Lot's vt+0x8C(256) (0x557AF0 L1061 / L1096)
         c.runner_gang = land_owner;    // 0x557AF0 SetOwner(gang)
         c.runner_entity = 0;
-        c.occupied = 0;  c.occ_phase_set = 0;
+        c.occupied = 0;  c.occ_phase_set = 0;  c.occ_who = {};
         // Occupier-attitude channels die with the keeper: the
         // lot-conversion contract shared with lot_churn's to_lot + the
         // loader's churn replay — non-master residue is never serialized,
@@ -1747,25 +1753,21 @@ void FireSystem::convert_to_ruins(const FireContext& ctx, Cell& master) {
         // master's Lot keeps its burn state (after this week's decrement) and a part's keeps
         // its own (the parts forward the works slots to the master, so it holds none). Was:
         // every Lot took the master's state, flags and the marked bit.
+        if (&c != &master && !warehouse) clear_works(c);   // B66
         c.works_weeks = burn_weeks;
         c.works_funded = false;
         c.works_pool = 0;
         set_vacant(c, true);
-        // Ruins look: the stack collapses to the ground stump (the original
-        // deep-copies + masks to the slab; the recode renderer has no slab
-        // grids, so the truncation IS the rubble silhouette).
-        if (c.levels.size() > 1) {
-            c.levels.resize(1);
-            c.level_lifts.resize(1);
-        }
-        c.tile_skip_mask = 0;
+        // B60: the storeys stay with their burnt mask. 0x527A40 -> 0x61FF10 -> 0x7264F0 copies the old cell's
+        // whole appearance object, the mask +0x12 with it, and 0x557AF0 calls no 0x7265D0.
         grid.log_churn(grid.cell_index_of(c));
         ++stats_.ruins;
     };
     for (int k = 0; k < 25; ++k) {   // column-major (the block's pointer array)
         Cell& c = grid.cell_at_slot(blk, retail_walk_sub(k));
         if (&c == &master) continue;
-        if (c.master_col == master.fine_col && c.master_row == master.fine_row)
+        // B59: 0x557AF0 case 4 takes every type-6 tile of the block; they are nine cells without a link.
+        if ((warehouse && c.type == 6) || (c.master_col == master.fine_col && c.master_row == master.fine_row))
             ruin(c);
     }
     ruin(master);
@@ -1898,6 +1900,7 @@ void FireSystem::weekly_ruins_raze(const FireContext& ctx) {
         Cell& m = grid.cells_mutable()[idx];
         if ((m.order_flags & 0x80u) == 0) continue;
         if (m.master_col != 0xFFFF || m.master_row != 0xFFFF) continue;
+        if (ctx.before_raze) ctx.before_raze(idx);   // B61: 0x668350 for each tile, before they change
         convert_to_ruins(ctx, m);
     }
     ruining_.clear();

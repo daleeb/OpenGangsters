@@ -38,10 +38,10 @@ WizardStyle=modern
 ; wizard picks the size closest to the screen's DPI.
 WizardImageFile=images\wizard_100.bmp,images\wizard_125.bmp,images\wizard_150.bmp,images\wizard_175.bmp,images\wizard_200.bmp,images\wizard_225.bmp,images\wizard_250.bmp
 WizardSmallImageFile=images\wizard_small_100.bmp,images\wizard_small_125.bmp,images\wizard_small_150.bmp,images\wizard_small_175.bmp,images\wizard_small_200.bmp,images\wizard_small_225.bmp,images\wizard_small_250.bmp
-; icon.ico: made from icon.jpg by make_icon.py. The setup's own icon, and
-; the shortcuts' and Apps & features' icon (OpenGangsters.exe carries none).
-SetupIconFile=icon.ico
-UninstallDisplayIcon={app}\OpenGangsters.ico
+; setup.ico: the setup's own icon. The shortcuts and Apps & features show the
+; icon inside OpenGangsters.exe (src/game/res/OpenGangsters.ico).
+SetupIconFile=setup.ico
+UninstallDisplayIcon={app}\OpenGangsters.exe
 UninstallDisplayName=OpenGangsters
 CloseApplications=yes
 
@@ -63,11 +63,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Shortcuts pinned from a version before 1.7 point to this file.
 Source: "icon.ico"; DestDir: "{app}"; DestName: "OpenGangsters.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\OpenGangsters"; Filename: "{app}\OpenGangsters.exe"; WorkingDir: "{app}"; IconFilename: "{app}\OpenGangsters.ico"
-Name: "{autodesktop}\OpenGangsters"; Filename: "{app}\OpenGangsters.exe"; WorkingDir: "{app}"; IconFilename: "{app}\OpenGangsters.ico"; Tasks: desktopicon
+Name: "{autoprograms}\OpenGangsters"; Filename: "{app}\OpenGangsters.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\OpenGangsters"; Filename: "{app}\OpenGangsters.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
 ; Remembered so a reinstall or upgrade offers the same game folder.

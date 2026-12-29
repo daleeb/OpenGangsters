@@ -175,10 +175,7 @@ GOC_TEST(close_combat_assault_runs_to_its_end_through_world) {
     EXPECT(w.has_value());
     if (!w) return;
     EXPECT(w->close_combat());
-    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
-    EXPECT(a < w->entities().all().size() && t < w->entities().all().size());
-    stage_adjacent(*w, a, t);
-    issue_assault(*w, a, t);
+    const auto [a, t] = stage_assault(*w);
     const Run r = run_fight(*w, a, t, 6000);
     EXPECT(r.start >= 0);
     EXPECT(r.end >= r.start);
@@ -202,10 +199,19 @@ GOC_TEST(close_combat_every_fight_ends) {
     if (!w) return;
     int longest = 0, fights = 0;
     std::vector<int> lengths;   // contact to end, base ticks, for the report
+    one_tick(*w);   // 0x48FF60: the week's lists set the men down before the first pair is staged
     for (int n = 0; n < 12; ++n) {
         const std::size_t a = find_hood(*w, n % 2 == 0 ? 0 : 1, n / 4);
         const std::size_t t = find_hood(*w, n % 2 == 0 ? 1 : 2, n / 3);
         if (a >= w->entities().all().size() || t >= w->entities().all().size()) continue;
+        // 0x5D2740 @0x5D5A18 / 0x6F22D0 case 0xD: a man whose leader is alive keeps goal 13 until the leader's
+        // next order copy (B53, b17_a_beaten_crewman_waits_for_his_leader); the men on their own pop.
+        mutable_all(*w)[a].head_index1 = 0;
+        mutable_all(*w)[t].head_index1 = 0;
+        for (const std::size_t i : {a, t}) {
+            w->orders().clear(i);
+            w->movement().cancel_goto(i);
+        }
         stage_adjacent(*w, a, t);
         issue_assault(*w, a, t);
         const Run r = run_fight(*w, a, t, 5000);
@@ -318,9 +324,7 @@ GOC_TEST(close_combat_event_frames_are_one_shots) {
     auto w = fight_world(true);
     EXPECT(w.has_value());
     if (!w) return;
-    const std::size_t a = find_hood(*w, 0), t = find_hood(*w, 1);
-    stage_adjacent(*w, a, t);
-    issue_assault(*w, a, t);
+    const auto [a, t] = stage_assault(*w);
     const Run r = run_fight(*w, a, t, 6000);
     EXPECT(r.start >= 0);
     // A move runs at most once per pick; the cap says what a repeat would look

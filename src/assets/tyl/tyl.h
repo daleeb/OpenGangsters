@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,13 +27,13 @@ struct Tile {
 class TileBank {
 public:
     // Decode a headerless fixed-dim bank (maptiles/EcoOverlay/mediumroofs/borders).
-    static std::optional<TileBank> load_fixed(const std::string& path, int tw, int th,
+    static std::optional<TileBank> load_fixed(const std::filesystem::path& path, int tw, int th,
                                                const Palette& pal);
     static TileBank decode_fixed(const std::vector<std::uint8_t>& data, int tw, int th,
                                  const Palette& pal);
 
     // Decode locations.tyl: 1028-byte records (32x32 px + u16 id + u16 field2).
-    static std::optional<TileBank> load_locations(const std::string& path, const Palette& pal);
+    static std::optional<TileBank> load_locations(const std::filesystem::path& path, const Palette& pal);
     // The same from bytes already read through the 0x701470 route.
     static TileBank decode_locations(const std::vector<std::uint8_t>& data, const Palette& pal);
 

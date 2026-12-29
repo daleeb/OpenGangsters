@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 
 namespace goc::assets {
@@ -84,7 +85,7 @@ std::optional<SpriteBank> SpriteBank::decode(const std::vector<std::uint8_t>& da
     return bank;
 }
 
-std::optional<SpriteBank> SpriteBank::load(const std::string& path, const Palette& pal) {
+std::optional<SpriteBank> SpriteBank::load(const std::filesystem::path& path, const Palette& pal) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(f)),

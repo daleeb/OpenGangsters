@@ -48,6 +48,8 @@ std::optional<EconState> EconState::parse_section1(const Bytes& payload,
     std::swap(gc[3], gc[4]);
     std::swap(gs[3], gs[4]);
     for (int i = 0; i < 8; ++i) {
+        // B33: the city takes records by these numbers, so they have to lie inside the list.
+        if (gc[i] < 0 || gs[i] < 0 || gs[i] > nrec || gc[i] > nrec - gs[i]) return std::nullopt;
         st.group_counts[static_cast<std::size_t>(i)] = gc[i];
         st.group_starts[static_cast<std::size_t>(i)] = gs[i];
     }

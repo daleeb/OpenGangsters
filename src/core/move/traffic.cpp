@@ -717,6 +717,13 @@ void TrafficSystem::release_van_422100(std::size_t i) {
     order_dirty_ = true;
 }
 
+void TrafficSystem::unmount_released_vans() {
+    for (const std::uint32_t i : van_list_)
+        if (const std::size_t k = car_index_of(i); k != static_cast<std::size_t>(-1) && !cars_[k].truck &&
+                                                   cars_[k].mv.state == 0 && cars_[k].mv.errand_tag == 0)
+            cars_[k].mv.flags54 &= ~4u;
+}
+
 VehicleMoverState* TrafficSystem::truck_mover(std::size_t i) {
     const std::size_t k = car_index_of(i);
     return k == static_cast<std::size_t>(-1) ? nullptr : &cars_[k].mv;

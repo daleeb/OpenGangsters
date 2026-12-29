@@ -31,9 +31,7 @@ struct SoundDirector {
     platform::AudioSystem* audio = nullptr;
     const platform::Vfs* vfs = nullptr;
     const goc::assets::SoundDat* dat = nullptr;
-    // DEFAULT_GENDER identity bit: the player-issued order
-    // refusals speak in the leader's voice.
-    bool leader_female = false;
+
     SoundEventService service;
 
     // Observe the world and play everything the service emits this frame.
@@ -184,9 +182,6 @@ struct SoundDirector {
     }
 
     // Order-refused voice (0x5BBEE0): reason -12..-1 -> Samples wav, through the same handle.
-    // Defaults to the leader's DEFAULT_GENDER voice (the refusal answers the player's own
-    // order click).
-    void play_refusal(int reason) { play_refusal(reason, leader_female); }
     void play_refusal(int reason, bool female) {
         const std::string rel = refusal_rel_path(reason, female);
         if (rel.empty()) return;
@@ -207,7 +202,7 @@ private:
             platform::SoundBuffer b;
             if (vfs != nullptr) {
                 if (auto p = vfs->resolve(rel))
-                    b = platform::load_wav_sound(p->string());
+                    b = platform::load_wav_sound(*p);
             }
             if (!b.valid())
                 std::fprintf(stderr, "[sound] missing sample %s\n", rel.c_str());

@@ -708,6 +708,8 @@ void pick_row(const BookContext& bx, int idx) {
         st.target_victim = r.ent;
         st.target_place = 0;   // econ2: an entity row or none
         st.target_staged = true;
+        st.area_sel.clear();     // he replaces a marked area, as on the map (0x5B85F0: one target)
+        st.sel_cleared = false;
         clamp_staged_crew(st);   // 0x5B5340
         st.map_dirty = true;
         st.order_status.clear();   // Retail prints no status here
@@ -724,6 +726,8 @@ void pick_row(const BookContext& bx, int idx) {
         st.target_victim = r.ent;
         st.target_place = 0;   // econ2: an entity row or none
         st.target_staged = true;
+        st.area_sel.clear();
+        st.sel_cleared = false;
         clamp_staged_crew(st);
         st.map_dirty = true;
         st.order_status.clear();
@@ -951,7 +955,43 @@ std::vector<ClipRow> clipboard_people(const BookContext& bx, int list) {
         case 10:
             // the head leads this list too.
             official(core::World::kOfficialFbiHead, kClipOfficialFbiHead);
-            each_person([](const core::Entity& e) { return e.raw_tag == 19 || e.raw_tag == 20; });
+            // 0x4FE990: then the department's walk 0x4F7A80 / 0x4F7B80 / 0x4F7AE0: each
+            // detail of +0xB8 (its lead, then his +0x94 men), then every agent of the pool +0xD8,
+            // with no test and no tick. The agents are records (core/police/fbi_pool.h); one of a
+            // raid that is out has a body, and the row is that person.
+            {
+                const auto agent = [&](const core::FbiAgent& a, std::uint32_t body1) {
+                    if (body1 > 0 && body1 <= all.size()) {
+                        const core::Entity& b = all[body1 - 1];
+                        if (!b.alive) return;
+                        if (!b.detached) {
+                            add_person(bx, out, body1 - 1, h);
+                            return;
+                        }
+                    }
+                    core::Entity e;   // the name's keys only
+                    e.kind = core::EntityKind::Person;
+                    e.raw_tag = 19;
+                    e.id = a.id;
+                    e.first_name = a.first_name;
+                    e.second_name = a.second_name;
+                    e.ethnic = a.ethnic;
+                    e.gender = static_cast<std::uint8_t>(a.gender_bit & 1u);
+                    ClipRow r;
+                    if (!bx.wq.person_ident(e, r.first, r.sur)) return;
+                    r.text = row_text(r.first, r.sur);
+                    r.keeper_col = a.fine_col;   // where he stands: the map's mark
+                    r.keeper_row = a.fine_row;
+                    out.push_back(std::move(r));
+                };
+                const core::FbiState& fbi = w.justice().fbi();
+                for (const core::FbiDetailRec& d : fbi.details) {
+                    agent(d.agent, d.bodies.empty() ? 0u : d.bodies.front());
+                    for (std::size_t k = 0; k < d.men.size(); ++k)
+                        agent(d.men[k], k + 1 < d.bodies.size() ? d.bodies[k + 1] : 0u);
+                }
+                for (const core::FbiAgent& a : fbi.pool) agent(a, 0u);
+            }
             break;
         case 11:
             // 0x4FE990 fills its lists per gang slot through
@@ -1595,6 +1635,7 @@ void clipboard_diplomacy_layout(const BookContext& bx, const PageSpace& ps, Widg
                            }
                    }
                    bx.st.dip_list_scroll = 0;
+                   bx.st.dip_place.clear();
                    bx.cues.play(UiCue::Click);
                });
     for (int i = 0; i < kClipRows && st.dip_list_scroll + i < n; ++i) {
@@ -1615,8 +1656,28 @@ void clipboard_diplomacy_layout(const BookContext& bx, const PageSpace& ps, Widg
                        clip_person_row(bx, e.on_map() ? e.fine_col : -1,
                                        e.on_map() ? e.fine_row : -1,
                                        e.raw_tag >= 26 && e.raw_tag <= 31);   // 0x50F3C0
+                       c.dip_place.clear();
                        if (c.dip_list_target) c.dip_list_target(r.ent);
+                       return;
                    }
+                   // 0x50F050(row) on page 14: every building of the list with that name lights,
+                   // one alone centres the map, and the cards go to its occupier (vt+0xA8) if he
+                   // is known to the player.
+                   c.dip_place = r.text;
+                   std::vector<std::pair<int, int>> ms;
+                   std::uint32_t man1 = 0;
+                   each_master(bx.app.world, [&](const core::Cell& cell) {
+                       if (!cell.known_to(human_of(bx)) || !held_by(cell, c.dip_gang) ||
+                           bx.wq.cell_place_name(cell.fine_col, cell.fine_row) != r.text)
+                           return;
+                       if (ms.empty()) man1 = cell.runner_entity;
+                       ms.emplace_back(cell.fine_col, cell.fine_row);
+                   });
+                   highlight_cells(bx, ms);
+                   const auto& all = bx.app.world.entities().all();
+                   if (man1 > 0 && man1 <= all.size() && all[man1 - 1].alive &&
+                       known_rival(all[man1 - 1], human_of(bx)) && c.dip_list_target)
+                       c.dip_list_target(man1 - 1);
                });
     }
 }
@@ -1646,7 +1707,7 @@ void clipboard_diplomacy_draw(const BookContext& bx, const BookPaint& p, float m
                                         static_cast<int>((ps.hi ? 21.0f : 16.0f) * ps.s));
         int ink = r.ink ? r.ink : 87;
         if (over) ink = 181;
-        if (r.ent != SIZE_MAX && st.dip_row == r.ent) ink = 3;
+        if (r.ent != SIZE_MAX ? st.dip_row == r.ent : !st.dip_place.empty() && st.dip_place == r.text) ink = 3;
         p.textB(b, r.text, present::ink_colour(*a.pal, static_cast<std::uint8_t>(ink)));
     }
 }

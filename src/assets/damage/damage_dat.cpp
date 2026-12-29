@@ -1,6 +1,7 @@
 #include "assets/damage/damage_dat.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -113,7 +114,7 @@ std::optional<DamageBank> DamageBank::parse(const std::vector<std::uint8_t>& byt
     return bank;
 }
 
-std::optional<DamageBank> DamageBank::load(const std::string& path, const Palette& pal) {
+std::optional<DamageBank> DamageBank::load(const std::filesystem::path& path, const Palette& pal) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(f),

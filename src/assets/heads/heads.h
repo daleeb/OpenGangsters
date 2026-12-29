@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -59,19 +60,22 @@ struct Appearance {
 
 class HeadsCatalog {
 public:
-    // `faces_dir` = directory containing the Faces\*.spr files. Two palettes:
-    // the HEAD banks (am1.spr...) are authored against the menu page BMP
-    // ramps (`head_pal`), while the OUTFIT banks in the file table (msm.spr,
-    // smart.spr...) are authored against game.pal (`outfit_pal`) — verified
-    // frame-by-frame and visually across all 62 heads (--dump-portraits:
-    // natural skin, dark suits, coloured shirts/ties); the sets are disjoint.
-    // `fallback_faces_dir` (optional): tried when a referenced .spr is missing
-    // from `faces_dir` — the stock install ships head 60's lucky.spr only in
-    // Graphics\Interface\640\Faces, not Graphics\Menu\Faces.
+    // `faces_dir` = directory containing the Faces\*.spr files. The composer
+    // copies every layer, head and clothes alike, as bytes into one 8-bit
+    // surface (0x53F770), so a directory has ONE colour table: `page_pal`, for
+    // Menu\Faces that of the front end's page BMP (0x6352F0, 0x646AB0), for
+    // Interface\* game.pal (B144). Only what a boss wears (class 3: smart,
+    // evening, wsuit, mmsf) was made over for Menu\Faces, with the heads; the
+    // work clothes there still hold game.pal's bytes, and the original's front end shows bosses
+    // only. A hood in his work clothes is the Interface catalog's.
+    // `game_pal` resolves the photo style and the `fallback_faces_dir`
+    // (optional; the game's own Interface\640\Faces): a .spr missing from
+    // `faces_dir` comes from there, as the stock install ships head 60's
+    // lucky.spr only in Interface\640\Faces.
     static std::optional<HeadsCatalog> load(
-        const std::string& heads_dat, const std::string& faces_dir,
-        const Palette& head_pal, const Palette& outfit_pal,
-        const std::string& fallback_faces_dir = {});
+        const std::filesystem::path& heads_dat, const std::filesystem::path& faces_dir,
+        const Palette& page_pal, const Palette& game_pal,
+        const std::filesystem::path& fallback_faces_dir = {});
 
     const std::vector<HeadsHead>& heads() const { return heads_; }
     const std::vector<HeadsCategory>& categories() const { return categories_; }
@@ -109,10 +113,10 @@ private:
     std::vector<HeadsWardrobe> wardrobes_;
     std::vector<HeadsCategory> categories_;
     std::vector<HeadsHead> heads_;
-    std::string faces_dir_;
-    std::string fallback_faces_dir_;
-    Palette head_pal_;
-    Palette outfit_pal_;
+    std::filesystem::path faces_dir_;
+    std::filesystem::path fallback_faces_dir_;
+    Palette page_pal_;
+    Palette game_pal_;
     // Lazy Faces\*.spr cache (the original keeps a 200-slot handle cache).
     mutable std::map<std::string, std::optional<SpriteBank>> bank_cache_;
 
@@ -120,12 +124,11 @@ private:
     // style's index-domain compose.
     mutable std::map<std::string, std::optional<SpriteBank>> index_cache_;
 
-    const SpriteBank* bank(const std::string& name, bool outfit) const;
+    const SpriteBank* bank(const std::string& name) const;
     const SpriteBank* index_bank(const std::string& name) const;
     void blit_index(std::vector<std::uint8_t>& dst, int cell,
                     const std::string& file, std::uint32_t frame) const;
-    void blit_part(Sprite& dst, const std::string& file, std::uint32_t frame,
-                   bool outfit) const;
+    void blit_part(Sprite& dst, const std::string& file, std::uint32_t frame) const;
 };
 
 }  // namespace goc::assets

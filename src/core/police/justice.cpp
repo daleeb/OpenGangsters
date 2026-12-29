@@ -92,6 +92,7 @@ void JusticeSystem::clear() {
     fbi_custody_.clear();
     police_commands_.clear();
     chief_hits_ = 0;
+    detail_clock_ = 0;
 }
 
 data::CrimeRow JusticeSystem::row_for(int order_type) const {
@@ -1554,22 +1555,35 @@ bool JusticeSystem::investigator_lost(const CrimeEvent& c, const EntityStore& en
 // case 4). The duplicate delete (the "Duplicate crime deleted" arm) frees the record with
 // 0x723040 only, and state 6 is the court's (case_delete). The 0x80 half is cleared
 // too (@0x724FA9 &= ~0x40 then @0x724FAE &= ~0x80, no list unlink, no move): `arrested` and,
-// for a raided command, `held_standing` (the sub-state of it). RESIDUE (named, the
-// representation): the recode's 0x80 is `arrested` OR `custody` (police_look.cpp held()),
-// and `custody` is also the station location the prisoner pass / F.B.I. walk send a man home
-// from, so a man banked in custody keeps that flag until the next weekly walk finds him not
-// wanted, as retail's does - but the `arrested || custody` readers still see him held for that
-// week where retail's bit is already clear. An escorted captive (not yet banked) and a
-// held-standing command are free of the bit at once.
-void JusticeSystem::release_dropped_suspects(const CrimeEvent& c, EntityStore& entities) {
+// for a raided command, `held_standing` (the sub-state of it). The recode's 0x80 is `arrested` OR
+// `custody` (police_look.cpp held()), so a banked man's custody ends with it (free_suspect).
+void JusticeSystem::release_dropped_suspects(const CrimeEvent& c, EntityStore& entities,
+                                             const std::vector<GangDef>* gangs,
+                                             JusticeWeekly& out) {
+    for (const std::uint32_t s1 : c.suspects) free_suspect(entities, s1, gangs, out);
+}
+
+void JusticeSystem::free_suspect(EntityStore& entities, std::uint32_t idx1,
+                                 const std::vector<GangDef>* gangs, JusticeWeekly& out) {
     auto& all = entities.all_mutable();
-    for (const std::uint32_t s1 : c.suspects)
-        if (s1 > 0 && s1 <= all.size()) {
-            Entity& s = all[s1 - 1];
-            s.wanted = false;
-            s.arrested = false;
-            s.held_standing = false;
+    if (idx1 == 0 || idx1 > all.size()) return;
+    Entity& s = all[idx1 - 1];
+    s.wanted = false;
+    s.arrested = false;
+    s.held_standing = false;
+    if (!s.custody || s.convicted) return;   // a convict of another case waits for his removal
+    s.custody = false;
+    s.escort_officer = 0;
+    s.held_by1 = 0;
+    fbi_custody_.erase(std::remove(fbi_custody_.begin(), fbi_custody_.end(), idx1), fbi_custody_.end());
+    if (gangs && s.gang >= 0 && static_cast<std::size_t>(s.gang) < gangs->size()) {
+        const GangDef& gd = (*gangs)[static_cast<std::size_t>(s.gang)];
+        if (gd.hq_col >= 0) {
+            s.fine_col = static_cast<std::uint16_t>(gd.hq_col);
+            s.fine_row = static_cast<std::uint16_t>(gd.hq_row);
         }
+    }
+    ++out.releases;
 }
 
 // (round 11): the crime cell's test shared by the F.B.I. docket (0x4F5AE0 @0x4F5E57-
@@ -1742,7 +1756,8 @@ void JusticeSystem::fbi_pool_weekly(IRng& rng) {
 }
 
 // 04 §4 step 9 / §8 step 5: the crime docket pass for one owner.
-void JusticeSystem::docket_pass(EntityStore& entities, std::uint8_t owner,
+void JusticeSystem::docket_pass(EntityStore& entities, const std::vector<GangDef>* gangs,
+                                std::uint8_t owner,
                                 JusticeWeekly& out, IRng& rng) {
     auto& all = entities.all_mutable();
 
@@ -1775,7 +1790,7 @@ void JusticeSystem::docket_pass(EntityStore& entities, std::uint8_t owner,
                 // Grace ONLY ticks here (04 §11.3): -1/week, delete at 0.
                 if (c.grace > 0) { --c.grace; break; }
                 c.state = CrimeState::Deleting;   // "Crime deleted"
-                release_dropped_suspects(c, entities);
+                release_dropped_suspects(c, entities, gangs, out);
                 break;
             case CrimeState::Deleting:
                 break;
@@ -2292,12 +2307,8 @@ void JusticeSystem::court_case_sync(EntityStore& entities,
                               : (cc.verdict == 1 ? "acquitted" : "void"),
                           crime->suspicion);
                 if (cc.verdict == 1) {   // acquitted: free + unwanted
-                    for (std::uint32_t s1 : crime->suspects) {
-                        if (s1 == 0 || s1 > all.size()) continue;
-                        Entity& s = all[s1 - 1];
-                        s.arrested = false;
-                        s.wanted = false;
-                    }
+                    for (const std::uint32_t s1 : crime->suspects)
+                        free_suspect(entities, s1, gangs, out);
                     ++out.acquittals;
                 } else {   // guilty, or void (3): GL1, 0x485030 L177 tests only `verdict == 1`
                     // (lane LAW2): 0x485030 case 1's guilty arm walks EVERY
@@ -2459,12 +2470,12 @@ JusticeWeekly JusticeSystem::weekly_tick(EntityStore& entities,
     //    (@0x4F4A06-@0x4F4B77), then the planner 0x4F5AE0 (@0x4F4C44).
     police_investigation_weekly(entities, out, rng); // 0x56D5E0 squads (0x7425E0)
     prisoner_pass(entities, gangs, out);             // 0x56D5E0 prisoner walk
-    docket_pass(entities, /*owner=*/0, out, rng);    // 0x56D5E0 crime loop
+    docket_pass(entities, gangs, /*owner=*/0, out, rng);   // 0x56D5E0 crime loop
     if (fbi_detail_delivery_) fbi_detail_delivery_();   // 0x580360's captive delivery (the World's half)
     fbi_investigation_weekly(entities, out, rng);    // 0x4F4340 details (0x580360)
     fbi_pool_weekly(rng);                            // 0x4F4340 @0x4F464F the pool (0x5D1EC0)
     fbi_custody_walk(entities, gangs, out);          // 0x4F4340 custody walk
-    docket_pass(entities, /*owner=*/1, out, rng);    // 0x4F4340 crime loop
+    docket_pass(entities, gangs, /*owner=*/1, out, rng);   // 0x4F4340 crime loop
     fbi_weekly_plan(entities, gangs, out, rng);      // 0x4F5AE0
     court_case_sync(entities, gangs, out, rng);      // §6 (0x484CF0/0x485030)
     // End-of-pass pipeline snapshot for the always-on digest line.

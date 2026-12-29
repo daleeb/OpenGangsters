@@ -153,6 +153,9 @@ struct InputFrame {
     // drag must NOT back out, or panning-while-armed dies).
     bool rmb_down = false;
     std::string text;       // UTF-8 text typed this frame (menu edit fields)
+    // B117: the game's keys (1-8, letters, [ ] , .) by their place on an English keyboard, where this keyboard
+    // types something else there: "&" for the French 1, another alphabet's letter. The original reads the place.
+    std::string place_keys;
     bool backspace = false; // Backspace pressed this frame
     bool enter = false;     // Return pressed this frame (WITHOUT Alt held)
     // The HELD key state (0x5A8D40 reads the key table, not an edge: Return held = the Yes face
@@ -362,6 +365,7 @@ private:
     int logical_h_ = 0;
     // The logical frame's rect in the window (false = no mapping).
     bool logical_fit(float& scale, float& dx, float& dy) const;
+    void drop_textures();   // B125: the device was reset, the next present makes them again
     void* cursor_ = nullptr;     // active custom SDL_Cursor (set_cursor path)
     std::vector<std::pair<int, void*>> cursor_slots_;  // registered SDL_Cursors
     int cursor_slot_ = -1;       // selected slot id (-1 = system arrow)

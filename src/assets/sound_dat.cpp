@@ -1,6 +1,7 @@
 #include "assets/sound_dat.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -14,7 +15,7 @@ std::uint32_t u32(const std::vector<std::uint8_t>& b, std::size_t off) {
 std::int32_t i32(const std::vector<std::uint8_t>& b, std::size_t off) {
     return static_cast<std::int32_t>(u32(b, off));
 }
-std::vector<std::uint8_t> read_all(const std::string& path) {
+std::vector<std::uint8_t> read_all(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return {};
     return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(f)),
@@ -98,7 +99,7 @@ std::optional<SoundDat> SoundDat::parse(const std::vector<std::uint8_t>& b) {
     return out;
 }
 
-std::optional<SoundDat> SoundDat::load(const std::string& path) {
+std::optional<SoundDat> SoundDat::load(const std::filesystem::path& path) {
     std::vector<std::uint8_t> bytes = read_all(path);
     if (bytes.empty()) return std::nullopt;
     return parse(bytes);

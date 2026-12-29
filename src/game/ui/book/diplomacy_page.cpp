@@ -214,13 +214,7 @@ void DiplomacyPage::layout(const PageSpace& ps, WidgetList& wl) const {
     for (int i = 0; i < 4; ++i) {
         const int g = gang_of_tab(world, gang_tab_row(bx_, i));
         if (g < 0) continue;
-        wl.add(kDiploTabId0 + i, gang_rect(i), [this, g] {
-            bx_.st.dip_gang = g;
-            bx_.st.dip_unattached = false;
-            bx_.st.dip_snitch = -1;
-            bx_.st.dip_card_shown = true;
-            bx_.cues.play(UiCue::Click);
-        });
+        wl.add(kDiploTabId0 + i, gang_rect(i), [this, g] { pick_tab(g, false); });
     }
     if (more_gangs(bx_))
         wl.add(kGangSwitchId, compact_tab(ps, kPageTab), [this] {
@@ -230,11 +224,7 @@ void DiplomacyPage::layout(const PageSpace& ps, WidgetList& wl) const {
     // 713 Unattached (0x5ECBA0; +17108 = 2 on the buildings tray, 0x5ECBA0):
     // the people tray's list 17 (0x751140: cat 3, sub 6), no card.
     if (st.dip_tray == 0)
-        wl.add(kDiploTabId0 + 4, gang_rect(4), [this] {
-            bx_.st.dip_unattached = true;
-            bx_.st.dip_snitch = -1;
-            bx_.cues.play(UiCue::Click);
-        });
+        wl.add(kDiploTabId0 + 4, gang_rect(4), [this] { pick_tab(bx_.st.dip_gang, true); });
     // 714-716: the Snitch tabs. The strip hit 0x62ACA0 answers 714 + k for a live tab and
     // 11 (a swallowed click, no action) for a state-2 one. 0x5ECBA0: only a tab other
     // than the selected one acts: the click cue, the card hidden (the gang tab index kept), the
@@ -329,7 +319,7 @@ void DiplomacyPage::layout(const PageSpace& ps, WidgetList& wl) const {
         }
     }
     // The left list (the +5088 panel in its page-14 branch); tabs 714-716 close it.
-    if (st.dip_snitch < 0 && st.dip_gang >= 0) {
+    if (st.dip_snitch < 0 && (st.dip_unattached || st.dip_gang >= 0)) {
         st.dip_list_target = [this](std::size_t ent) {
             BookState& c = bx_.st;
             const std::vector<std::size_t> rows = card_rows();
@@ -344,8 +334,28 @@ void DiplomacyPage::layout(const PageSpace& ps, WidgetList& wl) const {
     layout_cards(ps, wl);
 }
 
+// 0x5ECBA0, the tabs 709-713: the tab that is up already does nothing; another one
+// leaves the snitch, shows the card, deselects (0x417100) and starts both lists at the top.
+void DiplomacyPage::pick_tab(int gang, bool unattached) const {
+    BookState& st = bx_.st;
+    if (st.dip_snitch < 0 && st.dip_unattached == unattached && (unattached || st.dip_gang == gang)) return;
+    st.dip_gang = gang;
+    st.dip_unattached = unattached;
+    st.dip_snitch = -1;
+    st.dip_card_shown = true;
+    st.dip_card = -1;
+    st.dip_scroll = 0;
+    st.dip_list_scroll = 0;
+    st.dip_row = SIZE_MAX;
+    st.dip_place.clear();
+    st.cb.highlight.clear();
+    st.map_dirty = true;
+    bx_.cues.play(UiCue::Click);
+}
+
 // 0x74FE30 / 0x74EFA0: the shown gang's hoods the player can name, the boss
-// object apart, sorted best first on key +17656.
+// object apart, sorted best first on key +17656. For the fifth tab (a1 == 4) the
+// hoods (class 29) of the city's two free lists +0x124 / +0x64, as list 17 of the Clipboard.
 std::vector<std::size_t> DiplomacyPage::card_rows() const {
     const BookState& st = bx_.st;
     const core::World& w = bx_.app.world;
@@ -354,8 +364,12 @@ std::vector<std::size_t> DiplomacyPage::card_rows() const {
     std::vector<std::size_t> out;
     for (std::size_t i = 0; i < all.size(); ++i) {
         const core::Entity& e = all[i];
-        if (e.kind != core::EntityKind::Person || !e.alive || e.gang != st.dip_gang) continue;
-        if (e.raw_tag < 26 || e.raw_tag > 30) continue;
+        if (e.kind != core::EntityKind::Person || !e.alive) continue;
+        if (st.dip_unattached) {
+            if (e.gang >= 0 || e.detached || e.raw_tag != 29) continue;
+        } else if (e.gang != st.dip_gang || e.raw_tag < 26 || e.raw_tag > 30) {
+            continue;
+        }
         if (e.identity_known_to(h)) out.push_back(i);
     }
     std::stable_sort(out.begin(), out.end(), [&](std::size_t a, std::size_t b) {
@@ -631,6 +645,15 @@ void DiplomacyPage::draw(const BookPaint& p, float mx_, float my_) const {
                  ps.oy + static_cast<int>(static_cast<float>(y) * ps.s), true);
     }
     p.put_hotB(a.mg_ll1, 29, ui::kBCardPlate);
+    // ---- the hoods without a gang (0x4785D0, tab 4): the panel, the five settings and the list;
+    // the boss's card and the marks are a gang's (its `!= 4` block) ----
+    if (st.dip_unattached && st.dip_card_shown) {
+        p.put_hotB(a.mg_dp1, 0, kBPanelBack);
+        p.put_hotB(a.mg_dp1, 1, kBPanelFront);
+        for (int s5 = 0; s5 < 5; ++s5)
+            p.put_hotB(a.mg_dp, 17 + static_cast<std::size_t>(s5), kBBtn[s5]);
+        clipboard_diplomacy_draw(bx_, p, mx_, my_);
+    }
     // ---- the gang: the boss's card, the five settings, both sides' marks ----
     if (!st.dip_unattached && st.dip_gang >= 0 && st.dip_card_shown &&
         static_cast<std::size_t>(st.dip_gang) < world.gangs().size()) {
@@ -783,6 +806,17 @@ void snitch_fill_tabs(BookState& st, const core::World& w) {
         st.dip_tab_spy[k] = s.entity_index + 1;
         ++k;
     }
+}
+
+void diplomacy_begin(BookState& st, const core::World& w) {
+    reset_diplomacy(st);
+    const int h = human_gang_idx(w);
+    if (h >= 0 && static_cast<std::size_t>(h) < w.gangs().size()) {
+        st.dip_gang = h;
+        // The four tabs that the player's own colour is one of (a game with more than four gangs).
+        st.second_gangs = w.gangs()[static_cast<std::size_t>(h)].colour_index >= kGangs;
+    }
+    snitch_fill_tabs(st, w);
 }
 
 namespace {

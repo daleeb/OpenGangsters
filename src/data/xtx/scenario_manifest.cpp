@@ -83,7 +83,7 @@ std::optional<ScenarioManifest> ScenarioManifest::parse(const std::string& text)
     return m;
 }
 
-std::optional<ScenarioManifest> ScenarioManifest::load(const std::string& path) {
+std::optional<ScenarioManifest> ScenarioManifest::load(const std::filesystem::path& path) {
     // 0x701470's rule (read_data_file; plain .txt first, decoded .xtx
     // as the fallback, or the other way round for an ".xtx" path).
     const DataFile f = read_data_file(std::filesystem::path(path));
@@ -148,7 +148,7 @@ std::optional<TutorialPageList> TutorialPageList::parse(const std::string& text)
     return l;
 }
 
-std::optional<TutorialPageList> TutorialPageList::load(const std::string& path) {
+std::optional<TutorialPageList> TutorialPageList::load(const std::filesystem::path& path) {
     // 0x701470's rule (read_data_file; plain .txt first, decoded .xtx
     // as the fallback, or the other way round for an ".xtx" path).
     const DataFile f = read_data_file(std::filesystem::path(path));

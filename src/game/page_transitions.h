@@ -102,6 +102,14 @@ public:
         if (hold_frames <= 0) snap_valid_ = false;
     }
 
+    // B127: the presses kept during a fade belong to the screen that is gone.
+    void forget_input() {
+        latch_left_ = latch_right_ = false;
+        keys_.clear();
+        key_events_ = 0;
+        fe_clicks_.clear();
+    }
+
     // A fade owns the screen.
     bool active() const { return fade_.active(); }
     // The UI thread is inside a palette ramp (0x5D0030 / 0x5CFD20):
@@ -138,6 +146,13 @@ public:
     // re-stamps its frame clock (the swap may block for seconds), then arms
     // the fade-in with begin_in.
     std::function<void()> take_pending();
+    // B124: no frame is shown (the window is minimised): the fade ends here, and the caller runs its swap.
+    std::function<void()> skip() {
+        fade_.cancel();
+        site_set_ = false;
+        if (then_) then_ready_ = true;
+        return take_pending();
+    }
     // Frame driver, after the tick: input layer (replaces the
     // buffered-click middle path). Retail's ramps BLOCK the UI thread, so
     // while blocking() the frame's input never reaches the page; what the
@@ -184,10 +199,10 @@ private:
     std::function<void()> pending_;   // page swap; runs once at black
     struct ClickAt { float x, y; };
     struct KeyEvt {
-        enum class Kind : std::uint8_t { Named, Escape, Enter, Space, Backspace, Text };
+        enum class Kind : std::uint8_t { Named, Escape, Enter, Space, Backspace, Text, Place };
         Kind kind;
         std::uint8_t key = 0;   // platform::Key for Named
-        std::string text;       // Kind::Text
+        std::string text;       // Kind::Text, and Place's keys
     };
     std::deque<ClickAt> fe_clicks_;   // front end: queued clicks, in order
     bool latch_left_ = false;         // in game: OR-latched presses (0x765550)

@@ -163,6 +163,8 @@ private:
     // (0x593080 hands its key ids to the page handler); false = the id is not
     // laid out on this page.
     bool press_chrome(const PageSpace& ps, int id) const;
+    // The caption of the control under the pointer (captions.h), posted to the book's tooltip.
+    void post_captions(const PageSpace& ps) const;
 
     BookContext bx_;
     ChromeShell ch_;   // the help-armed cursor

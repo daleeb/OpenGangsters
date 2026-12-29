@@ -577,9 +577,9 @@ GOC_TEST(cg16_mp_the_match_file_keeps_the_custom_game) {
     };
     const auto version = [&] { return file.size() > 6 ? file[4] + 256 * file[5] : 0; };
 
-    // A normal match is written as before.
+    // A normal match is version 3, one with a custom game 4 (1 and 2 had no list of the players who are out).
     const fs::path plain = store("goc_cg16_mp_plain");
-    EXPECT_EQ(version(), 1);
+    EXPECT_EQ(version(), 3);
     const std::size_t plain_size = file.size();
     const auto plain_back = read_match_save(plain);
     EXPECT(plain_back && !plain_back->setup.rules.custom() && plain_back->city == save.city);
@@ -590,7 +590,7 @@ GOC_TEST(cg16_mp_the_match_file_keeps_the_custom_game) {
         files.push_back(filler("big" + std::to_string(i) + ".txt", kMaxModFileBytes));
     save.setup.rules = custom("mp:Scene1", test_settings(), files);
     const fs::path big = store("goc_cg16_mp_big");
-    EXPECT_EQ(version(), 2);
+    EXPECT_EQ(version(), 4);
     std::printf("  a normal match %zu bytes, with a full mod %zu\n", plain_size, file.size());
     const auto back = read_match_save(big);
     EXPECT(back && back->setup.rules == save.setup.rules && back->city == save.city);

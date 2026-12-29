@@ -61,13 +61,15 @@ struct TelegramRawEvent {
     std::uint16_t cell_r = 0xFFFF;
     // Whose inbox a site report (no reporter) goes to; -1 = the reporter's gang decides.
     std::int8_t inbox_gang = -1;
+    // A site report's place (its master cell): whoever keeps it signs. 0xFFFF = the event's own cell.
+    std::uint16_t site_c = 0xFFFF, site_r = 0xFFFF;
 };
 
 // One composed telegram (the retail record: type byte + the body template
 // `"%s: %s\n%s: %s\n%s: %s"` = From / Location / Message).
 struct Telegram {
     std::uint8_t type = 0;               // TelegramKind as the record byte
-    std::string from;                    // `rank "nick" surname` slot
+    std::string from;                    // person_signature of who sends it
     std::string location;                // 0x60C590 street-composer slot
     std::string message;                 // verbatim builder string
     int cell_c = -1, cell_r = -1;        // the reader's GOTO anchor
@@ -181,10 +183,11 @@ public:
     }
     const PerGang<std::vector<Telegram>>& live() const { return live_; }
     std::vector<std::uint32_t>& retired() { return retired_; }
-    // A fresh scene starts with empty reader lists.
+    // A fresh scene starts with empty reader lists and no muted sender (a new inbox, +146..151 = 0).
     void reset_live() {
         for (auto& list : all_gangs(live_)) list.clear();
         retired_.clear();
+        gen_mute_ = {};
     }
     // GAPBOOK: MessageInbox_WeeklyPurge 0x482450, run by the weekly rollover 0x65FA00 on the
     // four gang inboxes city+0x24D4[g] (step 9, @0x65FBB9-@0x65FBE7, after the block heat and

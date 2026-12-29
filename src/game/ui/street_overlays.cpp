@@ -117,6 +117,15 @@ bool WeekEndWindow::update(const FrameContext& fc, const platform::InputFrame& i
         return false;
     }
     const int S = std::max(1, fc.wnd_scale);
+    if (const int sw = fc.fb.w / S, sh = fc.fb.h / S; sw != seen_w_ || sh != seen_h_) {
+        if (placed_ && seen_w_ != 0) {   // B107: the picture shrank under a moved window
+            const Geo g = geo(sw, sh);
+            px_ = std::clamp(px_, 0, std::max(0, sw - g.cw - 2 * kMargin)) & ~3;
+            py_ = std::clamp(py_, 0, std::max(0, sh - g.ch - 21 - kMargin));
+        }
+        seen_w_ = sw;
+        seen_h_ = sh;
+    }
     bool cue = false;
     face_down_ = false;   // bit 0x80 of the button ids clears every update
     if (!text_focus) {

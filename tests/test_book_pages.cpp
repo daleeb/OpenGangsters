@@ -2091,7 +2091,7 @@ GOC_TEST(clipboard_accountant_reports_open_modes) {
 }
 
 // The report buttons. 228 is up for a failed order the book can issue
-// and brings its card back; 743-746 follow 0x4AE3A0; 226 / 227 page 743's card.
+// and books its copy again (0x4AF560 -> 0x5B9A00 -> 0x5B9C00; no card opens); 743-746 follow 0x4AE3A0; 226 / 227 page 743's card.
 GOC_TEST(gang_reports_retry_and_prisoner_buttons) {
     BookRig r;
     if (!r.assets_ok || !load_scene1(r.world)) {
@@ -2126,6 +2126,10 @@ GOC_TEST(gang_reports_retry_and_prisoner_buttons) {
     if (h < 0 || r.st.roster.empty()) return;
     const std::size_t mine = r.st.roster[0];
     r.st.roster_sel = 0;
+    r.world.set_planning_enabled(true);
+    r.world.enter_planning();
+    EXPECT(r.world.planning());
+    const auto& booked = r.world.week_plan(static_cast<std::size_t>(h)).entries;
     r.world.orders().log_order_result(mine, all[mine], goc::core::OrderKind::ExtortBusiness, 40, 41,
                                       goc::core::kResultCompleted);
     r.st.report_tab = 1;
@@ -2134,16 +2138,18 @@ GOC_TEST(gang_reports_retry_and_prisoner_buttons) {
                                       goc::core::kResultFailed);
     r.st.report_idx = 1;
     EXPECT(has(kRepRetryId));
+    r.refusals.clear();
+    const std::size_t before = booked.size();
     EXPECT(press(kRepRetryId));
-    EXPECT(r.st.book_open);
-    EXPECT_EQ(r.st.report_tab, -1);
-    EXPECT_EQ(r.st.order_pending, static_cast<int>(goc::core::OrderKind::BombBusiness));
-    EXPECT(r.st.target_staged);
-    EXPECT_EQ(static_cast<int>(r.st.target_fc), 50);
+    EXPECT(!r.st.book_open);
+    EXPECT_EQ(r.st.report_tab, 1);
+    EXPECT_EQ(r.st.order_pending, -1);
+    EXPECT(booked.size() == before + 1 || !r.refusals.empty());   // the team's own gate decides
+    if (booked.size() == before + 1) {
+        EXPECT(booked.back().order.kind == goc::core::OrderKind::BombBusiness);
+        EXPECT_EQ(static_cast<int>(booked.back().order.dest_col), 50);
+    }
     // No limit on repeats: 0x4AF560 clears the done bit on its copy, not on the node.
-    r.st.book_open = false;
-    r.st.report_tab = 1;
-    r.st.report_idx = 1;
     EXPECT(has(kRepRetryId));
     // Kinds 7, 18 and 19 with no target need the node's person list (0x4AF490),
     // and the recode's sweep reporters file none.
@@ -2168,13 +2174,14 @@ GOC_TEST(gang_reports_retry_and_prisoner_buttons) {
                                           static_cast<std::uint32_t>(victim) + 1);
         r.st.report_idx = 4;
         EXPECT(has(kRepRetryId));
+        r.refusals.clear();
+        const std::size_t n0 = booked.size();
         EXPECT(press(kRepRetryId));
-        EXPECT_EQ(r.st.order_pending, static_cast<int>(goc::core::OrderKind::KillPerson));
-        EXPECT(r.st.target_staged);
-        EXPECT_EQ(r.st.target_victim, victim);
-        r.st.book_open = false;
-        r.st.report_tab = 1;
-        r.st.report_idx = 4;
+        EXPECT(booked.size() == n0 + 1 || !r.refusals.empty());
+        if (booked.size() == n0 + 1) {
+            EXPECT(booked.back().order.kind == goc::core::OrderKind::KillPerson);
+            EXPECT_EQ(booked.back().order.target_index1, static_cast<std::uint32_t>(victim) + 1);
+        }
         all[victim].alive = false;
         EXPECT(!has(kRepRetryId));
         all[victim].alive = true;

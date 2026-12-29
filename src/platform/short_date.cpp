@@ -19,6 +19,12 @@ std::time_t file_time_to_time_t(std::filesystem::file_time_type t) {
     // libc++'s file clock counts from 1970, as system_clock does.
     return static_cast<std::time_t>(
         std::chrono::floor<std::chrono::seconds>(t.time_since_epoch()).count());
+#elif defined(_WIN32)
+    // FILETIME ticks count from 1601. clock_cast needs icu.dll's leap second table, which Windows 10
+    // has only since version 1903; it throws without it (B126).
+    constexpr long long kUnixEpoch = 11644473600LL;   // 1601-01-01 to 1970-01-01, in seconds
+    return static_cast<std::time_t>(
+        std::chrono::floor<std::chrono::seconds>(t.time_since_epoch()).count() - kUnixEpoch);
 #else
     return std::chrono::system_clock::to_time_t(
         std::chrono::clock_cast<std::chrono::system_clock>(t));

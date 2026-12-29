@@ -1215,28 +1215,12 @@ void World::team_handout(TeamSchedule& ts, std::vector<CapturedOrder>& out) {
         sim_log("team handout: g%d team #%u '%s' -> #%u (%zu men)", ts.gang, ts.head1 - 1,
                 order_name(o.kind), h - 1, men.size());
     };
+    // 0x496310 L714 -> 0x405326 = 0x5674D0: where the order happens.
     const auto start_point = [&](const Order& o, int& col, int& row) {
+        OrderTimeEnv env;
+        group_time_env(env, true);
+        if (order_place(o, env, col, row)) return;
         col = row = -1;
-        switch (static_cast<std::uint8_t>(o.kind)) {
-            case 0x0F: case 0x13:
-                if (o.target_index1 != 0 && o.target_index1 <= all.size()) {
-                    col = all[o.target_index1 - 1].fine_col;
-                    row = all[o.target_index1 - 1].fine_row;
-                    return;
-                }
-                break;
-            case 0x07: case 0x0C: case 0x0E: case 0x17:
-                for (int y = 0; y < o.area.h && col < 0; ++y)
-                    for (int x = 0; x < o.area.w; ++x)
-                        if (o.area.test(x, y)) {
-                            col = x / 5 * 5 + 2;   // the first block's centre
-                            row = y / 5 * 5 + 2;
-                            break;
-                        }
-                if (col >= 0) return;
-                break;
-            default: break;
-        }
         if (o.dest_col != 0xFFFF) {
             col = o.dest_col;
             row = o.dest_row;

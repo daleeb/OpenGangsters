@@ -182,25 +182,27 @@ GOC_TEST(world_queries_person_identity) {
         // literal Scene1 names).
         EXPECT(q.person_name(e) == goc::core::person_full_name(&*names, e));
         EXPECT(bare.person_name(e).empty());
-        std::string nick, sur;
-        EXPECT(q.person_ident(e, nick, sur));
-        EXPECT(!bare.person_ident(e, nick, sur));
+        // GitHub #12: the quotes hold the nickname (vt+0x12C), not the first name: 0x5E7530, 0x5E84B0, 0x7006F0.
+        std::string first, nick, sur;
+        EXPECT(q.person_triple(e, first, nick, sur));
+        std::string f1, s1;
+        EXPECT(q.person_ident(e, f1, s1) && f1 == first && s1 == sur);
+        EXPECT(!bare.person_ident(e, f1, s1));
+        const std::string quoted = nick.empty() ? first : "\"" + nick + "\"";
         const std::string bn = q.designated_boss_name(idx);
         const std::string ns = q.person_nick_sur(idx);
         if (!bn.empty()) {
             // The designated boss: re-pin. His slot is no longer the gang's display
             // name ("V. Fresco", split at a space): the command's own strings are on his
             // entity (0x4474A0 f.218-221 -> 0x6DE960 / 0x6DE970), so the identity slot reads
-            // `"Vincente" Fresco` like every person; without name pools it is empty.
+            // his own names like every person; without name pools it is empty.
             ++bosses;
             EXPECT_EQ(e.raw_tag, 31);
-            EXPECT(ns == "\"" + e.name_first + "\" " + e.name_last);
+            EXPECT(ns == quoted + " " + e.name_last);
             EXPECT(bare.person_nick_sur(idx).empty());
         } else {
             ++plain;
-            std::string n2, s2;
-            q.person_ident(e, n2, s2);
-            EXPECT(ns == "\"" + n2 + "\"" + (s2.empty() ? "" : " " + s2));
+            EXPECT(ns == quoted + (sur.empty() ? "" : " " + sur));
             EXPECT(bare.person_nick_sur(idx).empty());
             // member_label without pools: the 1-based roster position.
             EXPECT(bare.member_label(idx, roster) ==
@@ -208,10 +210,7 @@ GOC_TEST(world_queries_person_identity) {
                        std::to_string(pos + 1));
         }
         EXPECT(q.member_label(idx, roster) == ns);
-        const char* rank = e.raw_tag == 31   ? "Boss"
-                           : e.raw_tag == 28 ? "Lieutenant"
-                                             : "Gangster";
-        EXPECT(q.person_rank_name(idx) == std::string(rank) + " " + ns);
+        EXPECT(q.person_line(idx) == first + (sur.empty() ? "" : " " + sur));   // 0x5B8920: "%s %s"
     }
     EXPECT(plain > 0);
     EXPECT(bosses <= 1);
@@ -297,10 +296,8 @@ GOC_TEST(world_queries_places_and_business) {
             ++biz;
             // KNOWN = known_to(human) || OURS.
             EXPECT_EQ(q.biz_known(m), m->known_to(h) || q.biz_ours(m));
-            // A masked venue reads "Unknown" exactly when neither known nor
-            // run by the player.
-            if (!pn.empty())
-                EXPECT_EQ(pn == "Unknown", !m->known_to(h) && !q.biz_ours(m));
+            // The cards name the place whether the gang knows it or not (0x5B7AD0 L132, 0x6C8710 L258: vt+248).
+            EXPECT(pn != "Unknown");
             // The gates never enable a sack without a manager of ours.
             const goc::game::BizActionGates ga = q.biz_action_gates(fc, fr);
             EXPECT_EQ(ga.manager, q.biz_manager(fc, fr));

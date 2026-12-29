@@ -9,6 +9,7 @@
 #include <tuple>
 #include <vector>
 
+#include "game/sound_events.h"
 #include "core/map/territory_planes.h"
 #include "core/sim/gang.h"
 #include "core/sim/save_state.h"
@@ -262,4 +263,31 @@ GOC_TEST(review_a_beaten_player_does_not_win_the_goal) {
                 EXPECT(m.of(0) == (type == 3 ? lost : Outcome::None));
             }
         }
+}
+
+// B134: 0x6A5E40 asks the leader's own record for his voice. The menu may name somebody else by now.
+GOC_TEST(b134_the_leader_speaks_with_his_own_voice) {
+    CustomRig r("b134");
+    if (!r.ok) { std::puts(kSkip); return; }
+    auto& s = *r.session;
+    const std::string file = goctest::temp_fixture("b134");
+    const auto voice = [&r] {   // 1 a woman's, 0 a man's
+        const auto boss = r.world.designated_boss_index1(0);
+        const auto& all = r.world.entities().all();
+        return boss == 0 || boss > all.size() ? -1 : goc::game::person_female(all[boss - 1]) ? 1 : 0;
+    };
+    for (const bool woman : {true, false}) {
+        menu(r, 0, 9000, 9, 4, 300000);
+        s.set_leader_blob(leader("Ada", "Flint", "Stone", woman, 3, 0x8123));
+        EXPECT(s.start_pick("new:11", 1, 1, "A. Stone").started);
+        EXPECT_EQ(voice(), woman ? 1 : 0);
+        EXPECT(goc::core::save_world_state(r.world, s.scene_name, file));
+        s.set_leader_blob(leader("Bob", "Pike", "Marsh", !woman, 1, 0x8001));   // other details in the menu
+        const auto back = s.start_save(file, 0, 0, "B. Marsh");
+        EXPECT(back.started);
+        EXPECT_EQ(voice(), woman ? 1 : 0);
+        EXPECT(s.start_pick(back.restart_pick, 0, 0, "B. Marsh", s.custom_game(), true).started);
+        EXPECT_EQ(voice(), woman ? 1 : 0);
+    }
+    fs::remove(file);
 }

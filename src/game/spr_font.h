@@ -116,5 +116,7 @@ private:
 // LABELS only — the real path stays the key that opens the file.
 std::string utf8_to_font_bytes(std::string_view utf8);
 std::string to_font_bytes(const std::filesystem::path& p);
+// The other way: a typed name, which holds the font's bytes, as UTF-8.
+std::string font_bytes_to_utf8(std::string_view s);
 
 }  // namespace goc::game

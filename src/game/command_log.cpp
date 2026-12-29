@@ -284,7 +284,8 @@ struct SeatRule {
         if (o.kind == core::OrderKind::SetUpBusiness && !setup_price(o)) return false;
         const bool area = o.area.bits.empty() || (sized && o.area.bits.size() == (cells + 7) / 8);
         return area && place(o.dest_col, o.dest_row) && place(o.front_col, o.front_row) &&
-               o.money >= 0 && o.crew <= 32 && o.setup_mode <= 3 &&
+               o.money >= 0 && o.crew <= 32 &&
+               (o.setup_mode <= 3 || o.setup_mode == 6 || o.setup_mode == 7 || o.setup_mode == 9) &&   // B64: the picker's
                o.target_index1 <= w.entities().all().size() &&
                o.target_place <= core::Order::kTargetOrg &&
                (o.target_place != core::Order::kTargetOrg || o.target_org < w.newspaper_orgs().size());

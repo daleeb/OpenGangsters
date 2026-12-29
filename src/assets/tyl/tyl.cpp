@@ -1,11 +1,12 @@
 #include "assets/tyl/tyl.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 
 namespace goc::assets {
 namespace {
-std::optional<std::vector<std::uint8_t>> read_all(const std::string& path) {
+std::optional<std::vector<std::uint8_t>> read_all(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(f)),
@@ -37,14 +38,14 @@ TileBank TileBank::decode_fixed(const std::vector<std::uint8_t>& data, int tw, i
     return bank;
 }
 
-std::optional<TileBank> TileBank::load_fixed(const std::string& path, int tw, int th,
+std::optional<TileBank> TileBank::load_fixed(const std::filesystem::path& path, int tw, int th,
                                              const Palette& pal) {
     auto data = read_all(path);
     if (!data) return std::nullopt;
     return decode_fixed(*data, tw, th, pal);
 }
 
-std::optional<TileBank> TileBank::load_locations(const std::string& path, const Palette& pal) {
+std::optional<TileBank> TileBank::load_locations(const std::filesystem::path& path, const Palette& pal) {
     auto data = read_all(path);
     if (!data) return std::nullopt;
     return decode_locations(*data, pal);

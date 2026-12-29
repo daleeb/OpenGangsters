@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstddef>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,7 +33,7 @@ struct LayoutLoadResult {
 // Apply a layout file's text over the registered tables.
 LayoutLoadResult apply_layout_text(std::string_view text);
 // Read + apply a file; a missing file is one error, nothing applied.
-LayoutLoadResult load_layout_file(const std::string& path);
+LayoutLoadResult load_layout_file(const std::filesystem::path& path);
 // The registered tables' CURRENT values in the file format (a mod pack's
 // starting point; with no override loaded = the retail layout).
 std::string dump_layout_text();

@@ -28,6 +28,9 @@ inline constexpr int kDiploRowId0 = 0x2430;     // + name row
 // table = entity index + 1); never writes a 2 and never clears an entry. Called at each session
 // start (after the reset) and at each week's book build.
 void snitch_fill_tabs(BookState& st, const core::World& w);
+// A new management window's Diplomacy page: 0x74E8D0 (the player's own tab first), then the tab
+// fill. At a new game, a load and each new week.
+void diplomacy_begin(BookState& st, const core::World& w);
 // 0x751370 on the selected snitch: the speech text, the summed price, the clip and the
 // Accept state. `st.dip_snitch` must name a filled tab.
 void snitch_text(BookState& st, const core::World& w, const AppAssets& a);
@@ -57,6 +60,7 @@ public:
     void draw(const BookPaint& p, float mx = -1.0f, float my = -1.0f) const;
     void draw_cards(const BookPaint& p, float mx, float my) const;
     std::vector<std::size_t> card_rows() const;
+    void pick_tab(int gang, bool unattached) const;   // 709-713 (0x5ECBA0)
     // The snitch's money clip, over the right page.
     void draw_right(const BookPaint& p) const;
     // The latched Accept (0x5E4500 case 0xE): a release over 116 buys; off it clears.

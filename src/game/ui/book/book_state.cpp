@@ -59,6 +59,36 @@ void arm_job_card(BookState& st, int kind) {
     st.map_dirty = true;
 }
 
+void new_map_window(BookState& st) {
+    st.map_cx = st.map_cy = 0.0f;   // 0 / 0: the next build goes to the headquarters
+    ++st.map_window;
+    st.map_dirty = true;
+}
+
+void reset_diplomacy(BookState& st) {
+    st.dip_gang = 0;            // +17076: the local gang (0x403463), set by diplomacy_begin
+    st.dip_unattached = false;
+    st.dip_snitch = -1;         // +17756
+    st.dip_tab_spy = {};
+    st.dip_tab_state = {2, 2, 2};
+    st.dip_card_shown = true;   // +17080
+    st.dip_toggle = {};         // +17736..17740
+    st.second_gangs = false;
+    st.dip_price = 0;
+    st.dip_clip = false;
+    st.dip_accept = 2;          // the Reject state +17761 is always 2
+    st.dip_latch = 0;
+    st.dip_text.clear();
+    st.dip_list = st.left_mode == BookLeft::Diplomacy && st.right_mode == BookRight::Map;   // +17664
+    st.dip_card = -1;
+    st.dip_scroll = 0;          // +17652
+    st.dip_sort = 0;            // +17656
+    st.dip_tray = 0;            // +17665: People
+    st.dip_list_scroll = 0;
+    st.dip_row = SIZE_MAX;
+    st.dip_place.clear();
+}
+
 void reset_session(BookState& st) {
     st.cb = {};                 // The Clipboard does not outlive its session
     st.faces.clear();           // G11: keyed by entity id
@@ -79,21 +109,14 @@ void reset_session(BookState& st) {
     st.area_click_pending = false;
     st.law_pick = -1;
     st.law_pick_ent = SIZE_MAX;
-    st.dip_row = SIZE_MAX;
-    // 0x74E8D0 (run by 0x5FC8F0 at every session start): tabs spent / unfilled, no snitch
-    // selected, the card shown, toggles clear, no offer (the Reject state +17761 is always 2).
-    st.dip_snitch = -1;
-    st.dip_tab_spy = {};
-    st.dip_tab_state = {2, 2, 2};
-    st.dip_card_shown = true;
-    st.dip_toggle = {};
-    st.second_gangs = false;
-    st.dip_price = 0;
-    st.dip_clip = false;
-    st.dip_accept = 2;
-    st.dip_latch = 0;
-    st.dip_text.clear();
-    st.dip_card = -1;
+    // The Legal Proceedings list is the old game's (0x6C9640 builds it anew with the window; the
+    // shell takes the next snapshot, legal_book_was_open).
+    st.law_nodes.clear();
+    st.law_node = 0;
+    st.law_hl.clear();
+    st.law_map_node = -1;
+    reset_diplomacy(st);        // 0x74E8D0
+    new_map_window(st);
     st.pay_card = SIZE_MAX;
     st.hood_sel = -1;
     st.pers_sel = -1;

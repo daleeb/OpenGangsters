@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -27,13 +28,13 @@ struct SoundBuffer {
 };
 
 // Load a headerless Sound\*.raw (mono s16le 22050 assumed - sub_733460).
-SoundBuffer load_raw_sound(const std::string& path);
+SoundBuffer load_raw_sound(const std::filesystem::path& path);
 // Load a RIFF .wav (PCM), converting nothing - the stream converts on play.
 // Empty buffer on failure, which includes an fmt chunk that is not mono or
 // stereo at 4 kHz .. 192 kHz.
-SoundBuffer load_wav_sound(const std::string& path);
+SoundBuffer load_wav_sound(const std::filesystem::path& path);
 // Decode a whole .mp3 to s16 PCM (dr_mp3). Empty buffer on failure.
-SoundBuffer load_mp3_sound(const std::string& path);
+SoundBuffer load_mp3_sound(const std::filesystem::path& path);
 
 class AudioSystem {
 public:

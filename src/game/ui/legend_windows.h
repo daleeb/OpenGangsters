@@ -28,6 +28,7 @@
 
 #include <cstdint>
 #include <functional>
+#include "core/entity/entity.h"
 #include <string>
 #include <vector>
 
@@ -199,6 +200,12 @@ class LegendWindows {
 public:
     explicit LegendWindows(const AppAssets& assets) : assets_(assets) {}
 
+    // B114: the face over the Lieutenant's Area list (0x700B30: 0x53F130 of the chosen man, drawn at 4,4 by
+    // 0x53E610 whenever the choice changes).
+    using FaceFn = std::function<const assets::Sprite*(const core::Entity&)>;
+    void set_face(FaceFn fn) { face_ = std::move(fn); }
+    static constexpr int kLtPad = 4, kLtFaceH = 70;   // 0x7006F0: the list 4 in and 70 down; 72 more high than it
+
     // Open / close with the layer bits (0x20 / 0x100 and, on the two full-screen views, 8). The strip's per-update step
     // (0x544700) runs here too: the census totals decide the disabled faces and the recounts.
     void sync(unsigned layers, const core::World& world, const WorldQueries& wq,
@@ -266,6 +273,9 @@ private:
     ScrollList lts_;
     KindWin control_, types_;
     std::vector<std::uint32_t> lt_index1_;
+    int lt_w_ = 0;                        // 0x7006F0: max(list, 70) + 8
+    core::Entity lt_man_{};               // the chosen lieutenant as the last sync saw him
+    FaceFn face_;
     std::vector<int> all_kinds_;          // 0x543010's sorted records (this[328])
     std::vector<std::string> all_names_;
     int local_gang_ = 0;

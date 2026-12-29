@@ -1,6 +1,6 @@
 // Typed parsers for the decoded XTX game-balance tables (TSV text produced by the
-// XTX codec). Column layout is read from each table's header row (the line
-// containing "bref"/"Gp"), so the parser is robust to column count. Carries the
+// XTX codec). Each is read field by field in the original's order (B139): the comments, the line
+// with the columns' names among them, and the number of tabs differ from edition to edition. Carries the
 // FULL Economics schema (all 37 columns + the 5 grammar strings + the loader-
 // stamped group id)
 // plus the companion tables of the original one-shot loader sub_5330C0.
@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,6 +16,16 @@
 #include "data/xtx/data_file.h"
 
 namespace goc::data {
+
+// Whether a line of economics / illegal economics is a business: it begins with a name, in any alphabet, a
+// count line with a number. 0x46E7D0 goes by the counts and does not look.
+bool is_business_line(const std::string& line);
+
+// The businesses of economics, and the first of each of its groups: the city is built by a record's place.
+inline constexpr std::size_t kBusinessKinds = 171;
+struct BusinessGroup { std::size_t first; int group; };
+inline constexpr BusinessGroup kBusinessGroups[] = {{0, 0},   {117, 1}, {150, 2}, {151, 3},
+                                                    {152, 4}, {153, 5}, {156, 6}, {170, 7}};
 
 struct EconomicsRow {
     std::string name;
@@ -66,7 +77,7 @@ class EconomicsTable {
 public:
     // Parse decoded Economics.xtx text (already XTX-decoded to TSV).
     static std::optional<EconomicsTable> parse(const std::string& text);
-    static std::optional<EconomicsTable> load(const std::string& path);
+    static std::optional<EconomicsTable> load(const std::filesystem::path& path);
 
     std::size_t size() const { return rows_.size(); }
     const EconomicsRow& operator[](std::size_t i) const { return rows_[i]; }
@@ -86,9 +97,11 @@ private:
 // Empty Land Cost (16x1), Illegal Profit (27x5). Comment (#) / blank lines skip.
 class IntTable {
 public:
+    // The original's readers: a count of columns (after one of rows with `rows_first`, else 16 rows), then the numbers.
+    static std::optional<IntTable> parse_original(const std::string& text, bool rows_first, int cols);
     // Parse `expected_cols` ints per data row (0 = infer from the first data row).
     static std::optional<IntTable> parse(const std::string& text, int expected_cols = 0);
-    static std::optional<IntTable> load(const std::string& path, int expected_cols = 0);
+    static std::optional<IntTable> load(const std::filesystem::path& path, int expected_cols = 0);
 
     std::size_t rows() const { return rows_.size(); }
     std::size_t cols() const { return rows_.empty() ? 0 : rows_[0].size(); }
@@ -101,11 +114,15 @@ private:
     std::vector<std::vector<int>> rows_;
 };
 
+// A table of numbers in the original's way, else as a mod may lay it out.
+std::optional<IntTable> read_int_table(const std::string& text, bool rows_first, int cols);
+std::optional<std::array<std::uint8_t, 5>> read_land_value_reductions(const std::string& text);
+
 // Market Share: rows of {ownedCount, factorPercent}; factor(owned) indexes by owned-1.
 class MarketShareTable {
 public:
     static std::optional<MarketShareTable> parse(const std::string& text);
-    static std::optional<MarketShareTable> load(const std::string& path);
+    static std::optional<MarketShareTable> load(const std::filesystem::path& path);
     // factor % for `owned` businesses of a kind by one owner (owned>=1). Clamped.
     int factor(int owned) const;
     std::size_t size() const { return factor_.size(); }
@@ -147,7 +164,7 @@ struct IllegalEconRow {
 class IllegalEconomicsTable {
 public:
     static std::optional<IllegalEconomicsTable> parse(const std::string& text);
-    static std::optional<IllegalEconomicsTable> load(const std::string& path);
+    static std::optional<IllegalEconomicsTable> load(const std::filesystem::path& path);
     std::size_t size() const { return rows_.size(); }
     const IllegalEconRow& operator[](std::size_t i) const { return rows_[i]; }
     const std::vector<IllegalEconRow>& rows() const { return rows_; }
@@ -174,7 +191,7 @@ struct EconomyTables {
     // retail's own name (0x5330C0 @0x533122-0x5331EE: "Data\economics.txt" ...),
     // so a plain modded Data\X.txt wins over X.xtx. `err` (optional) names each
     // table that failed and why (not found / short read / what the parse wanted).
-    static std::optional<EconomyTables> load_from_dir(const std::string& data_dir,
+    static std::optional<EconomyTables> load_from_dir(const std::filesystem::path& data_dir,
                                                       DataLoadError* err = nullptr);
 };
 

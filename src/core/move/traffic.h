@@ -202,6 +202,8 @@ public:
     std::size_t new_van_605EB0(EntityStore& entities, IRng& rng);
     // 0x40300D = 0x422100 on +0x23C: the van joins the tail (once) and is no longer a truck.
     void release_van_422100(std::size_t i);
+    // B79 (recode-only migration, up to v307): a van that came back to the city still counting as mounted.
+    void unmount_released_vans();
     // The truck at store index `i`: its mover state, or null (not a car on the mover).
     VehicleMoverState* truck_mover(std::size_t i);
     // vt+0x38 = 0x611300 on the truck at store index `i` (0x41DFA0's else arm).

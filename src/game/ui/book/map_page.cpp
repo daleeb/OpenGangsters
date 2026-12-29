@@ -358,7 +358,9 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
     std::vector<std::uint8_t> sel;     // bit 4: view +0x1F0 / plan +0x1B8
     std::vector<std::uint8_t> emp;     // 0x1000: view +0x1FC / plan +0x1C4 (lane police2)
     std::uint32_t grid_bits = 0;
-    const bool cb_lit = clip.cb.open && !clip.cb.highlight.empty();
+    // The Diplomacy page's list is the same panel (page 14 of 0x473150), up while a gang's tab is.
+    const bool cb_lit = (clip.cb.open || (clip.left_mode == BookLeft::Diplomacy && clip.dip_snitch < 0)) &&
+                        !clip.cb.highlight.empty();
     // The Lawyer's Legal Proceedings merged-cell bitmap (0x6C81D0: panel+0x2DF8, the
     // selection plane).
     const bool law_lit = clip.left_mode == BookLeft::Lawyer &&
@@ -593,8 +595,9 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
             // rotating row of every draw (0x4EE5B0).
             ui::WorldPlanHook hook(*grid, human_g, &world.entities().all(),
                                    &world.gangs());
-            if (!plan_child_live_) {
+            if (!plan_child_live_ || plan_window_ != clip.map_window) {
                 plan_child_live_ = true;
+                plan_window_ = clip.map_window;
                 core::refresh_all_block_overlays(*grid, human_g, &world.entities().all(),
                                                  &world.gangs());
             }
@@ -1170,7 +1173,8 @@ void MapPage::person_click(int fc, int fr, bool on_map) const {
     };
     // The selection a staged person leaves (0x5B85F0): his cell and its building.
     const auto selected = [&](int x, int y) {
-        if (!clip.target_staged || clip.target_fc < 0 || clip.target_fr < 0) return false;
+        // sel_cleared: message 22 emptied the plane and left the card's target.
+        if (!clip.target_staged || clip.sel_cleared || clip.target_fc < 0 || clip.target_fr < 0) return false;
         return same_building(clip.target_fc, clip.target_fr, x, y);
     };
     int pick_c = -1, pick_r = -1;   // the selection's first cell after the press

@@ -321,6 +321,14 @@ struct Cell {
     // to its old cell-index phase. Dies with the keeper (the next one is made anew).
     std::uint8_t occ_phase = 0;
     std::uint8_t occ_phase_set = 0;
+    // B02: who the keeper is, for the street window (0x6B4BC0 draws his face and prints his name): the record's
+    // +0x40 id, +0x24 face, +0x28 gender (1 man, 2 woman) and ethnic group, +0x3C / +0x3D names. gender 0 = not on
+    // record (a pre-v308 save's newer keeper, a world without the init's draws). Dies with the keeper.
+    struct KeeperWho {
+        std::uint32_t id = 0, face_bits = 0;
+        std::uint8_t ethnic = 0, first_name = 0, second_name = 0, gender = 0;
+    };
+    KeeperWho occ_who;
     // Multi-tile master redirect: for a secondary cell, the master's fine coords
     // (in the same block); 0xFFFF when this cell is itself a master / standalone.
     std::uint16_t master_col = 0xFFFF;
@@ -899,6 +907,11 @@ inline BuyTarget buy_stage_class(const CityGrid& grid, int fc, int fr) {
         return BuyTarget::Kitchen;
     return BuyTarget::No;
 }
+// vt+0xC8 (0x5268B0, +0x38 & 7): what is being done to the place. An illegal place keeps it with its premises.
+inline int works_state_of(const Cell& c) {
+    return (c.type == 2 && c.premises && c.premises->ill_type <= 14 ? c.premises->status : c.works_state) & 7;
+}
+
 // The vacant-flag setter vt+0xD8 = 0x5274F0 (one slot in every cell class's
 // vtable): `bit4 := (vt+0x20 == 1) ? 1 : v`, so a type-1 Lot stays vacant whatever an
 // install passes.

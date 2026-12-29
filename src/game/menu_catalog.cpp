@@ -21,6 +21,7 @@
 #include "game/ui/book/saveload_page.h"
 #include "platform/short_date.h"
 #include "platform/vfs/vfs.h"
+#include "util/path_text.h"
 
 namespace goc::game {
 
@@ -35,10 +36,10 @@ std::vector<std::string> list_scenarios(const platform::Vfs& vfs) {
     for (const auto& e : std::filesystem::directory_iterator(*dir, ec)) {
         if (!e.is_regular_file(ec)) continue;
         const auto& p = e.path();
-        std::string ext = p.extension().string();
+        std::string ext = util::path_text(p.extension());
         std::transform(ext.begin(), ext.end(), ext.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (ext == ".dat") names.push_back(p.stem().string());
+        if (ext == ".dat") names.push_back(util::path_text(p.stem()));
     }
     std::sort(names.begin(), names.end(), natural_less);
     return names;
@@ -55,12 +56,12 @@ std::vector<std::string> list_tutorials(const platform::Vfs& vfs) {
     std::error_code ec;
     for (const auto& e : std::filesystem::directory_iterator(*dir, ec)) {
         if (!e.is_regular_file(ec)) continue;
-        std::string ext = e.path().extension().string();
+        std::string ext = util::path_text(e.path().extension());
         std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
             return static_cast<char>(std::tolower(c));
         });
         if (ext == ".dat")
-            names.push_back("tutorial:" + e.path().stem().string());
+            names.push_back("tutorial:" + util::path_text(e.path().stem()));
     }
     std::sort(names.begin(), names.end(), natural_less);
     return names;
@@ -208,7 +209,7 @@ MenuCatalog::MenuCatalog(const platform::Vfs& vfs,
                 "[save] NOTE: saves/%s is a 0-byte carrier - likely a "
                 "pre-fix save trapped in an NTFS alternate data stream "
                 "(inspect: Get-Item -Stream *)\n",
-                de.path().filename().string().c_str());
+                util::path_text(de.path().filename()).c_str());
         }
     }
     // R2: the Scenarios page lists ONLY the authored
@@ -232,13 +233,13 @@ std::string MenuCatalog::display_name(const std::string& stem) const {
             if (const data::ScenarioEntry* te =
                     tut_manifest->by_stem(stem.substr(9)))
                 return te->display;
-        return "[TUTORIAL] " + stem.substr(9);
+        return "[TUTORIAL] " + utf8_to_font_bytes(stem.substr(9));
     }
     if (manifest) {
         if (const data::ScenarioEntry* e = manifest->by_stem(stem))
             return e->display + "  (" + stem + ")";
     }
-    return stem;
+    return utf8_to_font_bytes(stem);
 }
 
 // 0x648C40 (thunk 0x402A59): for slot = 1..12 `_findfirst("Saved Games\\*.0<slot>")`; a match fills
@@ -264,26 +265,26 @@ void MenuCatalog::rescan_load_slots() {
         std::filesystem::path found;
         const std::string nat = ui::book::listed_slot_file(i);
         if (!nat.empty()) {
-            found = nat;
+            found = util::text_path(nat);
             ls.native = true;
         } else if (install) {
             const std::string ext = ".0" + std::to_string(i + 1);
             std::error_code ec;
             for (const auto& de : std::filesystem::directory_iterator(*install, ec)) {
-                if (!de.is_regular_file(ec) || de.path().extension().string() != ext ||
-                    de.path().stem().empty())
+                if (!de.is_regular_file(ec) || de.path().extension() != ext ||
+                    util::path_text(de.path().stem()).empty())
                     continue;
                 if (found.empty() ||
-                    natural_less(de.path().filename().string(), found.filename().string()))
+                    natural_less(util::path_text(de.path().filename()), util::path_text(found.filename())))
                     found = de.path();
             }
         }
         if (found.empty()) continue;
-        ls.file = found.filename().string();
-        ls.name = found.stem().string();
+        ls.file = util::path_text(found.filename());
+        ls.name = util::path_text(found.stem());
         ls.date = stamp(found);
         // The label's text goes through the Font.spr byte mapper (owns the font).
-        labels_[ls.token()] = "[" + ls.date + "] - " + to_font_bytes(std::filesystem::path(ls.name));
+        labels_[ls.token()] = "[" + ls.date + "] - " + utf8_to_font_bytes(ls.name);
         load_entries.push_back(ls.token());
         load_slots.push_back(std::move(ls));
     }
@@ -297,7 +298,7 @@ void MenuCatalog::rescan_continue() {
     continue_target = ui::book::listed_slot_file(11);
     if (continue_target.empty()) return;
     std::error_code ec;
-    const auto t = std::filesystem::last_write_time(continue_target, ec);
+    const auto t = std::filesystem::last_write_time(util::text_path(continue_target), ec);
     // The time is _findfirst's time_t (1970-based). file_clock's own epoch differs per library:
     // libstdc++ counts from 2174, so a raw count is negative for every real file there.
     if (ec || platform::file_time_to_time_t(t) <= 0) continue_target.clear();

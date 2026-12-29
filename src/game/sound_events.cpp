@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -291,7 +292,7 @@ std::optional<LogCurve> parse_log_curve(const std::vector<std::uint8_t>& bytes) 
     return c;
 }
 
-std::optional<LogCurve> load_log_curve(const std::string& path) {
+std::optional<LogCurve> load_log_curve(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(f),
@@ -350,7 +351,7 @@ PanCurve PanCurve::synthetic() {
     return p;
 }
 
-PanCurve PanCurve::from_file_or_synthetic(const std::string& path) {
+PanCurve PanCurve::from_file_or_synthetic(const std::filesystem::path& path) {
     if (!path.empty()) {
         if (auto c = load_log_curve(path)) {
             PanCurve p;
@@ -752,11 +753,7 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     // covers both queueing and streaming; fast-forward suppresses speech
     // wholesale (a paused sim produces no new events, so pause needs no gate).
     speech_ok_ = lis.speed_mult <= 1;
-    // Human leader identity (R6 DEFAULT_GENDER override target).
-    human_boss_index1_ = 0;
     const int human_gang = world.local_gang();   // This PC's own voices
-    if (human_gang >= 0)
-        human_boss_index1_ = world.designated_boss_index1(static_cast<std::size_t>(human_gang));
 
     if (snaps_.size() < ents.size()) snaps_.resize(ents.size());
     const core::CityGrid* grid = world.grid();
@@ -1099,11 +1096,16 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
     // read-only walk. A prisoner names the escort (def 69), which wins
     // over pursuit (def 14) in either store order. Requests still fire
     // in the event board's original order below.
+    // B129: 0x6A5E40 sits in a policeman's record; a kidnapper with his victim sounds no siren.
+    const auto policeman = [&ents](std::uint32_t index1) {
+        return index1 > 0 && index1 <= ents.size() && ents[index1 - 1].raw_tag >= 17 &&
+               ents[index1 - 1].raw_tag <= 20;
+    };
     std::vector<std::uint8_t> police_state(ents.size(), 0);
     for (std::size_t i = 0; i < ents.size(); ++i) {
         const core::Entity& e = ents[i];
         if (e.kind == core::EntityKind::Person && e.on_map()) {
-            if (e.arrested && e.escort_officer > 0 && e.escort_officer <= ents.size())
+            if (e.arrested && policeman(e.escort_officer))
                 police_state[e.escort_officer - 1] = 2;
             if (e.raw_tag >= 17 && e.raw_tag <= 20 && !police_state[i]) {
                 const auto* q = world.orders().queue(i);
@@ -1218,7 +1220,7 @@ std::vector<AudioEvent> SoundEventService::update(core::World& world,
             // The suspect's NoArrest/GotMe 64/48 (0x4D9FB0 / 0x49A530)
             // are core pushes at the reaction (World::surrenders_to), local gang only.
             if (!s.arrested && e.arrested) {
-                if (e.escort_officer > 0 && e.escort_officer <= ents.size()) {
+                if (policeman(e.escort_officer)) {   // B129
                     int ox = 0, oy = 0;
                     entity_iso_pos(ents[e.escort_officer - 1], ox, oy);
                     queue_bark(10, false, ox, oy, "freeze");

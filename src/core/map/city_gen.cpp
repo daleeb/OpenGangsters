@@ -12,6 +12,7 @@
 #include "data/xtx/data_file.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <sstream>
 #include <cmath>
 #include <cstdlib>
@@ -4951,7 +4952,7 @@ data::EconState econ_state_from_tables(const data::EconomyTables& tables) {
     return st;
 }
 
-bool load_street_pools(const std::string& data_dir,
+bool load_street_pools(const std::filesystem::path& data_dir,
                        std::vector<std::string>& ver_pool,
                        std::vector<std::string>& hor_pool) {
     // 0x654AD0 (thunk 0x4057C2) -> 0x6548A0 opens "Data\\street.ver" /
@@ -5115,6 +5116,7 @@ void finish_generated_city(CityGrid& grid, data::EconState& econ, const Generate
         std::vector<bool> used(limit);
         dest.reserve(count);
         for (int i = 0; i < count; ++i) {
+            if (i > 0 && static_cast<std::uint32_t>(i) % limit == 0) used.assign(limit, false);   // a mod's few names again
             std::uint32_t line;
             do line = rng.next_u32() % limit; while (used[line]);
             used[line] = true;
@@ -5126,8 +5128,8 @@ void finish_generated_city(CityGrid& grid, data::EconState& econ, const Generate
             if (index >= 0 && index + 1 < count) dest[index + 1] = dest[index];
         }
     };
-    streets(grid.width() + 1, boot.vertical_pool, 509, "AVENUE", true, vertical);
-    streets(grid.height() + 1, boot.horizontal_pool, 448, "STREET", false, horizontal);
+    streets(grid.width() + 1, boot.vertical_pool, boot.vertical_lines, "AVENUE", true, vertical);
+    streets(grid.height() + 1, boot.horizontal_pool, boot.horizontal_lines, "STREET", false, horizontal);
     grid.set_street_names(std::move(vertical), std::move(horizontal));
 }
 
@@ -5305,6 +5307,7 @@ std::optional<CityGenResult> generate_city(
 
     // ---- gangs: identity + diplomacy + treasury (§6.2) --------------------
     const int n_gangs = params.gang_count();
+    const auto player = [&](int gi) { return gi < 8 && ((params.player_gangs >> gi) & 1) != 0; };
     // Every gang starts alike (0x654C50), except in a custom game.
     std::vector<GangStart> starts(
         static_cast<std::size_t>(n_gangs),
@@ -5313,7 +5316,7 @@ std::optional<CityGenResult> generate_city(
     if (params.rules)
         for (int gi = 0; gi < n_gangs; ++gi) {
             GangStart& s = starts[static_cast<std::size_t>(gi)];
-            s = custom_start(*params.rules, ((params.player_gangs >> gi) & 1) != 0, s.cars);
+            s = custom_start(*params.rules, player(gi), s.cars);
         }
     out.gangs.clear();
     std::uint32_t next_id = 1;
@@ -5395,7 +5398,8 @@ std::optional<CityGenResult> generate_city(
             return std::max(0, data::constant_or(constants, index, fallback));
         };
         const int diff = params.ai_difficulty;
-        PerGang<bool> ai = per_gang(true);  ai[0] = false;
+        PerGang<bool> ai = per_gang(true);
+        for (int j = 0; j < slots; ++j) ai[j] = !player(j);
         const auto person = [](int tag) {
             Entity e;
             e.kind = EntityKind::Person;
@@ -5463,7 +5467,7 @@ std::optional<CityGenResult> generate_city(
             const int h = std::clamp(mh + roll(64) - 32, 0, 255);
             const int f = std::clamp(mf + roll(64) - 32, 0, 255);
             pair(boot.mayor, j, h, f, data::constant_or(constants, GC::kMayorSquealBase, 250));
-            if (j == 0) boot.mayor.attitude_hostility[0] = static_cast<std::uint8_t>(
+            if (!ai[j]) boot.mayor.attitude_hostility[j] = static_cast<std::uint8_t>(
                 std::clamp(h + (diff == 0 ? -64 : diff == 2 ? 64 : 0), 0, 255));
         }
         // 0x56D040 and 0x4F3EA0 bracket each force with the head's
@@ -5544,7 +5548,7 @@ std::optional<CityGenResult> generate_city(
         // drift/noise/calm spread is what lets unauthored maps develop
         // wars — the old fixed stock vector [5,0,0,63,126,63,0] (calm 5,
         // drift -0.25/wk) could never leave the Peace floor.
-        if (gi > 0) {
+        if (gi > 0 || !player(gi)) {
             const std::uint32_t roll = g.split_rng ? g.D() : profiles[gi];
             std::size_t row;
             const int band = params.ai_difficulty;
@@ -5573,14 +5577,17 @@ std::optional<CityGenResult> generate_city(
     // as a fake fastcall argument; the value is the QUOTIENT) and laddered
     // with no aggr write. Slots past the generated gang count stay at the
     // computer-gang 122 (the stance pass skips inactive gangs).
-    if (!out.gangs.empty() && out.gangs[0].human) out.gangs[0].profile[4] = 126;
+    // B70: each player's gang takes the human arm at its own turn (`this[1208] = 126` @0x6CBE10), so a gang
+    // before it reads the byte its constructor rolled.
     for (std::size_t gi = 0; gi < out.gangs.size() && gi < slots; ++gi) {
         GangDef& gd = out.gangs[gi];
+        const bool own_player = player(static_cast<int>(gi));
+        if (own_player) gd.profile[4] = 126;
         for (std::size_t j = 0; j < slots; ++j) {
             const bool other_exists = j < out.gangs.size();
-            const bool other_human = other_exists && out.gangs[j].human;
+            const bool other_human = other_exists && player(static_cast<int>(j));
             int att = 122;
-            if (gd.human) {
+            if (own_player) {
                 const int p4j = other_exists ? out.gangs[j].profile[4] : 126;
                 att = 122 + 33 * ((p4j + 126) / 126);
             } else if (other_human) {
@@ -5811,6 +5818,7 @@ std::optional<CityGenResult> generate_city(
             }
         };
         int hx = -1, hy = -1, front = -1, alt_x = -1, alt_y = -1;
+        bool alt_lot = false;   // a block with room for the office in its middle
         for (int x = px, y = py;;) {
             int fx = 0, fy = 0;
             if (!spiral(x, y, fx, fy)) break;   // every master visited
@@ -5818,11 +5826,15 @@ std::optional<CityGenResult> generate_city(
             y = fy;
             visited[static_cast<std::size_t>(y) * FW + x] = 1;
             if (!in_rect(x, y)) continue;
-            if (alt_x < 0) { alt_x = x; alt_y = y; }
-            const std::size_t bi = static_cast<std::size_t>(y / 5) * W + static_cast<std::size_t>(x / 5);
-            if (!cand_block[bi]) continue;
             const Cell* centre = fcell(x - x % 5 + 2, y - y % 5 + 2);
-            if (!centre || centre->type != 1) continue;
+            const bool lot = centre && centre->type == 1;
+            if (alt_x < 0 || (lot && !alt_lot && !params.generator_pre_v308)) {
+                alt_x = x;
+                alt_y = y;
+                alt_lot = lot;
+            }
+            const std::size_t bi = static_cast<std::size_t>(y / 5) * W + static_cast<std::size_t>(x / 5);
+            if (!cand_block[bi] || !lot) continue;
             const Cell& c = *fcell(x, y);
             if (c.type == 3) {
                 const int k = kind_of(c);
@@ -6777,7 +6789,7 @@ std::optional<CityGenResult> generate_city(
                                   0x50524553u);   // 'PRES'
             PerGang<bool> ai{};
             for (std::size_t k = 0; k < slots; ++k)
-                ai[k] = !(k < out.gangs.size() && out.gangs[k].human);   // world+0x5FC + g
+                ai[k] = !(k < out.gangs.size() && player(static_cast<int>(k)));   // world+0x5FC + g
             const int diff = params.ai_difficulty;   // city+0x25BD
             const auto next = [&press_rng]() { return press_rng.next_u32(); };
             const auto init_702710 = [&](PerGang<std::uint8_t>& h,
@@ -6932,7 +6944,7 @@ std::optional<CityGenResult> generate_city(
     if (!params.generator_pre_v259) {
         int keepers = 0;
         for (const CityGenPoi& q : out.pois) {
-            if (keepers >= 4) break;
+            if (keepers >= 4 && params.generator_pre_v308) break;
             if (q.content != kChurchA && q.content != kChurchB && q.content != kChurchH)
                 continue;
             Entity e;
@@ -7124,6 +7136,11 @@ std::optional<CityGenResult> generate_city(
     if (out.boot) {
         out.boot->vertical_pool = street_ver_pool;
         out.boot->horizontal_pool = street_hor_pool;
+        if (!params.generator_pre_v308) {
+            const auto lines = [](const std::vector<std::string>& names) { return static_cast<std::uint32_t>(names.size()); };
+            if (params.mod_street_ver && !street_ver_pool.empty()) out.boot->vertical_lines = lines(street_ver_pool);
+            if (params.mod_street_hor && !street_hor_pool.empty()) out.boot->horizontal_lines = lines(street_hor_pool);
+        }
     } else {
         initial_capacity_jitter(out.econ, g.rng);
     }

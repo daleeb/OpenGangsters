@@ -255,6 +255,7 @@ void World::street_look_candidate(std::size_t li, std::size_t ci) {
         ev.kind = TelegramKind::SeenRival;
         ev.reporter_index1 = static_cast<std::uint32_t>(li) + 1;
         ev.seen_gang = static_cast<std::int8_t>(cgang);
+        ev.seen_index1 = static_cast<std::uint32_t>(ci) + 1;   // the name line is his (0x481000)
         ev.cell_c = c.fine_col;
         ev.cell_r = c.fine_row;
         telegram_feed_.push_raw(ev);

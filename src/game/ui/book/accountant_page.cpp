@@ -228,13 +228,27 @@ std::size_t AccountantPage::audited() const {
 // a list -> 0x50E000 / 0x4030C1(-1), none -> 0x50ED00(0) (shut). Not modelled: the map centring
 // 0x405407(+13260, +13264) and the map's person pick mode ({0x1009, 4}); the pick is the
 // Clipboard's.
-void AccountantPage::open_audit_card() const {
-    BookState& st = bx_.st;
+static void audit_card_up(const BookContext& bx) {
+    BookState& st = bx.st;
     drop_job_card(st);
     st.acct_card = true;
     st.acct_card_target = SIZE_MAX;
-    clipboard_close(bx_);
-    clipboard_open(bx_);   // the card's mask (active_mask) -> mode 2, or shut when empty
+    clipboard_close(bx);
+    clipboard_open(bx);   // the card's mask (active_mask) -> mode 2, or shut when empty
+}
+
+void AccountantPage::open_audit_card() const { audit_card_up(bx_); }
+
+void accountant_card_restore(const BookContext& bx, const core::Order& o) {
+    BookState& st = bx.st;
+    const core::World& w = bx.app.world;
+    set_pages(st, bx.confirm, BookLeft::Accountant, BookRight::Map,
+              page_specialist_retained(w, BookLeft::Accountant));
+    if (!page_specialist_free(w, BookLeft::Accountant)) return;
+    st.acct_strip = BookState::kAcctStripOrders;
+    st.acct_report = -1;
+    audit_card_up(bx);
+    if (o.target_index1 > 0) st.acct_card_target = o.target_index1 - 1;
 }
 
 // Confirm: 0x5B8DC0 case 0x18 builds kind 36 (OrderKind::Audit)
@@ -295,14 +309,9 @@ void AccountantPage::layout(const PageSpace& ps, WidgetList& wl) const {
                 .add(wl, k == 0 ? kAcctSackId : kAcctKillId,
                    [this, k, ai] {
                        const WorldQueries& wq = bx_.wq;
-                       std::string nick, sur;
-                       wq.person_ident(bx_.app.world.entities().all()[ai],
-                                       nick, sur);
                        char msg[160];
-                       std::snprintf(msg, sizeof(msg),
-                                     "Do you really want to %s \"%s\" %s?",
-                                     k == 0 ? "sack" : "kill", nick.c_str(),
-                                     sur.c_str());
+                       std::snprintf(msg, sizeof(msg), "Do you really want to %s %s?",
+                                     k == 0 ? "sack" : "kill", wq.person_nick_sur(ai).c_str());
                        bx_.confirm.active = true;
                        bx_.confirm.text = msg;
                        bx_.confirm.buttons = 4;
@@ -335,9 +344,10 @@ void AccountantPage::layout(const PageSpace& ps, WidgetList& wl) const {
     }
     // 'v' / 'w': the column toggles (the shared gang-page berths).
     tog_piece(bx_.app.assets, ps, true).add(wl, kAcctReportsTogId,
-           [&st, click] {
+           [this, &st, click] {
                click();
                if (st.acct_strip != BookState::kAcctStripReports) {
+                   if (st.acct_card) clipboard_close(bx_);   // the Audit card's list goes with it
                    drop_job_card(st);   // 0x403E45(0)
                    st.acct_strip = BookState::kAcctStripReports;
                    st.acct_report = -1;
@@ -449,7 +459,7 @@ void AccountantPage::layout(const PageSpace& ps, WidgetList& wl) const {
                });
 }
 
-void AccountantPage::draw(const BookPaint& p, float mx, float my) const {
+void AccountantPage::draw(const BookPaint& p, float, float) const {
     const BookState& st = bx_.st;
     const core::World& world = bx_.app.world;
     const AppAssets& a = bx_.app.assets;
@@ -617,9 +627,9 @@ void AccountantPage::draw(const BookPaint& p, float mx, float my) const {
                 draw_sprite_scaled(out, *lp, ps.BX(kBAudPortrait),
                                    ps.BY(kBAudPortrait), ps.W(64), ps.W(64));
             p.put_hotB(a.mg_ll1, 1, kBAudFrame);
-            std::string nick, sur;
-            wq.person_ident(l, nick, sur);
-            p.textB(kBAudNick, nick, ink(101));
+            std::string first, nick, sur;
+            wq.person_triple(l, first, nick, sur);
+            p.textB(kBAudNick, nick.empty() ? first : nick, ink(101));
             p.textB(kBAudLast, sur, ink(101));
             if (l.has_home)
                 p.textB(kBAudPlace, wq.place_label(l.home_col, l.home_row),
@@ -628,44 +638,7 @@ void AccountantPage::draw(const BookPaint& p, float mx, float my) const {
                     ink(101));
         }
     }
-    // Hover captions (the Tooltips.dat rows at record tip - 1).
-    const auto& tooltips = a.tooltips;
-    int cap = -1;
-    for (int k = 0; k < 4 && cap < 0 && ai != SIZE_MAX; ++k) {
-        static constexpr std::size_t kFr[4] = {6, 9, 18, 14};
-        if (ll_btn(a, ps, ui::kBCardBtn[k], kFr[k], k == 3).over(mx, my))
-            cap = kAcctBtnCap[k];
-    }
-    if (cap < 0) cap = payroll_card_caption(bx_, ps, mx, my);
-    if (cap < 0 && tog_piece(a, ps, true).over(mx, my)) cap = ui::kTogReportsTip;
-    if (cap < 0 && tog_piece(a, ps, false).over(mx, my)) cap = ui::kTogOrdersTip;
-    for (int i = 0; i < kAcctReports && cap < 0; ++i) {
-        if (st.acct_strip == BookState::kAcctStripOrders && i > 0) break;
-        int wx = 0, wy = 0;
-        strip_item_xy(ps, i, &wx, &wy);
-        if (ui::point_in_rect(mx, my, wx, wy, ps.W(34), ps.W(34)))
-            cap = st.acct_strip == BookState::kAcctStripReports
-                      ? kAcctReportCap0 + i
-                      : kAcctAuditOrderCap;
-    }
-    if (cap >= 0 && static_cast<std::size_t>(cap) < tooltips.size() &&
-        !tooltips[static_cast<std::size_t>(cap)].empty()) {
-        const std::string& hint = tooltips[static_cast<std::size_t>(cap)];
-        const SprFont* hf = a.tip_font   ? &*a.tip_font
-                            : a.ui_font  ? &*a.ui_font
-                                         : nullptr;
-        if (hf) {
-            const int tw = hf->text_width(hint, 1);
-            const int th = hf->line_height(1);
-            int ax = static_cast<int>(mx) + ps.W(10);
-            int ay = static_cast<int>(my) - th - 10;
-            ax = std::clamp(ax, 0, std::max(0, out.w - tw - 12));
-            ay = std::clamp(ay, 0, std::max(0, out.h - th - 8));
-            fill_rect_alpha(out, ax, ay, tw + 12, th + 8, ink(253), 245);
-            outline_rect(out, ax, ay, tw + 12, th + 8, 1, ink(213));
-            hud_text(out, hf, ax + 6, ay + 4, 2, ink(134), hint);
-        }
-    }
+    // The captions: BookScreen::post_captions.
 }
 
 // The Audit job card over the Clipboard (0x4735E0's records, as the lawyer

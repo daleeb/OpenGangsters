@@ -169,7 +169,8 @@ public:
     // _findfirst), else the pre-U13 slot_path(i) when it exists, else "".
     std::string slot_file(int i) const;
     // The slot's save name: a retail-named file's stem (the list's text,
-    // 0x703730), "" for a pre-U13 file or no file.
+    // 0x703730), "" for a pre-U13 file or no file. In the font's bytes, as the
+    // name edit has it; every file name and path here is UTF-8.
     std::string slot_name(int i) const;
     // The slot name row: the save name; a pre-U13 file's GOCS header scene +
     // 1-based sim week; "--- Empty ---" for no file (0x703730); the file

@@ -11,9 +11,9 @@
 // The recode keeps no object for a tag-15 occupier: the record is the cell's `occupied` bit and its
 // occupier bytes (Cell::occ_hostility / occ_fear / occ_crime / occ_tip_marks / occ_bribed), the
 // shop keepers' form. What the init rolls and the recode keeps: the four owner pairs (+0x18[k]
-// hostility, +0x1C[k] fear). What it rolls and the recode does not keep (no reader):
-// the gender, the ethnic group, the two names and the face (all drawn, as retail draws
-// them, so the stream is retail's; the look tick +0x44 is Cell::occ_phase, round 13); the +0x40 id comes from the caller's counter (city+0x16F4).
+// hostility, +0x1C[k] fear), the look tick +0x44 (Cell::occ_phase, round 13) and who he is (Cell::occ_who: the
+// gender, the ethnic group, the two names, the face, the +0x40 id from the caller's counter, city+0x16F4), which the
+// street window shows.
 #pragma once
 
 #include "core/entity/entity.h"
@@ -35,6 +35,7 @@ inline void make_kitchen_keeper_55E8B0(Cell& c, PersonInitCtx& ctx, std::uint64_
     c.occupied = 1;
     c.occ_phase = static_cast<std::uint8_t>(k.look_tick - serial);   // rand(0x1B9) -> +0x44
     c.occ_phase_set = 1;
+    c.occ_who = {k.id, k.face_bits, k.ethnic, k.first_name, k.second_name, k.gender};
     for (std::size_t g = 0; g < kMaxGangs; ++g) {
         c.occ_hostility[g] = k.attitude_hostility[g];
         c.occ_fear[g] = k.attitude_fear[g];

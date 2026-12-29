@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -49,7 +50,7 @@ class DamageBank {
 public:
     static std::optional<DamageBank> parse(const std::vector<std::uint8_t>& bytes,
                                            const Palette& pal);
-    static std::optional<DamageBank> load(const std::string& path, const Palette& pal);
+    static std::optional<DamageBank> load(const std::filesystem::path& path, const Palette& pal);
 
     const std::vector<DamageStateRec>& states() const { return states_; }
     const std::vector<std::vector<DamageFrame>>& framesets() const {

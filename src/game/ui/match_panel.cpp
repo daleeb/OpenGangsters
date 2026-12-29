@@ -26,6 +26,21 @@ std::string fit(const SprFont& font, std::string t, int width, float s) {
 
 }  // namespace
 
+std::vector<std::string> break_rows(const SprFont& font, const std::string& text, int width, float scale) {
+    std::vector<std::string> rows;
+    std::string rest = text;
+    while (font.text_width(rest, scale) > width) {
+        std::size_t n = 1;
+        while (n < rest.size() && font.text_width(rest.substr(0, n + 1), scale) <= width) ++n;
+        const std::size_t space = rest.rfind(' ', n);
+        if (space != std::string::npos && space > 0) n = space;
+        rows.push_back(rest.substr(0, n));
+        rest.erase(0, rest.find_first_not_of(' ', n));
+    }
+    if (!rest.empty() || rows.empty()) rows.push_back(rest);
+    return rows;
+}
+
 std::string seat_names(const SeatNames& names, std::uint8_t mask, int me) {
     std::string t;
     for (std::size_t s = 0; s < names.size(); ++s)
@@ -181,6 +196,7 @@ LeaveBox::Choice LeaveBox::input(platform::InputFrame& in, int fb_w, int fb_h) {
     in.zoom_mul = 1.0f;
     in.mouse_x = in.mouse_y = -1.0f;
     in.text.clear();
+    in.place_keys.clear();
     in.keys.clear();
     in.pad.clear();
     return c;
@@ -189,10 +205,16 @@ LeaveBox::Choice LeaveBox::input(platform::InputFrame& in, int fb_w, int fb_h) {
 void LeaveBox::draw(present::Framebuffer& fb, const SprFont& font) const {
     if (!active()) return;
     const PageSpace ps = canvas_space(fb.w, fb.h);
-    const int h = 34 + 26 * static_cast<int>(rows_.size());
-    fill_rect_alpha(fb, ps.X(188), ps.Y(172), ps.W(264), ps.W(h), Rgba{10, 12, 10, 255}, 235);
-    outline_rect(fb, ps.X(188), ps.Y(172), ps.W(264), ps.W(h), std::max(1, ps.W(1)), kGold);
-    font.draw_centred(fb, ps.X(320), ps.Y(180), title_, kWhite, ps.s);
+    const std::vector<std::string> title = break_rows(font, title_, ps.W(252), ps.s);
+    const int lh = font.line_height(ps.s) + ps.W(1), more = lh * (static_cast<int>(title.size()) - 1);
+    const int h = ps.W(34 + 26 * static_cast<int>(rows_.size())) + more;
+    fill_rect_alpha(fb, ps.X(188), ps.Y(172) - more, ps.W(264), h, Rgba{10, 12, 10, 255}, 235);
+    outline_rect(fb, ps.X(188), ps.Y(172) - more, ps.W(264), h, std::max(1, ps.W(1)), kGold);
+    int ty = ps.Y(180) - more;
+    for (const std::string& t : title) {
+        font.draw_centred(fb, ps.X(320), ty, t, kWhite, ps.s);
+        ty += lh;
+    }
     for (std::size_t i = 0; i < rows_.size(); ++i) {
         const Rect r = row_rect(i, fb.w, fb.h);
         const bool hot = mx_ >= static_cast<float>(r.x) && mx_ < static_cast<float>(r.x + r.w) &&
@@ -216,8 +238,6 @@ std::string ChatBox::input(platform::InputFrame& in, std::uint8_t others) {
         to_ = seats[n];
         open_ = true;
     };
-    // The receiver has gone: the line would reach nobody.
-    if (to_ >= 0 && !((others >> to_) & 1)) to_ = -1;
     for (const Key k : in.keys) {
         if (k == Key::F9) pick(0);
         else if (k == Key::F10) pick(1);
@@ -232,13 +252,16 @@ std::string ChatBox::input(platform::InputFrame& in, std::uint8_t others) {
     std::erase_if(in.keys, [](Key k) {
         return k == Key::F9 || k == Key::F10 || k == Key::F11 || k == Key::F12 || k == Key::Tab;
     });
+    gone_ = open_ && to_ >= 0 && !((others >> to_) & 1);
     if (!open_) return send;
     for (const char ch : in.text)
         if (static_cast<unsigned char>(ch) >= 32 && static_cast<unsigned char>(ch) < 127 &&
             text_.size() < mp::kMaxChatBytes)
             text_ += ch;
     if (in.backspace && !text_.empty()) text_.pop_back();
-    if (in.enter) {
+    if (in.enter && gone_) {
+        open_ = !text_.empty();          // the line waits for another receiver
+    } else if (in.enter) {
         send = std::exchange(text_, {});
         if (send.find_first_not_of(' ') == std::string::npos) {
             send.clear();
@@ -251,6 +274,7 @@ std::string ChatBox::input(platform::InputFrame& in, std::uint8_t others) {
     }
     // Typing is not for the game underneath.
     in.text.clear();
+    in.place_keys.clear();
     in.keys.clear();
     in.backspace = in.enter = in.enter_held = in.escape = in.escape_held = in.space = false;
     in.key_pan_x = in.key_pan_y = 0.0f;
@@ -273,15 +297,21 @@ void ChatBox::draw(present::Framebuffer& fb, const SprFont& font, const SeatName
     const PageSpace ps = canvas_space(fb.w, fb.h);
     const float ts = ps.s;
     const int lh = font.line_height(ts) + ps.W(1), w = ps.W(300), x = ps.W(4), inner = w - ps.W(12);
-    const int n = static_cast<int>(std::min(lines_.size(), kLinesShown));
-    const int rows = n + (open_ ? 1 : 0), h = rows * lh + ps.W(6), y = fb.h - h - ps.W(4);
+    std::vector<std::string> shown;
+    for (const std::string& l : lines_)
+        for (std::string& r : break_rows(font, l, inner, ts)) shown.push_back(std::move(r));
+    if (shown.size() > kLinesShown) shown.erase(shown.begin(), shown.end() - kLinesShown);
+    const int rows = static_cast<int>(shown.size()) + (open_ ? 1 : 0), h = rows * lh + ps.W(6), y = fb.h - h - ps.W(4);
     fill_rect_alpha(fb, x, y, w, h, Rgba{10, 12, 10, 255}, 215);
     outline_rect(fb, x, y, w, h, std::max(1, ps.W(1)), open_ ? kGold : Rgba{74, 76, 70, 255});
     int ty = y + ps.W(3);
-    for (int i = 0; i < n; ++i, ty += lh)
-        font.draw(fb, x + ps.W(6), ty, fit(font, lines_[lines_.size() - static_cast<std::size_t>(n - i)], inner, ts), kWhite, ts);
+    for (const std::string& r : shown) {
+        font.draw(fb, x + ps.W(6), ty, r, kWhite, ts);
+        ty += lh;
+    }
     if (!open_) return;
-    const std::string head = (to_ < 0 ? std::string("To all") : "To " + names[static_cast<std::size_t>(to_)]) + ": ";
+    const std::string who = to_ < 0 ? std::string("all") : names[static_cast<std::size_t>(to_)];
+    const std::string head = gone_ ? who + " has left (F12: to all): " : "To " + who + ": ";
     // A long line shows its end, where the typing is.
     std::string t = text_;
     while (!t.empty() && font.text_width(head + t + "_", ts) > inner) t.erase(t.begin());

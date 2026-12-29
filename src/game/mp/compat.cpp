@@ -4,7 +4,6 @@
 #include "data/xtx/data_file.h"
 #include "game/app_assets.h"
 #include "game/update_check.h"
-#include "platform/host_language.h"
 #include "platform/vfs/vfs.h"
 
 namespace goc::game::mp {
@@ -21,7 +20,7 @@ constexpr const char* kSimFiles[] = {
     "Data\\Land Value Reductions.txt", "Data\\Market Share.txt", "Data\\ProfitTableFactors.txt",
     "Data\\RunningCosts.txt", "Data\\Street.hor", "Data\\Street.ver", "Data\\Names\\Names.dat",
     "graphics\\actions.txt", "graphics\\Map Graphics\\locations.dat",
-    "graphics\\VehicleAndStreetFurnitureSprites.dat", "graphics\\Damage.dat",
+    "graphics\\VehicleAndStreetFurnitureSprites.dat", "graphics\\Damage.dat", "Graphics\\VehicleScript.vs",
     "Graphics\\Menu\\Heads.dat", "Graphics\\Interface\\640\\Heads.dat"};
 constexpr std::size_t kMostFiles = 64;
 
@@ -49,9 +48,11 @@ Compat local_compat(const platform::Vfs& vfs) {
     c.build = update_check::built_in_version();
     c.rules = core::current_save_version();
     for (const char* name : kSimFiles) c.files.push_back({name, data_file_hash(vfs, name)});
-    // The bank of people sprites (a German PC opens its own) decides how many looks a roll picks from.
-    const std::string people = people_bank_file(platform::host_is_german(), true).name;
-    c.files.push_back({"people sprites", data_file_hash(vfs, people)});
+    // B115: a match uses the people file of the host's language (Session::inject_tables), so both count.
+    for (const bool german : {false, true}) {
+        const std::string people = people_bank_file(german, true).name;
+        c.files.push_back({people, data_file_hash(vfs, people)});
+    }
     return c;
 }
 

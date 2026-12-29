@@ -151,12 +151,26 @@ inline void vacate_cell(CityGrid& grid, Cell& m) {
     clear_gang_nibbles(m);
     m.gang_tiers = 0;   // 0x525710 L132
     m.runner_entity = 0;
-    m.occupied = 0;  m.occ_phase_set = 0;
+    m.occupied = 0;  m.occ_phase_set = 0;  m.occ_who = {};
     if (!grid.fix_original_bugs()) m.known_mask = 0;
     set_racket_owner(grid, m, -1);
     m.racket_level = 0;
     m.closed_weeks = 4;
     set_vacant(m, true);   // The null arm's vt+0xD8(1) (L589)
+}
+
+// B63: what the steps above add up to on every block: one claim for the gang a place is held by and one for
+// the gang that has its racket. By block index, [gang].
+inline std::vector<PerGang<int>> held_claims(const CityGrid& grid) {
+    std::vector<PerGang<int>> n(static_cast<std::size_t>(grid.width()) * grid.height());
+    for (const Cell& c : grid.cells()) {
+        if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
+        auto& b = n[static_cast<std::size_t>(c.fine_row / 5u) * grid.width() + c.fine_col / 5u];
+        const int host = c.runner_gang >= 0 ? c.runner_gang : c.premises ? c.premises->owner_gang : -1;
+        if (host >= 0 && host < kMaxGangs) ++b[static_cast<std::size_t>(host)];
+        if (c.racket_gang >= 0) ++b[static_cast<std::size_t>(c.racket_gang)];
+    }
+    return n;
 }
 
 // The head of the business master's weekly cell tick 0x6272B0 (vt+0x18 of vt 0x780AC0, the

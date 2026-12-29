@@ -89,7 +89,8 @@ struct Pc {
     Settings settings{fs::path(goctest::temp_fixture_dir("goc_mp15_pc").string() + ".ini")};
     World world;
     SimCommands cmd{world};
-    AppContext ctx{cfg, vfs(), *assets(), settings, world, world, cmd};
+    AppAssets& files = *assets();   // what this PC read at its start
+    AppContext ctx{cfg, vfs(), files, settings, world, world, cmd};
     Session session{ctx};
     MpGame game;
     double clock = 0.0;      // this frame's start, seconds
@@ -111,8 +112,8 @@ struct Pc {
         last = t.get();
         return t;
     }
-    explicit Pc(std::shared_ptr<MemoryNet> n, Compat c = compat())
-        : net(n), wire(nullptr), game(plug(n), std::move(c)) {
+    explicit Pc(std::shared_ptr<MemoryNet> n, Compat c = compat(), AppAssets& a = *assets())
+        : net(n), wire(nullptr), files(a), game(plug(n), std::move(c)) {
         wire = last;
         cfg.game_root = GOC_GAME_ROOT;
     }

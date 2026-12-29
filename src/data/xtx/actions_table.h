@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -19,7 +20,7 @@ public:
     static constexpr int kCols = 51;   // actions
 
     static std::optional<ActionsTable> parse(const std::string& text);
-    static std::optional<ActionsTable> load(const std::string& path);  // XTX decode
+    static std::optional<ActionsTable> load(const std::filesystem::path& path);  // XTX decode
 
     // sub_48A750: table[set][action], 0xFFFF -> column scan, none -> 0. u8 result.
     std::uint8_t anim_for(int anim_set, int action) const;

@@ -29,6 +29,9 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "data/xtx/table_copies.h"
 
 namespace goc::game {
 
@@ -80,6 +83,10 @@ private:
 // (the pointer only when log.txt is being written). Upper case like every
 // banner; each line fits the status plate (52 chars).
 std::string data_fail_banner(std::string_view shown_file, bool log_on);
+
+// B143: the menu's word on tables in the Data folder that were left for the copy beside them (data::left_tables);
+// empty when there is none.
+std::string left_tables_banner(const std::vector<data::LeftTable>& left, bool log_on);
 
 // Start copying stdout and stderr into `path` (rotating the old one). Call
 // once, from main(), after the working directory is settled. The copy stops

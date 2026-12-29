@@ -552,7 +552,7 @@ GOC_TEST(gapbook_biz_confirm_buttons_0x6B05A0) {
     if (!biz) return;
     std::vector<std::size_t> roster;
     goc::game::ui::BizPopupWindow pop(*r.ctx, *r.wq, r.cues,
-                                      [](std::uint32_t) {
+                                      [](const goc::core::Entity&) {
                                           return static_cast<const goc::assets::Sprite*>(nullptr);
                                       },
                                       roster);

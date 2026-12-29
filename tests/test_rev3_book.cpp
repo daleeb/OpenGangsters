@@ -857,7 +857,21 @@ GOC_TEST(rev3_g12_biz_popup_shutdown_and_sell_captions_follow_the_gates) {
     EXPECT(human >= 0);
     if (human < 0) return;
     const goc::core::CityGrid& g = *r.world.grid();
-    // A business of ours the sim lets us shut down and sell.
+    // A business of ours the sim lets us shut down and sell. The scene's only one is the front of the gang's own
+    // office block, whose two buttons are grey (0x6B10A0), so one of our hoods takes over a shop.
+    for (goc::core::Cell& c : const_cast<goc::core::CityGrid&>(g).cells_mutable()) {
+        if (c.type != 3 || c.master_col != 0xFFFF || c.master_row != 0xFFFF || !c.occupied || c.vacant || c.runner_gang >= 0)
+            continue;
+        const goc::core::Cell* centre = g.at(c.fine_col / 5u * 5u + 2u, c.fine_row / 5u * 5u + 2u);
+        if (centre && (centre->type == 2 || centre->type == 4)) continue;
+        const auto& all = r.world.entities().all();
+        for (std::size_t i = 0; i < all.size() && c.runner_gang < 0; ++i)
+            if (all[i].kind == goc::core::EntityKind::Person && all[i].alive && all[i].gang == human && all[i].raw_tag == 29) {
+                c.runner_entity = static_cast<std::uint32_t>(i) + 1;
+                c.runner_gang = static_cast<std::int8_t>(human);
+            }
+        break;
+    }
     const goc::core::Cell* biz = nullptr;
     goc::game::BizActionGates ga;
     for (const goc::core::Cell& c : g.cells()) {
@@ -883,7 +897,7 @@ GOC_TEST(rev3_g12_biz_popup_shutdown_and_sell_captions_follow_the_gates) {
     sel.info = *info;
     std::vector<std::size_t> roster;
     ui::BizPopupWindow pop(*r.ctx, *r.wq, r.cues,
-                           [](std::uint32_t) {
+                           [](const goc::core::Entity&) {
                                return static_cast<const goc::assets::Sprite*>(nullptr);
                            },
                            roster);

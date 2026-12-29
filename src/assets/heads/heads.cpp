@@ -18,9 +18,9 @@ namespace {
 // exact spelling is absent. Heads.dat names its parts as the 1998 game
 // shipped them (the 640 catalog says "aaf1.SPR", the file is aaf1.spr),
 // which only a case-insensitive file system (Windows) opens as written.
-std::string face_file(const std::string& dir, const std::string& name) {
+std::filesystem::path face_file(const std::filesystem::path& dir, const std::string& name) {
     namespace fs = std::filesystem;
-    std::string exact = dir + name;
+    fs::path exact = dir / name;
     std::error_code ec;
     if (dir.empty() || fs::exists(exact, ec)) return exact;
     const auto lower = [](std::string s) {
@@ -35,7 +35,7 @@ std::string face_file(const std::string& dir, const std::string& name) {
         } catch (const std::exception&) {
             continue;
         }
-        if (lower(fname) == want) return it->path().string();
+        if (lower(fname) == want) return it->path();
     }
     return exact;
 }
@@ -78,24 +78,20 @@ struct Cur {
 }  // namespace
 
 std::optional<HeadsCatalog> HeadsCatalog::load(
-    const std::string& heads_dat, const std::string& faces_dir,
-    const Palette& head_pal, const Palette& outfit_pal,
-    const std::string& fallback_faces_dir) {
+    const std::filesystem::path& heads_dat, const std::filesystem::path& faces_dir,
+    const Palette& page_pal, const Palette& game_pal,
+    const std::filesystem::path& fallback_faces_dir) {
     std::ifstream f(heads_dat, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(f)),
                                    std::istreambuf_iterator<char>());
     Cur c{data.data(), data.size(), 0};
 
-    const auto with_slash = [](std::string d) {
-        if (!d.empty() && d.back() != '/' && d.back() != '\\') d += '/';
-        return d;
-    };
     HeadsCatalog cat;
-    cat.faces_dir_ = with_slash(faces_dir);
-    cat.fallback_faces_dir_ = with_slash(fallback_faces_dir);
-    cat.head_pal_ = head_pal;
-    cat.outfit_pal_ = outfit_pal;
+    cat.faces_dir_ = faces_dir;
+    cat.fallback_faces_dir_ = fallback_faces_dir;
+    cat.page_pal_ = page_pal;
+    cat.game_pal_ = game_pal;
 
     // File-name table (0x713950).
     std::uint32_t n = 0;
@@ -173,18 +169,17 @@ std::uint32_t HeadsCatalog::feat(std::uint32_t head_id, std::size_t slot) const 
     return fc[slot];
 }
 
-const SpriteBank* HeadsCatalog::bank(const std::string& name, bool outfit) const {
+const SpriteBank* HeadsCatalog::bank(const std::string& name) const {
     auto it = bank_cache_.find(name);
     if (it == bank_cache_.end()) {
-        std::optional<SpriteBank> b = SpriteBank::load(
-            face_file(faces_dir_, name), outfit ? outfit_pal_ : head_pal_);
+        std::optional<SpriteBank> b = SpriteBank::load(face_file(faces_dir_, name), page_pal_);
         // Not every referenced .spr ships in the primary Faces dir: head 60's
         // lucky.spr only exists under Graphics\Interface\640\Faces. Those
         // in-game interface banks are authored against game.pal, not the menu
         // BMP ramps (lucky.spr fr0 is a full pre-composed portrait — natural
         // skin under game.pal, garbage under the menu ramps).
         if (!b && !fallback_faces_dir_.empty())
-            b = SpriteBank::load(face_file(fallback_faces_dir_, name), outfit_pal_);
+            b = SpriteBank::load(face_file(fallback_faces_dir_, name), game_pal_);
         it = bank_cache_.emplace(name, std::move(b)).first;
     }
     return it->second ? &*it->second : nullptr;
@@ -233,8 +228,8 @@ void HeadsCatalog::blit_index(std::vector<std::uint8_t>& dst, int cell,
 // One layer blit: frame placed at its own signed hotspot (composer calls use
 // x=y=0; hotspots position the parts — spec §A.5), index-0 transparent.
 void HeadsCatalog::blit_part(Sprite& dst, const std::string& file,
-                             std::uint32_t frame, bool outfit) const {
-    const SpriteBank* b = bank(file, outfit);
+                             std::uint32_t frame) const {
+    const SpriteBank* b = bank(file);
     if (!b || frame >= b->size()) return;
     const Sprite& s = (*b)[frame];
     if (s.w <= 0 || s.h <= 0 ||
@@ -323,26 +318,26 @@ Sprite HeadsCatalog::compose(const Appearance& a, int cell_size,
                        asmb.frame_b[i][v]);
         }
         for (std::size_t i = 0; i < n; ++i) {
-            Rgba c = outfit_pal_[kPhotoRemap[idx[i]]];
+            Rgba c = game_pal_[kPhotoRemap[idx[i]]];
             c.a = 255;
             out.pixels[i] = c;
         }
         return out;
     }
     // 1. backdrop (head bank).
-    blit_part(out, head.faces_file, head.base_frame[0], false);
+    blit_part(out, head.faces_file, head.base_frame[0]);
     // 2. under-layers (outfit banks)
     for (std::size_t i = 0; i < asmb.frame_a.size(); ++i) {
         if (asmb.frame_a[i].empty()) continue;
         blit_part(out, file_of(asmb.file_a[i][var_a[i]]),
-                  asmb.frame_a[i][var_a[i]], true);
+                  asmb.frame_a[i][var_a[i]]);
     }
     // 3. head base, hair, eyes, nose, mouth (variant adds to the base frame).
-    blit_part(out, head.faces_file, head.base_frame[1], false);
-    blit_part(out, head.faces_file, head.base_frame[4] + vcap(a.hair, 4), false);
-    blit_part(out, head.faces_file, head.base_frame[3] + vcap(a.eyes, 3), false);
-    blit_part(out, head.faces_file, head.base_frame[2] + vcap(a.nose, 2), false);
-    blit_part(out, head.faces_file, head.base_frame[5] + vcap(a.mouth, 5), false);
+    blit_part(out, head.faces_file, head.base_frame[1]);
+    blit_part(out, head.faces_file, head.base_frame[4] + vcap(a.hair, 4));
+    blit_part(out, head.faces_file, head.base_frame[3] + vcap(a.eyes, 3));
+    blit_part(out, head.faces_file, head.base_frame[2] + vcap(a.nose, 2));
+    blit_part(out, head.faces_file, head.base_frame[5] + vcap(a.mouth, 5));
     // 4. over-layers (variant pick copied from the under roll).
     // Photo mode draws them too — the byte-verified 0x53E090 sequence keeps
     // every layer pass; retail's "hatless" property is DATA (the separate
@@ -356,7 +351,7 @@ Sprite HeadsCatalog::compose(const Appearance& a, int cell_size,
         const std::uint32_t v =
             (i < var_a.size() ? var_a[i] : 0) %
             static_cast<std::uint32_t>(asmb.frame_b[i].size());
-        blit_part(out, file_of(asmb.file_b[i][v]), asmb.frame_b[i][v], true);
+        blit_part(out, file_of(asmb.file_b[i][v]), asmb.frame_b[i][v]);
     }
     return out;
 }

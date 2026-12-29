@@ -5,6 +5,7 @@
 //    falls back to the plain ".txt"), names matched without regard to case;
 //  - the table loaders say which file failed and why;
 //  - log.txt (game/run_log.h): its path, its guards, its cap, the banner.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -20,10 +21,12 @@
 #include "data/xtx/constants.h"
 #include "data/xtx/data_file.h"
 #include "data/xtx/gen_tables.h"
+#include "data/xtx/table_copies.h"
 #include "data/xtx/xtx.h"
 #include "data/xtx/xtx_tables.h"
 #include "game/app.h"
 #include "game/app_assets.h"
+#include "game/mp/compat.h"
 #include "game/run_log.h"
 #include "game/session.h"
 #include "game/settings.h"
@@ -97,6 +100,26 @@ constexpr EconName kEconTables[] = {
     {"Land Value Reductions.txt", "Land Value Reductions.xtx"},
     {"illegal economics.txt", "Illegal Economics.xtx"},
     {"illegal profit.txt", "Illegal Profit.xtx"},
+};
+
+// B143: every table of the Data folder the simulation reads.
+constexpr EconName kTables[] = {
+    {"economics.txt", "Economics.xtx"},
+    {"RunningCosts.txt", "RunningCosts.xtx"},
+    {"Income Groups.txt", "Income Groups.xtx"},
+    {"Empty Land Cost.txt", "Empty Land Cost.xtx"},
+    {"Market Share.txt", "Market Share.xtx"},
+    {"Land Value Reductions.txt", "Land Value Reductions.xtx"},
+    {"illegal economics.txt", "Illegal Economics.xtx"},
+    {"Illegal Profit.txt", "Illegal Profit.xtx"},
+    {"Business Suspicion.txt", "Business Suspicion.xtx"},
+    {"CART.txt", "Cart.xtx"},
+    {"Character Generation.txt", "Character Generation.xtx"},
+    {"Constants.txt", "Constants.xtx"},
+    {"crime.txt", "Crime.xtx"},
+    {"Damage Table.txt", "Damage Table.xtx"},
+    {"Hit Table.txt", "Hit Table.xtx"},
+    {"Hoods.txt", "Hoods.xtx"},
 };
 
 bool have_install() {
@@ -255,7 +278,7 @@ GOC_TEST(dl1_malformed_table_names_the_line) {
         EXPECT(contains(err.details[0], "Data\\RunningCosts.txt (plain) did not parse"));
         EXPECT(contains(err.details[0], "line 3 has 7 numbers, expected 8"));
     }
-    // An economics table with no column header.
+    // An economics table that stops being one after the totals (0x46E7D0 reads a count and a group next).
     put(root / "Data" / "RunningCosts.txt", stock_plain("RunningCosts.xtx"));
     put(root / "Data" / "economics.txt", "171\t8\nBar\t1\t2\n");
     err = {};
@@ -263,7 +286,7 @@ GOC_TEST(dl1_malformed_table_names_the_line) {
     EXPECT(!t.has_value());
     EXPECT(err.file == "Data\\economics.txt");
     if (!err.details.empty())
-        EXPECT(contains(err.details[0], "no column header line"));
+        EXPECT(contains(err.details[0], "no count and number of a group after 0 businesses"));
     // A short illegal-economics row: the illegal table's own retail text.
     put(root / "Data" / "economics.txt", stock_plain("Economics.xtx"));
     put(root / "Data" / "illegal economics.txt", "15\nBooze\t1\t2\t3\n");
@@ -419,5 +442,247 @@ GOC_TEST(dl1_failure_banner_fits_the_plate) {
         const std::size_t nl = s.find('\n');
         EXPECT(nl != std::string::npos && nl <= 52);
         EXPECT(nl != std::string::npos && s.size() - nl - 1 <= 52);
+    }
+}
+
+// B139: 0x46E7D0 / 0x46DA80, 0x46EA10-0x46EDF0, 0x4FB6A0 and 0x4FB740 read one field after the other. Another edition's
+// comments, column names, tabs and names in any alphabet change nothing.
+GOC_TEST(b139_the_tables_of_any_edition_are_read) {
+    if (!have_install()) {
+        std::printf("  [skip] no install\n");
+        return;
+    }
+    const auto lines_of = [](const std::string& text) {
+        std::vector<std::string> v;
+        std::size_t i = 0;
+        while (i < text.size()) {
+            const std::size_t e = std::min(text.find('\n', i), text.size());
+            v.push_back(text.substr(i, e - i));
+            i = e + 1;
+        }
+        return v;
+    };
+    const auto numbers = [](const goc::data::EconomyTables& t) {   // everything but the names
+        std::vector<int> v;
+        for (const auto& r : t.economics.rows())
+            v.insert(v.end(), {r.profit_group, r.city_capacity, r.cc_min, r.cc_max, r.number_present, r.rc_group, r.lv_min,
+                               r.lv_max, r.setup_time, r.float_max, r.protection, r.content, r.populace, r.produce, r.type,
+                               r.size, r.clothes, r.inherent_costs, r.stock_value, r.inherent_profit, r.bref, r.setup_cost,
+                               r.union_flag, r.min_police_guard, r.max_police_guard, r.min_police_patrol,
+                               r.max_police_patrol, r.fbi_guard, r.capacity, r.liquor, r.stolen, r.cfeit, r.supplier,
+                               r.consumer, r.min_profit_out, r.max_profit_out, r.group});
+        for (const auto& r : t.illegal_economics.rows())
+            v.insert(v.end(), {r.profit_group, r.cc_group, r.rc_group, r.lv_min, r.lv_max, r.setup_weeks, r.content,
+                               r.populace, r.inherent_costs, r.stock_value, r.size, r.inherent_profit, r.bref, r.setup_cost,
+                               r.union_flag, r.capacity, r.liquor, r.stolen, r.cfeit, r.supplier, r.consumer});
+        for (const auto* m : {&t.income_groups, &t.running_costs, &t.empty_land_cost, &t.illegal_profit})
+            for (std::size_t i = 0; i < m->rows(); ++i)
+                for (std::size_t k = 0; k < m->cols(); ++k) v.push_back(m->at(i, k));
+        for (int n = 1; n <= static_cast<int>(t.market_share.size()); ++n) v.push_back(t.market_share.factor(n));
+        for (const auto x : t.land_value_reductions) v.push_back(x);
+        return v;
+    };
+    const char* const files[] = {"Economics", "RunningCosts", "Income Groups", "Empty Land Cost", "Market Share",
+                                 "Land Value Reductions", "Illegal Economics", "Illegal Profit"};
+    DataLoadError none;
+    const auto stock = goc::data::EconomyTables::load_from_dir((fs::path(GOC_GAME_ROOT) / "Data").string(), &none);
+    EXPECT(stock.has_value());
+    if (!stock) return;
+    EXPECT_EQ(stock->economics.size(), std::size_t{171});
+    EXPECT_EQ(stock->income_groups.rows(), std::size_t{16});
+    EXPECT_EQ(stock->income_groups.cols(), std::size_t{41});
+    EXPECT_EQ(stock->running_costs.cols(), std::size_t{8});
+    EXPECT_EQ(stock->illegal_profit.rows(), std::size_t{27});
+    EXPECT_EQ(stock->market_share.size(), std::size_t{40});
+    // 0 no line of column names, 1 the names of the columns translated, 2 no comments, 3 one tab where there were
+    // several, 4 names in Cyrillic letters and no comments, 5 every field on a line of its own
+    for (int edition = 0; edition < 6; ++edition) {
+        const fs::path root = fresh_dir("edition");
+        for (const char* file : files) {
+            std::string out;
+            for (std::string line : lines_of(stock_plain((std::string(file) + ".xtx").c_str()))) {
+                const bool comment = line.find_first_not_of(" \t\r") != std::string::npos &&
+                                     line[line.find_first_not_of(" \t\r")] == '#';
+                const bool heads = comment && line.find("bref") != std::string::npos;
+                if ((edition == 0 && heads) || (edition >= 2 && edition != 3 && comment)) continue;
+                if (edition == 1 && heads) line = "#\t\t\tGewinn\tStadt\r";
+                if (edition == 3) {
+                    std::string one;
+                    for (const char c : line)
+                        if (c != '\t' || one.empty() || one.back() != '\t') one += c;
+                    line = one;
+                }
+                if (edition == 4)
+                    for (char& c : line) {
+                        if (c == '\t') break;
+                        if (c >= 'a' && c <= 'z') c = static_cast<char>(0xE0 + (c - 'a'));
+                        else if (c >= 'A' && c <= 'Z') c = static_cast<char>(0xC0 + (c - 'A'));
+                    }
+                if (edition == 5) {   // without the remarks behind the numbers: they would become fields
+                    line = line.substr(0, line.find('#'));
+                    std::replace(line.begin(), line.end(), '\t', '\n');
+                }
+                out += line + "\n";
+            }
+            put(root / "Data" / (std::string(file) + ".xtx"), encoded(out));
+        }
+        DataLoadError err;
+        const auto t = goc::data::EconomyTables::load_from_dir((root / "Data").string(), &err);
+        EXPECT(t.has_value());
+        if (!t) {
+            for (const auto& d : err.details) std::printf("  edition %d: %s\n", edition, d.c_str());
+            continue;
+        }
+        const auto got = numbers(*t), want = numbers(*stock);
+        for (std::size_t i = 0; i < std::max(got.size(), want.size()); ++i)
+            if (i >= got.size() || i >= want.size() || got[i] != want[i]) {
+                std::printf("  edition %d: value %zu of %zu / %zu differs: %lld, %lld\n", edition, i, got.size(), want.size(),
+                            i < got.size() ? static_cast<long long>(got[i]) : -1LL, i < want.size() ? static_cast<long long>(want[i]) : -1LL);
+                break;
+            }
+        EXPECT(got == want);
+        EXPECT(edition == 4 || t->economics[0].name == stock->economics[0].name);
+        EXPECT(t->economics[170].grammar == stock->economics[170].grammar);
+        EXPECT(t->illegal_economics[14].grammar == stock->illegal_economics[14].grammar);
+    }
+}
+
+// B143: a mod's table in the Data folder that nobody can read gives way to the copy beside it; one that can be
+// read is used with the mod's own numbers.
+GOC_TEST(b143_every_stock_table_is_a_good_one) {
+    if (!have_install()) {
+        std::printf("  [skip] no install\n");
+        return;
+    }
+    for (const auto& n : kTables) {
+        const DataFile f = read_data_file(GOC_GAME_ROOT, std::string("Data\\") + n.txt);
+        EXPECT(f.ok());
+        const auto st = goc::data::table_state(n.txt, f.text);
+        if (st != goc::data::TableState::Good) std::printf("  %s: state %d\n", n.txt, static_cast<int>(st));
+        EXPECT(st == goc::data::TableState::Good);
+        EXPECT(f.instead_of.empty());
+        // The same table as plain text is as good, and half of it is not.
+        EXPECT(goc::data::table_state(n.xtx, f.text) == goc::data::TableState::Good);
+        EXPECT(goc::data::table_state(n.txt, "<html>not a table</html>") == goc::data::TableState::Broken);
+    }
+    EXPECT(goc::data::table_state("OrderFailed.txt", "x") == goc::data::TableState::Unknown);
+    EXPECT(goc::data::table_state("crime.dat", "x") == goc::data::TableState::Unknown);
+}
+
+GOC_TEST(b143_a_broken_table_of_a_mod_gives_way_to_the_copy_beside_it) {
+    if (!have_install()) {
+        std::printf("  [skip] no install\n");
+        return;
+    }
+    const auto stock_dir = fs::path(GOC_GAME_ROOT) / "Data";
+    const auto stock = goc::data::EconomyTables::load_from_dir(stock_dir);
+    EXPECT(stock.has_value());
+    if (!stock) return;
+    const fs::path root = fresh_dir("b143_broken");
+    for (const auto& n : kTables) fs::copy_file(stock_dir / n.xtx, root / "Data" / n.xtx);
+    const auto economics = [&root] { return read_data_file(root, "Data\\economics.txt"); };
+    const auto loads_stock = [&](const char* what) {
+        goc::data::reset_retail_names();   // a new start of the game
+        DataLoadError err;
+        const auto t = goc::data::EconomyTables::load_from_dir(root / "Data", &err);
+        const bool ok = t && t->economics.size() == stock->economics.size() &&
+                        t->economics[40].inherent_profit == stock->economics[40].inherent_profit &&
+                        t->income_groups.at(3, 7) == stock->income_groups.at(3, 7);
+        if (!ok) std::printf("  %s: %s\n", what, err.file.c_str());
+        return ok;
+    };
+    EXPECT(economics().decoded && economics().instead_of.empty());
+
+    // Not a table; a table cut off half way; an empty file; another table under this name.
+    const std::string text = stock_plain("Economics.xtx");
+    for (const std::string& bad : {std::string("Economics for Gangsters, see the readme\n"), text.substr(0, text.size() / 2),
+                                   std::string(), stock_plain("RunningCosts.xtx")}) {
+        put(root / "Data" / "economics.txt", bad);
+        const DataFile f = economics();
+        EXPECT(f.ok() && f.decoded);
+        EXPECT(f.opened == "Data\\economics.xtx");
+        EXPECT(f.instead_of == "Data\\economics.txt");
+        EXPECT(f.text == text);
+        EXPECT(loads_stock("economics.txt"));
+    }
+    // ... and it is told, once.
+    int told = 0;
+    for (const auto& l : goc::data::left_tables()) told += l.file == "Data\\economics.txt" ? 1 : 0;
+    EXPECT_EQ(told, 1);
+    const goc::data::LeftTable one{"Data\\economics.txt", "Data\\economics.xtx", true};
+    EXPECT(goc::game::left_tables_banner({}, true).empty());
+    EXPECT(goc::game::left_tables_banner({one}, true) ==
+           "DATA\\ECONOMICS.TXT CANNOT BE USED\nTHE COPY BESIDE IT IS READ INSTEAD - SEE LOG.TXT");
+    for (const auto& banner : {goc::game::left_tables_banner({{"Data\\Land Value Reductions.txt", "", true}}, true),
+                               goc::game::left_tables_banner({one, one}, true)}) {
+        const std::size_t cut = banner.find('\n');
+        EXPECT(cut != std::string::npos && cut <= 52 && banner.size() - cut - 1 <= 52);   // the status plate's lines
+    }
+
+    // Every other table as well, all at once.
+    for (const auto& n : kTables) put(root / "Data" / n.txt, "nothing\n");
+    EXPECT(loads_stock("all of them"));
+    EXPECT(goc::data::HitDamageTables::load_from_dir(root / "Data").has_value());
+    EXPECT(goc::data::CrimeTable::load_from_dir(root / "Data").has_value());
+    EXPECT(goc::data::GameConstants::load_from_dir(root / "Data").has_value());
+    EXPECT(goc::data::check_tables(root).empty());
+    // A player who has them plays in a match with one who has not.
+    const goc::platform::Vfs with{root}, without{fs::path(GOC_GAME_ROOT)};
+    for (const auto& n : kTables)
+        EXPECT(goc::game::mp::data_file_hash(with, std::string("Data\\") + n.txt) ==
+               goc::game::mp::data_file_hash(without, std::string("Data\\") + n.txt));
+
+    // With nothing beside it the start still stops, and names it.
+    fs::remove(root / "Data" / "Economics.xtx");
+    DataLoadError err;
+    EXPECT(!goc::data::EconomyTables::load_from_dir(root / "Data", &err).has_value());
+    EXPECT(err.file == "Data\\economics.txt");
+}
+
+GOC_TEST(b143_a_mods_own_numbers_are_read_however_it_was_saved) {
+    if (!have_install()) {
+        std::printf("  [skip] no install\n");
+        return;
+    }
+    const auto stock_dir = fs::path(GOC_GAME_ROOT) / "Data";
+    const auto stock = goc::data::EconomyTables::load_from_dir(stock_dir);
+    EXPECT(stock.has_value());
+    if (!stock) return;
+    const fs::path root = fresh_dir("b143_numbers");
+    for (const auto& n : kTables) fs::copy_file(stock_dir / n.xtx, root / "Data" / n.xtx);
+    // The mod: the first number of the first row of the running costs becomes 777.
+    std::string text = stock_plain("RunningCosts.xtx");
+    const std::string first = std::to_string(stock->running_costs.at(0, 0));
+    std::size_t at = 0;
+    for (int line = 0; line < 200; ++line) {
+        const std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) break;
+        const std::string row = text.substr(at, end - at);
+        if (row.rfind(first + "\t", 0) == 0 && std::count(row.begin(), row.end(), '\t') >= 7) break;
+        at = end + 1;
+    }
+    EXPECT(text.compare(at, first.size(), first) == 0);
+    text.replace(at, first.size(), "777");
+    const auto cost = [&root] {
+        goc::data::reset_retail_names();   // each one a new start of the game: a missed name keeps its .xtx spelling
+        const auto t = goc::data::EconomyTables::load_from_dir(root / "Data");
+        return t ? t->running_costs.at(0, 0) : -1;
+    };
+    EXPECT(cost() == stock->running_costs.at(0, 0));
+    std::string wide = "\xFF\xFE";
+    for (const char c : text) (wide += c) += '\0';
+    std::string mac;
+    for (const char c : text)
+        if (c != '\r') mac += c == '\n' ? '\r' : c;
+    const fs::path txt = root / "Data" / "RunningCosts.txt", xtx = root / "Data" / "RunningCosts.xtx";
+    for (const std::string& saved : {text, "\xEF\xBB\xBF" + text, wide, mac, encoded(text)}) {
+        put(txt, saved);
+        EXPECT_EQ(cost(), 777);
+        EXPECT(read_data_file(root, "Data\\RunningCosts.txt").instead_of.empty());
+    }
+    fs::remove(txt);
+    for (const std::string& saved : {encoded(text), text}) {   // a mod may bring the .xtx, packed or not
+        put(xtx, saved);
+        EXPECT_EQ(cost(), 777);
     }
 }

@@ -150,6 +150,8 @@ struct FireContext {
     // The same Die with the Walk goal's presence (0x5DB940: a Walk goal's step
     // is taken as is, even (0, 0), with no draw). Used in place of `die` when set.
     std::function<bool(std::size_t, bool, int, int)> die_walk;
+    // B61: a building (its main cell's index) is about to be cleared; World keeps its name for the papers.
+    std::function<void(std::size_t)> before_raze;
     // (0x663EF0 f.476-f.516): the FireVisual list (+0xA4, 0x51D1A0) is walked inside the
     // heavy branch (city+0x86F8): its frame counter steps once per HEAVY update, every other base
     // tick. World passes the phase; the unit tests leave the default (a step per call).

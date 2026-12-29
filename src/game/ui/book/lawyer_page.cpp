@@ -1,5 +1,6 @@
 #include "game/ui/book/clipboard_panel.h"
 #include "game/ui/book/gang_page.h"   // FU1: the specialists' clip
+#include "game/ui/book/hire_page.h"
 #include "core/sim/person_identity.h"
 #include "game/playing_tables.h"
 #include "game/ui/book/lawyer_page.h"
@@ -44,6 +45,23 @@ constexpr int kEmployPoliceKind = static_cast<int>(core::OrderKind::EmployPolice
 // The lawyer's Employ Police card goes down with the map pick it armed.
 void drop_area_card(BookState& st) {
     if (st.order_pending == kEmployPoliceKind) drop_job_card(st);
+}
+
+// The Employ Police card (0x5B1D70 case 0x1A) with no area picked yet.
+void arm_employ_card(BookState& st, const core::World& w) {
+    arm_job_card(st, kEmployPoliceKind);
+    st.target_staged = false;
+    st.area_sel.clear();
+    st.area_sel_kind = -1;
+    // (lane police2): 0x5E8D70, the first type not dim (state != 2)
+    // becomes +14628 (none: type 0); the page open (0x5B1D70 case 0x1A) installs its plane (map_page).
+    const game::EmployPoliceTypes ep = game::employ_police_types(w, human_gang_slot(w));
+    st.law_type = 0;
+    for (int t = 0; t < kLawTypes; ++t)
+        if (ep.live[static_cast<std::size_t>(t)]) {
+            st.law_type = t;
+            break;
+        }
 }
 
 // ---- records (table +5104 = 0x7A81F8; view7_8_layout) ----
@@ -294,6 +312,45 @@ bool page_specialist_free(const core::World& w, BookLeft l) {
 // The job card's Confirm (736): the action the old chip ran, through the
 // same gates and dialogs. A blocker refuses with the invalid cue and keeps the
 // card up; the reason shows on the card's fourth row.
+int law_official_index(std::uint8_t cls) {
+    static constexpr std::uint8_t kClass[7] = {0x20, 0x21, 21, 22, 0x22, 17, 18};
+    for (int i = 0; i < 7; ++i)
+        if (kClass[i] == cls) return i;
+    return -1;
+}
+
+void lawyer_card_restore(const BookContext& bx, const core::Order& o) {
+    BookState& st = bx.st;
+    const core::World& w = bx.app.world;
+    set_pages(st, bx.confirm, BookLeft::Lawyer, BookRight::Map, lawyer_retained(w));
+    if (!page_specialist_free(w, BookLeft::Lawyer)) return;
+    st.law_orders = true;
+    st.law_report = kLawRepNone;
+    st.lawyer_status.clear();
+    clipboard_close(bx);
+    if (o.kind == core::OrderKind::BribeOfficial) {
+        st.law_order = 0;
+        clipboard_open(bx);
+        st.law_pick = law_official_index(o.bkind);
+        st.law_pick_ent = o.target_index1 > 0 ? o.target_index1 - 1 : SIZE_MAX;
+    } else if (o.kind == core::OrderKind::EmployPolice && w.grid()) {
+        st.law_order = 1;
+        arm_employ_card(st, w);
+        const int fw = static_cast<int>(w.grid()->fine_width());
+        std::vector<std::uint8_t> sel = ui::selection_from_area(kEmployPoliceKind, o.area, fw,
+                                                                static_cast<int>(w.grid()->fine_height()));
+        int c = -1, r = -1;
+        if (!sel.empty() && ui::sel_first_0x411f90(sel, fw, c, r)) {
+            st.area_sel = std::move(sel);
+            st.area_sel_kind = kEmployPoliceKind;
+            st.target_fc = c;
+            st.target_fr = r;
+            st.target_staged = true;
+        }
+    }
+    st.map_dirty = true;
+}
+
 void LawyerPage::confirm_order() const {
     using BT = core::World::BribeTarget;
     BookState& st = bx_.st;
@@ -309,6 +366,7 @@ void LawyerPage::confirm_order() const {
         bx_.refusal_voice_g(reason, l1 > 0 && l1 <= all.size() && person_female(all[l1 - 1]));
     };
     const auto done = [this] {
+        if (bx_.st.law_order == 0) clipboard_close(bx_);   // the Bribe card's list goes with it
         bx_.st.law_order = -1;
         bx_.st.law_pick = -1;
         drop_area_card(bx_.st);
@@ -418,6 +476,7 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
             return {ps.BX(b), ps.BY(b), w, h};
         };
         wl.add(kLawCancelId, btn(ui::kBJcCancel, 0), [this] {
+            if (bx_.st.law_order == 0) clipboard_close(bx_);
             bx_.st.law_order = -1;
             bx_.st.law_pick = -1;
             drop_area_card(bx_.st);
@@ -475,6 +534,7 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
         tog_piece(bx_.app.assets, ps, true).add(wl, kLawTogReportsId, [this] {
             BookState& c = bx_.st;
             if (c.law_orders) {   // 0x5E8D70 case 118
+                if (c.law_order == 0) clipboard_close(bx_);
                 c.law_orders = false;
                 c.law_order = -1;
                 c.law_pick = -1;
@@ -529,25 +589,10 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
                        // whose 0x5B6DA0 sends the map children op 0x409: the
                        // cell pick, mode 3 ("Select territory"). Any other
                        // card, or the same one again, takes it down.
-                       if (c.law_order == 1) {
-                           arm_job_card(c, kEmployPoliceKind);
-                           c.target_staged = false;
-                           c.area_sel.clear();
-                           c.area_sel_kind = -1;
-                           // (lane police2): 0x5E8D70, the first
-                           // type not dim (state != 2) becomes +14628 (none: type 0); the page
-                           // open (0x5B1D70 case 0x1A) installs its plane (map_page).
-                           const game::EmployPoliceTypes ep = game::employ_police_types(
-                               bx_.app.world, human_gang_slot(bx_.app.world));
-                           c.law_type = 0;
-                           for (int t = 0; t < kLawTypes; ++t)
-                               if (ep.live[static_cast<std::size_t>(t)]) {
-                                   c.law_type = t;
-                                   break;
-                               }
-                       } else {
+                       if (c.law_order == 1)
+                           arm_employ_card(c, bx_.app.world);
+                       else
                            drop_area_card(c);
-                       }
                    });
         }
     }
@@ -690,7 +735,8 @@ void LawyerPage::draw(const BookPaint& p) const {
         const std::size_t le = law1 - 1;
         const core::Entity& lp = all[le];
         // held, the bars (+32 = LL fr28) over the portrait; kidnapped, +38 = LL fr29 alone.
-        const bool jailed = lp.arrested || lp.custody;
+        // 0x600940: the kidnapped bit 0x80000 first (a held captive is in custody too), else 0x80.
+        const bool jailed = (lp.arrested || lp.custody) && !hp_kidnapped(world, le);
         if (jailed || law_free)
             if (const assets::Sprite* pt = portrait_ ? portrait_(le) : nullptr)
                 draw_sprite_scaled(out, *pt, ps.BX(ui::kBCardPort), ps.BY(ui::kBCardPort),
@@ -814,7 +860,7 @@ void LawyerPage::draw(const BookPaint& p) const {
             const core::OrderResult& c = *recs[static_cast<std::size_t>(clip.law_idx)];
             std::string who;
             if (c.reporter_index1 > 0 && c.reporter_index1 <= all.size())
-                who = wq.person_nick_sur(c.reporter_index1 - 1);
+                who = wq.person_line(c.reporter_index1 - 1);   // 0x6C8710: "%s %s"
             p.textB(kLCrimeRow[0], who, kCol87);
             p.textB(kLCrimeRow[1], ui::order_ui_name(c.kind), kCol87);   // 0x5AA9B0 via 0x6C8710 ("Order: " prefix is)
         }

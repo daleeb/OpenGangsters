@@ -314,6 +314,9 @@ GOC_TEST(w51_458_phase7_no_arm_stays) {
         if (!l1_stage(*w, a, t, gang_less == 2)) { std::printf("  (skipped: no open ground)\n"); return; }
         auto& all = const_cast<goc::core::EntityStore&>(w->entities()).all_mutable();
         all[t].head_index1 = 0;
+        // Nobody leads him: a leader's next order would end his fight (0x4D7B90 -> 0x568CF0).
+        for (Entity& e : all) std::erase(e.squad, static_cast<std::uint32_t>(t) + 1);
+        all[t].squad_leader1 = 0;
         if (gang_less == 1) all[t].gang = -1;
         all[a].burning = true;   // the opponent goes up in flames
         l1_one_tick(*w);

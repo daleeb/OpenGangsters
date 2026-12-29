@@ -55,6 +55,7 @@ public:
     std::vector<SavedMatch> saved_matches() const;
     bool host_saved(const SavedMatch& m, std::string& error);
     void leave();
+    void quit();                               // the program ends: leaves, and lets the lobby hear of it
     void update(std::uint64_t now_ms);     // every frame, before the menu and the simulation
 
     MpGame* game() { return game_.get(); }

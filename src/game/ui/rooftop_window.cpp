@@ -1,6 +1,7 @@
 // The Rooftop view window — see rooftop_window.h.
 #include "game/ui/rooftop_window.h"
 #include "game/ui/map_drag.h"
+#include "game/ui/press_label.h"
 
 #include <algorithm>
 #include <cmath>
@@ -109,6 +110,7 @@ void RooftopWindow::tick(const core::CityGrid& grid, double dt, float mx,
         blink_left_ = 0.4;
         blink_ = blink_ == 0 ? 1 : 0;
     }
+    if (plate_on_ && (plate_left_ -= dt) < 0.0) plate_on_ = false;
     const int s = std::max(1, S);
     const int cw = fbw / s - kFrameW, ch = fbh / s - kFrameH;
     last_cw_ = cw;
@@ -172,6 +174,58 @@ bool RooftopWindow::click(float x, float y, int S, int& wx, int& wy) {
     return true;
 }
 
+bool RooftopWindow::plate_input(const core::CityGrid& grid, float x, float y, int S, bool down, bool fresh, bool dbl,
+                                const PlateName& name, int& fc, int& fr) {
+    if (!down) {
+        plate_hold_ = false;
+        plate_edge_ = true;   // 0x754E30
+        return false;
+    }
+    if (fresh) plate_hold_ = true;
+    if (!active_ || !plate_hold_ || fp_armed_ || drag_.active) return false;
+    const float s = static_cast<float>(std::max(1, S));
+    const int px = static_cast<int>(std::floor(x / s)) - kOriginX;
+    const int py = static_cast<int>(std::floor(y / s)) - kOriginY - kStripH;
+    const int cw = last_cw_, ch = last_ch_ - kStripH;
+    if (px < 0 || py < 0 || px >= cw || py >= ch) return false;   // this[37] == 9
+    // the plate is a button for the press's first frame.
+    if (plate_edge_ && plate_on_ && px >= pl_x_ - cam_x_ && px <= pl_x_ - cam_x_ + pl_w_ && py >= pl_y_ - cam_y_ &&
+        py <= pl_y_ - cam_y_ + pl_h_) {
+        fc = pl_fc_;
+        fr = pl_fr_;
+        plate_on_ = plate_hold_ = false;
+        return true;
+    }
+    const int tx = (px + cam_x_) / RooftopView::kCell, ty = (cam_y_ + py + 2) / RooftopView::kCell;
+    if (tx < 0 || ty < 0 || tx >= static_cast<int>(grid.fine_width()) || ty >= static_cast<int>(grid.fine_height()))
+        return false;
+    plate_edge_ = false;
+    std::string text = name(tx, ty);
+    if (text.empty()) return false;
+    if (dbl && tx == last_fc_ && ty == last_fr_) {
+        fc = tx;
+        fr = ty;
+        plate_on_ = plate_hold_ = false;
+        return true;
+    }
+    // 0x754570: above the pointer, pushed back into the client.
+    const SprFont* f = assets_.ui_font ? &*assets_.ui_font : nullptr;
+    plate_ = std::move(text);
+    pl_w_ = press_label_w(f, plate_);
+    pl_h_ = press_label_h(f);
+    pl_x_ = cam_x_ + px - (pl_w_ >> 1);
+    pl_y_ = cam_y_ + py - pl_h_ - 5;
+    if (pl_w_ + pl_x_ - cam_x_ > cw) pl_x_ = cam_x_ + cw - pl_w_;
+    if (pl_h_ + pl_y_ - cam_y_ > ch) pl_y_ = cam_y_ + ch - pl_h_;
+    if (pl_x_ - cam_x_ < 0) pl_x_ = cam_x_ + 4;
+    if (pl_y_ - cam_y_ < 0) pl_y_ = cam_y_;
+    pl_fc_ = last_fc_ = tx;
+    pl_fr_ = last_fr_ = ty;
+    plate_left_ = 4.0;
+    plate_on_ = true;
+    return false;
+}
+
 void RooftopWindow::draw(present::Framebuffer& fb, int S,
                          const core::CityGrid& grid,
                          const std::vector<core::Entity>* entities,
@@ -214,9 +268,15 @@ void RooftopWindow::draw(present::Framebuffer& fb, int S,
     f.flash_colour = blink_ == 0 ? present::RooftopFrame::kMarkerColour0
                                  : present::RooftopFrame::kMarkerColour1;
     const RooftopView view(grid, art);
+    const auto plate = [&](present::Framebuffer& out, int ox0, int oy0) {
+        if (plate_on_ && assets_.pal)
+            draw_press_label(out, assets_.ui_font ? &*assets_.ui_font : nullptr, plate_, ox0 + pl_x_ - cam_x_,
+                             oy0 + pl_y_ - cam_y_, pl_w_, pl_h_, ox0, oy0, cw, ch - kStripH, *assets_.pal);
+    };
     if (s == 1) {
         view.render(fb, kOriginX, kOriginY + kStripH, cw, ch - kStripH, f,
                     entities);
+        plate(fb, kOriginX, kOriginY + kStripH);
         return;
     }
     // Design-px render, then the nearest-neighbour S upscale.
@@ -226,6 +286,7 @@ void RooftopWindow::draw(present::Framebuffer& fb, int S,
     scratch_.px.assign(static_cast<std::size_t>(scratch_.w) * scratch_.h,
                        assets::Rgba{0, 0, 0, 255});
     view.render(scratch_, 0, 0, scratch_.w, scratch_.h, f, entities);
+    plate(scratch_, 0, 0);
     const int ox = kOriginX * s;
     const int oy = (kOriginY + kStripH) * s;
     for (int y = oy; y < fb.h; ++y) {

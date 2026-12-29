@@ -344,19 +344,22 @@ void LegendWindows::sync(unsigned layers, const core::World& world,
             }
         if (lts_.rows.empty()) lts_.rows.push_back("None");
         const SprFont* f = assets_.ui_font ? &*assets_.ui_font : nullptr;
-        lts_.x = x0_;
-        lts_.y = y0_;
+        lts_.x = x0_ + kLtPad;
+        lts_.y = y0_ + kLtFaceH;
         lts_.row_h = f ? f->line_height() : 9;
         lts_.sel = 0;
         int wide = 70;   // 0x7006F0: max(listW, 70) + 8
         for (const std::string& r : lts_.rows)
             wide = std::max(wide, f ? f->text_width(r, 1.0f) : 0);
         lts_.place(sh);
-        lts_.w = wide + 8;
+        lts_.w = wide;
+        lt_w_ = wide + 2 * kLtPad;
         lt_open_ = true;
     } else if (!want_lt) {
         lt_open_ = false;
     }
+    if (const std::uint32_t man = lieutenant(); man > 0 && man <= world.entities().all().size())
+        lt_man_ = world.entities().all()[man - 1];
     const bool want_control = (layers & 0x20u) != 0;
     if (want_control && !control_open_) {
         // 0x754960 mask 0x20: 0x407766(local gang) = 0x543580, the style-8 window.
@@ -411,7 +414,7 @@ bool LegendWindows::over(float x, float y) const {
         return px >= x0 && px < x0 + w && py >= y0 && py < y0 + h;
     };
     if (x < 0 || y < 0) return false;
-    if (lt_open_ && in(lts_.x, lts_.y, lts_.w, lts_.height())) return true;
+    if (lt_open_ && in(x0_, y0_, lt_w_, kLtFaceH + lts_.height() + 2)) return true;
     for (const KindWin* w : {&control_, &types_}) {
         if (w == &control_ ? !control_open_ : !types_open_) continue;
         const int top = w == &control_ ? y0_ : w->y0;
@@ -515,7 +518,8 @@ bool LegendWindows::click(float x, float y, int S) {
               py < l.y + l.height() + 2 * l.pad))
             w->list.close();
     }
-    if (!taken && lt_open_ && lts_.press(px, py)) taken = true;
+    if (!taken && lt_open_)   // a press beside the list is still the window's
+        taken = lts_.press(px, py) || (px >= x0_ && px < x0_ + lt_w_ && py >= y0_ && py < y0_ + kLtFaceH + lts_.height() + 2);
     return taken;
 }
 
@@ -642,7 +646,14 @@ void LegendWindows::draw_kind_win(present::Framebuffer& fb, const KindWin& w, in
 
 void LegendWindows::draw(present::Framebuffer& fb, int S) const {
     const int s = std::max(1, S);
-    if (lt_open_) draw_list(fb, lts_, S);
+    if (lt_open_) {
+        fill_rect(fb, x0_ * s, y0_ * s, lt_w_ * s, (kLtFaceH + lts_.height() + 2) * s,
+                  assets_.pal ? (*assets_.pal)[255] : assets::Rgba{0, 0, 0, 255});
+        const assets::Sprite* face = lieutenant() != 0 && face_ ? face_(lt_man_) : nullptr;
+        if (face)
+            draw_sprite_scaled(fb, *face, (x0_ + kLtPad) * s, (y0_ + kLtPad) * s, face->w * s, face->h * s);
+        draw_list(fb, lts_, S);
+    }
     if (types_open_) draw_kind_win(fb, types_, S);
     if (control_open_) {
         draw_kind_win(fb, control_, S);

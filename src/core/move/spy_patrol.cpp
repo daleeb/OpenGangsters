@@ -91,8 +91,13 @@ void SpyPatrol::tick_one(Spy& s, EntityStore& entities, MovementSystem& movement
     // The class-36 update owns the walker: no ambient idle shuffle
     // between its legs (the 32-tick Stop stands still).
     movement.set_controlled(s.entity_index, true);
+    // A run (goal 5) or a fight (goal 13) runs first; it emptied the stack (0x5631B0), so phase 1
+    // finds no walk after it, as after an arrival.
+    if (e.flee_from1 != 0 || movement.pinned(s.entity_index)) return;
     if (s.phase == 1) {                       // walking (0x568870)
-        if (!movement.goto_done(s.entity_index)) return;
+        const MovementSystem::WalkProbe p = movement.walk_probe(s.entity_index);
+        const bool lost = p.has_agent && !p.directed && !p.done;
+        if (!movement.goto_done(s.entity_index) && !lost) return;
         movement.cancel_goto(s.entity_index);
         s.phase = 2;
         s.wait = 32;                          // 0x40124E(0, 32)

@@ -18,6 +18,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -101,7 +102,7 @@ struct AmbientDef {
 class SoundDat {
 public:
     static std::optional<SoundDat> parse(const std::vector<std::uint8_t>& bytes);
-    static std::optional<SoundDat> load(const std::string& path);
+    static std::optional<SoundDat> load(const std::filesystem::path& path);
 
     int sample_rate() const { return rate_; }
     std::size_t size() const { return clips_.size(); }

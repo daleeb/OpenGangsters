@@ -77,7 +77,10 @@ std::string leader_initial_name(const std::string& first,
 // sim's World::disposal_gate IS the panel's enable, mirroring the retail
 // populate disable rules, 0x6B10A0).
 struct BizActionGates {
-    bool shut_ok = false, sell_ok = false, sack_ok = false;
+    // The plates' states of 0x6B10A0 (0 off, 1 on, 2 greyed): +0x120 Commence / Cease Trading, +0x121 Repair Business.
+    int trade = 2, repair = 2;
+    bool shut_ok = false, sell_ok = false, sack_ok = false;   // sack_ok: also Return to Base
+    bool pay_ok = false;
     const char* shut_deny = "";   // Retail refuses without text
     const char* sell_deny = "";
     const char* sack_deny = "";   // Refused without text
@@ -93,6 +96,10 @@ struct BizLine {
     // GAPBOOK: further runs drawn right after `text` on the same row, each in its own ink
     // ("You're paying ... " + "$wage" in palette 21 / 176 + " a week.", 0x6B1840 @0x6B3010-@0x6B30A0).
     std::vector<std::pair<std::string, assets::Rgba>> runs;
+    // 0x6B51C0's rows: a text per column, each three tabs on from the last; and its pictures over this row (bit 0
+    // liquor, 1 stolen goods, 2 counterfeit money).
+    std::vector<std::string> cols = {};
+    std::uint8_t icons = 0;
 };
 
 // The business popup's populate snapshot (0x6B10A0): +0x1A4 the works state,
@@ -142,24 +149,23 @@ public:
     // Forename, nickname, surname, the three rows of a person card.
     bool person_triple(const core::Entity& e, std::string& first, std::string& nick,
                        std::string& sur) const;
-    // The two-part roll split into nick (forename) + surname.
-    bool person_ident(const core::Entity& e, std::string& nick,
+    // Forename and surname.
+    bool person_ident(const core::Entity& e, std::string& first,
                       std::string& sur) const;
     // The authored display name when entity ent_idx IS a gang's designated
     // boss (empty otherwise), the citygen "'s Team" suffix stripped.
     std::string designated_boss_name(std::size_t ent_idx) const;
-    // `"Nick" Surname` (the designated boss: his authored name).
+    // `"Nick" Surname`; without a nickname `Forename Surname`.
     std::string person_nick_sur(std::size_t ent_idx) const;
-    // `Rank "Nick" Surname` (the telegram-From form).
-    std::string person_rank_name(std::size_t ent_idx) const;
+    // `Forename Surname`.
+    std::string person_line(std::size_t ent_idx) const;
     // The confirm-string name slot: person_nick_sur, else the roster label
     // ("Lieutenant N" / "Hood N" by the 1-based roster position).
     std::string member_label(std::size_t ent_idx,
                              const std::vector<std::size_t>& roster) const;
 
     // -- places --
-    // Knownness-gated display name for a cell target: the business/master
-    // kind name, "Unknown" for a masked venue, "" for plain ground.
+    // The name of the place on a cell, known or not (the order cards, the order sheet); "" for plain ground.
     std::string cell_place_name(int fc, int fr) const;
     // 0x5268E0, the cell's vt+0xF8 name for every class, with no
     // knowledge gate (the Clipboard's row names, the Rooftop chip's known arm). `master`
@@ -179,6 +185,7 @@ public:
     // 0x4038DC = 0x55EC80 on the target's cell, 1250 * (block LV >> 4) +
     // 2500); 0 off the grid.
     std::int32_t donate_quote_at(int fc, int fr) const;
+    std::string setup_type_name(int mode, int kind) const;   // 0x68E6D0: what a Set up order builds
     // (lane ORD7): the Bribe card's price, 0x5B8920 (card kinds 13 / 25):
     // +12612 = the target's vt+0x64(city +0x505, the human gang) quote, value_score_person.
     // 0 = no target / no human gang.
@@ -217,9 +224,7 @@ public:
     BizActionGates biz_action_gates(int fc, int fr) const;
     // Body text rows in the original §1.9 order;
     // non-businesses wrap their one-liner at `wrap_width` with `font`.
-    // GAPBOOK: 0x6B1840's type 2 / 4 known pages (biz_body_lines answers them through it).
-    std::vector<BizLine> premises_body_lines(const CellInfo& info, const core::Cell* cell,
-                                             const BizSnap* snap) const;
+
     std::vector<BizLine> biz_body_lines(const CellInfo& info,
                                         const core::Cell* cell,
                                         const SprFont* font,
@@ -232,7 +237,6 @@ public:
 private:
     // vt+248 = 0x5268E0 (no knownness gate) and 0x68E6D0 (Set up's type name).
     std::string cell_vt248_name(std::uint16_t col, std::uint16_t row) const;
-    std::string setup_type_name(int mode, int kind) const;
 
     // The gang whose knowledge and property the answers are for; -1 the local gang.
     int viewer() const { return viewer_ >= 0 ? viewer_ : w_.local_gang(); }

@@ -78,7 +78,7 @@ struct PopRig {
     }
     BizPopupWindow make() {
         return BizPopupWindow(*ctx, *wq, cues,
-                              [](std::uint32_t) {
+                              [](const goc::core::Entity&) {
                                   return static_cast<const goc::assets::Sprite*>(
                                       nullptr);
                               },
@@ -294,6 +294,8 @@ GOC_TEST(biz_popup_manager_pay_wraps_above_rate_controls) {
     auto* owner = const_cast<goc::core::Cell*>(cell);
     owner->runner_gang = static_cast<std::int8_t>(human);
     owner->runner_entity = static_cast<std::uint32_t>(i + 1);
+    r.world.set_planning_enabled(true);   // 0x6B10A0 @0x6B180B: his wage and Sack are for the planning
+    r.world.enter_planning();
     r.sel.active = true;
     r.sel.fc = 98;
     r.sel.fr = 82;
@@ -331,7 +333,7 @@ GOC_TEST(biz_popup_manager_pay_wraps_above_rate_controls) {
         sentence += text;
         if (sentence.ends_with(" a week.")) break;
     }
-    EXPECT_EQ(lines, 2);
+    EXPECT(lines >= 1);   // 0x6B1840: the surname alone (vt+0x74), so a short name needs no second line
     EXPECT_EQ(wages, 1);
     EXPECT(sentence.starts_with("You're paying "));
     EXPECT(sentence.ends_with(" $" + std::to_string(people[i].paid_wage()) + " a week."));

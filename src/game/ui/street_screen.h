@@ -84,6 +84,7 @@ struct StreetHooks {
     // press swallow, not a sound). `ent` = the entity index.
     std::function<void(std::size_t ent)> open_watch;
     std::function<void()> cheat_used;                         // I LOVE HANSON was typed
+    std::function<void(int fc, int fr)> open_business;        // B04: 0x752BD0 from the rooftop's plate
 };
 
 class StreetScreen final : public Screen {
@@ -235,10 +236,13 @@ public:
     // The full-screen view keys (Insert / Home / PgUp /
     // Space) and the Rooftop / City Plan client input; while either view is
     // up it owns the client and eats the frame's pointer (`in`).
-    // `window_hit` = a floating window took this frame's press.
+    // `window_hit` = a floating window took this frame's press; `dbl` = the press is a double click;
+    // `over_window` = a floating window is under the pointer (B109: a button pressed there is not the map's).
     void view_input(FrameContext& fc, const ActionFrame& act,
                     platform::InputFrame& in, bool book_open, bool playing,
-                    bool window_hit, double dt);
+                    bool window_hit, double dt, bool dbl = false, bool over_window = false);
+    // B104: a new game's street window (0x72BA90 -> 0x706E30): nobody selected, no Order Box, no saved mode.
+    void reset();
     // Retail destroys the street
     // window when the Rooftop / City Plan replaces it (0x707B80: this[13] = 1)
     // and builds a new one on the way back. Call once a frame after
@@ -339,6 +343,8 @@ private:
     // until the first save).
     bool street_up_ = true;
     int saved_box_x_ = 0, saved_box_y_ = 0, saved_mode_ = 0;
+    // B109: the left / right button is down, and went down on a window.
+    bool btn_down_[2] = {false, false}, btn_window_[2] = {false, false};
     int box_hover_ = 0;
     double box_hover_t_ = 0.0;
     int box_scale_ = 1;   // the chrome scale of the last draw / open

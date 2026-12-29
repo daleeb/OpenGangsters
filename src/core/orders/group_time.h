@@ -284,6 +284,10 @@ int group_time_check(const GroupTimeTeam& team, const TeamList& list, const Orde
 // location is invalid.
 int order_distance_from(const Order& o, int col, int row, const OrderTimeEnv& env);
 
+// 0x5674D0: the cell where the order happens (the middle of its blocks, its person, its place);
+// false when it has none. Kinds of its default arm (3-5, 0xA, 0xB, 0x16, 0x1D, 0x1E) have none.
+bool order_place(const Order& o, const OrderTimeEnv& env, int& col, int& row);
+
 // 0x608B00: the nearest cell to (col, row) passing env.walkable, in the
 // ring order centre / 4 axis / edge pairs / 4 corners; false (unchanged)
 // once the ring passes every map edge (200 x 160).

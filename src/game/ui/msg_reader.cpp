@@ -813,10 +813,11 @@ int MsgReader::help_id_at(const FrameContext& fc, float x, float y) const {
     const Widget* w = widgets_.at(x, y, static_cast<int>(inbox.x), static_cast<int>(inbox.y));
     if (!w) return 533;
     const int id = w->id;
-    if (id >= kRdNavId0 && bar_state(id) == 2) return 523;
+    if (is_bar_button(id) && bar_state(id) == 2) return 523;
     if (id == 100) return 89;
     if (id >= 101 && id <= 103) return 89 + (id - 100);
     if (id >= 104 && id <= 109) return 540 + (id - 104);
+    if (id >= kRdMoreMuteId0 && id < kRdMoreMuteId0 + kGangs) return 540 + (id - kRdMoreMuteId0);
     switch (id) {
         case 408: return 93;
         case 409: return 95;
@@ -849,7 +850,7 @@ bool MsgReader::click(FrameContext& fc, float x, float y) {
         // fires on the release (follow_drag).
         const Widget* w = widgets_.at(x, y, static_cast<int>(inbox.x),
                                       static_cast<int>(inbox.y));
-        if (w != nullptr && w->id >= kRdNavId0) {
+        if (w != nullptr && is_bar_button(w->id)) {
             if (bar_state(w->id) != 2) {
                 inbox.latch = w->id;
                 cues_.play(UiCue::Click);

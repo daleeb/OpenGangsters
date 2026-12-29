@@ -75,9 +75,7 @@ void ReelPlayer::shot(const std::string& reel, const char* tag,
     const std::vector<std::uint8_t> px = ui::fb_to_rgba(vfb, true);
     std::error_code ec;
     std::filesystem::create_directories(shot_dir_, ec);
-    const std::string out = (std::filesystem::path(shot_dir_) /
-                             (reel + "_" + tag + ".png")).string();
-    util::write_png_rgba(out, vfb.w, vfb.h, px);
+    util::write_png_rgba(std::filesystem::path(shot_dir_) / (reel + "_" + tag + ".png"), vfb.w, vfb.h, px);
 }
 
 std::unique_ptr<PreparedReel> ReelPlayer::prepare(const platform::Vfs& vfs,
@@ -88,7 +86,7 @@ std::unique_ptr<PreparedReel> ReelPlayer::prepare(const platform::Vfs& vfs,
     const auto t0 = std::chrono::steady_clock::now();
     auto p = vfs.resolve(rel);
     if (!p) return r;   // missing reel: quiet skip (the i4a contract)
-    if (!r->v.open(p->string())) {
+    if (!r->v.open(*p)) {
         // Present but unopenable (bad signature / truncated container /
         // implausible header): libsmacker already detailed the reason
         // on stderr; stamp the skip so boot logs show WHY no reel ran.
@@ -166,7 +164,7 @@ ReelEnd ReelPlayer::play(std::unique_ptr<PreparedReel> r) {
         sink.clear();
         platform::InputFrame vin;
         const auto t_pump = std::chrono::steady_clock::now();
-        if (!window_.pump(vin) || vin.quit) {
+        if (!window_.pump(vin) || vin.quit || vin.alt_f4) {   // 0x69F1E0 takes Alt+F4 whatever is on the screen
             audio_.reel_stop();
             return ReelEnd::Quit;
         }

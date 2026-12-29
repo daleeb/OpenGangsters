@@ -1,6 +1,7 @@
 #include "assets/locations_dat.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -112,7 +113,7 @@ std::optional<LocationsDat> LocationsDat::parse(const std::vector<std::uint8_t>&
     return d;
 }
 
-std::optional<LocationsDat> LocationsDat::load(const std::string& path) {
+std::optional<LocationsDat> LocationsDat::load(const std::filesystem::path& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(f)),

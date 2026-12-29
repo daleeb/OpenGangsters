@@ -151,6 +151,20 @@ bool ReporterPatrol::step_walker(Walker& w, EntityStore& entities, MovementSyste
         if ((e.look_tick & 0xFu) == 0) base_play_.push_back(w.entity_index);
     }
     if (w.mode == 0) return false;
+    // A run from a gunman (goal 5) or a fight (goal 13) empties his goals (0x5631B0); 0x702B40 with
+    // no goal left sends him home.
+    if (e.flee_from1 != 0 || movement.pinned(w.entity_index)) return false;
+    if (w.mode == 1 || w.mode == 3) {
+        const auto lost_walk = [&] {
+            const MovementSystem::WalkProbe p = movement.walk_probe(w.entity_index);
+            return p.has_agent && !p.directed && !p.done;
+        };
+        if (lost_walk()) {
+            go_home(w, e, movement, civ);
+            if (lost_walk()) w.mode = 0;   // no way to the office
+            return false;
+        }
+    }
     if (w.mode == 1) {
         if (!movement.goto_done(w.entity_index)) return false;
         movement.cancel_goto(w.entity_index);

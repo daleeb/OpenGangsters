@@ -6,6 +6,8 @@
 #include <fstream>
 #include <map>
 
+#include "util/path_text.h"
+
 namespace goc::game::mp {
 
 namespace fs = std::filesystem;
@@ -13,9 +15,9 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr char kMagic[4] = {'O', 'G', 'M', 'S'};
-constexpr std::uint16_t kVersion = 1;
-// A custom game's file has its settings and mod files behind the city. A normal match's is as before.
-constexpr std::uint16_t kCustomVersion = 2;
+// 1 and 2: without MatchSave::out. The even one, a custom game's file, which has its settings and mod
+// files behind the city.
+constexpr std::uint16_t kVersion = 3, kCustomVersion = 4;
 constexpr const char* kSuffix = ".ogm";
 
 std::uint64_t fnv(std::span<const std::uint8_t> b) {
@@ -82,7 +84,7 @@ bool write_match_save(const fs::path& dir, const MatchSave& s, std::string& erro
     for (const auto& p : s.proofs) put(w, p);
     w.put(s.seat);
     put(w, s.key);
-    w.put(s.playing);
+    w.put(s.playing).put(s.out);
     put(w, s.at);
     w.bytes(s.city);
     if (custom) {
@@ -113,7 +115,7 @@ std::optional<MatchSave> read_match_save(const fs::path& file, bool head_only) {
     const auto version = r.get<std::uint16_t>();
     const auto sum = r.get<std::uint64_t>();
     constexpr std::size_t body = 4 + sizeof version + sizeof sum;
-    if (!r.ok() || (version != kVersion && version != kCustomVersion) || fnv(std::span<const std::uint8_t>(b).subspan(body)) != sum)
+    if (!r.ok() || version < 1 || version > kCustomVersion || fnv(std::span<const std::uint8_t>(b).subspan(body)) != sum)
         return std::nullopt;
     MatchSave s;
     s.build = r.str(80);
@@ -125,9 +127,10 @@ std::optional<MatchSave> read_match_save(const fs::path& file, bool head_only) {
     s.seat = r.get<std::uint8_t>();
     get(r, s.key);
     s.playing = r.get<std::uint8_t>();
+    if (version >= kVersion) s.out = r.get<std::uint8_t>();
     get(r, s.at);
     const auto city = r.bytes(kMaxCityBytes);
-    if (version == kCustomVersion) {
+    if (version % 2 == 0) {
         get_custom(r, s.setup.rules);
         if (!unpack_mod(r.bytes(kMaxModBlock), s.setup.rules.files)) return std::nullopt;
         s.setup.rules.files_wanted = 0;
@@ -146,7 +149,7 @@ std::vector<SavedMatch> list_match_saves(const fs::path& dir) {
         if (e.path().extension() != kSuffix) continue;
         auto s = read_match_save(e.path(), true);
         if (!s) {
-            std::printf("[mp] damaged saved match: %s\n", e.path().filename().string().c_str());
+            std::printf("[mp] damaged saved match: %s\n", util::path_text(e.path().filename()).c_str());
             continue;
         }
         const auto it = best.find(s->setup.match_id);

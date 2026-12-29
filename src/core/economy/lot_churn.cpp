@@ -97,7 +97,7 @@ void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer, bool fresh = 
     c.racket_level = 0;
     c.runner_gang = -1;
     c.runner_entity = 0;
-    c.occupied = 0;  c.occ_phase_set = 0;
+    c.occupied = 0;  c.occ_phase_set = 0;  c.occ_who = {};
     c.closed_weeks = inherited_timer;
     // Each new Lot of the churn demolition 0x550A70 and of the raze 0x557AF0 takes
     // vt+0xD8(1), the vacant flag (forced on a Lot by 0x5274F0 anyway).
@@ -142,7 +142,8 @@ void to_lot(CityGrid& grid, Cell& c, std::uint8_t inherited_timer, bool fresh = 
         c.works_bit14 = false;
         c.fire_flags = 0;   // 0x523FD0 clears +0x38 bits 0..2 / 14 on the new Lot
     }
-    set_under_works_mask(c, c.works_state == 3);   // the 0x7265D0 port
+    // B60: 0x7265D0 is the churn's (0x550A70); the raze 0x557AF0 keeps the mask the stack came with.
+    if (fresh) set_under_works_mask(c, /*rebuild=*/false);
     grid.log_churn(grid.cell_index_of(c));
 }
 
@@ -251,6 +252,18 @@ void release_land(const CityGrid& grid, Cell& c) {
     if (!grid.fix_original_bugs() && c.runner_gang >= 0) conceal_cell_from_gang(c, c.runner_gang);
     c.runner_gang = -1;
     c.runner_entity = 0;
+    // B65: the holder's protection goes with the old Lot too (the new object's +0x30 is 0, 0x523FD0).
+    c.racket_gang = -1;
+    c.racket_level = 0;
+    c.biz_prot_demand = 0;
+}
+
+// B63: the Set Up builder 0x556110 empties every old cell with vt+0xAC(0) = 0x525710, which does nothing
+// for a cell nobody is in and otherwise takes back the holder's claim on the block and the racket's.
+void evict_for_order(CityGrid& grid, Cell& c) {
+    if (c.runner_gang >= 0 || c.runner_entity != 0 || c.occupied != 0 || c.racket_gang >= 0) vacate_cell(grid, c);
+    if (c.type != 1) to_lot(grid, c, 0);
+    c.closed_weeks = 0;
 }
 
 // §5 zone recolor after a commercial build: outside 15..18 -> random 15..18.
@@ -291,12 +304,7 @@ bool build_large(CityGrid& grid, data::EconState& st, std::size_t blk,
 
     if (order) {
         for (int a = 1; a <= 3; ++a)
-            for (int b = 1; b <= 3; ++b) {
-                Cell& c = cell_at(a, b);
-                release_land(grid, c);
-                if (c.type != 1) to_lot(grid, c, 0);
-                c.closed_weeks = 0;
-            }
+            for (int b = 1; b <= 3; ++b) evict_for_order(grid, cell_at(a, b));
     }
     // Clearability precheck (retail guard: target types 1..10; one existing
     // master tracked): every inner cell must be a Lot, an unlinked type-3/9
@@ -778,11 +786,15 @@ int pick_business_kind(const CityGrid& grid, const data::EconState& st,
     const int empty = st.empty_land_index();
 
     int base = 0, pos = 0, count = 0, size_cap = max_size;
+    const auto first_of = [&](std::size_t group) {   // B33: an empty group may start behind the list
+        const auto k = st.group_starts[group];
+        return static_cast<std::size_t>(k) < st.records.size() ? static_cast<int>(k) : empty;
+    };
     switch (zone) {
         case 1: case 2: case 3: case 39:
-            return static_cast<int>(st.group_starts[7]);   // residential
+            return first_of(7);   // residential
         case 10:
-            return static_cast<int>(st.group_starts[4]);   // warehouse
+            return first_of(4);   // warehouse
         case 4:  base = g1s; pos = 142 - g1s; count = g1c; size_cap = 9; break;
         case 7:  base = g1s; pos = 139 - g1s; count = g1c; size_cap = 9; break;
         case 9:  base = g1s; pos = 124 - g1s; count = g1c; size_cap = 9; break;
@@ -891,11 +903,7 @@ bool build_legal_order(CityGrid& grid, data::EconState& st, std::size_t ci, int 
     const auto slot = [&](int a, int b) -> Cell& {
         return grid.cell_at_slot(blk, 5 * b + a);
     };
-    const auto destroy = [&](Cell& c) {   // vt+0xAC(0), then the cell's dtor
-        release_land(grid, c);
-        if (c.type != 1) to_lot(grid, c, 0);
-        c.closed_weeks = 0;
-    };
+    const auto destroy = [&](Cell& c) { evict_for_order(grid, c); };   // vt+0xAC(0), then the cell's dtor
     const int g1s = static_cast<int>(st.group_starts[1]);
     const int g2s = static_cast<int>(st.group_starts[2]);
     if (kind >= g1s) {
@@ -996,8 +1004,7 @@ bool build_warehouse_order(CityGrid& grid, data::EconState& st, std::size_t ci, 
     for (int a = 1; a <= 3; ++a)       // retail's column-major walk: col, then row
         for (int b = 1; b <= 3; ++b) {
             Cell& c = grid.cell_at_slot(blk, 5 * b + a);
-            release_land(grid, c);
-            if (c.type != 1) to_lot(grid, c, 0);
+            evict_for_order(grid, c);
             c.type = 6;
             c.kind_code = 6;
             c.cls = CellClass::Crossroad;
@@ -1040,14 +1047,14 @@ bool build_charity_order(CityGrid& grid, data::EconState& st, std::size_t ci, in
     const std::uint32_t z = grid.block_zone(blk);
     if (z < 15 || z > 18) grid.set_block_zone(blk, (rng.next_u32() & 3u) + 15u);
     Cell& c = cells[ci];
-    release_land(grid, c);
+    evict_for_order(grid, c);
     c.type = 7;
     c.kind_code = 7;
     c.cls = CellClass::Variant7;
     c.master_col = 0xFFFF;
     c.master_row = 0xFFFF;
     c.civic_kind = static_cast<std::uint8_t>(sub);
-    c.occupied = 0;  c.occ_phase_set = 0;
+    c.occupied = 0;  c.occ_phase_set = 0;  c.occ_who = {};
     c.closed_weeks = 0;
     fresh_works(c);
     if (reg && reg->valid()) generate_level_stack(c, 7, sub, 2, 2, nullptr, *reg, rng);
@@ -1194,6 +1201,12 @@ bool demolish_for_shutdown(CityGrid& grid, data::EconState& st, std::size_t ci,
     // The recode wrote runner_gang with no claim step.
     vacate_cell(grid, m);
     const auto raze = [&](Cell& c) {
+        // B66: a part holds no works of its own (its slots forward to the master, 0x6B7940); its Lot takes the
+        // master's weeks (vt+0xC4, @0x558B1B).
+        if (c.master_col != 0xFFFF) {
+            clear_works(c);
+            c.works_weeks = m.works_weeks;
+        }
         to_lot(grid, c, /*inherited_timer=*/4);
         c.order_flags = 0x100;   // Each new Lot's vt+0x8C(256) (L1061 / L1096)
         // set_gang_host is 0x525710's install: the old nibble / known bits go (L575) and

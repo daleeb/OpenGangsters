@@ -5,6 +5,7 @@
 // City display names ("GOLD RUSH") live ONLY here, not in the .dat files.
 #pragma once
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,7 +22,7 @@ class ScenarioManifest {
 public:
     static std::optional<ScenarioManifest> parse(const std::string& text);
     // Loads + XTX-decodes a manifest file.
-    static std::optional<ScenarioManifest> load(const std::string& path);
+    static std::optional<ScenarioManifest> load(const std::filesystem::path& path);
 
     const std::vector<ScenarioEntry>& entries() const { return entries_; }
     // Display name for a scenario file stem ("Scene2" -> "GOLD RUSH");
@@ -47,7 +48,7 @@ class TutorialPageList {
 public:
     static std::optional<TutorialPageList> parse(const std::string& text);
     // Loads + XTX-decodes a page-list file.
-    static std::optional<TutorialPageList> load(const std::string& path);
+    static std::optional<TutorialPageList> load(const std::filesystem::path& path);
 
     const std::vector<TutorialPage>& pages() const { return pages_; }
 

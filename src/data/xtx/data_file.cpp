@@ -9,6 +9,7 @@
 #include <system_error>
 #include <vector>
 
+#include "data/xtx/table_copies.h"
 #include "data/xtx/xtx.h"
 
 namespace goc::data {
@@ -109,6 +110,12 @@ fs::path resolve_nocase(const fs::path& root, std::string_view rel) {
     return cur;
 }
 
+std::optional<std::vector<std::uint8_t>> read_whole_file(const fs::path& root, const std::string& rel) {
+    ReadOne r = read_one(root, rel);
+    if (r.status != DataFile::Status::Ok) return std::nullopt;
+    return std::move(r.bytes);
+}
+
 const char* data_status_text(DataFile::Status s) {
     switch (s) {
         case DataFile::Status::Ok: return "read";
@@ -196,19 +203,27 @@ void reset_retail_names() {
 DataFile read_data_file(const fs::path& root, std::string_view name_in,
                         std::string_view shown_dir) {
     std::string name(name_in);   // a stack buffer: the rewrite dies with the call
-    return run_rule(root, name, shown_dir);
+    DataFile out = run_rule(root, name, shown_dir);
+    use_readable_copy(root, name_in, shown_dir, out);
+    return out;
 }
 
 DataFile read_data_file(const fs::path& root, RetailName& name, std::string_view shown_dir) {
-    return run_rule(root, name.spelling, shown_dir);
+    const std::string asked = name.spelling;
+    DataFile out = run_rule(root, name.spelling, shown_dir);
+    use_readable_copy(root, asked, shown_dir, out);
+    return out;
 }
 
 DataFile read_data_file_in_dir(const fs::path& data_dir, RetailName& name) {
     const std::size_t sep = name.spelling.find_first_of("\\/");
     const std::string prefix = sep == std::string::npos ? "" : name.spelling.substr(0, sep + 1);
-    std::string rel = name.spelling.substr(prefix.size());
-    DataFile out = run_rule(data_dir, rel, prefix.empty() ? std::string_view{}
-                                                         : std::string_view(prefix).substr(0, prefix.size() - 1));
+    const std::string asked = name.spelling.substr(prefix.size());
+    std::string rel = asked;
+    const std::string_view shown_dir =
+        prefix.empty() ? std::string_view{} : std::string_view(prefix).substr(0, prefix.size() - 1);
+    DataFile out = run_rule(data_dir, rel, shown_dir);
+    use_readable_copy(data_dir, asked, shown_dir, out);
     name.spelling = prefix + rel;
     return out;
 }

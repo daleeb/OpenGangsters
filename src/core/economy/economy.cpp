@@ -291,7 +291,7 @@ int Economy::quote_setup(int type, int kind, int land_value, int cell_value) con
 int Economy::illegal_income(const IllegalContext& c, int* liquor_left) const {
     if (liquor_left) *liquor_left = c.liquor_stock < 0 ? 0 : c.liquor_stock;
     if (!valid_illegal(c.type)) return 0;
-    if (c.hq_hosted || c.being_setup) return 0;   // §4 guard: HQ/status earn nothing
+    if (c.hq_hosted || c.being_setup || c.shut) return 0;   // §4 guard: HQ/status earn nothing
     const data::IllegalRecord& rec = st_.illegal_records[static_cast<std::size_t>(c.type)];
     const int band = band_of(c.land_value);
     const long long ig = table_at(st_.income_groups, band, rec.profit_group);

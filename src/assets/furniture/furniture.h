@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -68,7 +69,7 @@ class FurnitureBank {
 public:
     static std::optional<FurnitureBank> parse(const std::vector<std::uint8_t>& bytes,
                                               const Palette& pal);
-    static std::optional<FurnitureBank> load(const std::string& path, const Palette& pal);
+    static std::optional<FurnitureBank> load(const std::filesystem::path& path, const Palette& pal);
 
     std::size_t type_count() const { return types_.size(); }
     std::size_t sprite_count() const { return sprites_.size(); }

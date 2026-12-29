@@ -196,6 +196,16 @@ int legal_cfeit_capacity(const Cell& c, const data::EconState& econ);
 int warehouse_capacity(const Cell& c, int commodity,
                        const data::EconState& econ);
 
+// 0x6B51C0, the crates of the building window: liquor, stolen goods, counterfeit money. crates = ceil(units / 100),
+// room = the crates that still fit in, value = $1 / $2 / $10 a unit. A shop (0x628500 .. 0x628BC0) or an illegal
+// place (0x6ED9D0 .. 0x6EDFC0) shows only what its record takes, a warehouse (0x52CB30 .. 0x52CED0) all three.
+struct CrateLane {
+    bool shown = false;
+    int crates = 0, room = 0, value = 0;
+};
+using CratePanel = std::array<CrateLane, 3>;
+CratePanel crate_panel(const Cell& c, const data::EconState& econ);
+
 // A legal front's contraband stock in UNITS, as the FBI laundering
 // raid 0x4F6220 reads it (each getter gated by the Economics record flags
 // +78 liquor / +79 stolen / +80 counterfeit, +76 = Cap):

@@ -1,6 +1,7 @@
 #include "assets/people/people.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -146,7 +147,7 @@ std::optional<PeopleBank> PeopleBank::parse(const std::vector<std::uint8_t>& byt
     return bank;
 }
 
-std::optional<PeopleBank> PeopleBank::load(const std::string& path, const Palette& pal) {
+std::optional<PeopleBank> PeopleBank::load(const std::filesystem::path& path, const Palette& pal) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return std::nullopt;
     std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(f),
