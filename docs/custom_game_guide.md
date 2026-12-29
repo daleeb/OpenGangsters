@@ -91,3 +91,4 @@ the other gangs.
 - The game remembers its settings. They are in the save, and **Restart** keeps them.
 - Custom games do not enter the Hall of Fame.
 - Bigger cities and more gangs need a faster PC.
+- Share your settings and ask questions on [our Discord server](https://discord.gg/YncaKDpaSv).

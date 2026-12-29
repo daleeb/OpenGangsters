@@ -1,5 +1,7 @@
 # OpenGangsters
 
+[![Join us on Discord](https://img.shields.io/badge/Join%20us%20on%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/YncaKDpaSv)
+
 [![Platform: Windows, Linux and macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D6)](#download)
 [![Latest release](https://img.shields.io/github/v/release/daleeb/OpenGangsters?label=latest%20release&color=brightgreen)](../../releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/daleeb/OpenGangsters/total?label=downloads&color=brightgreen)](../../releases)
@@ -14,6 +16,8 @@
 [![SDL 3](https://img.shields.io/badge/SDL-3-1D3557)](https://www.libsdl.org)
 
 **Gangsters: Organised Crime, rebuilt for modern Windows, Linux and macOS.**
+
+**[Join us on Discord](https://discord.gg/YncaKDpaSv)** for news, help, bug reports and people to play with.
 
 OpenGangsters is a reimplementation of *Gangsters: Organised Crime* (Hothouse Creations, 1998), written from scratch in
 C++20 on SDL3. Its aim is to play exactly like the original: the same city, the same rules, the same rival gangs, the

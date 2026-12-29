@@ -43,4 +43,4 @@ one has a mistake, so a broken mod does not start a broken game.
 - The original's ready-made maps have their own land prices, profits and streets. There a mod changes the rest.
 - The game keeps the mod's tables in its saves. You can delete the folder and still load them.
 - In multiplayer the host's mod goes to every player by itself.
-- To share a mod, share its folder.
+- To share a mod, share its folder, for example on [our Discord server](https://discord.gg/YncaKDpaSv).
