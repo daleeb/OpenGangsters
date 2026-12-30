@@ -79,7 +79,7 @@ const std::vector<mp::CityChoice>& MenuScreen::mp_cities() {
     if (mp_cities_.empty()) {
         mp_cities_.push_back({"new:", "New city"});
         for (const std::string& stem : catalog_.mp_entries) {
-            const data::ScenarioEntry* e = catalog_.mp_manifest->by_stem(stem);
+            const data::ScenarioEntry* e = catalog_.mp_manifest ? catalog_.mp_manifest->by_stem(stem) : nullptr;
             mp_cities_.push_back({"mp:" + stem, e ? e->display : stem});
         }
     }
@@ -672,7 +672,7 @@ void MenuScreen::draw_mp(present::Framebuffer& fb) {
     const auto own = [&](core::Rule id) { return custom && (gen || !custom->is_stock(id)); };
     const auto value = [&](core::Rule id) { return core::rule_value_text(core::rule_def(id), custom->get(id)); };
     const std::string goal =
-        own(core::Rule::Goal) ? goal_text(custom->get(core::Rule::Goal), custom->get(core::Rule::GoalBlocks),
+        custom && own(core::Rule::Goal) ? goal_text(custom->get(core::Rule::Goal), custom->get(core::Rule::GoalBlocks),
                                           custom->get(core::Rule::GoalWealth), custom->get(core::Rule::GoalWeeks))
         : gen ? goal_text(r.gametype, r.sg_territory, r.sg_wealth, r.sg_power)
               : fixed;

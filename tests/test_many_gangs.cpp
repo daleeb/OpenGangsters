@@ -80,6 +80,40 @@ bool many_gangs(rev3::BookRig& r, int gangs) {
 
 }  // namespace
 
+GOC_TEST(parity17_duels_spread_gangs_and_keep_the_seed_repeatable) {
+    CustomRig rig("gangs_duel");
+    if (!rig.ok) { goctest::skip(kNoGame); return; }
+    for (const auto seed : {kSeed, 1u, 7u, 19u, 99u, 301u}) {
+        const int width = seed == 19 ? 51 : 40;
+        const int height = seed == 301 ? 51 : 32;
+        CustomRules rules = rules_with({{Rule::Gangs, 2}, {Rule::MapWidth, width}, {Rule::MapHeight, height}});
+        const auto positions = [&]() {
+            std::array<int, 4> p{};
+            const bool made = rig.city(seed, &rules);
+            EXPECT(made && rig.world.gangs().size() == 2);
+            if (made && rig.world.gangs().size() == 2) {
+                for (std::size_t i = 0; i < 2; ++i) {
+                    const auto& gang = rig.world.gangs()[i];
+                    EXPECT(gang.hq_col >= 0 && gang.hq_row >= 0);
+                    p[2 * i] = gang.hq_col / 5;
+                    p[2 * i + 1] = gang.hq_row / 5;
+                }
+            }
+            return p;
+        };
+        const auto dist = [](const std::array<int, 4>& p) { return std::hypot(p[0] - p[2], p[1] - p[3]); };
+        const auto automatic = positions();
+        EXPECT(automatic == positions());
+        rules.set(Rule::HqSpacing, 0);
+        const auto classic = positions();
+        std::printf("  seed %u (%dx%d): classic %.1f, auto %.1f blocks apart\n",
+                    seed, width, height, dist(classic), dist(automatic));
+        EXPECT(dist(automatic) >= std::hypot(width, height) * 0.44);
+        EXPECT_EQ(automatic[0], classic[0]);
+        EXPECT_EQ(automatic[1], classic[1]);
+    }
+}
+
 GOC_TEST(cg16_gangs_each_has_its_place_in_the_city) {
     CustomRig rig("gangs_start");
     if (!rig.ok) { std::puts(kNoGame); return; }
@@ -384,13 +418,20 @@ GOC_TEST(cg16_gangs_police_know_all_of_them) {
     std::printf("  region %d has %zu officers on the beat\n", region, before.size());
     EXPECT(before.size() >= 2);
     if (before.size() < 2) return;
+    // Fix both components of demand so the sort does not depend on a
+    // random extra officer from the weekly remainder after city generation.
     for (std::uint32_t y = 0; y < grid.height(); ++y)
-        for (std::uint32_t x = 0; x < grid.width(); ++x) grid.block_claims_mutable(x, y)->fill(0);
+        for (std::uint32_t x = 0; x < grid.width(); ++x) {
+            grid.block_claims_mutable(x, y)->fill(0);
+            grid.block_events_mutable(y * grid.width() + x)->heat = 0;
+            grid.at_mutable(x * 5, y * 5)->land_value = 0;
+        }
     const int rh = static_cast<int>(grid.height()) / 4, x0 = region / rh * 4, y0 = region % rh * 4;
     for (int k = 0; k < 16; ++k) {
         const int x = x0 + k % 4, y = y0 + k / 4;
         (*grid.block_claims_mutable(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)))[6] = 1;
-        grid.at_mutable(static_cast<std::uint32_t>(x * 5), static_cast<std::uint32_t>(y * 5))->land_value = 255;   // more police
+        grid.block_events_mutable(static_cast<std::uint32_t>(y) * grid.width() + x)->heat = 255;
+        grid.at_mutable(static_cast<std::uint32_t>(x * 5), static_cast<std::uint32_t>(y * 5))->land_value = 255;
     }
     // The first on the list likes the gang least.
     auto& all = w.entities_mutable().all_mutable();
@@ -402,6 +443,9 @@ GOC_TEST(cg16_gangs_police_know_all_of_them) {
     }
     w.debug_run_police_upkeep();
     EXPECT_EQ(static_cast<int>(w.debug_last_beat_regions()[static_cast<std::size_t>(region)].flags), 1 << 6);
+    const int share = w.debug_last_beat_regions()[static_cast<std::size_t>(region)].share;
+    std::printf("  district allocated %d officers\n", share);
+    EXPECT(share >= 2);
     std::vector<int> stayed;   // the old places of those who are still there, in the new order
     const auto lists = beats();
     if (const auto it = lists.find(region); it != lists.end())

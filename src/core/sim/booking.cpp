@@ -1033,7 +1033,7 @@ void World::team_upkeep_494D50(TeamSchedule& ts) {
     // The rows with a man, in order (@0x4954AA: `*v61 = man; advance when man != 0`).
     std::vector<TeamRow> rows;
     for (TeamRow& row : ts.rows)
-        if (row.man1 != 0) rows.push_back(std::move(row));
+        if (row.man1 != 0) rows.push_back(row);
     ts.rows = std::move(rows);
     const int nrows = static_cast<int>(ts.rows.size());
     for (int s = 0; s < kTeamSlots && !cut.empty(); ++s) {
@@ -1311,7 +1311,7 @@ void World::team_handout(TeamSchedule& ts, std::vector<CapturedOrder>& out) {
 //  - the team record, when he is no row's man and cars are left: +0x154 := the next car (L111);
 //  - each +0x1C0 head (this[112], in list order) while both lists last: +0x154 := the next car.
 //The recode's +0x1C0: the class-28 heads (not the 31 record) whose team link
-//    crew_leader_index1 is the team record, in store order.
+//    crew_leader_index1 is the team record, in append order.
 void World::deal_team_cars(TeamSchedule& ts) {
     auto& all = entities_.all_mutable();
     if (ts.gang < 0 || ts.head1 == 0 || ts.head1 > all.size()) return;
@@ -1338,11 +1338,9 @@ void World::deal_team_cars(TeamSchedule& ts) {
         if (key_prev != 0) row.car1 = car;
     }
     if (!team_is_row && more) all[ts.head1 - 1].car_slot1 = take();
-    for (std::size_t h = 0; h < all.size() && more; ++h) {
-        const Entity& e = all[h];
-        if (h + 1 == ts.head1 || e.kind != EntityKind::Person || e.gang != ts.gang ||
-            e.raw_tag != 28 || e.type_index == 31 || e.crew_leader_index1 != ts.head1)
-            continue;
+    if (!more) return;
+    for (const auto h : ordered_squad_heads(all, ts.head1 - 1)) {
+        if (!more) break;
         all[h].car_slot1 = take();
     }
 }
@@ -1532,7 +1530,18 @@ int World::lawyer_order_refusal(std::size_t g, OrderKind kind,
 // <= 12000 (city+0x86E8) or the verdict is -1. The recode's lawyer list holds only the
 // book-booked lawyer orders, so only those kinds are walked (a stray non-lawyer kind in the queue
 // is not one of retail's list).
+int World::lawyer_time_used(std::size_t g) const {
+    int used = 0;
+    lawyer_schedule(g, nullptr, used);
+    return used;
+}
+
 int World::lawyer_list_refusal(std::size_t g, const Order& next) const {
+    int used = 0;
+    return lawyer_schedule(g, &next, used);
+}
+
+int World::lawyer_schedule(std::size_t g, const Order* next, int& used) const {
     if (g >= gangs_.size() || g >= gang_slots()) return kRefusalNone;
     const std::uint32_t law1 = gangs_[g].attorney_index1;
     std::vector<const Order*> list;
@@ -1545,7 +1554,7 @@ int World::lawyer_list_refusal(std::size_t g, const Order& next) const {
             for (const CapturedOrder& ce : week_plan(g).entries)
                 if (ce.unit_index1 == law1) list.push_back(&ce.order);
     }
-    list.push_back(&next);
+    if (next) list.push_back(next);
     const auto lawyer_kind = [](OrderKind k) {
         return k == OrderKind::EmployPolice || k == OrderKind::BribeOfficial ||
                k == OrderKind::ResumeCrime || k == OrderKind::WithdrawCampaign ||
@@ -1554,8 +1563,10 @@ int World::lawyer_list_refusal(std::size_t g, const Order& next) const {
     std::int64_t sum = 0;
     for (const Order* o : list) {
         if (!lawyer_kind(o->kind)) continue;
-        const int r = lawyer_order_refusal(g, o->kind, o->money);
-        if (r != kRefusalNone) return r;
+        if (next) {
+            const int r = lawyer_order_refusal(g, o->kind, o->money);
+            if (r != kRefusalNone) return r;
+        }
         const bool long_order = o->kind == OrderKind::EmployPolice ||
                                 o->kind == OrderKind::BribeOfficial ||
                                 o->kind == OrderKind::GoStraight ||
@@ -1564,6 +1575,7 @@ int World::lawyer_list_refusal(std::size_t g, const Order& next) const {
         sum += crime_table_ && row < crime_table_->size() ? (*crime_table_)[row].order_time
                                                           : (long_order ? week_time() : 0);
     }
+    used = static_cast<int>(std::clamp<std::int64_t>(sum, 0, week_time()));
     return sum > week_time() ? kRefusalNotEnoughTime : kRefusalNone;
 }
 

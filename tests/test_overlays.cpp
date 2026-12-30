@@ -84,6 +84,35 @@ Rig& asset_rig() {
 
 }  // namespace
 
+GOC_TEST(overlays_reader_palette_zero_is_opaque_text) {
+    Rig& r = asset_rig();
+    if (!r.assets_ok || !r.assets.ui_font || !r.assets.pal) { goctest::skip("no install"); return; }
+    using namespace goc::game::ui;
+    MsgReader reader(*r.ctx, r.cues);
+    auto fc = r.frame();
+    reader.enqueue(1, "News", "Ordinary text\n\x02\x15" "Coloured text", 1, 1, true);
+    auto& in = reader.inbox;
+    in.open = true;
+    in.cur = 0;
+    reader.layout(fc);
+    reader.draw(fc);
+    const int x = static_cast<int>(in.x) + 4;
+    const int y = static_cast<int>(in.y) + 21 + kRdStripH;
+    const int h = r.assets.ui_font->line_height(1);
+    const auto pixels = [&](int line, std::uint8_t index) {
+        const auto ink = (*r.assets.pal)[index];
+        int n = 0;
+        for (int row = y + line * h; row < y + (line + 1) * h; ++row)
+            for (int col = x; col < x + kRdW; ++col) {
+                const auto p = r.fb.px[static_cast<std::size_t>(row) * r.fb.w + col];
+                if (p.a == 255 && p.r == ink.r && p.g == ink.g && p.b == ink.b) ++n;
+            }
+        return n;
+    };
+    EXPECT(pixels(0, 0) > 10);
+    EXPECT(pixels(1, 21) > 10);
+}
+
 // 0x481C20: an insert flags the category unread, arms the category's 5 s
 // blink deadline (re-pinned from the retired arrival toast), rings the telegram cue (unless quiet) and slams the clock to
 // speed 1 outside autoplay; the 11th record of a category evicts its
@@ -313,6 +342,9 @@ GOC_TEST(overlays_reader_window_hit_and_click) {
     EXPECT(reader.click(fc, 150.0f, 60.0f) && in.dragging);
     reader.follow_drag(true, 203.0f, 70.0f);
     EXPECT(in.x == static_cast<float>(static_cast<int>(203.0f - 50.0f) & ~3));
+    reader.follow_drag(true, 2.0f, 110.0f);
+    reader.draw(fc);
+    EXPECT(in.x == 0.0f && in.y == 100.0f);
     reader.follow_drag(false, 0.0f, 0.0f);
     EXPECT(!in.dragging);
     in.x = 100.0f;

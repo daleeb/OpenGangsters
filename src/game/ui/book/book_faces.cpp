@@ -100,6 +100,7 @@ assets::Appearance person_appearance(const assets::HeadsCatalog& cat,
     }
     ap.outfit_class = person_outfit_class(e, cls, grid, econ);
     ap.seed = e.id + seed_bias;   // srand(+0x40 + map+0x16E0)
+    if (world && wears_menu_suit(*world, e)) ap.seed = kMenuSuit;
     return ap;
 }
 
@@ -154,6 +155,24 @@ std::uint32_t hall_of_fame_seed(const AppAssets& a, const core::Entity& e) {
             return hall_of_fame_seed(i);
     }
     return 0;
+}
+
+bool wears_menu_suit(const core::World& w, const core::Entity& e) {
+    if (!w.fix_original_bugs() || e.name_first.empty()) return false;   // 0x669210: no forename, no face from the menu
+    const auto& all = w.entities().all();
+    for (std::size_t g = 0; g < w.gangs().size(); ++g) {
+        const std::uint32_t boss = w.human_gang(static_cast<int>(g)) ? w.designated_boss_index1(g) : 0;
+        if (boss == 0 || boss > all.size()) continue;
+        const core::Entity& b = all[boss - 1];   // the id alone is not enough: people of sections 5 and 15 share some
+        if (b.id == e.id && b.gang == e.gang && b.raw_tag == e.raw_tag && b.face_bits == e.face_bits) return true;
+    }
+    return false;
+}
+
+std::uint32_t menu_suit_seed(const AppAssets& a, const core::World& w, const core::Entity& e) {
+    if (!wears_menu_suit(w, e)) return 0;
+    const std::uint32_t known = hall_of_fame_seed(a, e);
+    return known ? known : kMenuSuit;
 }
 
 std::uint32_t face_seed_bias(const core::World& w) {

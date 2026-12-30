@@ -439,6 +439,9 @@ GOC_TEST(orders_recruit_executor_hires_no_combat) {
 
     goc::core::Order o;
     o.kind = goc::core::OrderKind::Recruit;
+    // Exercise the named start wire with the player's Priority box checked.
+    // A silent recruit has no start wire (see telegram_order_reports_lifecycle).
+    o.flags = goc::core::kOrderReport | goc::core::kOrderAggressive;
     o.dest_col = static_cast<std::uint16_t>(dest_c);
     o.dest_row = static_cast<std::uint16_t>(dest_r);
     w->telegram_feed().composed().clear();

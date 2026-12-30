@@ -99,7 +99,7 @@ GOC_TEST(misc14_case12_has_no_sender_and_no_consumer) {
     ex.kind = OrderKind::Explore;
     ex.dest_col = w.entities().all()[lt].fine_col;
     ex.dest_row = w.entities().all()[lt].fine_row;
-    w.orders().assign(lt, ex, false);
+    w.orders().assign(lt, ex);
     const auto* q = w.orders().queue(lt);
     EXPECT(q != nullptr && q->current() != nullptr);
     if (!q || !q->current()) return;

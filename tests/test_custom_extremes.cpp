@@ -98,6 +98,20 @@ void play(CustomRig& a, CustomRig& b, const char* what, std::uint32_t seed, cons
         std::string parts = goctest::differing_parts(w, b.world);
         if (!parts.empty()) std::printf("  %s: loaded, different in:%s\n", what, parts.c_str());
         EXPECT(parts.empty());
+        // A single-player load starts the current week's crime
+        // graph counters at zero (0x6CB1A8). Verify that independently, then
+        // give the reference the same starting counters before comparing
+        // the next week's entire save, including all of v22 and its graph.
+        if (!w.multiplayer()) {
+            for (int g = 0; g < static_cast<int>(gangs); ++g) {
+                EXPECT_EQ(b.world.justice().gang_crimes_week(g), 0);
+                const int count = w.justice().gang_crimes_week(g);
+                if (count != 0) {
+                    std::printf("  %s: gang %d had %d filings before the save\n", what, g, count);
+                    w.justice().set_gang_crimes_week(g, 0);
+                }
+            }
+        }
         a.weeks(1, 2000);
         b.weeks(1, 2000);
         parts = goctest::differing_parts(w, b.world);

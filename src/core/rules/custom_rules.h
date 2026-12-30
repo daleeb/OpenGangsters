@@ -6,6 +6,8 @@
 // tables is in rule_tables.cpp; the rest is read where a city is started (Session, city_gen, World).
 #pragma once
 
+#include "data/gangs.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +45,10 @@ enum class Rule : std::uint8_t {
     Goal, GoalBlocks, GoalWealth, GoalWeeks, FixOriginalBugs,
     // Easter eggs
     TeamNames, FailedOrders, HistoricalRivals,
+    // Extra stock at headquarters, applied once when a city starts.
+    TwinPistols, Shotguns, Rifles, TommyGuns,
+    RivalTwinPistols, RivalShotguns, RivalRifles, RivalTommyGuns,
+    HqSpacing,
     kCount
 };
 inline constexpr std::size_t kRuleCount = static_cast<std::size_t>(Rule::kCount);
@@ -66,13 +72,13 @@ enum class RuleKind : std::uint8_t {
 };
 
 struct RuleDef {
-    Rule id;
-    const char* key;            // in files; never change one that has shipped
-    RulePage page;
-    RuleKind kind;
-    const char* label;
-    const char* help;           // one line, for the bottom of the screen
-    std::int32_t lo, hi, step, stock;
+    Rule id{};
+    const char* key = nullptr;            // in files; never change one that has shipped
+    RulePage page{};
+    RuleKind kind{};
+    const char* label = nullptr;
+    const char* help = nullptr;           // one line, for the bottom of the screen
+    std::int32_t lo = 0, hi = 0, step = 1, stock = 0;
     std::array<const char*, 5> names{};   // Choice: lo..hi
 };
 
@@ -87,11 +93,28 @@ std::string rule_value_text(const RuleDef& def, std::int32_t value);
 // How many of one kind of business a new city gets, in percent of the original's number. 0 is none.
 inline constexpr std::int32_t kAmountMax = 400;
 
+// Single-player starting choices. Zero uses the city's normal roll for that field.
+// A pair is stored on the higher numbered gang, indexed by the lower one.
+struct RivalSetup {
+    int leader = 0;    // 1-based row of DefaultHST
+    int profile = 0;   // 1-based row of kGangCtorProfiles
+    int cash = 0;
+    int hoods = 0, businesses = 0, cars = -1;  // New cities. Zero cars is a valid choice.
+    std::array<int, kMaxGangs> stance{};   // kStance... + 1
+    // Per-rival policy towards the human. -1 keeps the original AI.
+    int acceptance = -1;   // weekly chance in percent to take a friendlier offer
+    int betrayal = -1;     // extra hostility when the player breaks a mutual pact
+    bool operator==(const RivalSetup&) const = default;
+};
+
 class CustomRules {
 public:
     using Amounts = std::map<std::string, std::int32_t, std::less<>>;
 
     CustomRules();
+    std::array<RivalSetup, kMaxGangs> rivals{};
+    int elite_hoods = 0;   // earned single-player cheat, extra 5-star recruits
+    std::size_t rival_changes() const;
     std::int32_t get(Rule id) const { return v_[static_cast<std::size_t>(id)]; }
     void set(Rule id, std::int32_t value);        // brought into range
     void reset(Rule id);

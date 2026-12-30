@@ -91,6 +91,8 @@ void reset_diplomacy(BookState& st) {
 
 void reset_session(BookState& st) {
     st.cb = {};                 // The Clipboard does not outlive its session
+    st.dip_previous.clear();
+    st.dip_changes.clear();
     st.faces.clear();           // G11: keyed by entity id
     st.roster.clear();
     st.news_sub = {};           // S8: 0x5FC8F0 -> 0x594EA0 resets the sub pages

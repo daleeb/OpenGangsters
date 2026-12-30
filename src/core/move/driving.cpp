@@ -755,7 +755,7 @@ bool DrivingSystem::stage_journey(EntityStore& entities, std::size_t person_inde
     // the car is assigned before anyone sits in it.
     if (!co_rider) car.driver_index1 = j.person1;   // a second rider reserves nothing (r24)
     p.vehicle_index1 = j.car1;
-    journeys_.push_back(std::move(j));
+    journeys_.push_back(j);
     ++journeys_started;
     start_crew_riders(entities, person_index, movement);
     return true;
@@ -995,7 +995,7 @@ bool DrivingSystem::start_squad_ride_walk(EntityStore& entities, std::size_t per
     j.co_rider = co_rider;
     p.vehicle_index1 = j.car1;
     j.squad_lead = true;
-    journeys_.push_back(std::move(j));
+    journeys_.push_back(j);
     ++journeys_started;
     return true;
 }
@@ -1111,7 +1111,7 @@ bool DrivingSystem::start_squad_man_ride(EntityStore& entities, std::size_t man_
         j.dwell = kDoorDwellTicks;
     }
     p.vehicle_index1 = j.car1;   // his car goal's car (+8); the car's driver slot stays the head's
-    journeys_.push_back(std::move(j));
+    journeys_.push_back(j);
     ++journeys_started;
     return true;
 }
@@ -1202,7 +1202,7 @@ void DrivingSystem::copy_member_ride(EntityStore& entities, std::size_t head, st
     }
     p.vehicle_index1 = j.car1;
     p.aboard = j.stage == Journey::Stage::Drive || j.stage == Journey::Stage::Alight;
-    journeys_.push_back(std::move(j));
+    journeys_.push_back(j);
     ++journeys_started;
 }
 

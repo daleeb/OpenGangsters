@@ -330,7 +330,7 @@ bool build_large(CityGrid& grid, data::EconState& st, std::size_t blk,
             Cell& c = cell_at(a, b);
             if (is_master_biz(c))
                 demolish_master(grid, st, blk * 25 +
-                                              static_cast<std::size_t>(5 * b + a),
+                                              5 * static_cast<std::size_t>(b) + a,
                                 /*churn=*/false);   // Destructors only here
         }
     for (int a = 1; a <= 3; ++a)
@@ -736,7 +736,7 @@ Cell* place_landmark(CityGrid& grid, data::EconState& st, std::size_t blk, int k
     for (int a = 1; a <= 3; ++a)
         for (int b = 1; b <= 3; ++b) {
             Cell& c = grid.cell_at_slot(blk, 5 * b + a);
-            if (&c == &m || !empty[static_cast<std::size_t>(5 * b + a)]) continue;
+            if (&c == &m || !empty[5 * static_cast<std::size_t>(b) + a]) continue;
             make_part(grid, c, m, kind);
             if (synth) {
                 if (a == 2 || b == 2)
@@ -945,7 +945,7 @@ bool build_legal_order(CityGrid& grid, data::EconState& st, std::size_t ci, int 
                     for (int b = 1; b <= 3; ++b) {
                         if (a == 2 && b == 2) continue;
                         destroy(slot(a, b));
-                        empty[static_cast<std::size_t>(5 * b + a)] = true;
+                        empty[5 * static_cast<std::size_t>(b) + a] = true;
                     }
                 Cell* m = place_landmark(grid, st, blk, kind, rng, reg, empty);
                 if (!m) return false;

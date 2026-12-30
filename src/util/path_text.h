@@ -14,11 +14,11 @@ inline std::filesystem::path text_path(std::string_view text) {
     try {
         return std::filesystem::path(std::u8string(text.begin(), text.end()));
     } catch (const std::exception&) {
-    }
-    try {
-        return std::filesystem::path(std::string(text));
-    } catch (const std::exception&) {
-        return {};
+        try {
+            return std::filesystem::path(std::string(text));
+        } catch (const std::exception&) {
+            return {};
+        }
     }
 }
 

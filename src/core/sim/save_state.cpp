@@ -1428,7 +1428,10 @@ constexpr std::uint8_t kMaxModFiles = 32;
 
 template <class Out>
 void put_custom_game(Out& o, const CustomGame& c) {
-    const std::string rules = c.rules.text();
+    // Generation must use the same spacing when rebuilding a saved city.
+    // Presets may omit the current default. Saves always identify it.
+    std::string rules = c.rules.text();
+    if (c.rules.get(Rule::HqSpacing) == 1) rules += "hq_spacing=1\n";
     o.template put<std::uint32_t>(static_cast<std::uint32_t>(rules.size()));
     o.raw(rules.data(), rules.size());
     o.template put<std::uint8_t>(static_cast<std::uint8_t>(c.files.size()));
@@ -1453,6 +1456,8 @@ std::shared_ptr<const CustomGame> get_custom_game(In& in, std::uint32_t version)
     };
     const std::string rules = text(in.template get<std::uint32_t>(), kMaxRulesText);
     auto parsed = CustomRules::parse(rules);
+    // Before the spacing option, custom cities always used the classic layout.
+    if (parsed && rules.find("hq_spacing=") == std::string::npos) parsed->set(Rule::HqSpacing, 0);
     const std::uint8_t files = in.template get<std::uint8_t>();
     if (!in.ok || !parsed || files > kMaxModFiles) return nullptr;
     auto c = std::make_shared<CustomGame>();
@@ -7730,7 +7735,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                     (void)in.get<std::uint32_t>();   // the pre-v256 drive_step route
                 j.dwell = in.get<std::int32_t>();
                 j.ticks = in.get<std::int32_t>();
-                v13_journeys.push_back(std::move(j));
+                v13_journeys.push_back(j);
             }
             if (!in.ok) return false;
         }
@@ -8178,7 +8183,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
         if (!in.ok || nt > w.entities_.all().size()) return false;
         v26_trams.reserve(nt);
         for (std::uint32_t k = 0; k < nt; ++k) {
-            V26Tram t;
+            V26Tram t{};
             t.idx = in.get<std::uint32_t>();
             t.line = in.get<std::uint8_t>();
             t.dir = in.get<std::int8_t>();

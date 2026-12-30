@@ -83,7 +83,7 @@ struct BarkPick {
 };
 
 struct OrderBarks {
-    std::uint8_t kind;    // core::OrderKind numeric value (original enum ids)
+    std::uint8_t kind = 0;    // core::OrderKind numeric value (original enum ids)
     BarkPick issue;       // spoken when the order is taken
     BarkPick complete;    // spoken at the destination/exchange
     // ([success-path] rows closed): the executor's

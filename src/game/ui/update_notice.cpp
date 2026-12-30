@@ -1,3 +1,4 @@
+#include "util/parse_number.h"
 #include "game/ui/update_notice.h"
 
 #include <algorithm>
@@ -127,11 +128,6 @@ struct Line {
 std::string version_text() {
     return std::string("OPENGANGSTERS V") + update_check::built_in_version();
 }
-// Two short lines, so the note stays left of the title art at every size.
-std::vector<std::string> note_lines(const UpdateChecker::Notice& n) {
-    return {"OpenGangsters " + n.version + " is available -",
-            "click for the release page"};
-}
 Line text_line(const AppAssets& a, int fbw, int fbh, int row, const std::string& t) {
     const PageSpace ps = canvas_space(fbw, fbh);
     const SprFont* f = text_font(a);
@@ -159,12 +155,21 @@ bool UpdateNotice::over_button(int fbw, int fbh, float x, float y) {
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
+std::optional<UpdateChecker::Notice> UpdateNotice::available_release() const {
+    if (!checker_ || manual_ || result_ != Result::None) return std::nullopt;
+    return checker_->notice();
+}
+
+std::string UpdateNotice::button_label() const {
+    return available_release() ? "Get Update" : "Check for Updates";
+}
+
 std::vector<std::string> UpdateNotice::feedback_lines() const {
     if (!checker_) return {};
     if (manual_) return {"Checking for updates..."};
     if (result_ == Result::Latest) return {"You have the latest version"};
     if (result_ == Result::Failed) return {"Could not reach GitHub"};
-    if (const auto n = checker_->notice()) return note_lines(*n);
+    if (const auto n = available_release()) return {"Version " + n->version + " available on GitHub"};
     return {};
 }
 
@@ -173,7 +178,7 @@ UpdateNotice::UpdateNotice(Settings& settings, const AppAssets& assets,
     : assets_(assets),
       staged_(!env(kStageEnv).empty()),
       hold_(std::make_shared<StagedHold>()) {
-    hold_->frames = std::max(0, std::atoi(env(kStageHoldEnv).c_str()));
+    hold_->frames = std::max(0, util::int_or(env(kStageHoldEnv), 0));
     if (auto c = make_checker(settings, cfg, env(kStageEnv), hold_)) checker_.emplace(std::move(*c));
     if (checker_) checker_->maybe_start();
 }
@@ -252,6 +257,12 @@ void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_ma
         hold_->fn = nullptr;
         fn();
     }
+    // A reply may arrive in the same frame as a click. Only open a browser
+    // when the player already had a Get Update button to click.
+    const bool button_click = on_main && !prompt_ && in.clicked &&
+                              over_button(fc.fb.w, fc.fb.h, in.click_x, in.click_y);
+    const auto shown = button_click ? available_release() : std::nullopt;
+    const bool was_checking = manual_ || checker_->in_flight();
     checker_->poll();
     if (!on_main) result_ = Result::None;   // the result lasts until the page changes
     if (manual_ && !checker_->in_flight()) {
@@ -309,28 +320,21 @@ void UpdateNotice::update(FrameContext& fc, platform::InputFrame& in, bool on_ma
     if (!in.clicked) return;
     const bool tag_page = tag_live.value_or(on_main);
     if (!on_main && !tag_page) return;
-    // The button checks; the note opens the release page; the version tag asks
-    // about the daily check.
-    if (on_main && over_button(fc.fb.w, fc.fb.h, in.click_x, in.click_y)) {
+    if (button_click) {
         in.clicked = false;
-        begin_manual();
-        return;
-    }
-    if (const auto n = (!on_main || manual_ || result_ != Result::None) ? std::nullopt
-                                                           : checker_->notice()) {
-        const std::vector<std::string> lines = note_lines(*n);
-        if (text_line(assets_, fc.fb.w, fc.fb.h, 1, lines[0]).hit(in.click_x, in.click_y) ||
-            text_line(assets_, fc.fb.w, fc.fb.h, 2, lines[1]).hit(in.click_x, in.click_y)) {
-            in.clicked = false;
+        const auto release = available_release();
+        if (shown && release && shown->url == release->url && shown->version == release->version) {
             if (staged_) {
-                std::printf("[update] staged: would open %s\n", n->url.c_str());
+                std::printf("[update] staged: would open %s\n", release->url.c_str());
             } else {
-                const bool ok = platform::open_url(n->url);
-                std::printf("[update] open %s%s\n", n->url.c_str(),
+                const bool ok = platform::open_url(release->url);
+                std::printf("[update] open %s%s\n", release->url.c_str(),
                             ok ? "" : " (no browser answered)");
             }
-            return;
+        } else if (!shown && !release && (!was_checking || checker_->in_flight())) {
+            begin_manual();
         }
+        return;
     }
     if (tag_page && text_line(assets_, fc.fb.w, fc.fb.h, 0, version_text())
             .hit(in.click_x, in.click_y)) {
@@ -348,7 +352,7 @@ void UpdateNotice::draw_button(present::Framebuffer& out, float ts) {
     const Rect b = button_rect(out.w, out.h);
     const PageSpace ps = canvas_space(out.w, out.h);
     const SprFont& font = *assets_.ui_font;
-    const std::string label = "Check for Updates";
+    const std::string label = button_label();
     const assets::Sprite* face = nullptr;
     if (assets_.menu_buttons &&
         static_cast<std::size_t>(kUcFace) < assets_.menu_buttons->size())

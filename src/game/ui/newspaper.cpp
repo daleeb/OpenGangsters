@@ -146,6 +146,7 @@ const assets::Sprite* Newspaper::photo_of(const core::Entity* who, std::uint32_t
     if (who != nullptr) {
         a = book::person_appearance(*heads_cat, *who,
                                     book::face_seed_bias(world), &world);
+        if (const std::uint32_t suit = book::menu_suit_seed(app_.assets, world, *who)) a.seed = suit;
     } else {
         const auto& cats = heads_cat->categories();
         const std::uint32_t eth =
@@ -676,6 +677,27 @@ std::vector<std::vector<std::string>> Newspaper::section_pages(
     return pack_pages(section_stories(tab, d), height_of, font ? 300 : 1 << 20);
 }
 
+assets::Sprite Newspaper::print_photo(const assets::Sprite& photo) {
+    // Preserve the facial shading from the hatless portrait. A low-contrast
+    // screen adds paper texture without quantizing the eyes or hairline.
+    // Keep it anchored to the image as the page scales.
+    constexpr int screen[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6},
+                                  {3, 11, 1, 9}, {15, 7, 13, 5}};
+    auto print = photo;
+    if (photo.w <= 0 || photo.h <= 0 ||
+        print.pixels.size() != static_cast<std::size_t>(photo.w) * photo.h) return print;
+    for (int y = 0; y < print.h; ++y) {
+        for (int x = 0; x < print.w; ++x) {
+            auto& c = print.pixels[static_cast<std::size_t>(y) * print.w + x];
+            const int gray = (3 * c.r + 6 * c.g + c.b) / 10;
+            const int tone = 24 + (gray * 205 + 127) / 255 + screen[y % 4][x % 4] - 8;
+            c = {static_cast<std::uint8_t>(tone + 3), static_cast<std::uint8_t>(tone),
+                 static_cast<std::uint8_t>(tone - 6), c.a};
+        }
+    }
+    return print;
+}
+
 void Newspaper::draw(present::Framebuffer& out, int news_tab,
                      const core::NewsDigest& d, int news_sub, const Lead* extra) {
     const AppAssets& A = app_.assets;
@@ -775,7 +797,7 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
             news_tab == t ? 1
             : (t != 0 && (extra || section_stories(t, d).empty())) ? 2
                                                         : 0;
-        put(news_bank, static_cast<std::size_t>(3 * i + state),
+        put(news_bank, 3 * static_cast<std::size_t>(i) + state,
             news_tab_berth(i));
     }
     if (news_tab == 0) {
@@ -895,7 +917,7 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
         // 0x477910 LABEL_8: the photo comes after the marks, the headline and the
         // body. Drawn first, the left mark of a two-line story covered it.
         if (portrait)
-            draw_sprite_scaled(out, *portrait, ps.BX(kBNewsPhoto),
+            draw_sprite_scaled(out, print_photo(*portrait), ps.BX(kBNewsPhoto),
                                ps.BY(kBNewsPhoto), ps.W(64), ps.W(64));
         // Keep the photo's footprint below a short body (the v1 body block
         // ends above the photo's 222 / 282 bottom when it wraps once).
@@ -916,7 +938,7 @@ void Newspaper::draw(present::Framebuffer& out, int news_tab,
                                            : grid[i] ? photo(grid[i], ps.hi)
                                                      : nullptr;
                 if (!pt) continue;
-                draw_sprite_scaled(out, *pt, ps.BX(kBNewsGrid[i]),
+                draw_sprite_scaled(out, print_photo(*pt), ps.BX(kBNewsGrid[i]),
                                    ps.BY(kBNewsGrid[i]), ps.W(64), ps.W(64));
             }
         } else {

@@ -2476,3 +2476,65 @@ GOC_TEST(r16_smash_up_strikes_a_civic_building_and_a_raid_ends_at_a_warehouse) {
     EXPECT_EQ(store->biz_stock_liquor, stock);
     EXPECT_EQ(all[thug].till, till);
 }
+
+// A street Kill should reach the doorstep before either person can fall.
+// The same business is used for an ambush and an unguarded entry.
+GOC_TEST(street_kill_waits_for_the_door_when_target_goes_inside) {
+    using namespace goc::core;
+    if (!install_present()) { goctest::skip("no install"); return; }
+    for (bool guarded : {true, false}) {
+        auto ctx = scene1();
+        EXPECT(ctx != nullptr);
+        if (!ctx) return;
+        auto& w = ctx->w;
+        w.debug_run_ticks(1);
+        auto& all = w.entities_mutable().all_mutable();
+        auto& gangs = const_cast<std::vector<GangDef>&>(w.gangs());
+        auto& mv = w.movement();
+        std::size_t hunter = SIZE_MAX, target = SIZE_MAX;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const auto& e = all[i];
+            if (e.kind != EntityKind::Person || !e.alive || e.aboard || e.custody ||
+                e.squad_leader1 || !e.squad.empty()) continue;
+            if (hunter == SIZE_MAX && e.gang == 0 && e.raw_tag == 28) hunter = i;
+            if (target == SIZE_MAX && e.gang == 1 && e.raw_tag == 29) target = i;
+        }
+        EXPECT(hunter != SIZE_MAX && target != SIZE_MAX);
+        if (hunter == SIZE_MAX || target == SIZE_MAX) return;
+        EXPECT(goctest::link_test_man(w, hunter));
+        EXPECT(mv.walkable(74, 6) && mv.walkable(75, 7) && !mv.walkable(76, 8));
+        gangs[1].stance[0] = kStanceWar;
+        for (auto i : {hunter, target}) {
+            w.orders().clear(i);
+            mv.cancel_goto(i);
+        }
+        auto& h = all[hunter];
+        auto& v = all[target];
+        h.fine_col = 74;
+        h.fine_row = 6;
+        h.weapon = 9;
+        h.firearms = 0;   // deterministic loss against a defender
+        v.fine_col = 75;
+        v.fine_row = 7;
+        v.seen_cooldown[0] = 166;
+        v.raw_tag = guarded ? 29 : 26;   // an accountant cannot defend
+        v.type_index = v.raw_tag;
+        v.source_section = 7;
+        v.firearms = 63;
+        Order o;
+        o.kind = OrderKind::KillPerson;
+        o.target_id = v.id;
+        o.target_index1 = static_cast<std::uint32_t>(target + 1);
+        o.crew = 1;
+        EXPECT_EQ(w.street_group_order(0, {hunter}, o), 1);
+        for (int t = 0; t < 1500 && all[hunter].alive && all[target].alive; ++t) {
+            all[target].fine_col = 76;
+            all[target].fine_row = 8;
+            w.debug_run_ticks(1);
+        }
+        EXPECT_EQ(all[hunter].fine_col, 75);
+        EXPECT_EQ(all[hunter].fine_row, 7);
+        EXPECT(all[hunter].alive == !guarded);
+        EXPECT(all[target].alive == guarded);
+    }
+}

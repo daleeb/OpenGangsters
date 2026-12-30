@@ -359,7 +359,7 @@ bool pt10_shot(World& w, const Entity& e, const fs::path& file, int fw, int fh) 
 GOC_TEST(pt10_generated_rifle_constable_frames) {
     char dir[512] = {};
     if (!pt10_env("GOC_PT10_FRAMES", dir, sizeof dir)) {
-        std::printf("  (skipped: GOC_PT10_FRAMES unset)\n");
+        goctest::skip("  (skipped: GOC_PT10_FRAMES unset)");
         return;
     }
     if (!pt10_install_present()) { std::printf("  (skipped: no install)\n"); return; }

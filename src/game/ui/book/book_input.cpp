@@ -102,6 +102,14 @@ void BookScreen::key_input(FrameContext& frame, ActionFrame& act,
                             ui::book::save_name_has_keyboard(clip) ||
                             ui::book::setup_has_keyboard(clip.setup) ||   // GAPUI: the picker's box
                             map.legends.has_keyboard();                  // LEGEND-BOOK: the list's
+        if (!typing && !clip.saveload && !in.lmb_down && !in.clicked &&
+            (act.fired(Action::Confirm, kCtxBookPage) || act.fired(Action::BookMapLevel, kCtxBookPage)) &&
+            hire.assign_selected()) {
+            act.consume(Action::Confirm);
+            act.consume(Action::BookMapLevel);
+            in.enter = in.space = false;
+            return;
+        }
         // 0x4A6060: even when a long briefing puts OK off
         // screen, Return lights the first button and fires on release.
         if (clip.saveload && clip.opt.objectives && !typing) {
@@ -449,6 +457,16 @@ void BookScreen::input(FrameContext& frame, platform::InputFrame& in,
     BookState& clip = bx_.st;
     BookConfirm& book_confirm = bx_.confirm;
     const present::Framebuffer& fb = frame.fb;
+    // Leave the paper and any existing modal in control until the book is visible.
+    if (clip.open && world.planning() && !clip.news && !clip.saveload &&
+        !book_confirm.active && !clip.dip_changes.empty()) {
+        book_confirm = BookConfirm{};
+        book_confirm.buttons = 0;
+        book_confirm.active = true;
+        book_confirm.text = "DIPLOMACY";
+        book_confirm.diplomacy_lines.swap(clip.dip_changes);
+        bx_.cues.play(UiCue::Message);
+    }
     drag_latch.step(in.lmb_down, in.mouse_x, in.mouse_y);
     if (clip.open && clip.setup.front.open) {
         const PageSpace ps = page_space(fb.w, fb.h);

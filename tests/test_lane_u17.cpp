@@ -358,6 +358,22 @@ GOC_TEST(u17_watch_band_reads_retail_line) {
     r.ent(hood).head_index1 = 0;
     r.world.orders().assign(hood, col);
     EXPECT(r.wq->order_band_text(hood) == "Collect protection");
+    auto& os = r.world.orders();
+    col.kind = goc::core::OrderKind::GoTo;
+    const auto move_status = [&](std::uint32_t flags) {
+        col.flags = flags;
+        os.clear(hood);
+        os.assign(hood, col);
+        return r.wq->order_band_text(hood);
+    };
+    EXPECT(move_status(goc::core::kOrderReport).find("Go to") == 0);
+    EXPECT(move_status(goc::core::kOrderCopy80).find("Go to") == 0);
+    EXPECT(move_status(goc::core::kOrderMeetWalk | goc::core::kOrderMeetStop) == "Joining team");
+    EXPECT(move_status(goc::core::kOrderMeetStop) == "Waiting for team");
+    EXPECT(move_status(goc::core::kOrderHandedBack) == "Waiting for hoods");
+    EXPECT(move_status(goc::core::kOrderAutoIssued) == "Moving");
+    os.hold_stop12(hood, static_cast<std::uint32_t>(victim) + 1);
+    EXPECT(r.wq->order_band_text(hood) == "Being held");
     // The title's marker: a wanted, free local man; a space otherwise.
     goc::core::Entity& e = r.ent(lt);
     e.wanted = true;

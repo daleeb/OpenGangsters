@@ -165,6 +165,7 @@ void HirePage::deselect() const {
         st.pers_sel = -1;
     else
         st.hood_sel = -1;
+    st.hood_pick = SIZE_MAX;
 }
 
 void HirePage::close_clip() const { hp_clip_close(bx_); }
@@ -184,6 +185,25 @@ void hp_clip_close(const BookContext& bx_) {
     if (st.hp_clip_val != e.paid_wage())
         bx_.app.cmd.set_pay({static_cast<std::uint32_t>(rows[r]),
                              st.hp_clip_val});
+}
+
+bool HirePage::assign_selected() const {
+    BookState& st = bx_.st;
+    if (st.left_mode != BookLeft::Gang || st.right_mode != BookRight::Hoods ||
+        st.roster_sel < 0 || static_cast<std::size_t>(st.roster_sel) >= st.roster.size() ||
+        st.hood_sel < 0 || st.hood_sel >= 4 || st.hp_clip || !hooks_.assign) return false;
+    const auto rows = hire_page_rows(st, bx_.app.world);
+    if (st.pers_scroll < 0) return false;
+    const auto row = static_cast<std::size_t>(st.pers_scroll) + static_cast<std::size_t>(st.hood_sel);
+    if (row >= rows.size() || rows[row] != st.hood_pick) return false;
+    const auto who = rows[row];
+    if (button_state(kHpTeamId) != 0 || !hp_slot_draggable(bx_.app.world, who)) {
+        bx_.cues.play(UiCue::Invalid);
+        return true;
+    }
+    deselect();
+    hooks_.assign(who);
+    return true;
 }
 
 int HirePage::button_state(int id) const {
@@ -539,11 +559,18 @@ void HirePage::layout(const PageSpace& ps, WidgetList& wl) const {
                });
     // 166-169: the portrait rects select the slot.
     for (int k = 0; k < 4; ++k) {
-        if (scroll + k >= total) break;
-        wl.add(kHpSlotId0 + k, hp_portrait_widget(ps, k), [this, k, pers] {
+        const auto row = static_cast<std::size_t>(scroll) + static_cast<std::size_t>(k);
+        if (row >= rows.size()) break;
+        wl.add(kHpSlotId0 + k, hp_portrait_widget(ps, k), [this, k, pers, who = rows[row]] {
             BookState& s = bx_.st;
+            if (!pers && s.clock_ms - s.hood_press_ms < 500u && s.hood_sel == k && s.hood_pick == who &&
+                assign_selected()) return;
             deselect();
             (pers ? s.pers_sel : s.hood_sel) = k;
+            if (!pers) {
+                s.hood_pick = who;
+                s.hood_press_ms = s.clock_ms;
+            }
             bx_.cues.play(UiCue::Click);
         });
     }

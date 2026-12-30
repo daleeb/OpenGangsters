@@ -81,7 +81,7 @@ std::optional<World> z2_idle_scene1(int burn) {
 // (the week tick, against C29's t / 30), then at each rollover its members and list. With
 // GOC_SIM_LOG_FILE set the Recruit exec logs each listing ("recruit: gN listed").
 GOC_TEST(z2_probe_recruit_lists_by_counter) {
-    if (z2_env_int("GOC_Z2_PROBE", 0) == 0) { std::printf("  (skipped: GOC_Z2_PROBE unset)\n"); return; }
+    if (z2_env_int("GOC_Z2_PROBE", 0) == 0) { goctest::skip("  (skipped: GOC_Z2_PROBE unset)"); return; }
     if (!z2_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = z2_idle_scene1(z2_env_int("GOC_Z2_BURN", 0));
     EXPECT(w.has_value());

@@ -5,7 +5,7 @@ like. Normal games, scenarios and tutorials stay as they were.
 
 ## The page
 
-- The buttons on the left open the groups: city, rivals, your gang, law, people, money, time, combat, game rules,
+- The buttons on the left open the groups: city, rivals, opponents, your gang, law, people, money, time, combat, game rules,
   businesses, mod files and Easter Eggs. The number in brackets says how many settings you changed there.
 - A changed value is gold. Point at a setting and the line below says what it does.
 - **Reset This Page** takes one group back to the original's values.
@@ -19,6 +19,7 @@ like. Normal games, scenarios and tutorials stay as they were.
 | --- | --- |
 | City | Size, river, railway, citizens, how much of it is business districts |
 | Rivals | Number of gangs, how they behave, peace or war at the start, hits on people, their money, men, territory and cars |
+| Opponents | Leader, personality, money, crew, businesses, cars, opening relations and response to offers for each rival |
 | Your gang | Money, men, territory, cars |
 | Law | Police, patrols, F.B.I. and what it ignores, hostility, bribe prices, judges, suspicion, evidence, defence, running for mayor |
 | People | Fear and hostility of shopkeepers and citizens, loyalty, recruiting |
@@ -29,6 +30,21 @@ like. Normal games, scenarios and tutorials stay as they were.
 | Businesses | How many there are of nearly every kind |
 | Mod Files | A folder with edited data files |
 | Easter Eggs | Hidden characters and forgotten texts: see [below](#easter-eggs) |
+
+## Opponents
+
+Pick a gang on the left. Choose its boss, personality and cash. In a new city you can also choose its starting
+hoods, businesses and cars. A ready-made map supplies those three. Reset Gang clears that rival's overrides.
+
+- Choose a **Diplomatic partner** and an **Opening stance** to set both sides of a relationship at the start.
+- **Accept offers** sets the weekly chance that this rival matches a friendlier offer from you. Choose 0% to
+  refuse every offer or 100% to accept every offer. A standing offer gets another chance each week.
+  Default lets the gang decide as usual.
+- **Pact anger** adds up to 100 hostility points when you back out of a mutual alliance, peace or ceasefire.
+  Only your decision when you begin the week counts. Default adds nothing to the usual response.
+
+The last two settings always concern your own gang, even when another diplomatic partner is selected.
+These controls are for single-player games.
 
 ## The city
 
@@ -60,7 +76,10 @@ you find them again. It has five parts:
 - **Hoods**: the forty hoods the original's makers wrote by hand. A file opens when the hood joins your gang. Three of them
   are in none of the ready-made maps, but every new city can have them. Dead ones are replaced too, so new faces keep coming.
 - **Old Files**: names and lines that came with the original and that it never uses. All are off until you turn them on.
-- **Secrets**: what there is to find, and what each brings. **Forget Everything** starts over; it asks first.
+- **Secrets** shows your discoveries. Meet 1, 5 or 15 different legendary hoods to unlock a bonus of 1, 3 or 5
+  recruits respectively. Choose one **5-star recruits** bonus to add fully skilled hoods to your pool at the
+  start of a single-player custom game. Click it again to turn it off. The recruits draw wages as usual.
+  Using a bonus disables discovery goals for that game. **Forget Everything** clears your discoveries after confirmation.
 
 Everything you find stays found, for all games, and each secret gets a front page of its own.
 

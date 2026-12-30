@@ -50,7 +50,7 @@ void NewsPage::layout(const PageSpace& ps, WidgetList& wl) const {
             continue;
         add_piece(wl, kNewsTabId0 + i,
                news_piece(ps, art, news_tab_berth(i),
-                             static_cast<std::size_t>(3 * i)),
+                             3 * static_cast<std::size_t>(i)),
                [this, t] {
                    bx_.st.news_tab = t;
                    bx_.cues.play(UiCue::Click);

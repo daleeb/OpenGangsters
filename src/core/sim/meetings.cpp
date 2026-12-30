@@ -540,7 +540,7 @@ void MeetingSystem::finish(Meeting& m, EntityStore& entities,
             orders.meeting_finish_522EA0(host, nullptr);
     }
     release_kept(m, kept, entities, orders);
-    for (const Order& o : later) orders.assign(m.host_index1 - 1, o, false);
+    for (const Order& o : later) orders.assign(m.host_index1 - 1, o);
     m.done = true;
 }
 

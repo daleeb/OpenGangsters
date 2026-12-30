@@ -49,6 +49,11 @@ struct Case {
 std::vector<Case>& registry();
 int& failures();
 int& checks();
+inline bool& skipped() { static bool flag = false; return flag; }
+inline void skip(const char* reason) {
+    skipped() = true;
+    std::puts(reason);
+}
 
 struct Registrar {
     Registrar(const char* name, void (*fn)()) { registry().push_back({name, fn}); }

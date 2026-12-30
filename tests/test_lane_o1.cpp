@@ -366,7 +366,7 @@ GOC_TEST(o1_kill_party_man_takes_the_order_when_the_hunter_falls_at_the_door) {
 // what became of the order when he fell.
 GOC_TEST(o1_diag_generated_idle_boss_kill_party) {
     if (!o1_env("GOC_O1_DIAG")) {
-        std::printf("  (skipped: set GOC_O1_DIAG=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_O1_DIAG=1 to run)");
         return;
     }
     for (const std::uint32_t seed : {20260715u, 424242u, 0x0FA5073Bu, 0x13780E46u}) {

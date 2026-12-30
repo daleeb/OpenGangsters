@@ -8,14 +8,13 @@
 //     ("OPENGANGSTERS V1.1", top left) opens it: it used to come up by itself
 //     at the first launch, until the button made that needless (user,
 //     2026-12-24). settings.ini `UpdateCheck=0` works as well.
-//  2. When a newer release is known, two lines under the version tag:
-//     "OpenGangsters 1.2 is available -" / "click for the release page".
-//     The click opens the page in the browser; nothing is downloaded.
+//  2. A newer release changes the button to "Get Update". It opens that
+//     GitHub release in the browser. The version line is informational.
 //
 // UC2 (user-requested 2026-12-06): a "Check for Updates" button under the
 // version tag, drawn like the title page's own buttons (Menu Buttons.spr
 // frame 9, the 128x24 face; hover = the +2,+2 lit shift with gold ink,
-// held = the shadow flood). A click checks NOW: no question, no change to the
+// held = the shadow flood). Without a newer release, a click checks now: no question, no change to the
 // daily check, and past its once-a-day gate. Under the button:
 // "Checking for updates..." while the request runs, then the release note,
 // "You have the latest version" or "Could not reach GitHub"; the result
@@ -25,7 +24,7 @@
 // update_check_allowed(cfg) (interactive play only). For screenshots of the
 // two surfaces, GOC_UPDATE_CHECK_STAGE=<tag> (e.g. v9.9) turns it on even
 // under --qa-script with a canned reply in place of the request: nothing
-// is contacted, and a click on the note only logs the page it would open.
+// is contacted, and Get Update only logs the page it would open.
 // GOC_UPDATE_CHECK_STAGE=offline stages "no answer" (the failure line).
 #pragma once
 
@@ -88,7 +87,7 @@ public:
     // A menu frame, before the menu's own input. `on_main` = the title page
     // is up and no fade runs. Takes the reply of a finished request; while the
     // question is up, takes ALL of the frame's input (the menu below sees
-    // none); routes a click on the button, the note or the version tag.
+    // none); routes a click on the button or the version tag.
     // `tag_live` (default: on_main): the version tag is drawn on every menu page
     // but the briefing slide, so its click works there too (UC2: it used to
     // answer on the title page only).
@@ -108,6 +107,7 @@ public:
     static bool over_button(int fbw, int fbh, float x, float y);
     // What the lines under the button say right now (empty = nothing).
     std::vector<std::string> feedback_lines() const;
+    std::string button_label() const;
     bool checking() const { return manual_; }
 
     // The hit code at screen (x,y) while the question is up: 0 outside,
@@ -116,6 +116,7 @@ public:
 
 private:
     void open_prompt(int sw, int sh);
+    std::optional<UpdateChecker::Notice> available_release() const;
     void begin_manual();
     void draw_button(present::Framebuffer& out, float ts);
     void answer(bool yes);

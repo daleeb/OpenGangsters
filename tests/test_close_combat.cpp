@@ -536,7 +536,7 @@ bool soak_on() {
 
 GOC_TEST(close_combat_switch_on_soak_reads) {
     if (!install_present() || !soak_on()) {
-        std::printf("  (skipped: GOC_SOAK=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 runs this)");
         return;
     }
     // Four RNG streams of Scene1, 20 weeks, close combat on. "idle": nobody plays,

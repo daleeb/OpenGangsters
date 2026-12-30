@@ -1,5 +1,6 @@
 // The New Custom Game page and the list of what "Fix original bugs" corrects. First the page's
 // model (ui::CustomSetup), then both pages in the menu, their controls and the room their texts have.
+#include "util/parse_number.h"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -55,7 +56,9 @@ GOC_TEST(cg16_setup_shows_every_setting_once) {
         EXPECT(tabs.insert(CustomSetup::tab_name(t)).second);
         EXPECT_EQ(s.changes(t), 0);
         const auto rows = s.rows(t);
-        EXPECT(!rows.empty());
+        // Opponents has a gang list and a per-gang editor, tested via its widgets below.
+        if (t == CustomSetup::kOpponents) EXPECT(rows.empty() && s.rival_count() == 3);
+        else EXPECT(!rows.empty());
         for (const SetupRow& r : rows) {
             EXPECT(!r.label.empty() && !r.help.empty() && !r.changed);
             EXPECT(r.at >= 0 && r.at <= r.steps);
@@ -384,6 +387,67 @@ struct PageRig : goctest::menu::PaintRig {
 };
 
 }  // namespace
+
+GOC_TEST(parity17_numeric_input_is_bounded_and_complete) {
+    EXPECT_EQ(goc::util::int_or(" +27 ", -1), 27);
+    EXPECT_EQ(goc::util::int_or("-5", -1), -5);
+    EXPECT_EQ(goc::util::int_or("99x", -1), -1);
+    EXPECT_EQ(goc::util::int_or("9999999999999999", -1), -1);
+    float zoom = 1.0f;
+    EXPECT(!goc::util::parse_number("inf", zoom));
+    EXPECT(!goc::util::parse_number("nan", zoom));
+    EXPECT(zoom == 1.0f);
+    EXPECT(goc::util::parse_number("1.25", zoom) && zoom == 1.25f);
+}
+
+GOC_TEST(parity17_opponents_menu_and_presets) {
+    PageRig r("custom_rivals");
+    if (!r.ok) { goctest::skip("no install"); return; }
+    EXPECT(r.open(kIdNewCustomGame));
+    EXPECT(r.press(kIdSetupTab0 + CustomSetup::kOpponents));
+    EXPECT(r.item(kIdRivalRow + 3) && !r.item(kIdRivalRow + 4));
+    EXPECT(r.press(kIdRivalField + 1));   // a boss
+    EXPECT(r.press(kIdRivalField + 3));   // a personality
+    EXPECT(r.press(kIdRivalField + 5));   // first cash override
+    EXPECT(r.press(kIdRivalField + 8));   // wrap back from default to war
+    EXPECT(r.press(kIdRivalField + 11));
+    EXPECT(r.press(kIdRivalField + 13));
+    EXPECT(r.press(kIdRivalField + 15));
+    EXPECT(r.press(kIdRivalField + 17));   // refuse all
+    EXPECT(r.press(kIdRivalField + 18));   // wrap to maximum anger
+    EXPECT(r.press(kIdRivalRow + 2));
+    EXPECT(r.press(kIdRivalField + 1));   // the first boss is already taken
+    EXPECT(r.press(kIdRivalField + 7));   // partner is gang 2
+    EXPECT(r.press(kIdRivalField + 9));   // alliance
+    EXPECT(r.open(kIdPagePrimary));
+    EXPECT(r.game != nullptr);
+    if (!r.game) return;
+    const auto& rules = r.game->rules;
+    EXPECT_EQ(rules.rivals[1].leader, 1);
+    EXPECT_EQ(rules.rivals[1].profile, 1);
+    EXPECT_EQ(rules.rivals[1].cash, 1000);
+    EXPECT_EQ(rules.rivals[1].hoods, 3);
+    EXPECT_EQ(rules.rivals[1].businesses, 1);
+    EXPECT_EQ(rules.rivals[1].cars, 0);
+    EXPECT_EQ(rules.rivals[1].acceptance, 0);
+    EXPECT_EQ(rules.rivals[1].betrayal, 100);
+    EXPECT(!goc::core::CustomRules::parse("rival.1.acceptance=110\n"));
+    EXPECT(!goc::core::CustomRules::parse("rival.1.betrayal=11\n"));
+    EXPECT(!goc::core::CustomRules::parse("elite_hoods=4\n"));
+    EXPECT_EQ(rules.rivals[1].stance[0], 5);
+    EXPECT_EQ(rules.rivals[2].leader, 2);
+    EXPECT_EQ(rules.rivals[2].stance[1], 1);
+    EXPECT(goc::core::CustomRules::parse(rules.text()) == rules);
+    CustomSetup copy;
+    copy.recall(r.menu->setup().memo());
+    EXPECT(copy.rules == rules);
+    copy.reset(CustomSetup::kOpponents);
+    EXPECT_EQ(copy.rules.rival_changes(), 0u);
+    EXPECT(!goc::core::CustomRules::parse("rival.0.leader=3\n"));
+    EXPECT(!goc::core::CustomRules::parse("rival.1.profile=25\n"));
+    EXPECT(!goc::core::CustomRules::parse("rival.1.stance.1=3\n"));
+    EXPECT(!goc::core::CustomRules::parse("rival.8.cash=4000\n"));
+}
 
 GOC_TEST(cg16_page_scroll_and_click_use_the_visible_row) {
     PageRig r("custom_scroll_click");
@@ -748,7 +812,7 @@ GOC_TEST(cg16_bug_list_opens_from_both_places) {
     if (!r.ok) { std::puts("  (skipped: no install)"); return; }
     const auto check_button = [&] {
         const auto* button = r.item(kIdBugFixes);
-        EXPECT(button && button->enabled && button->label == "View 57 Fixes");
+        EXPECT(button && button->enabled && button->label == "View 59 Fixes");
     };
     r.menu->state.opt_fix_bugs = false;
     EXPECT(r.open(kIdNewCustomGame));

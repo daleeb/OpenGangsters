@@ -551,10 +551,8 @@ public:
     // that tick. Transient: the World sets it every tick from its saved alternator.
     void set_person_update(bool v) { person_update_ = v; }
 
-    // Append an order to an entity's queue.
-    // `waiting_report` false: no "waiting to do" telegram (the lawyer's week 0x75F2A0 appends
-    // through 0x568FE0, which has no callee).
-    void assign(std::size_t entity_index, const Order& o, bool waiting_report = true);
+    // Appending is silent. Only an actual hold (0x4DC130) reports Waiting.
+    void assign(std::size_t entity_index, const Order& o);
     // gapai: 0x49C1A0's per-man step: no current order (+0x54) -> a new kind-4 one (Order_ctor
     // 0x568670, type byte +0x10 = 4); then the Stop goal 0x565C30(0, ticks) at the head of his
     // goal list (Slot::lead_stop).

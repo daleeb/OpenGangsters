@@ -7,6 +7,7 @@
 #include "game/ui/book/diplomacy_page.h"
 #include "core/orders/orders.h"
 #include "game/frame_context.h"
+#include "platform/sdl/sdl_platform.h"
 #include "game/ui/book/accountant_page.h"
 #include "game/ui/book/book_paint.h"
 #include "game/ui/book/captions.h"
@@ -523,6 +524,139 @@ GOC_TEST(b142_a_result_remembers_what_a_save_keeps) {
     EXPECT_EQ(static_cast<int>(goc::core::order_terms(o).target_org), 0);
     o.target_place = 1;
     EXPECT_EQ(static_cast<int>(goc::core::order_terms(o).target_org), 7);
+}
+
+GOC_TEST(rc18_diplomacy_changes_reach_the_planner_once_after_the_paper) {
+    BookRig r("rc18_diplomacy");
+    if (!r.load()) { std::printf(kSkip); return; }
+    auto& gangs = const_cast<std::vector<goc::core::GangDef>&>(r.world.gangs());
+    EXPECT(r.human() == 0 && gangs.size() >= 4);
+    if (r.human() != 0 || gangs.size() < 4) return;
+    r.world.enter_planning();
+    gangs[1].name = "Rival One";
+    gangs[2].name = "Rival Two";
+    gangs[1].stance[0] = goc::core::kStanceWar;
+    gangs[2].stance[0] = goc::core::kStancePeace;
+    book::diplomacy_begin(r.st, r.world);
+    EXPECT(r.st.dip_changes.empty());
+    gangs[0].stance[1] = goc::core::kStancePeace;
+    gangs[2].stance[1] = goc::core::kStanceWar;
+    book::diplomacy_begin(r.st, r.world);
+    EXPECT(r.st.dip_changes.empty());
+    gangs[1].stance[0] = goc::core::kStanceCeaseFire;
+    gangs[2].stance[0] = goc::core::kStanceWar;
+    gangs[3].active = false;
+    gangs[3].stance[0] = goc::core::kStanceAlliance;
+    book::diplomacy_begin(r.st, r.world);
+    EXPECT_EQ(r.st.dip_changes.size(), std::size_t{2});
+    Shot s(640, 480);
+    ui::DragLatch latch;
+    goc::platform::InputFrame in{};
+    r.st.news = true;
+    const auto input = [&] { r.screen->input(s.fc, in, latch, r.drag); };
+    input();
+    EXPECT(!r.confirm.active);
+    r.st.news = false;
+    r.confirm.active = true;
+    r.confirm.text = "Other dialog";
+    input();
+    EXPECT(r.confirm.text == "Other dialog");
+    r.confirm = {};
+    input();
+    EXPECT(r.confirm.active && r.confirm.buttons == 0 && r.confirm.text == "DIPLOMACY");
+    EXPECT(r.confirm.diplomacy_lines == std::vector<std::string>({"Rival One offered you a ceasefire!",
+                                                               "Rival Two declared war on you!"}));
+    EXPECT(r.st.dip_changes.empty());
+    for (const int w : {640, 800, 1024}) {
+        Shot snap(w, w * 3 / 4);
+        r.screen->draw(snap.fc);
+        const auto ps = ui::page_space(w, w * 3 / 4);
+        const auto& ink = snap.fb.px[static_cast<std::size_t>(ps.Y(230)) * w + ps.X(185)];
+        EXPECT(ink.r > 170 && ink.g > 160 && ink.b > 125);
+    }
+    r.confirm = {};
+    input();
+    EXPECT(!r.confirm.active);
+    book::diplomacy_begin(r.st, r.world);
+    EXPECT(r.st.dip_changes.empty());
+    book::reset_session(r.st);
+    gangs[1].stance[0] = goc::core::kStanceAlliance;
+    book::diplomacy_begin(r.st, r.world);
+    EXPECT(r.st.dip_changes.empty());
+}
+
+GOC_TEST(rc18_death_report_draws_the_logged_grave_on_both_maps) {
+    BookRig r("rc18_grave");
+    if (!r.load()) { std::printf(kSkip); return; }
+    EXPECT(r.assets.hq_bank && r.assets.hq_bank->size() > 7);
+    if (!r.assets.hq_bank || r.assets.hq_bank->size() <= 7) return;
+    const auto& icon = (*r.assets.hq_bank)[7];
+    const auto victim = rival_of(r, 29);
+    EXPECT(victim != SIZE_MAX && !r.st.roster.empty());
+    if (victim == SIZE_MAX || r.st.roster.empty()) return;
+    auto& e = r.ent(victim);
+    auto& log = r.world.orders();
+    log.clear_dead_log();
+    r.st.left_mode = BookLeft::Gang;
+    r.st.right_mode = BookRight::Map;
+    r.st.book_open = false;
+    r.st.map_layers = 0;
+    r.st.report_tab = 2;
+    r.st.report_gang = r.world.gangs()[static_cast<std::size_t>(e.gang)].colour_index;
+    goc::core::DeadLogNode n;
+    n.index1 = static_cast<std::uint32_t>(victim + 1);
+    n.col = 71;
+    n.row = 42;
+    log.restore_dead_log_node(n);
+    e.alive = false;
+    e.fine_col = e.fine_row = 0xFFFF; // body has since been removed
+    const auto ps = ui::page_space(640, 480);
+    Shot s(640, 480);
+    const auto draw = [&] {
+        rev3::WidgetList wl;
+        r.screen->gang.layout(ps, wl);
+        r.screen->map.draw(book::BookPaint{s.fb, ps, r.assets}, -1.0f, -1.0f);
+    };
+    for (const int zoom : {ui::kBookMapPlanLevel, ui::kBookMapRoofLevel}) {
+        r.st.map_zoom = zoom;
+        r.st.rep_map_key = -1;
+        draw();
+        const auto pj = book::book_map_proj(r.st, ps, r.world.grid());
+        const bool roof = zoom == ui::kBookMapRoofLevel;
+        const int x0 = (roof ? 71 * 20 + icon.hotspot_x : 14 * 32 + 6) - pj.cam_x;
+        const int y0 = (roof ? 42 * 20 + icon.hotspot_y : 8 * 32 + 6) - pj.cam_y;
+        const auto matches = [&] {
+            int opaque = 0;
+            for (int y = 0; y < icon.h; ++y) for (int x = 0; x < icon.w; ++x) {
+                const auto ink = icon.pixels[static_cast<std::size_t>(y) * icon.w + x];
+                if (!ink.a) continue;
+                if (x0 + x < 0 || y0 + y < 0 || x0 + x >= r.st.map.w || y0 + y >= r.st.map.h) return false;
+                const auto px = r.st.map.px[static_cast<std::size_t>(y0 + y) * r.st.map.w + x0 + x];
+                if (px.r != ink.r || px.g != ink.g || px.b != ink.b) return false;
+                ++opaque;
+            }
+            return opaque > 0;
+        };
+        EXPECT(matches());
+        const int selected = r.st.report_gang;
+        EXPECT(press(r.screen->gang, ps, book::kRepStripId0 + (selected + 1) % 4));
+        EXPECT_EQ(r.st.report_gang, selected);
+        e.alive = true; // the same report cell for a deserter
+        draw();
+        EXPECT(!matches());
+        e.alive = false;
+        draw();
+        EXPECT(matches());
+        r.st.report_tab = -1;
+        draw();
+        EXPECT(!matches());
+        r.st.report_tab = 2;
+    }
+    log.clear_dead_log();
+    n.hidden = static_cast<std::uint8_t>(1u << r.human());
+    log.restore_dead_log_node(n);
+    draw();
+    EXPECT(r.st.rep_hl.empty());
 }
 
 // GitHub #12: every report with a place marks it and moves the map there: the order sheet 0x6C8710, a death 0x4ADD10 and

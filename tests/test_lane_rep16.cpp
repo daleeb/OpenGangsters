@@ -242,6 +242,24 @@ GOC_TEST(reports16_a_held_lawyer_and_a_sacked_one) {
 
 // 0x735820 0x4ED310 / 0x4ED4F0: a drag starts on the map and then follows the mouse
 // anywhere; only the city's edge stops it. The report: "I can select a couple of blocks max".
+GOC_TEST(parity17_map_drag_offsets_both_ends_at_each_scale) {
+    for (float scale : {1.0f, 1.5f, 2.0f}) {
+        for (int level : {ui::kBookMapPlanLevel, ui::kBookMapRoofLevel}) {
+            ui::BookMapProj pj;
+            pj.zoom = ui::book_map_zoom(level);
+            pj.s = scale;
+            const bool plan = level == ui::kBookMapPlanLevel;
+            const int cells = plan ? 5 : 1;
+            const float step = plan ? 32.0f : 20.0f;
+            for (int row : {2, 1}) {
+                const float y = (row * step - 2.0f) * scale;
+                EXPECT_EQ(pj.cell_y(y), row * cells - 1);
+                EXPECT_EQ(pj.band_y(y), row * cells);
+            }
+        }
+    }
+}
+
 GOC_TEST(reports16_a_drag_follows_the_mouse_out_of_the_map) {
     BookRig r("rep16_drag");
     if (!r.load()) {

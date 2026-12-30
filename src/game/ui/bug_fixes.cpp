@@ -150,6 +150,11 @@ constexpr BugFix kScreens[] = {
     {68, "The search box of the map's business lists misses some names, and everything typed in small "
          "letters.",
      "It finds them."},
+    {69, "In the game your boss wears other clothes than on the menu page where you choose the face, often "
+         "with a hat on top.",
+     "The boss keeps the clothes from the menu, also in the newspaper and the Hall of Fame."},
+    {70, "Four of the faces you can choose have another hair colour in the menu than in the game.",
+     "The menu shows the hair colour of the game."},
 };
 
 constexpr BugFix kSmall[] = {

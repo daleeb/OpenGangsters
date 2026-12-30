@@ -1,4 +1,5 @@
 #include "game/world_queries.h"
+#include "core/orders/order_display.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -243,7 +244,7 @@ std::string WorldQueries::person_line(std::size_t ent_idx) const {
 // standard quoted form. Empty pools fall back to the roster label.
 std::string WorldQueries::member_label(
     std::size_t ent_idx, const std::vector<std::size_t>& roster) const {
-    const std::string n = person_nick_sur(ent_idx);
+    std::string n = person_nick_sur(ent_idx);
     if (!n.empty()) return n;
     const core::Entity& e = w_.entities().all()[ent_idx];
     int pos = 0;
@@ -436,7 +437,12 @@ std::string WorldQueries::order_status_text(std::size_t ent_idx) const {
     const core::OrderQueue* q = w_.orders().queue(who);
     if (q == nullptr || !q->has_current()) return "No current orders.";
     const core::Order& o = *q->current();
+    if (o.kind == core::OrderKind::GoTo && w_.orders().stop12_hold_of(who)) return "\tBeing held";
     if ((o.flags & core::kOrderHandedBack) != 0) return "\tWaiting for hoods";   // retail's 0x8000
+    if (core::team_trip(o))
+        return (o.flags & core::kOrderMeetWalk) != 0 ? "\tJoining team" : "\tWaiting for team";
+    if (o.kind == core::OrderKind::GoTo && (o.flags & core::kOrderAutoIssued) != 0)
+        return p0.flee_walk ? "\tFleeing" : "\tMoving";
     const auto k = static_cast<std::uint8_t>(o.kind);
     const char* verb = "Waiting";
     enum class Sfx { None, Person, Cell, GoTo, SetUp, Recruit } sfx = Sfx::None;
@@ -784,6 +790,12 @@ std::vector<BizLine> WorldQueries::biz_body_lines(const CellInfo& info,
     const auto one_liner = [&] {
         for (const std::string& l : wrap_text(font, info.type_text, wrap_width)) out.push_back({l, ink});
     };
+    // A church is a public building. Its priest is a separate record,
+    // so the commercial vacancy/closure flags do not describe it.
+    if (type == 7 && w_.grid() && w_.grid()->charity_subkind(cell->fine_col, cell->fine_row) == 1) {
+        one_liner();
+        return out;
+    }
     if (!shop && !illegal && type != 6 && type != 7) {   // no page
         if (!info.type_text.empty()) one_liner();
         return out;

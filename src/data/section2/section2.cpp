@@ -9,8 +9,8 @@ namespace {
 constexpr std::size_t kHeader = 324;
 
 struct Cursor {
-    const std::uint8_t* p;
-    std::size_t n;
+    const std::uint8_t* p = nullptr;
+    std::size_t n = 0;
     std::size_t c = 0;
     std::vector<std::uint8_t>* types = nullptr;  // optional census sink
 

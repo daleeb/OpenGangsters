@@ -648,14 +648,14 @@ void IsoView::render(Framebuffer& fb, const Camera& cam) const {
     struct ContentEnt {   // tag 2 cell (kind 0), tag 0 prop standing part
                           // (kind 1), fire/scorch decal (kind 3, tag 1 in
                           // the original) or tag 0 projectile (kind 4)
-        const Cell* cell;
-        const goc::core::CellProp* prop;   // kind 1 only
+        const Cell* cell = nullptr;
+        const goc::core::CellProp* prop = nullptr;   // kind 1 only
         const goc::core::Projectile* proj = nullptr;   // kind 4 only
         const FlameDecal* decal = nullptr;             // kind 5 only
-        int a3, a4;
-        int band, dw, s, kind, idx;
-        int col;
-        int cut;                            // cells: cut-away level count
+        int a3 = 0, a4 = 0;
+        int band = 0, dw = 0, s = 0, kind = 0, idx = 0;
+        int col = 0;
+        int cut = 0;                            // cells: cut-away level count
     };
     struct TrackEnt {     // tag 7 overlay deck / tag 8 el-train car
         const Cell* cell;
@@ -1485,7 +1485,8 @@ void IsoView::draw_gang_marker(Framebuffer& fb, const Camera& cam, std::size_t f
 // Sprite blit placement (sub_5CBB00): the anchor is the bottom-centre of the
 // wsel x ybase composite box; slice top-left = (X + xoff - (sel>>1), Y + yoff - ybase).
 void IsoView::draw_prop_sprite(Framebuffer& fb, const Camera& cam, std::size_t sprite_idx,
-                               int anchor_x, int anchor_y, const goc::assets::Tile* art) const {
+                               int anchor_x, int anchor_y, const goc::assets::Tile* art,
+                               const goc::core::Entity* owner) const {
     if (!furniture_->valid_sprite(static_cast<int>(sprite_idx))) return;
     const goc::assets::FurnitureSprite& s = furniture_->sprite(sprite_idx);
     if (s.tile.w <= 0 || s.tile.h <= 0) return;
@@ -1496,6 +1497,13 @@ void IsoView::draw_prop_sprite(Framebuffer& fb, const Camera& cam, std::size_t s
     cam.world_to_screen(static_cast<float>(ix), static_cast<float>(iy),
                         static_cast<float>(fb.w), static_cast<float>(fb.h), fx, fy);
     fb.blit_scaled(art ? *art : s.tile, fx, fy, cam.zoom());
+    if (pick_sink_ && owner && owner->alive && (owner->raw_tag == 12 || owner->raw_tag == 13)) {
+        const int x0 = std::max(0, static_cast<int>(std::floor(fx)));
+        const int y0 = std::max(0, static_cast<int>(std::floor(fy)));
+        const int x1 = std::min(fb.w, static_cast<int>(std::floor(fx + s.tile.w * cam.zoom())));
+        const int y1 = std::min(fb.h, static_cast<int>(std::floor(fy + s.tile.h * cam.zoom())));
+        if (x1 > x0 && y1 > y0) pick_sink_->push_back({x0, y0, x1 - x0, y1 - y0, owner});
+    }
 }
 
 // (item 1): the cut-away wedge, integer for integer as retail builds
@@ -2019,12 +2027,12 @@ bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
             (behind ? van_post : van_pre).push_back(pl);
         }
         for (const auto* pl : van_post)
-            for (std::uint16_t idx : *pl) draw_prop_sprite(fb, cam, idx, ax, ay);
+            for (std::uint16_t idx : *pl) draw_prop_sprite(fb, cam, idx, ax, ay, nullptr, &e);
     }
-    for (std::uint16_t idx : part) draw_prop_sprite(fb, cam, idx, ax, ay);
+    for (std::uint16_t idx : part) draw_prop_sprite(fb, cam, idx, ax, ay, nullptr, &e);
     if (van) {
         for (const auto* pl : van_pre)
-            for (std::uint16_t idx : *pl) draw_prop_sprite(fb, cam, idx, ax, ay);
+            for (std::uint16_t idx : *pl) draw_prop_sprite(fb, cam, idx, ax, ay, nullptr, &e);
         return true;
     }
     // Aux overlays (spec §4: sub_5C8F80 vehicle kinds 8/9/10/13/14 draw
@@ -2042,7 +2050,7 @@ bool IsoView::draw_vehicle(Framebuffer& fb, const Camera& cam,
         const int ph = goc::core::aux_phase(e, ai);
         if (ph <= 0 || static_cast<std::size_t>(ph) >= sub.parts.size()) continue;
         for (std::uint16_t idx : sub.parts[static_cast<std::size_t>(ph)])
-            draw_prop_sprite(fb, cam, idx, ax, ay);
+            draw_prop_sprite(fb, cam, idx, ax, ay, nullptr, &e);
     }
     return true;
 }

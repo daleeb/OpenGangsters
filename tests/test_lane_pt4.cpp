@@ -285,7 +285,7 @@ GOC_TEST(pt4_shot_hoods_pool_after_capo_death) {
 #else
     if (const char* v = std::getenv("GOC_PT4_SHOT_DIR")) dir = v;
 #endif
-    if (dir.empty()) { std::printf("  (skipped: GOC_PT4_SHOT_DIR unset)\n"); return; }
+    if (dir.empty()) { goctest::skip("  (skipped: GOC_PT4_SHOT_DIR unset)"); return; }
     rev3::BookRig r("pt4_shot");
     if (!r.load()) { std::printf("  (skipped: install absent)\n"); return; }
     namespace book = goc::game::ui::book;

@@ -78,7 +78,9 @@ void World::seat_cast(bool on_map) {
         e.name_nick.clear();
         e.name_last.clear();
         e.hoods_txt = true;
-        e.wage = static_cast<std::uint16_t>(std::max(0, wage_quote_for_class(e, 29, wage_percent())));
+        // A new crew member has no claim to the previous hood's wage demand.
+        // On a ready-made map custom_scene scales everyone's pay after this.
+        e.wage = static_cast<std::uint16_t>(std::max(0, wage_quote(e, on_map ? 100 : wage_percent())));
         e.wage_demand = e.wage;
         ++next;
     }
@@ -90,7 +92,17 @@ void World::seat_cast(bool on_map) {
             for (const char c : gangs_[g].name) at = at * 31 + static_cast<unsigned char>(c);
         for (std::size_t g = 1; g < gangs_.size() && g < gang_slots(); ++g, ++at) {
             const std::size_t n = custom_->historical.size();
-            if (custom_->game.leader == kFirstHistorical + at % n) ++at;   // he leads the player's gang
+            const auto& rivals = custom_->game.rules.rivals;
+            if (rivals[g].leader) continue;
+            const auto taken = [&](std::size_t index) {
+                if (custom_->game.leader == kFirstHistorical + index) return true;
+                for (std::size_t i = 1; i < gangs_.size() && i < gang_slots(); ++i)
+                    if (rivals[i].leader == static_cast<int>(index + 1)) return true;
+                return false;
+            };
+            std::size_t tries = 0;
+            while (tries < n && taken(at % n)) { ++tries; ++at; }
+            if (tries == n) break;
             const HistoricalPerson& who = custom_->historical[at % n];
             if (apply_start_identity(g, who.first, who.nick, who.last, who.female, who.ethnic, who.face))
                 news_boss_names_[g] = {who.first, who.nick, who.last};
@@ -230,12 +242,12 @@ void World::custom_scene() {
 // How the gangs stand toward each other when the game starts, on a new city and a ready-made map alike.
 void World::custom_first_day() {
     const std::int32_t how = custom_value(Rule::FirstDay, 0);
-    if (how == 0) return;
+    if (!custom_) return;
     const auto stance = static_cast<std::uint8_t>(how == 2 ? kStanceWar : kStancePeace);
     // The book values behind each stance and the aggression that goes with it (0x6DD950, 0x6DDE60).
     const std::uint8_t anchor = how == 2 ? 238 : 139, aggression = how == 2 ? 22 : 7;
     const std::size_t n = gangs_.size();
-    for (std::size_t g = 0; g < n && g < gang_slots(); ++g) {
+    for (std::size_t g = 0; how != 0 && g < n && g < gang_slots(); ++g) {
         GangDef& gang = gangs_[g];
         for (std::size_t other = 0; other < n && other < gang_slots(); ++other) {
             // His own slot is what the others drift back to in a quiet week: war stays war.
@@ -245,6 +257,89 @@ void World::custom_first_day() {
             gang.stance_aggr[other] = aggression;
             if (relations_.size() == n * n) relations_[g * n + other] = static_cast<std::int8_t>(2 - stance);
         }
+    }
+    // These are additions to the city's own store. Preserve the starting pistols,
+    // the separate dynamite setting and all weapons already issued to people.
+    for (std::size_t g = 0; g < n && g < gang_slots() && (g + 1) * kArmorySlots <= armories_.size(); ++g) {
+        const bool player = custom_players_ ? ((custom_players_ >> g) & 1) != 0 : gangs_[g].human;
+        const auto extra = [&](int slot, Rule ours, Rule theirs) {
+            const int amount = custom_value(player ? ours : theirs, 0);
+            if (!amount) return;
+            auto& stock = armories_[g * kArmorySlots + static_cast<std::size_t>(slot)];
+            stock = static_cast<std::int32_t>(std::min<std::int64_t>(INT32_MAX, std::int64_t{stock} + amount));
+        };
+        extra(kArmoryTwinPistols, Rule::TwinPistols, Rule::RivalTwinPistols);
+        extra(kArmoryShotgun, Rule::Shotguns, Rule::RivalShotguns);
+        extra(kArmoryRifle, Rule::Rifles, Rule::RivalRifles);
+        extra(kArmoryTommy, Rule::TommyGuns, Rule::RivalTommyGuns);
+    }
+    // A single-player bonus uses fresh identities and the usual hire
+    // path. Existing lieutenants, crew and the city's hire list stay intact.
+    const int extra_hoods = custom_->game.rules.elite_hoods;
+    if (!custom_players_ && !multiplayer() && extra_hoods > 0 && !gangs_.empty() &&
+        gangs_[0].human && grid_ && rng_) {
+        movement_.set_grid(&*grid_);
+        civilians_.set_grid(&*grid_);
+        for (int i = 0; i < std::min(5, extra_hoods); ++i) {
+            Entity e;
+            e.kind = EntityKind::Person;
+            e.raw_tag = 29;
+            e.type_index = 29;
+            e.source_section = 0xFF;
+            e.gang = -1;
+            e.sprite_row = 3;
+            e.sub_x = e.sub_y = 48;
+            if (appearance_.ready()) {
+                PersonInitCtx ctx = person_init_ctx();
+                hood_init2_6F1BE0(e, ctx);
+            } else {
+                e.id = person_id_counter_++;
+            }
+            e.order_ended = true;
+            e.intelligence = 255;
+            std::array<std::uint8_t, 10> skills;
+            skills.fill(63);
+            e.set_hood_skills(skills);
+            entities_.add(e);
+            const auto idx = entities_.size() - 1;
+            hire_register(idx, 0);
+            gl_to_pool(0, static_cast<std::uint32_t>(idx + 1));
+        }
+        cheated_ = true;
+    }
+    if (custom_players_ || !custom_->game.rules.rival_changes()) return;
+    // A single-player city puts the player first. Slot 1 is the first rival.
+    for (std::size_t g = 1; g < n && g < gang_slots(); ++g) {
+        auto& gang = gangs_[g];
+        if (gang.human) continue;
+        const auto& r = custom_->game.rules.rivals[g];
+        if (r.cash >= 1000 && r.cash <= 100000) {
+            gang.cash = r.cash;
+            gang.ledger.ai_budget = gang.cash / 2;
+        }
+        if (r.profile >= 1 && r.profile <= 24)
+            std::ranges::copy(kGangCtorProfiles[r.profile - 1], gang.profile.begin());
+        if (r.leader > 0 && static_cast<std::size_t>(r.leader) <= custom_->historical.size()) {
+            const auto& who = custom_->historical[static_cast<std::size_t>(r.leader - 1)];
+            if (apply_start_identity(g, who.first, who.nick, who.last, who.female, who.ethnic, who.face))
+                news_boss_names_[g] = {who.first, who.nick, who.last};
+        }
+        for (std::size_t j = 0; j < g; ++j) {
+            if (r.stance[j] < 1 || r.stance[j] > 5) continue;
+            const auto s = static_cast<std::uint8_t>(r.stance[j] - 1);
+            const auto set = [&](std::size_t from, std::size_t to) {
+                auto& a = gangs_[from];
+                a.stance[to] = a.pending_stance[to] = s;
+                a.stance_aggr[to] = static_cast<std::uint8_t>(2 + 5 * s);
+                a.hostility[to] = a.hostility_snapshot[to] = static_cast<std::uint8_t>(106 + 33 * s);
+                if (relations_.size() == n * n) relations_[from * n + to] = static_cast<std::int8_t>(2 - s);
+            };
+            set(g, j);
+            set(j, g);
+        }
+        // Before the first rollover there is no previous week. Record the
+        // player's actual opening stance, including map and First Day settings.
+        if (r.betrayal > 0) stance_lagged_[0][g] = gangs_[0].stance[g];
     }
 }
 

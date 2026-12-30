@@ -145,7 +145,7 @@ void run_ticks(goc::core::World& w, int n) {
 // the chips are clicked. Test infra only — no product code path.
 GOC_TEST(wave15_e9_prisoner_fixture_builder) {
     if (!w15_fixture_requested()) {
-        std::printf("  (skipped: GOC_W15_FIXTURE unset)\n");
+        goctest::skip("  (skipped: GOC_W15_FIXTURE unset)");
         return;
     }
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
@@ -3141,9 +3141,13 @@ GOC_TEST(regrade19_result_log_fed_cleared_and_saved) {
     go.dest_row = all[hood2].fine_row;
     go.flags = goc::core::kOrderReport;
     w->orders().assign(hood2, go);
+    // The two explicit destinations get reports. An automatic trip
+    // between them must not create an extra player order on death.
     goc::core::Order go2 = go;
-    go2.flags |= goc::core::kOrderAutoIssued;
     go2.dest_row = static_cast<std::uint16_t>(go.dest_row + 5);
+    w->orders().assign(hood2, go2);
+    go2.flags |= goc::core::kOrderAutoIssued;
+    ++go2.dest_row;
     w->orders().assign(hood2, go2);
     go2.flags = 0;
     ++go2.dest_row;
@@ -3155,7 +3159,11 @@ GOC_TEST(regrade19_result_log_fed_cleared_and_saved) {
     w->debug_run_ticks(1);
     int dead4 = 0;
     for (const auto& r : w->orders().result_log())
-        if (r.reporter_index1 == hood2 + 1 && r.code == 4) ++dead4;
+        if (r.reporter_index1 == hood2 + 1 && r.code == 4) {
+            EXPECT(r.kind == goc::core::OrderKind::GoTo);
+            EXPECT(r.dest_row == go.dest_row || r.dest_row == go.dest_row + 5);
+            ++dead4;
+        }
     EXPECT_EQ(dead4, 2);
     // A second report of the same order merges (completed 1 -> failed 0). Merge 62 re-stage:
     // "the same order" is its serial (0x437DC0 @0x437E3A looks a report up by

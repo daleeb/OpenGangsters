@@ -388,7 +388,7 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             int roof = art_.templates->valid(tpl)
                            ? (*art_.templates)[static_cast<std::size_t>(tpl)].roof
                            : -1;
-            const std::size_t ia = static_cast<std::size_t>(2 * roof);
+            const std::size_t ia = 2 * static_cast<std::size_t>(roof);
             if (roof >= 0 && ia + 1 < nroofs) {
                 if (tint < 0) {
                     tile(fb, clip, (*art_.roofs)[ia], sx, sy, false);

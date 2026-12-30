@@ -13,6 +13,7 @@
 #include "core/rules/custom_rules.h"
 #include "core/combat/bout.h"
 #include "custom_rig.h"
+#include "hire_helper.h"
 #include "core/sim/team_schedule.h"
 #include "core/sim/world.h"
 #include "data/codec/dat_codec.h"
@@ -232,6 +233,35 @@ GOC_TEST(b27_a_purchase_settled_at_the_weeks_end_is_reported) {
         EXPECT_EQ(c->runner_entity == man + 1, !broke);
         EXPECT(std::any_of(log.begin(), log.end(), [&](const auto& r) { return r.kind == OrderKind::BuyPremises; }));
     }
+}
+
+GOC_TEST(parity17_only_explicit_moves_get_week_end_order_pages) {
+    const auto w = scene1();
+    if (!w) { std::printf(kSkip); return; }
+    const auto man = team_man(*w, goc::game::human_gang_idx(*w));
+    EXPECT(man != SIZE_MAX);
+    if (man == SIZE_MAX) return;
+    auto& os = w->orders();
+    const auto pages = [&](std::uint32_t flags, bool held = false) {
+        os.clear(man);
+        os.clear_result_log();
+        Order o;
+        o.kind = OrderKind::GoTo;
+        o.dest_col = o.dest_row = 40;
+        o.serial = 7021;
+        o.flags = flags | goc::core::kOrderReport | goc::core::kOrderAggressive;
+        os.assign(man, o);
+        if (held) os.hold_stop12(man, 1);
+        w->debug_file_week_end_results();
+        return std::count_if(os.result_log().begin(), os.result_log().end(), [](const auto& r) {
+            return r.kind == OrderKind::GoTo && r.serial == 7021;
+        });
+    };
+    EXPECT_EQ(pages(0), 1);
+    EXPECT_EQ(pages(goc::core::kOrderCopy80 | goc::core::kOrderMeetWalk), 0);
+    EXPECT_EQ(pages(goc::core::kOrderMeetStop), 0);
+    EXPECT_EQ(pages(goc::core::kOrderHandedBack | goc::core::kOrderCopy80), 0);
+    EXPECT_EQ(pages(0, true), 0);
 }
 
 // B27: an order the week cuts off has its page, with "We ran out of time." (0x4C7DE0's 2). B141: a Recruit order that
@@ -737,4 +767,124 @@ GOC_TEST(g07_a_man_lost_from_sight_is_looked_for_where_he_was) {
         EXPECT_EQ(h.ph, on_street ? -1 : static_cast<int>(goc::core::kOrderPhaseKillSearch));
         EXPECT_EQ(h.failed, on_street);
     }
+}
+
+GOC_TEST(issue16_6_crew_changes_leave_no_orphan_bookings) {
+    for (int how : {0,1,2,3,4}) {
+        auto w = scene1();
+        if (!w) { goctest::skip(kSkip); return; }
+        w->set_planning_enabled(true);
+        w->enter_planning();
+        const auto g = static_cast<std::size_t>(goc::game::human_gang_idx(*w));
+        const auto hood = team_man(*w, static_cast<int>(g));
+        EXPECT(hood != SIZE_MAX);
+        if (hood == SIZE_MAX) return;
+        const auto lt = w->orders().own_team_link(static_cast<std::uint32_t>(hood + 1));
+        EXPECT(lt > 0 && lt <= w->entities().all().size());
+        if (!lt || lt > w->entities().all().size()) return;
+        Order o;
+        o.kind = OrderKind::Explore;
+        o.serial = 7301;
+        w->plan_append(g, lt - 1, o);
+        o.serial = 7302;
+        w->plan_append(g, hood, o);
+        if (how == 0) w->dismiss(lt - 1);
+        if (how == 1) EXPECT(w->demote_team_member(hood));
+        if (how == 2) w->dismiss(hood);
+        if (how == 3) EXPECT(w->promote_member(hood, 0));
+        if (how == 4) EXPECT(w->card_kill(hood));
+        int count = 0;
+        for (const auto& c : w->week_plan(g).entries) {
+            if (c.order.serial != 7301 && c.order.serial != 7302) continue;
+            EXPECT_EQ(c.unit_index1, lt);
+            ++count;
+        }
+        EXPECT_EQ(count, how == 0 ? 0 : 2);
+    }
+}
+
+GOC_TEST(planning_dismiss_or_replace_lawyer_clears_jobs_and_returns_car_once) {
+    for (bool replace : {false, true}) {
+        auto w = scene1();
+        if (!w) { goctest::skip(kSkip); return; }
+        w->set_planning_enabled(true);
+        w->enter_planning();
+        const auto g = static_cast<std::size_t>(goc::game::human_gang_idx(*w));
+        const auto lawyer = goctest::hire_test_man(*w, 27);
+        EXPECT(lawyer != SIZE_MAX);
+        if (lawyer == SIZE_MAX) return;
+        const auto law1 = static_cast<std::uint32_t>(lawyer + 1);
+        Order job;
+        job.kind = OrderKind::EmployPolice;
+        w->plan_append(g, lawyer, job);
+        const auto before = w->week_plan(g).entries.size();
+        EXPECT(before > 0 && w->week_plan(g).entries.back().unit_index1 == law1);
+        auto& all = w->entities_mutable().all_mutable();
+        std::size_t car = SIZE_MAX;
+        for (std::size_t i = 0; i < all.size(); ++i)
+            if (World::is_gang_vehicle(all[i]) && all[i].gang == static_cast<int>(g) &&
+                all[i].car_holder1 == 0) {
+                car = i;
+                break;
+            }
+        EXPECT(car != SIZE_MAX);
+        if (car == SIZE_MAX) return;
+        const int garage = w->gangs()[g].garage_vehicles;
+        all[car].car_holder1 = law1;
+        all[car].driver_index1 = law1;
+        all[lawyer].vehicle_index1 = static_cast<std::uint32_t>(car + 1);
+        all[lawyer].aboard = true;
+        if (replace) {
+            const auto successor = goctest::hire_test_man(*w, 27);
+            EXPECT(successor != SIZE_MAX);
+            EXPECT_EQ(w->gangs()[g].attorney_index1, successor + 1);
+        } else {
+            w->dismiss(lawyer);
+            EXPECT_EQ(w->gangs()[g].attorney_index1, 0u);
+        }
+        EXPECT_EQ(w->week_plan(g).entries.size() + 1, before);
+        for (const auto& c : w->week_plan(g).entries) EXPECT(c.unit_index1 != law1);
+        EXPECT_EQ(all[car].car_holder1, 0u);
+        EXPECT_EQ(all[car].driver_index1, 0u);
+        EXPECT(!all[lawyer].aboard && !all[lawyer].vehicle_index1);
+        EXPECT_EQ(w->gangs()[g].garage_vehicles, garage + 1);
+    }
+}
+
+GOC_TEST(issue16_9_purchase_from_a_doorless_shop_corner) {
+    auto w = scene1();
+    if (!w || !w->grid()) { goctest::skip(kSkip); return; }
+    const auto man = team_man(*w, goc::game::human_gang_idx(*w));
+    EXPECT(man != SIZE_MAX);
+    if (man == SIZE_MAX) return;
+    const auto& mv = w->movement();
+    const auto& cd = w->civilians();
+    for (const Cell& part : w->grid()->cells()) {
+        if (part.master_col == 0xFFFF || part.master_row == 0xFFFF ||
+            cd.own_door(part.fine_col, part.fine_row, mv)) continue;
+        const Cell* m = w->grid()->at(part.master_col, part.master_row);
+        if (!m || m->type != 3 || !cd.own_door(m->fine_col, m->fine_row, mv) ||
+            (m->order_flags & 0x480u) || m->works_state) continue;
+        std::printf("  shop part %d,%d front %d,%d\n",part.fine_col,part.fine_row,m->fine_col,m->fine_row);
+        for (bool fixes : {false, true}) {
+            w->set_fix_original_bugs(fixes);
+            Order o;
+            o.kind = OrderKind::BuyPremises;
+            o.dest_col = part.fine_col;
+            o.dest_row = part.fine_row;
+            o.money = 555;
+            w->orders().clear(man);
+            w->orders().assign(man, o);
+            const Order* booked = w->orders().queue(man)->current();
+            EXPECT(booked != nullptr);
+            if (!booked) return;
+            EXPECT_EQ(booked->dest_col, fixes ? m->fine_col : part.fine_col);
+            EXPECT_EQ(booked->dest_row, fixes ? m->fine_row : part.fine_row);
+            EXPECT_EQ(booked->money, 555);
+            goc::core::Msvc1998Rng rng(5);
+            EXPECT_EQ(cd.buy_site_gate(booked->dest_col, booked->dest_row, 0, mv, rng), fixes);
+        }
+        return;
+    }
+    EXPECT(false);
 }

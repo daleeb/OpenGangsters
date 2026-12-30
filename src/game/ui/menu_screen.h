@@ -128,9 +128,10 @@ enum : int {
     kIdEditPresetName, kIdPresetSave, kIdPresetDelete, kIdModNew, kIdModFolder,
     kIdOwnLeader, kIdExtra,
     kIdDiscord,
-    kIdSetupTab0, kIdSetupPrev0 = kIdSetupTab0 + 12, kIdSetupNext0 = kIdSetupPrev0 + 13,
+    kIdSetupTab0, kIdSetupPrev0 = kIdSetupTab0 + 13, kIdSetupNext0 = kIdSetupPrev0 + 13,
     kIdSetupSlide0 = kIdSetupNext0 + 13, kIdSetupEnd = kIdSetupSlide0 + 13,
     kIdListBase = 200,     // + row index
+    kIdRivalRow = 1200, kIdRivalField = 1210, kIdRivalReset = kIdRivalField + 20, kIdEliteHoods = 1240,
     kIdEggPage0 = 1000, kIdEggUse = kIdEggPage0 + 5, kIdEggReset, kIdEggTile0,   // + the tile
 };
 static_assert(kIdSetupEnd <= kIdListBase);
@@ -445,6 +446,8 @@ public:
     // The leader portrait (recomposed when the identity changes); nullptr
     // without a heads catalog.
     const assets::Sprite* leader_portrait();
+    // Is "Fix original bugs" on for the game this page starts?
+    bool fixes_on() const;
 
     // The retail page-5 head cycler (0x63C090 widgets +0x1A74 ◄ / +0x1A78
     // ►, dir -1 / +1): male heads walk 0..24 skipping {2,5,8,11,13,14,17,
@@ -619,6 +622,8 @@ private:
     CustomSetup setup_;
     std::optional<CustomSetup> setup_own_;   // the page as it was, while it shows a match's settings
     int setup_tab_ = 0;
+    int rival_slot_ = 1, rival_partner_ = 0;
+    void change_rival(int field, int by);
     int setup_touched_ = 0;                  // the row turned last: the help line's, with no row under the pointer
     float setup_mouse_x_ = -1.0f, setup_mouse_y_ = -1.0f;
     bool preset_naming_ = false;             // Save As was pressed: a name is being typed

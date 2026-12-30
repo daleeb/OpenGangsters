@@ -1641,6 +1641,12 @@ void World::street_look_one(std::size_t i) {
     // and, on a multiple of 16, vt+0x58 (the slot's play, vt+0x5C -> the base 0x5D6B70 for both).
     {
         const int bc = cls_at(all, i, gang_boss_index1_);
+        // 0x75E0E0 checks the old value before returning to 0x5D2740.
+        // This post-order pass runs once per person update, even on a skipped search.
+        if (bc == 27) {
+            ++e.look_tick;
+            return;
+        }
         if (bc == 30 || (bc == 29 && gang_code(e) == 15)) {
             if (((look_t(e) + 1) & 0xF) == 0) person_mail_drain(i);
             ++e.look_tick;

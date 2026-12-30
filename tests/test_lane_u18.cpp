@@ -23,7 +23,9 @@
 #include "game/ui/book/setup_picker.h"
 #include "game/ui/city_plan_window.h"
 #include "game/ui/rooftop_window.h"
+#include "game/ui/street_screen.h"
 #include "game/ui/watch_windows.h"
+#include "game/ui/window_stack.h"
 #include "game/world_queries.h"
 #include "platform/sdl/sdl_platform.h"
 #include "present/camera/camera.h"
@@ -351,6 +353,50 @@ GOC_TEST(u18_watch_right_press_raises_the_window) {
     // the z order; the raise (0x62E830) is the window's newest z stamp.
     EXPECT_EQ(t.ww->wins.front().ent_index1, back);
     EXPECT(t.ww->wins[0].z > t.ww->wins[1].z);
+}
+
+GOC_TEST(watch_pointer_only_reaches_the_front_instance) {
+    using namespace goc::game::ui;
+    U18Win t;
+    if (!t.ok) { goctest::skip("no install"); return; }
+    const auto men = t.people(1);
+    EXPECT(!men.empty());
+    if (men.empty()) return;
+    auto& ww = *t.ww;
+    EXPECT(ww.open(static_cast<std::uint32_t>(men[0]) + 1, 1024, 768, 1));
+    if (ww.wins.empty()) return;
+    auto& camera = ww.wins.front();
+    camera.skills = true;
+    EXPECT(ww.open_tag_list(1));
+    auto& list = ww.tags;
+    list.x = camera.x;
+    list.y = camera.y;
+    list.rows.resize(120, "A gangster");
+    list.row_ent.resize(120, 0);
+    list.ch = 200;
+    WindowStack stack;
+    stack.bind(WindowId::Watch, ww);
+    stack.layout(t.fc);
+    goc::platform::InputFrame in;
+    in.mouse_x = camera.x + 30.0f;
+    in.mouse_y = camera.y + 75.0f;
+    in.zoom_mul = 0.8f;
+    in.right_clicked = in.rmb_down = true;
+    ww.route_pointer(t.fc, in, stack);
+    float zoom = 1.0f;
+    StreetScreen::camera_input(t.fc, in, zoom, false);
+    EXPECT(camera.skills);
+    EXPECT(list.first == 3);
+    EXPECT(zoom == 1.0f);
+
+    // With the camera on top, its client owns the right press and
+    // the wheel cannot scroll the covered list.
+    stack.raise(WindowId::Watch, camera.key);
+    in.zoom_mul = 0.8f;
+    in.right_clicked = in.rmb_down = true;
+    ww.route_pointer(t.fc, in, stack);
+    EXPECT(!camera.skills && !in.right_clicked);
+    EXPECT(list.first == 3);
 }
 
 // The frame's right button (new API route_right): a press on a window is taken

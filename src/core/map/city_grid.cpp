@@ -8,8 +8,8 @@ namespace {
 
 // Bounds-checked stream cursor over the section-2 payload.
 struct Reader {
-    const std::uint8_t* p;
-    std::size_t n;
+    const std::uint8_t* p = nullptr;
+    std::size_t n = 0;
     std::size_t c = 0;
     bool ok = true;
 

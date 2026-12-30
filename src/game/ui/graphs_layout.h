@@ -36,7 +36,7 @@ inline constexpr int graph_icon_x(int t) {
     return t < 7 ? 129 + 35 * t : 378 + 35 * (t - 7);
 }
 inline constexpr std::size_t graph_icon_fr(int t) {
-    return static_cast<std::size_t>(3 * t);   // +1 lit, +2 cover
+    return 3 * static_cast<std::size_t>(t);   // +1 lit, +2 cover
 }
 
 // The parchment plot canvas, measured from the decoded plate

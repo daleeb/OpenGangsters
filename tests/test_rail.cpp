@@ -776,13 +776,13 @@ GOC_TEST(rail_soak_position_deltas_over_weeks) {
     {
         std::size_t len = 0;
         if (getenv_s(&len, nullptr, 0, "GOC_SOAK") != 0 || len == 0) {
-            std::printf("  [skip] GOC_SOAK not set\n");
+            goctest::skip("  [skip] GOC_SOAK not set");
             return;
         }
     }
 #else
     if (std::getenv("GOC_SOAK") == nullptr) {
-        std::printf("  [skip] GOC_SOAK not set\n");
+        goctest::skip("  [skip] GOC_SOAK not set");
         return;
     }
 #endif

@@ -67,7 +67,7 @@ public:
         if (interface ? interface_ambient : game_ambient) {
             // Alternate the ambient tracks: 6,7,6,7... (entry from any
             // non-ambient track lands on 6).
-            if (cur_ < 6 || ++cur_ >= 8) cur_ = 6;
+            cur_ = cur_ == 6 ? 7 : 6;
             return cur_;
         }
         if (!random) {

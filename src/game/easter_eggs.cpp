@@ -184,8 +184,11 @@ bool goals_count(const core::World& w, bool match) {
     if (match || w.tutorial() || w.cheated()) return false;
     const core::CustomGame* c = w.custom_game();
     if (!c) return true;
+    if (c->rules.elite_hoods || c->rules.rival_changes()) return false;
     if (!c->files.empty() || !c->rules.amounts().empty() || c->crew != decltype(c->crew){}) return false;
     return std::ranges::all_of(core::rule_defs(), [&](const core::RuleDef& r) {
+        // Older saves use Classic to reproduce the original placement of headquarters.
+        if (r.id == core::Rule::HqSpacing && c->rules.get(r.id) == 0) return true;
         return c->rules.is_stock(r.id) || r.page == core::RulePage::Eggs || r.id == core::Rule::FixOriginalBugs;
     });
 }

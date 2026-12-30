@@ -107,6 +107,48 @@ GOC_TEST(b116_every_place_we_run_has_its_buttons) {
     EXPECT_EQ(ga.repair, 2);
 }
 
+GOC_TEST(rc18_church_window_uses_the_priest_and_ignores_shop_vacancy) {
+    BookRig r("rc18_church");
+    if (!r.load() || !r.assets.econ) { std::printf(kSkip); return; }
+    const std::vector<std::size_t> roster;
+    auto pop = window(r, roster);
+    int checked = 0, priests = 0;
+    for (auto& c : cells(r)) {
+        if (c.type != 7 || r.world.grid()->charity_subkind(c.fine_col, c.fine_row) != 1) continue;
+        const auto info = goc::game::make_cell_info(*r.world.grid(), *r.assets.econ, c.fine_col, c.fine_row);
+        EXPECT(info && info->kind_name == "Church");
+        if (!info || info->kind_name != "Church") continue;
+        goc::game::Selection sel;
+        sel.active = true;
+        sel.info = *info;
+        sel.fc = c.fine_col;
+        sel.fr = c.fine_row;
+        const auto* master = r.wq->biz_cell(sel.fc, sel.fr);
+        EXPECT(master != nullptr);
+        if (!master) continue;
+        const auto occ = pop.occupier_of(sel, master);
+        if (occ.keeper && occ.keeper->raw_tag == 24) ++priests;
+        int ink = 0;
+        EXPECT(!pop.header_text(sel, ink).empty() && ink == 21);
+        auto check = [&] {
+            const auto rows = r.wq->biz_body_lines(*info, master, nullptr, 216);
+            EXPECT(rows.size() == 1 && rows[0].text == "It's just a church boss.");
+        };
+        check();
+        ++checked;
+        auto& m = *const_cast<Cell*>(master);
+        const Cell original = m;
+        m.vacant = true;
+        m.known_mask = 0;
+        check();
+        m.known_mask = static_cast<std::uint8_t>(1u << r.human());
+        check();
+        m = original;
+    }
+    std::printf("  %d church cells, %d with priests\n", checked, priests);
+    EXPECT(checked >= 4 && checked == priests);
+}
+
 GOC_TEST(b120_each_kind_of_place_has_the_originals_text) {
     BookRig r("b120");
     if (!r.load() || !r.assets.econ) { std::printf(kSkip); return; }

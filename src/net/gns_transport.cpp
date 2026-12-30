@@ -60,7 +60,7 @@ public:
         if (listen_ != k_HSteamListenSocket_Invalid) { error = "This game is already hosting."; return false; }
         if (port == 0) { error = "Choose a port from 1 to 65535."; return false; }
         if (!open(error)) return false;
-        SteamNetworkingIPAddr addr;
+        SteamNetworkingIPAddr addr{};
         addr.Clear();
         if (this_pc_only) addr.SetIPv4(0x7F000001u, port);
         else addr.m_port = port;             // every address of this PC
@@ -76,7 +76,7 @@ public:
 
     PeerId connect(const std::string& address, std::string& error) override {
         if (!address.empty() && address[0] == kThroughLobby) return connect_through(error);
-        SteamNetworkingIPAddr addr;
+        SteamNetworkingIPAddr addr{};
         if (!addr.ParseString(address.c_str()) || addr.m_port == 0) {
             error = "Enter an address like 192.168.1.20:" + std::to_string(kDefaultPort) + ".";
             return 0;
@@ -200,7 +200,7 @@ private:
         if (open_transports().empty()) {
             SteamDatagramErrMsg msg = {};
             // A name of its own for each run: calls through the go-between must be told apart.
-            SteamNetworkingIdentity me;
+            SteamNetworkingIdentity me{};
             Key16 name{};
             if (!random_bytes(name) || !me.SetGenericBytes(name.data(), name.size())) {
                 error = "Networking could not start.";
@@ -223,7 +223,7 @@ private:
         v[1].SetInt32(k_ESteamNetworkingConfig_TimeoutInitial, timeouts_.connect_ms);
         if (through) {
             v[1].SetInt32(k_ESteamNetworkingConfig_TimeoutInitial, timeouts_.through_ms);
-            SteamNetworkingConfigValue_t o;
+            SteamNetworkingConfigValue_t o{};
             o.SetInt32(k_ESteamNetworkingConfig_P2P_Transport_ICE_Enable,
                        k_nSteamNetworkingConfig_P2P_Transport_ICE_Enable_All);
             v.push_back(o);

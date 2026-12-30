@@ -8,8 +8,7 @@
 //      police / +151 FBI for the raid pair; mute = NOTHING built), the
 //      same-week insert dedup (0x481E20 class);
 //   3. the order-report family lifecycle through the real OrderSystem
-//      watch (waiting on queue-behind, starting on exec begin, completed
-//      on exec end; auto-issued hosts silent);
+//      watch (Priority bookings only, real holds keep their own Waiting notice);
 //   4. the seen-rival producer (0x5A3C90 event-9 model: cell entry onto a
 //      human-run site, stealth-gated by a pure hash — no RNG draw).
 #include <cstdio>
@@ -378,6 +377,37 @@ GOC_TEST(telegram_insert_dedup_types_0_2_7_spatial_flow7) {
     }
 }
 
+GOC_TEST(parity17_priority_completion_matches_the_order_phase_table) {
+    // First qualifying phase of each untargeted order, by the 44 entries
+    // at 0x5685B4. 32 is unreachable in the five-bit phase field.
+    constexpr int at[] = {
+        2, 2, 2, 32, 32, 32, 4, 4, 3, 2, 32, 32, 4, 32, 32, 5,
+        32, 4, 4, 3, 32, 4, 32, 32, 32, 3, 32, 3, 3, 32, 32, 3,
+        32, 32, 32, 32, 3, 32, 32, 32, 32, 2, 32, 32
+    };
+    Order o;
+    o.flags = goc::core::kOrderReport | goc::core::kOrderAggressive;
+    for (int i = 0; i < 44; ++i) {
+        o.kind = static_cast<OrderKind>(i);
+        for (int p = 0; p < 32; ++p) {
+            o.set_phase(static_cast<std::uint8_t>(p));
+            EXPECT_EQ(o.priority_complete(), p >= at[i]);
+        }
+    }
+    o.kind = OrderKind::Kidnap;
+    o.target_index1 = 1;
+    o.set_phase(6);
+    EXPECT(!o.priority_complete());
+    o.set_phase(7);
+    EXPECT(o.priority_complete());
+    o.kind = OrderKind::BombBusiness;
+    o.flags |= goc::core::kOrderAreaSmall;
+    o.set_phase(3);
+    EXPECT(!o.priority_complete());
+    o.set_phase(4);
+    EXPECT(o.priority_complete());
+}
+
 // --- 3: the order-report lifecycle through the real OrderSystem watch. ---
 GOC_TEST(telegram_order_reports_lifecycle) {
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
@@ -404,31 +434,30 @@ GOC_TEST(telegram_order_reports_lifecycle) {
     o1.dest_row = 0xFFFF;
     Order o2;
     o2.kind = OrderKind::AdjustProtection;
-    w->orders().assign(m, o1);   // idle -> current (Starting via the watch)
-    w->orders().assign(m, o2);   // queued behind -> Waiting
-    // S32: 4 ticks, 2 person updates (Person_Tick 0x4C3DD0 runs on the heavy tick only).
-    w->debug_run_ticks(4);
-    {
+    const auto chain = [&](std::uint32_t flags, int starts, int ends) {
+        o1.flags = o2.flags = flags;
+        o1.set_phase(2);
+        w->orders().assign(m, o1);
+        w->orders().assign(m, o2);
+        w->debug_run_ticks(4);
         const auto got = drain(*w);
-        const std::string goto_v = goc::core::order_name(OrderKind::GoTo);
-        const std::string adj_v =
-            goc::core::order_name(OrderKind::AdjustProtection);
-        EXPECT_EQ(count_msg(got,
-                            "I'm waiting to do the " + adj_v + " order."),
-                  1);
-        EXPECT_EQ(count_msg(got,
-                            "I'm about to start the " + goto_v + " order."),
-                  1);
-        EXPECT_EQ(count_msg(got, "I've completed the " + goto_v + " order."),
-                  1);
-        EXPECT_EQ(count_msg(got,
-                            "I'm about to start the " + adj_v + " order."),
-                  1);
-        EXPECT_EQ(count_msg(got, "I've completed the " + adj_v + " order."),
-                  1);
-        // Nothing reported a failure on this chain.
-        EXPECT_EQ(count_msg(got, goto_v + " order failed."), 0);
-    }
+        const std::string go = goc::core::order_name(o1.kind);
+        const std::string adj = goc::core::order_name(o2.kind);
+        EXPECT_EQ(count_msg(got, "I'm waiting to do the " + adj + " order."), 0);
+        EXPECT_EQ(count_msg(got, "I'm about to start the " + go + " order."), starts);
+        EXPECT_EQ(count_msg(got, "I've completed the " + go + " order."), ends);
+        EXPECT_EQ(count_msg(got, "I'm about to start the " + adj + " order."), starts);
+        // 0x5683C7: Adjust Protection never qualifies for a completion message.
+        EXPECT_EQ(count_msg(got, "I've completed the " + adj + " order."), 0);
+        EXPECT_EQ(count_msg(got, go + " order failed."), 0);
+    };
+    constexpr auto priority = goc::core::kOrderReport | goc::core::kOrderAggressive;
+    chain(0, 0, 0);
+    chain(goc::core::kOrderReport, 0, 0);
+    chain(goc::core::kOrderAggressive, 0, 0);
+    chain(priority, 1, 1);
+    chain(priority | goc::core::kOrderCopy80, 0, 0);
+    chain(priority | goc::core::kOrderAutoIssued, 0, 0);
 
     // Auto-issued hosts stay silent (retail reactions ride the goal
     // stack — no new order, no report).

@@ -745,7 +745,8 @@ void LawyerPage::draw(const BookPaint& p) const {
             p.put_hotB(a8.mg_ll1, 1, ui::kBCardSlip);
         else
             p.putB(a8.mg_ll, jailed ? 28 : 29, ui::kBCardPort);
-        p.put_hotB(a8.mg_ll1, 30, ui::kBCardDial);
+        const int state = ui::card_dial_state(world.lawyer_time_used(human), world.week_time() * 60);
+        p.put_hotB(a8.mg_ll1, 30u + static_cast<std::size_t>(state), ui::kBCardDial);
         // (lane PAY1): 0x600940 fills the card from the lawyer's own
         // pair: "$%i" of the wage +0x7E into rec +178 (0x7A82AA, y 146) and of the
         // demand +0x9A into rec +158 (0x7A8296, y 132, the upper row); the flag +28 =

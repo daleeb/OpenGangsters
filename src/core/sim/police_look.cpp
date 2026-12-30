@@ -824,6 +824,13 @@ bool World::police_squad_pursuit(std::size_t head) {
                 t->head_index1 <= all.size())
                 pi = t->head_index1 - 1;
             if (police_squad_c4(head, pi) || (same && bld)) return pop();
+            // The sight vote may fail even on the target's street cell. End only
+            // a completed leg to that cell, leaving a cancelled or active run alone.
+            if (same && !walking && movement_.goto_done(head)) {
+                const auto leg = movement_.walk_probe(head);
+                if (leg.has_agent && leg.dest_col == t->fine_col && leg.dest_row == t->fine_row)
+                    return pop();
+            }
             // no walk -> LABEL_158, the run to the dest; a walk heading the wrong way
             // on an axis (its sign byte against the dest's) -> LABEL_81, the run again.
             if (!walking)
@@ -947,6 +954,8 @@ bool World::police_escort_car_send(std::size_t head, int col, int row) {
     const std::size_t car = sq->car_index1 - 1;
     if (!all[car].alive) return false;
     MoverPos6 dest{static_cast<std::uint16_t>(col), static_cast<std::uint16_t>(row), 48, 48};
+    // An interrupted boarding goal can leave the car blocked by its own door.
+    aux_close_all(all[car]);
     return traffic_.journey_617010(entities_, car, dest, *rng_);
 }
 
@@ -995,6 +1004,8 @@ bool World::fbi_escort_car_send(std::size_t head, int col, int row) {
     const std::size_t car = it->second - 1;
     if (!all[car].alive) return false;
     MoverPos6 dest{static_cast<std::uint16_t>(col), static_cast<std::uint16_t>(row), 48, 48};
+    // An interrupted boarding goal can leave the car blocked by its own door.
+    aux_close_all(all[car]);
     return traffic_.journey_617010(entities_, car, dest, *rng_);
 }
 
@@ -1115,6 +1126,9 @@ bool World::police_squad_men_idle(std::size_t head) const {
         if (m1 == 0 || m1 > entities_.all().size()) continue;
         const OrderQueue* mq = orders_.queue(m1 - 1);
         const Order* mo = mq ? mq->current() : nullptr;
+        if (mo && mo->kind == OrderKind::Patrol && mo->target_index1 == q->head_index1 &&
+            !movement_.goto_active(m1 - 1) && !driving_.riding(m1 - 1))
+            continue;
         if (!mo || (mo->kind == OrderKind::Stand && mo->money <= 0)) continue;
         if (mo->kind == OrderKind::KillPerson &&
             (mo->flags & (kOrderSquadCopy | kOrderSquadPursuit)) ==
@@ -1134,6 +1148,9 @@ bool World::police_squad_men_free(std::size_t head) const {
         if (m1 == 0 || m1 > entities_.all().size()) continue;
         const OrderQueue* mq = orders_.queue(m1 - 1);
         const Order* mo = mq ? mq->current() : nullptr;
+        if (mo && mo->kind == OrderKind::Patrol && mo->target_index1 == q->head_index1 &&
+            !movement_.goto_active(m1 - 1) && !driving_.riding(m1 - 1))
+            continue;
         if (mo && mo->kind != OrderKind::Stand) return false;
     }
     return true;

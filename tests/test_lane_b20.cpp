@@ -706,7 +706,7 @@ int deep49_env_int(const char* name, int fallback) {
 // GOC_SOAK class.
 GOC_TEST(deep49_scene1_active_player_stays_solvent) {
     if (!install_present() || !soak_enabled()) {
-        std::printf("  (skipped: GOC_SOAK=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 runs this)");
         return;
     }
     const Deep49Play r = deep49_active_play(0);
@@ -724,7 +724,7 @@ GOC_TEST(deep49_scene1_active_player_stays_solvent) {
 // GOC_Q1_STREAMS / GOC_Q1_FIRST pick the streams as in test_lane_q1.cpp.
 GOC_TEST(deep49_scene1_active_player_streams_read) {
     if (!install_present() || !soak_enabled() || deep49_env_int("GOC_Q1_READS", 0) == 0) {
-        std::printf("  (skipped: GOC_SOAK=1 GOC_Q1_READS=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 GOC_Q1_READS=1 runs this)");
         return;
     }
     const int n = std::max(1, deep49_env_int("GOC_Q1_STREAMS", 9));
@@ -743,7 +743,7 @@ GOC_TEST(deep49_scene1_active_player_streams_read) {
 // is bankrupt at the end of week 18 / 17 / 14, the recode at 19, 1 week late. GOC_SOAK class.
 GOC_TEST(sweep14_idle_scene1_soak_lasts_like_retail) {
     if (!install_present() || !soak_enabled()) {
-        std::printf("  (skipped: GOC_SOAK=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 runs this)");
         return;
     }
     auto w = world_of("Scene1");
@@ -776,6 +776,8 @@ GOC_TEST(sweep14_idle_scene1_soak_lasts_like_retail) {
                         w->gangs()[3].stance[0]);
         }
     }
+    EXPECT(guard < 800000);
+    EXPECT(w->outcome() == goc::core::Outcome::LoseBankrupt);
     std::printf("  ended wk %u outcome %d\n", w->week(), static_cast<int>(w->outcome()));
     // Q1 (on main's ruling): bankrupt (outcome 9) in weeks 13..19, retail's 14..18
     // +/-1, is held on the median of 9 streams by q1_idle_scene1_pacing_median_of_streams
@@ -788,7 +790,7 @@ GOC_TEST(sweep14_idle_scene1_soak_lasts_like_retail) {
 // GOC_SOAK class.
 GOC_TEST(idle_scene1_weekly_ledger_read) {
     if (!install_present() || !soak_enabled()) {
-        std::printf("  (skipped: GOC_SOAK=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 runs this)");
         return;
     }
     // GOC_LEDGER_STREAM=<n> reads that one stream alone. GOC_LEDGER_APP=1 wires

@@ -1,6 +1,6 @@
 # What "Fix original bugs" changes
 
-The original game has bugs that OpenGangsters copies faithfully. The **Fix original bugs** switch corrects 57 of them. It is off by default.
+The original game has bugs that OpenGangsters copies faithfully. The **Fix original bugs** switch corrects 59 of them. It is off by default.
 
 - Turn it on before you start a game: **New Game**, **Game Options**, **Advanced Options**, or on the **New Custom Game** screen.
 - It counts for new games. A saved game keeps the setting it was started with.
@@ -102,6 +102,8 @@ The original game has bugs that OpenGangsters copies faithfully. The **Fix origi
 | A man can hold 200 of each weapon or vehicle, but the shop's Accept button goes on selling to him. | It stops at 200. |
 | A manager's new pay is forgotten if you press the trading or repair button right after setting it. | It is kept. |
 | The search box of the map's business lists misses some names, and everything typed in small letters. | It finds them. |
+| In the game your boss wears other clothes than on the menu page where you choose the face, often with a hat on top. | The boss keeps the clothes from the menu, also in the newspaper and the Hall of Fame. |
+| Four of the faces you can choose have another hair colour in the menu than in the game. | The menu shows the hair colour of the game. |
 
 ## Small Things You Will Hardly Notice
 

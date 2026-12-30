@@ -1,3 +1,5 @@
+#include <charconv>
+#include <string_view>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,20 +28,35 @@ int main(int argc, char** argv) {
     if (vehicle_scripts) goc::core::TrafficSystem::default_vehicle_scripts() = &*vehicle_scripts;
     std::string filter;
     long shard_k = 0, shard_n = 1;
-    for (int i = 1; i + 1 < argc + 1; ++i) {
-        if (i + 1 < argc && std::strcmp(argv[i], "--filter") == 0) filter = argv[i + 1];
-        if (i + 1 < argc && std::strcmp(argv[i], "--shard") == 0) {
-            char* end = nullptr;
-            const long k = std::strtol(argv[i + 1], &end, 10);
-            const long n = (end && *end == '/') ? std::strtol(end + 1, nullptr, 10) : 0;
-            if (n < 1 || k < 0 || k >= n) {
-                std::printf("bad --shard %s (want K/N, 0 <= K < N)\n", argv[i + 1]);
+    bool sharded = false;
+    const auto number = [](std::string_view s, long& v) {
+        const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+        return ec == std::errc{} && end == s.data() + s.size();
+    };
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (i + 1 >= argc) {
+            std::fprintf(stderr, "missing argument for %s\n", argv[i]);
+            return 2;
+        }
+        const std::string_view value = argv[++i];
+        if (arg == "--filter" && filter.empty() && !value.empty() && !value.starts_with("--")) {
+            filter = value;
+        } else if (arg == "--shard" && !sharded) {
+            const auto slash = value.find('/');
+            if (slash == value.npos || !number(value.substr(0, slash), shard_k) ||
+                !number(value.substr(slash + 1), shard_n) || shard_n < 1 ||
+                shard_k < 0 || shard_k >= shard_n) {
+                std::fprintf(stderr, "bad --shard %s (want K/N, 0 <= K < N)\n", argv[i]);
                 return 2;
             }
-            shard_k = k;
-            shard_n = n;
+            sharded = true;
+        } else {
+            std::fprintf(stderr, "usage: goc_tests [--filter substring] [--shard K/N]\n");
+            return 2;
         }
     }
+    int skipped = 0, diagnostic = 0;
     int run = 0;
     long matched = 0;
     for (auto& c : goctest::registry()) {
@@ -48,11 +65,21 @@ int main(int argc, char** argv) {
         std::printf("[ RUN  ] %s\n", c.name.c_str());
         goc::data::reset_retail_names();   // Retail's literals persist; each test starts clean
         const int before = goctest::failures();
+        const int count = goctest::checks();
+        goctest::skipped() = false;
         c.fn();
         ++run;
-        std::printf("[ %s ] %s\n",
-                    goctest::failures() == before ? " OK " : "FAIL", c.name.c_str());
+        const char* result = " OK ";
+        if (goctest::failures() != before) result = "FAIL";
+        else if (goctest::skipped()) { result = "SKIP"; ++skipped; }
+        else if (goctest::checks() == count) { result = "READ"; ++diagnostic; }
+        std::printf("[ %s ] %s\n", result, c.name.c_str());
     }
+    if (!matched) {
+        std::fprintf(stderr, "No tests matched '%s'\n", filter.c_str());
+        return 2;
+    }
+    std::printf("%d skipped, %d without assertions\n", skipped, diagnostic);
     std::printf("\n%d test(s), %d check(s), %d failure(s)\n",
                 run, goctest::checks(), goctest::failures());
     return goctest::failures() == 0 ? 0 : 1;

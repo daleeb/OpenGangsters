@@ -43,7 +43,9 @@ public:
     static constexpr int kShops = static_cast<int>(core::RulePage::Eggs);     // the tab after the other rules'
     static constexpr int kMods = kShops + 1;
     static constexpr int kEggs = kMods + 1;                                   // Not in a match
-    static constexpr int kTabs = kEggs + 1;
+    static constexpr int kOpponents = kEggs + 1;
+    static constexpr int kTabs = kOpponents + 1;
+    int rival_count() const { return (new_city() ? rules.get(core::Rule::Gangs) : kGangs) - 1; }
 
     core::CustomRules rules;
     std::string city;                                          // "" = a new one, else a map's stem
@@ -55,6 +57,7 @@ public:
     std::string mod;                                           // the one this game uses; "" = none
     core::CharacterId leader = 0;                              // He leads in the player's place
     std::array<core::CharacterId, core::kCrewMax> crew{};      // and these start in the gang, the first ones first
+    int elite_limit = 0;   // highest unlocked recruit bonus, set from local discoveries
     bool history_found = false;                                // the men of the Hall of Fame can be used
     bool names_file = true, excuses_file = true;               // the original's files are there
     bool match = false;                                        // a match's settings: the lobby picks the city

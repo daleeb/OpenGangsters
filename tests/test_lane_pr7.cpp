@@ -84,7 +84,7 @@ int pr7_plan(goc::core::World& w, int g, int& refused, int& first_rc) {
 // active human gang; one line per planning screen.
 GOC_TEST(pr7_probe_planning_book_weeks_3_to_6) {
     if (!pr7_env("GOC_PR7_PROBE")) {
-        std::puts("  (skipped: set GOC_PR7_PROBE=1)");
+        goctest::skip("  (skipped: set GOC_PR7_PROBE=1)");
         return;
     }
     std::vector<std::string> picks;
@@ -420,7 +420,7 @@ GOC_TEST(pr7_lone_lieutenant_convicted_leaves_his_men_to_the_hoods_pool) {
 // Diagnostic (GOC_PR7_PROBE=1): why a stock scenario's human shows no tab at week 0.
 GOC_TEST(pr7_probe_week0_tabs_by_scenario) {
     if (!pr7_env("GOC_PR7_PROBE")) {
-        std::puts("  (skipped: set GOC_PR7_PROBE=1)");
+        goctest::skip("  (skipped: set GOC_PR7_PROBE=1)");
         return;
     }
     for (int s = 1; s <= 10; ++s) {

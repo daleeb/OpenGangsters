@@ -495,16 +495,45 @@ GOC_TEST(cg16_news_photo_lies_on_top_of_the_story_marks) {
             const goc::assets::Sprite* want = p.lead_photo(lead, hi);
             EXPECT(want != nullptr);
             if (!want) return;
+            const auto printed = Newspaper::print_photo(*want);
+            EXPECT_EQ(printed.pixels.size(), want->pixels.size());
             const int x0 = hi ? 49 : 41, y0 = hi ? 202 : 158;
             int other = 0;
             for (int y = 0; y < want->h; ++y)
                 for (int x = 0; x < want->w; ++x) {
                     const auto a = fb.px[static_cast<std::size_t>(y0 + y) * fb.w + x0 + x];
-                    const auto b = want->pixels[static_cast<std::size_t>(y) * want->w + x];
+                    const auto b = printed.pixels[static_cast<std::size_t>(y) * want->w + x];
                     other += a.r != b.r || a.g != b.g || a.b != b.b;
                 }
             EXPECT_EQ(other, 0);
         }
         lead.body += " AND THEN AN ORDINARY STORY GOES ON AND ON FOR AS LONG AS THE PAPER HAS ROOM FOR IT";
     }
+}
+
+GOC_TEST(parity17_newspaper_print_has_stationary_dots_and_keeps_the_source) {
+    goc::assets::Sprite sample;
+    sample.w = sample.h = 4;
+    sample.pixels.assign(16, {43, 43, 35, 255});
+    const auto print = Newspaper::print_photo(sample);
+    int darkest = 255, lightest = 0;
+    for (std::size_t i = 0; i < 16; ++i) {
+        const auto& p = print.pixels[i];
+        EXPECT(p.r > p.g && p.g > p.b && p.a == 255);
+        EXPECT_EQ(sample.pixels[i].r, 43);
+        darkest = std::min(darkest, static_cast<int>(p.g));
+        lightest = std::max(lightest, static_cast<int>(p.g));
+    }
+    EXPECT(lightest > darkest && lightest - darkest <= 15);
+    // At equal screen positions, nearby skin tones must remain distinct.
+    auto skin = sample;
+    skin.pixels.assign(16, {169, 165, 157, 255});
+    const auto light = Newspaper::print_photo(skin);
+    skin.pixels.assign(16, {157, 153, 145, 255});
+    const auto shade = Newspaper::print_photo(skin);
+    for (std::size_t i = 0; i < 16; ++i) EXPECT(light.pixels[i].g > shade.pixels[i].g);
+    sample.pixels.front() = {0, 0, 0, 255};
+    sample.pixels.back() = {255, 255, 255, 255};
+    const auto range = Newspaper::print_photo(sample);
+    EXPECT(range.pixels.front().g + 150 < range.pixels.back().g);
 }

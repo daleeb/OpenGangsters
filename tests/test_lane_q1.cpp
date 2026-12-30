@@ -345,7 +345,7 @@ WarRead q1_war(int burn) {
 // 172 / 197 / 227 (mean 190) and week 14 157 / 195 (s5).
 GOC_TEST(q1_idle_scene1_pacing_median_of_streams) {
     if (!q1_install_present() || !q1_soak()) {
-        std::printf("  (skipped: GOC_SOAK=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 runs this)");
         return;
     }
     std::vector<long long> crossed, w5, w10, w14, w20, c5, c10, end, bankrupt_end;
@@ -394,7 +394,7 @@ GOC_TEST(q1_idle_scene1_pacing_median_of_streams) {
 // and the three gangs' median income its 40,000 (:181). GOC_SOAK class.
 GOC_TEST(q1_s2_paid_share_median_of_streams) {
     if (!q1_install_present() || !q1_soak()) {
-        std::printf("  (skipped: GOC_SOAK=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 runs this)");
         return;
     }
     std::array<std::vector<long long>, 4> share;
@@ -421,7 +421,7 @@ GOC_TEST(q1_s2_paid_share_median_of_streams) {
 // regression guard, no retail capture). A read: GOC_SOAK=1 GOC_Q1_READS=1 runs it.
 GOC_TEST(q1_active_player_median_of_streams) {
     if (!q1_install_present() || !q1_soak() || !q1_reads()) {
-        std::printf("  (skipped: GOC_SOAK=1 GOC_Q1_READS=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 GOC_Q1_READS=1 runs this)");
         return;
     }
     std::vector<long long> cash, blocks, end;
@@ -452,7 +452,7 @@ GOC_TEST(q1_active_player_median_of_streams) {
 // Aggression / War after week 15. A read: GOC_SOAK=1 GOC_Q1_READS=1 runs it.
 GOC_TEST(q1_war_soak_median_of_streams) {
     if (!q1_install_present() || !q1_soak() || !q1_reads()) {
-        std::printf("  (skipped: GOC_SOAK=1 GOC_Q1_READS=1 runs this)\n");
+        goctest::skip("  (skipped: GOC_SOAK=1 GOC_Q1_READS=1 runs this)");
         return;
     }
     std::vector<long long> late, kills, end;

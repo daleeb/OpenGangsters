@@ -68,6 +68,8 @@ struct BookMapProj {
     int cell_x(float px) const {
         return static_cast<int>(std::floor(world_x(px) / 96.0f));
     }
+    // 0x4ED35B / 0x755DF7: area bands add three design pixels at both ends.
+    int band_y(float py) const { return cell_y(py + 3.0f * s); }
     int cell_y(float py) const {
         return static_cast<int>(std::floor(world_y(py) / 96.0f));
     }

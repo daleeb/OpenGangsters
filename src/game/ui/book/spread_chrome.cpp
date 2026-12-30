@@ -724,44 +724,70 @@ void SpreadChrome::draw_confirm(const BookPaint& p) const {
     const BookConfirm& book_confirm = bx_.confirm;
     const auto& ui_font = a.ui_font;
     if (!book_confirm.active) return;
-    fill_rect_alpha(out, ps.X(kCfPlX), ps.Y(kCfPlY), ps.W(kCfPlW),
-                    ps.W(kCfPlH), Rgba{212, 196, 160, 255}, 245);
-    outline_rect(out, ps.X(kCfPlX), ps.Y(kCfPlY), ps.W(kCfPlW),
-                 ps.W(kCfPlH), std::max(1, ps.W(2)),
-                 Rgba{74, 58, 30, 255});
-    if (ui_font) {
-        // Greedy word wrap into the plaque width; each line drawn
-        // CENTRED in the plaque. Corpus note: the
-        // retail type-14 dialog left-anchors its wrapped text
-        // (0x6A3380 draws at cursor+margin, space-justify only
-        // when a line nearly fills), but its window HUGS the
-        // prompt (0x5EE370 spawns 200x100 for this text) so the
-        // block reads balanced; the recode's fixed 300-wide
-        // plaque centres the line block to reproduce that look.
-        int ty = ps.Y(kCfPlY + 8);
-        std::istringstream ws(book_confirm.text);
-        std::string word, line;
-        const int avail = ps.W(kCfPlW - 20);
-        const auto flush = [&]() {
-            if (line.empty()) return;
-            ui_font->draw_centred(out, ps.X(kCfPlX + kCfPlW / 2),
-                                  ty, line, Rgba{40, 28, 12, 255},
-                                  ps.ts);
-            ty += ui_font->line_height(ps.ts) + 2;
-            line.clear();
-        };
-        while (ws >> word) {
-            const std::string cand =
-                line.empty() ? word : line + " " + word;
-            if (!line.empty() &&
-                ui_font->text_width(cand, ps.ts) > avail) {
-                flush();
-                line = word;
-            } else {
-                line = cand;
-            }
+    // Up to seven rivals can change stance together. Grow upward from
+    // the normal OK button so its mouse and keyboard handling stays intact.
+    if (ui_font && !book_confirm.diplomacy_lines.empty()) {
+        float ts = ps.ts;
+        int width = ps.W(kCfPlW);
+        for (const auto& line : book_confirm.diplomacy_lines) {
+            const int pixels = ui_font->text_width(line, ts);
+            if (pixels > ps.W(560))
+                ts *= static_cast<float>(ps.W(560)) / static_cast<float>(pixels);
+            width = std::max(width, ui_font->text_width(line, ts) + ps.W(24));
         }
-        flush();
+        width = std::min(width, ps.W(600));
+        const int step = ui_font->line_height(ts) + ps.W(3);
+        const int centre = ps.X(kCfPlX + kCfPlW / 2);
+        const int top = ps.Y(kCfYesY - 12) - step * (1 + static_cast<int>(book_confirm.diplomacy_lines.size()));
+        const int height = ps.Y(kCfPlY + kCfPlH) - top;
+        fill_rect_alpha(out, centre - width / 2, top, width, height, Rgba{212, 196, 160, 255}, 245);
+        outline_rect(out, centre - width / 2, top, width, height, std::max(1, ps.W(2)), Rgba{74, 58, 30, 255});
+        int y = top + ps.W(6);
+        ui_font->draw_centred(out, centre, y, book_confirm.text, Rgba{122, 29, 18, 255}, ts);
+        for (const auto& line : book_confirm.diplomacy_lines) {
+            y += step;
+            ui_font->draw_centred(out, centre, y, line, Rgba{40, 28, 12, 255}, ts);
+        }
+    } else {
+        fill_rect_alpha(out, ps.X(kCfPlX), ps.Y(kCfPlY), ps.W(kCfPlW),
+                        ps.W(kCfPlH), Rgba{212, 196, 160, 255}, 245);
+        outline_rect(out, ps.X(kCfPlX), ps.Y(kCfPlY), ps.W(kCfPlW),
+                     ps.W(kCfPlH), std::max(1, ps.W(2)),
+                     Rgba{74, 58, 30, 255});
+        if (ui_font) {
+            // Greedy word wrap into the plaque width; each line drawn
+            // CENTRED in the plaque. Corpus note: the
+            // retail type-14 dialog left-anchors its wrapped text
+            // (0x6A3380 draws at cursor+margin, space-justify only
+            // when a line nearly fills), but its window HUGS the
+            // prompt (0x5EE370 spawns 200x100 for this text) so the
+            // block reads balanced; the recode's fixed 300-wide
+            // plaque centres the line block to reproduce that look.
+            int ty = ps.Y(kCfPlY + 8);
+            std::istringstream ws(book_confirm.text);
+            std::string word, line;
+            const int avail = ps.W(kCfPlW - 20);
+            const auto flush = [&]() {
+                if (line.empty()) return;
+                ui_font->draw_centred(out, ps.X(kCfPlX + kCfPlW / 2),
+                                      ty, line, Rgba{40, 28, 12, 255},
+                                      ps.ts);
+                ty += ui_font->line_height(ps.ts) + 2;
+                line.clear();
+            };
+            while (ws >> word) {
+                const std::string cand =
+                    line.empty() ? word : line + " " + word;
+                if (!line.empty() &&
+                    ui_font->text_width(cand, ps.ts) > avail) {
+                    flush();
+                    line = word;
+                } else {
+                    line = cand;
+                }
+            }
+            flush();
+        }
     }
     if (book_confirm.buttons == kConfirmNoButtons) return;   // Text only
     // A one-button message box paints its Buttons.spr face; the +1 (red-ringed)

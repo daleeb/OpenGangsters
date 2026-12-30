@@ -43,7 +43,7 @@ inline std::uint8_t half_bits(int s) {
 
 }  // namespace
 
-MovementSystem::MovementSystem() {
+MovementSystem::MovementSystem() : quad_rows_{} {
     std::copy(std::begin(kStockQuadRows), std::end(kStockQuadRows),
               quad_rows_.begin());
 }

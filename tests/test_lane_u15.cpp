@@ -234,6 +234,22 @@ GOC_TEST(u15_watch_right_press_toggles_the_skills_panel) {
     EXPECT(same(t.px(vx + 2, vy + 2), pal[168]));
     EXPECT(same(t.px(vx + 3, vy + 3), pal[168]));
     EXPECT(same(t.px(vx + 4, vy + 4), pal[3]));
+    // Check actual ink on every line, including the half/full stars. A
+    // white-on-white panel still passes the frame and fill checks above.
+    const auto& font = *t.rig.assets.tip_font;
+    int label_width = 0;
+    for (const auto& row : rows) label_width = std::max(label_width, font.text_width(row.first));
+    const int stars_x = vx + 5 + label_width + font.text_width(" ");
+    for (int line = 0; line < 11; ++line) {
+        bool label = false, stars = false;
+        for (int y = vy + 5 + line * fh; y < vy + 5 + (line + 1) * fh; ++y) {
+            for (int x = vx + 5; x < stars_x; ++x) label |= same(t.px(x, y), pal[0]);
+            for (int x = stars_x; x < stars_x + font.text_width(std::string(5, '\x8E')); ++x)
+                stars |= same(t.px(x, y), pal[0]);
+        }
+        EXPECT(label);
+        EXPECT(stars);
+    }
     const int ph = 11 * fh + 6;
     EXPECT(same(t.px(vx + 2, vy + 2 + ph - 1), pal[168]));
     EXPECT(t.ww->right_press(t.fc, static_cast<float>(vx + 60), static_cast<float>(vy + 100)));

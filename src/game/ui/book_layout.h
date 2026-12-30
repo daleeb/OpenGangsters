@@ -81,9 +81,9 @@ inline int kCardPayX = 208, kCardPayY = 132, kCardDemandY = 146;
 // 12000 full-week share ("the Lieutenant cannot accept any further
 // orders", /37).
 inline constexpr int card_dial_state(int t, int week_len = 720000) {
-    if (t <= 0) return 0;
-    const int s = (13 * ((t << 6) / (week_len / 60))) >> 6;
-    return s > 12 ? 12 : (s < 1 ? 1 : s);
+    if (t <= 0 || week_len < 60) return 0;
+    const auto s = (13LL * ((t * 64LL) / (week_len / 60))) >> 6;
+    return s > 12 ? 12 : (s < 1 ? 1 : static_cast<int>(s));
 }
 // ---- the presentation ladder ----------------------------------------
 // Retail model ([MSS] §1.1/§1.4): >= 800x600 loads the Interface\800 set;

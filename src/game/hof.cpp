@@ -46,9 +46,10 @@ int table_points(const int (&table)[21], std::int64_t v) {
 }
 
 void put_str(std::uint8_t* dst, const std::string& s, std::size_t cap) {
-    std::memset(dst, 0, cap);
+    if (cap == 0) return;
     const std::size_t n = std::min(s.size(), cap - 1);
-    std::memcpy(dst, s.data(), n);
+    std::copy_n(s.data(), n, dst);
+    std::fill(dst + n, dst + cap, std::uint8_t{});
 }
 
 std::string get_str(const std::uint8_t* p, std::size_t cap) {

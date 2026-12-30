@@ -244,6 +244,7 @@ public:
     // The per-frame enable ladder (0x5E7990 0x5E8140): the state
     // of button `id` for the selected slot — 0 enabled, 2 disabled.
     int button_state(int id) const;
+    bool assign_selected() const;
     // The per-frame release test of the latched ids (see the .cpp).
     void track(const PageSpace& ps, float mx, float my, bool lmb);
 

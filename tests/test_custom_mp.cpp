@@ -242,6 +242,13 @@ GOC_TEST(cg16_mp_bad_custom_games_are_refused) {
     };
     MatchRules good = custom("new:4244", test_settings());
     EXPECT(good.valid());
+    // Canonical single-player settings still cannot travel in a lobby or match.
+    CustomRules single;
+    single.rivals[1].leader = 1;
+    EXPECT(refused(custom("new:4244", single)));
+    single.rivals = {};
+    single.elite_hoods = 3;
+    EXPECT(refused(custom("new:4244", single)));
     for (const char* text : {"money=abc\n", "nonsense=1\n", "money=20000", "money=6000\n", "police=100\nmoney=20000\n",
                              "money=20000\r\n", "money=999999999\n", "business:\x1b[2J\tShop=0\n"}) {
         MatchRules r = good;

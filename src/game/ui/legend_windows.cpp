@@ -1,3 +1,4 @@
+#include "core/sim/command_tabs.h"
 #include "game/ui/legend_windows.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 namespace goc::game::ui {
 
 namespace {
+const std::string kCountSeparator(10, '\x01');
 constexpr int kStyle8H = 23;                    // the strip band (0x407A72)
 constexpr int kStyle8Fr = 72;                   // All / Owned / Protected
 
@@ -215,7 +217,7 @@ void KindWin::set_rows(const std::vector<int>& rec, const std::vector<std::strin
             const std::size_t r = static_cast<std::size_t>(rec[i]);
             const int c = r < counts_by_record.size() ? counts_by_record[r] : 0;
             // aS_62 (0x79D2A8): the name, ten 0x01 (tab stops), the count.
-            rows.push_back(names[i] + std::string(10, '\x01') + std::to_string(c));
+            rows.push_back(names[i] + kCountSeparator + std::to_string(c));
         }
     }
     list.combo = true;
@@ -225,7 +227,15 @@ void KindWin::set_rows(const std::vector<int>& rec, const std::vector<std::strin
     list.arrow_w = arrow_w;
     list.arrow_h = arrow_h;
     int wide = 0;
-    for (const std::string& r : rows) wide = std::max(wide, measure(r));
+    // 0x01 is a field separator here, not a printable sprite. Reserve
+    // enough space even when the widest name and count are on different rows.
+    int count_w = 0;
+    for (const auto& row : rows) {
+        const auto tab = row.rfind(kCountSeparator);
+        wide = std::max(wide, measure(row.substr(0, tab)));
+        if (tab != std::string::npos) count_w = std::max(count_w, measure(row.substr(tab + kCountSeparator.size())));
+    }
+    if (count_w) wide += 8 + count_w;
     list.first = 0;
     list.hover = -1;
     list.pressed = 0;
@@ -335,13 +345,10 @@ void LegendWindows::sync(unsigned layers, const core::World& world,
         // 0x7006F0: gang+0xFC's lieutenants; "None" when empty.
         lts_ = ScrollList{};
         lt_index1_.clear();
-        const auto& all = world.entities().all();
-        for (std::size_t i = 0; i < all.size(); ++i)
-            if (all[i].kind == core::EntityKind::Person && all[i].alive &&
-                all[i].raw_tag == 28 && all[i].type_index == 31 && all[i].gang == local_gang) {
-                lts_.rows.push_back(wq.person_nick_sur(i));
-                lt_index1_.push_back(static_cast<std::uint32_t>(i) + 1);
-            }
+        for (const auto i : core::command_tabs(world, local_gang, SIZE_MAX)) {
+            lts_.rows.push_back(wq.person_nick_sur(i));
+            lt_index1_.push_back(static_cast<std::uint32_t>(i) + 1);
+        }
         if (lts_.rows.empty()) lts_.rows.push_back("None");
         const SprFont* f = assets_.ui_font ? &*assets_.ui_font : nullptr;
         lts_.x = x0_ + kLtPad;
@@ -563,11 +570,21 @@ void LegendWindows::draw_list(present::Framebuffer& fb, const ScrollList& l,
             const auto& a = (*assets_.arrows_bank)[fr];
             draw_sprite_scaled(fb, a, ax * s, ay * s, a.w * s, a.h * s);
         };
+        const auto draw_row = [&](int index, int y, bool hover) {
+            if (!f) return;
+            const auto& row = l.rows[static_cast<std::size_t>(index)];
+            const auto tab = row.rfind(kCountSeparator);
+            const auto ink = hover ? pal(251) : pal(136);
+            if (hover) fill_rect(fb, cx * s, y * s, text_w * s, l.row_h * s, pal(76));
+            f->draw(fb, (cx + 2) * s, y * s, row.substr(0, tab), ink, static_cast<float>(s));
+            if (tab == std::string::npos) return;
+            const auto count = row.substr(tab + kCountSeparator.size());
+            const int right = (cx + text_w - 2) * s;
+            f->draw(fb, right - f->text_width(count, s), y * s, count, ink, static_cast<float>(s));
+        };
         if (!l.open) {
             // the selected row and the down arrow after the text (this[84]).
-            if (f && l.sel >= 0 && l.sel < static_cast<int>(l.rows.size()))
-                f->draw(fb, (cx + 2) * s, cy * s, l.rows[static_cast<std::size_t>(l.sel)], pal(136),
-                        static_cast<float>(s));
+            if (l.sel >= 0 && l.sel < static_cast<int>(l.rows.size())) draw_row(l.sel, cy, false);
             arrow(1, cx + text_w, cy);
             return;
         }
@@ -575,9 +592,7 @@ void LegendWindows::draw_list(present::Framebuffer& fb, const ScrollList& l,
         for (int i = 0; i < l.visible; ++i) {
             const int r = l.first + i;
             if (r >= static_cast<int>(l.rows.size())) break;
-            if (f)
-                f->draw(fb, (cx + 2) * s, (cy + i * l.row_h) * s, l.rows[static_cast<std::size_t>(r)],
-                        pal(i == l.hover ? 251 : 136), static_cast<float>(s));
+            draw_row(r, cy + i * l.row_h, i == l.hover);
         }
         if (!l.scrolls) return;
         int track = 0, ty = 0, th = 0;

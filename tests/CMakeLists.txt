@@ -403,6 +403,8 @@ add_executable(goc_tests
     test_bugs17_police.cpp
     test_bugs17_street.cpp
     test_bugs17_ui.cpp
+    test_boss_look.cpp
+    test_issue16_police.cpp
     test_bugs17_custom.cpp
     test_bugs17_orders.cpp
     test_bugs17_reports.cpp
@@ -510,7 +512,7 @@ target_include_directories(goc_tests PRIVATE
 target_link_libraries(goc_tests PRIVATE goc_data goc_core goc_assets goc_present goc_game goc_platform goc_util)
 target_compile_definitions(goc_tests PRIVATE
     GOC_GAME_ROOT="${GOC_GAME_ROOT}"
-    # Committed fixtures (legacy-save headers etc.) — install-free.
+    # Committed fixtures (legacy-save headers etc.) â€” install-free.
     GOC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 
 # test_net_session unplugs the real library's cable through its own fault settings.
@@ -531,7 +533,7 @@ add_test(NAME goc_tests COMMAND goc_tests)
 # removed) minimap panel origin NEGATIVE; pre-fix its entity-dot plot
 # indexed outside the framebuffer (0xC0000005). The legs stay as the tiny-
 # client guard for the chrome the dump path still draws like the interactive
-# loop — the clock (origin W-200/H-200 goes negative here) and the pinned
+# loop â€” the clock (origin W-200/H-200 goes negative here) and the pinned
 # popup. Gated on the install like the asset tests (missing install => skip,
 # stays green).
 if(EXISTS "${GOC_GAME_ROOT}/Scenarios/Scene1.dat")
@@ -540,7 +542,7 @@ if(EXISTS "${GOC_GAME_ROOT}/Scenarios/Scene1.dat")
     add_test(NAME goc_tiny_fb_144x101 COMMAND OpenGangsters
         --dump-frame tiny_fb_144x101.png --width 144 --height 101 --sim-ticks 30)
     # Book city-map page (T17 skinning): the cached map render + the icon
-    # bake + the unit layer, at normal and tiny clients (the rule —
+    # bake + the unit layer, at normal and tiny clients (the rule â€”
     # every blit clips to the map rect and the framebuffer).
     add_test(NAME goc_bookmap_page COMMAND OpenGangsters
         --dump-clipboard bookmap_1280.png --width 1280 --height 720 --sim-ticks 30)

@@ -165,10 +165,13 @@ inline std::vector<PerGang<int>> held_claims(const CityGrid& grid) {
     std::vector<PerGang<int>> n(static_cast<std::size_t>(grid.width()) * grid.height());
     for (const Cell& c : grid.cells()) {
         if (c.master_col != 0xFFFF || c.master_row != 0xFFFF) continue;
-        auto& b = n[static_cast<std::size_t>(c.fine_row / 5u) * grid.width() + c.fine_col / 5u];
+        const auto col = c.fine_col / 5u, row = c.fine_row / 5u;
+        if (col >= grid.width() || row >= grid.height()) continue;
+        auto& b = n[static_cast<std::size_t>(row) * grid.width() + col];
         const int host = c.runner_gang >= 0 ? c.runner_gang : c.premises ? c.premises->owner_gang : -1;
         if (host >= 0 && host < kMaxGangs) ++b[static_cast<std::size_t>(host)];
-        if (c.racket_gang >= 0) ++b[static_cast<std::size_t>(c.racket_gang)];
+        const int racket = c.racket_gang;
+        if (racket >= 0 && racket < kMaxGangs) ++b[static_cast<std::size_t>(racket)];
     }
     return n;
 }

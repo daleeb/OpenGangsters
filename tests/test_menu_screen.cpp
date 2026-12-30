@@ -231,6 +231,7 @@ GOC_TEST(menu_catalog_slot_ext_order_and_labels) {
     using goc::game::is_original_save_ext;
     EXPECT(is_original_save_ext(".01") && is_original_save_ext(".09"));
     EXPECT(is_original_save_ext(".010") && is_original_save_ext(".012"));
+    EXPECT(!is_original_save_ext(".001") && !is_original_save_ext(".009"));
     EXPECT(!is_original_save_ext(".00") && !is_original_save_ext(".013"));
     EXPECT(!is_original_save_ext(".1") && !is_original_save_ext(".0a") &&
            !is_original_save_ext(".gocsave"));

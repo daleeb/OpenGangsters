@@ -283,7 +283,12 @@ GOC_TEST(o2_employ_police_find_stops_the_lawyer_where_he_stands) {
     }
     EXPECT(mid);
     if (!mid) return;
+    // The next heavy person update is intentionally skipped at +0x44 == 16.
+    w->entities_mutable().all_mutable()[lw].look_tick = 16;
     set_officers(128);   // hostility - fear = 0: the next asked officer consents
+    for (int n = 0; n < 20 && all[lw].look_tick == 16; ++n) w->debug_run_ticks(1);
+    EXPECT_EQ(all[lw].look_tick, 17);
+    EXPECT_EQ(phase(), 0);
     int t = 0;
     for (; t < 400 && phase() == 0; ++t) w->debug_run_ticks(1);
     const Entity& e = all[lw];

@@ -405,7 +405,8 @@ private:
                           int stagger, bool flip) const;
     // `art`: another picture of the same size in its place.
     void draw_prop_sprite(Framebuffer& fb, const Camera& cam, std::size_t sprite_idx,
-                          int anchor_x, int anchor_y, const goc::assets::Tile* art = nullptr) const;
+                          int anchor_x, int anchor_y, const goc::assets::Tile* art = nullptr,
+                          const goc::core::Entity* owner = nullptr) const;
     // Cut-away level cap for a cell: -1 = draw all levels; otherwise the count of
     // levels to draw where the TOP one's template is replaced by def_lo/def_hi.
     // `wedge` = the frame's cut_wedge (built from the APP camera).

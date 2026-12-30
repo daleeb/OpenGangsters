@@ -177,13 +177,16 @@ int WindowStack::cursor(const FrameContext& fc, float x, float y) const {
 }
 
 std::optional<WindowId> WindowStack::topmost(const FrameContext& fc, float x,
-                                             float y) const {
+                                             float y, std::uint32_t* key) const {
     // Merge 55: z_ holds the per-instance entries (a watch window answers per key).
     for (const ZEntry& e : z_) {
         const Window* w = get(e.id);
         if (!w) continue;
         const int c = w->multi_instance() ? w->hit_instance(fc, e.key, x, y) : w->hit(fc, x, y);
-        if (c >= 0) return e.id;
+        if (c >= 0) {
+            if (key) *key = e.key;
+            return e.id;
+        }
     }
     return std::nullopt;
 }

@@ -51,6 +51,7 @@ enum class CmdChannel : std::uint8_t {
 };
 
 enum class CmdId : std::uint16_t {
+    None = 0,   // Empty log entries have no command.
     // -- HUD command channel ---------------------------------------------------
     DemoteLieutenant = 5,    // GangPage_DemoteLieutenant 0x67D340
     PromoteMember = 6,       // GangPage_PromoteMemberConfirm 0x5EDB40 -> 0x67DBD0

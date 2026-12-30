@@ -977,7 +977,15 @@ static std::vector<std::uint8_t> report_mark(const BookContext& bx, const Report
         const core::SeenRival& sr = w.orders().seen_rival_log()[seen[static_cast<std::size_t>(rc.idx)]];
         return sr.has_order ? order_sheet_mark(w, order_of_sighting(sr), nullptr) : cell_mark(w, sr.col, sr.row);
     }
-    if (tab == 2 || (tab == 4 && rc.told && rc.told_person == SIZE_MAX)) return cell_mark(w, rc.fc, rc.fr);
+    if (tab == 2) {
+        auto mark = cell_mark(w, rc.fc, rc.fr);
+        // Retain the exact log position inside a highlighted building.
+        // A walk-out has a place too, but no grave.
+        if (!rc.deserted && !mark.empty())
+            mark[static_cast<std::size_t>(rc.fr) * w.grid()->fine_width() + rc.fc] = 2;
+        return mark;
+    }
+    if (tab == 4 && rc.told && rc.told_person == SIZE_MAX) return cell_mark(w, rc.fc, rc.fr);
     return {};
 }
 
@@ -1005,7 +1013,7 @@ void report_map_sync(const BookContext& bx) {
                                       static_cast<std::uint64_t>(rc.told_cursor)})
             mix(v);
         for (std::size_t i = 0; i < hl.size(); ++i)
-            if (hl[i]) mix(i);
+            if (hl[i]) { mix(i); mix(hl[i]); }
         key = static_cast<int>(h & 0x3FFFFFFF);
     }
     if (key == st.rep_map_key) return;
@@ -2242,7 +2250,11 @@ void GangPage::layout(const PageSpace& ps, WidgetList& wl) const {
                     wl.add(kRepStripId0 + g, WidgetRect{ps.BX(kRepStripItem[g]), ps.BY(kRepStripItem[g]),
                                                         ps.W(36), ps.W(36)},
                            [this, g] {
-                               bx_.st.report_gang = gang_tab_row(bx_, g);
+                               const int row = gang_tab_row(bx_, g);
+                               if (bx_.st.report_tab == 2 ? report_deaths(bx_.app.world, row).empty()
+                                                          : report_seen(bx_.app.world, row).empty())
+                                   return;
+                               bx_.st.report_gang = row;
                                bx_.st.report_idx = 0;
                                bx_.st.report_name = 0;
                                bx_.cues.play(UiCue::Click);

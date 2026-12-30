@@ -33,6 +33,7 @@
 #include "game/ui/graphs_layout.h"
 #include "game/world_queries.h"
 #include "platform/vfs/vfs.h"
+#include "core/sim/save_state.h"
 #include "test_framework.h"
 
 namespace fs = std::filesystem;
@@ -608,6 +609,132 @@ GOC_TEST(book_hire_arrows_regrade44) {
     EXPECT_EQ(book::hire_fill_clamp(4, 2), 0);
     EXPECT_EQ(book::kHireUpId, 231);
     EXPECT_EQ(book::kHireDownId, 232);
+}
+
+GOC_TEST(parity17_pool_shortcuts_use_the_selected_team) {
+    BookRig r;
+    if (!r.assets_ok || !load_scene1(r.world)) { goctest::skip("no Scene1"); return; }
+    namespace ui = goc::game::ui;
+    auto fb = page_fb();
+    goc::present::Camera cam;
+    goc::game::Selection sel;
+    goc::game::FrameContext fc{fb, cam, 1, sel};
+    const auto ps = ui::page_space(640, 480);
+    auto& s = r.st;
+    s.open = true;
+    s.news = s.saveload = false;
+    s.right_mode = ui::BookRight::Hoods;
+    s.left_mode = ui::BookLeft::Gang;
+    s.roster = goc::game::gang_roster(r.world);
+    EXPECT(s.roster.size() >= 2);
+    if (s.roster.size() < 2) return;
+    s.roster_sel = 1;
+    book::HireHooks h;
+    int calls = 0;
+    h.assign = [&](std::size_t who) { ++calls; r.screen->verbs.drag_assign_to_team(who); };
+    r.screen->hire.set_hooks(std::move(h));
+    const auto press = [&](double t) {
+        s.clock_ms = static_cast<std::uint32_t>(1000 * t);
+        s.dbl.step(true, t);
+        EXPECT(book::BookScreen::page_click(r.screen->hire, ps, 390.0f, 50.0f));
+        s.dbl.step(false, t + 0.03);
+    };
+    const auto key = [&](bool enter) {
+        goc::platform::InputFrame in;
+        in.enter = enter;
+        in.space = !enter;
+        auto act = goc::game::ActionFrame::route(in);
+        r.screen->key_input(fc, act, in, false);
+    };
+    key(false);
+    EXPECT_EQ(calls, 0);
+    for (int n = 0; n < 3; ++n) {
+        const auto rows = book::hire_page_rows(s, r.world);
+        EXPECT(!rows.empty());
+        if (rows.empty()) return;
+        const auto who = rows[0];
+        press(0.3 * n + 1.0);
+        EXPECT_EQ(calls, n);
+        if (!n) {
+            r.confirm.active = true;
+            key(true);
+            EXPECT_EQ(calls, 0);
+            r.confirm.active = false;
+            press(1.15);
+        } else key(n == 2);
+        EXPECT_EQ(calls, n + 1);
+        EXPECT_EQ(r.world.entities().all()[who].crew_leader_index1, s.roster[1] + 1);
+        EXPECT_EQ(s.hood_sel, -1);
+        key(true);
+        EXPECT_EQ(calls, n + 1);
+    }
+}
+
+GOC_TEST(parity17_custom_rivals_reach_scene_and_first_day) {
+    BookRig r;
+    if (!r.assets_ok) { goctest::skip("no install"); return; }
+    auto game = std::make_shared<goc::core::CustomGame>();
+    auto& first = game->rules.rivals[1];
+    game->rules.set(goc::core::Rule::Rifles, 4);
+    game->rules.set(goc::core::Rule::RivalTommyGuns, 7);
+    first.profile = 10;
+    first.cash = 21000;
+    first.hoods = 12;
+    first.businesses = 3;
+    first.cars = 0;
+    first.leader = 1;
+    first.stance[0] = 5;
+    game->rules.rivals[2].stance[1] = 1;
+    const auto check = [&]() {
+        const auto& gangs = r.world.gangs();
+        EXPECT(gangs.size() >= 3);
+        if (gangs.size() < 3) return;
+        EXPECT_EQ(gangs[1].cash, 21000);
+        EXPECT_EQ(gangs[1].ledger.ai_budget, 10500);
+        EXPECT_EQ(gangs[1].profile[1], 12);
+        EXPECT_EQ(gangs[1].profile[4], 192);
+        EXPECT_EQ(gangs[1].stance[0], goc::core::kStanceWar);
+        EXPECT_EQ(gangs[0].pending_stance[1], goc::core::kStanceWar);
+        EXPECT_EQ(gangs[1].stance[2], goc::core::kStanceAlliance);
+        EXPECT_EQ(gangs[2].pending_stance[1], goc::core::kStanceAlliance);
+        EXPECT(!r.assets.historical.empty());
+        if (!r.assets.historical.empty())
+            EXPECT(gangs[1].name.find(r.assets.historical.front().last) != std::string::npos);
+    };
+    EXPECT(r.session->start_pick("Scene1", 1, 1, "Test", game).started);
+    check();
+    EXPECT(r.session->start_pick("new:12345", 1, 1, "Test", game).started);
+    check();
+    using World = goc::core::World;
+    const auto* ours = r.world.armory(0);
+    const auto* theirs = r.world.armory(1);
+    EXPECT(ours && theirs);
+    if (ours && theirs) {
+        EXPECT_EQ(ours[World::kArmoryRifle], 4);
+        EXPECT_EQ(ours[World::kArmoryTommy], 0);
+        EXPECT_EQ(theirs[World::kArmoryTommy], 7);
+        EXPECT_EQ(theirs[World::kArmoryRifle], 0);
+        EXPECT_EQ(theirs[World::kArmoryPistol], 11);
+    }
+    int cars = 0;
+    for (const auto& e : r.world.entities().all())
+        if (e.kind == goc::core::EntityKind::Vehicle && e.alive && e.gang == 1) ++cars;
+    EXPECT_EQ(cars, 0);
+    const std::filesystem::path file = goctest::temp_fixture("rivals17_save");
+    EXPECT(goc::core::save_world_state(r.world, r.session->scene_name, file.string()));
+    auto fresh = std::make_unique<BookRig>();
+    auto& back = *fresh;
+    EXPECT(back.session->start_save(file.string(), 1, 1, "").started);
+    const auto* loaded = back.world.custom_game();
+    EXPECT(loaded && loaded->rules == game->rules);
+    EXPECT_EQ(back.world.armory(0)[World::kArmoryRifle], 4);
+    EXPECT_EQ(back.world.armory(1)[World::kArmoryTommy], 7);
+    if (back.world.gangs().size() > 2) {
+        EXPECT_EQ(back.world.gangs()[1].cash, 21000);
+        EXPECT_EQ(back.world.gangs()[1].stance[2], goc::core::kStanceAlliance);
+    }
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
 }
 
 // The retail HOODS / PERSONNEL furniture. PERSONNEL

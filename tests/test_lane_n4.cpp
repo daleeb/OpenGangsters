@@ -294,7 +294,7 @@ std::optional<World> n4_boot_app(std::uint32_t seed) {
 // on the human's boss (first sight per man and phase, his distance to the boss) and the end.
 GOC_TEST(n4_diag_generated_idle_kill_on_the_boss) {
     if (!n4_env("GOC_N4_DIAG")) {
-        std::printf("  (skipped: set GOC_N4_DIAG=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_N4_DIAG=1 to run)");
         return;
     }
     for (const std::uint32_t seed : {20260715u, 424242u, 0x0FA5073Bu, 0x13780E46u}) {

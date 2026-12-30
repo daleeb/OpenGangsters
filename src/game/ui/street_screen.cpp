@@ -29,6 +29,7 @@
 #include "game/ui/rooftop_window.h"
 #include "game/ui/world_strip.h"
 #include "game/world_queries.h"
+#include "core/entity/crew_list.h"
 #include "present/camera/camera.h"
 #include "present/views/iso_view.h"
 
@@ -312,7 +313,21 @@ std::size_t StreetScreen::person_at(const FrameContext&, float x, float y,
             continue;
         const std::size_t i = pick_index(h);
         if (i == SIZE_MAX || i == skip) continue;
-        return i;
+        const auto& all = world_.entities().all();
+        const auto& owner = all[i];
+        if (owner.kind != core::EntityKind::Vehicle) return i;
+        // 0x708973: the first eligible rider. A reserved seat on a vehicle the
+        // man is still walking towards is not an occupant. Empty cars occlude.
+        const auto eligible = [&](std::size_t p) {
+            if (p >= all.size() || p == skip) return false;
+            const auto& e = all[p];
+            return e.kind == core::EntityKind::Person && e.raw_tag >= 16 && e.raw_tag <= 36 &&
+                   e.aboard && e.vehicle_index1 == i + 1;
+        };
+        if (owner.driver_index1 && eligible(owner.driver_index1 - 1)) return owner.driver_index1 - 1;
+        for (std::size_t p = 0; p < all.size(); ++p)
+            if (eligible(p)) return p;
+        return SIZE_MAX;
     }
     return SIZE_MAX;
 }
@@ -349,7 +364,7 @@ bool StreetScreen::person_click(const FrameContext& fc, float x, float y, bool c
     // 0x708470. The sprite under the press (0x5C6010), the list emptied
     //Your own live rank man selected, then one label for him whoever
     // he is or, on the double-click latch, his watch window.
-    // Not ported: the vehicle-to-occupant step.
+    // person_at resolves a car or van to its occupant before this point.
     if (rooftop_.active() || city_plan_.active()) return false;
     const std::size_t who = person_at(fc, x, y);
     if (who == SIZE_MAX) return false;
@@ -372,35 +387,17 @@ bool StreetScreen::person_click(const FrameContext& fc, float x, float y, bool c
 }
 
 bool StreetScreen::team_key(int n, present::Camera& cam) {
-    // 0x709380. Entry n of the local gang's lieutenant list
-    // (gang+0xFC; here the human gang's live tag-28 persons in store order).
+    // 0x709560 indexes the book list before checking life or a current order.
     if (n < 0 || n >= 8) return false;
-    const int hg = human_gang_idx(world_);
+    const auto tabs = gang_roster(world_);
+    if (static_cast<std::size_t>(n) >= tabs.size()) return false;
+    const auto lead = tabs[static_cast<std::size_t>(n)];
     const auto& all = world_.entities().all();
-    std::size_t lead = SIZE_MAX;
-    int seen = 0;
-    for (std::size_t i = 0; i < all.size() && hg >= 0; ++i) {
-        const core::Entity& e = all[i];
-        if (e.kind != core::EntityKind::Person || !e.alive || e.gang != hg ||
-            e.raw_tag != 28 || e.type_index != 31)
-            continue;
-        if (seen++ == n) {
-            lead = i;
-            break;
-        }
-    }
-    if (lead == SIZE_MAX) return false;
-    // His team (lieutenant +0x1C0, count +0x1CC): the live persons crewed
-    // under him.
-    std::vector<std::size_t> team;
-    for (std::size_t i = 0; i < all.size(); ++i)
-        if (all[i].kind == core::EntityKind::Person && all[i].alive &&
-            all[i].crew_leader_index1 == static_cast<std::uint32_t>(lead) + 1)
-            team.push_back(i);
+    const auto team = core::ordered_squad_heads(all, lead);
     // the lieutenant himself counts only while he is not dead
     // and has a current order (person +0x54).
     const core::OrderQueue* q = world_.orders().queue(lead);
-    const bool lead_in = q && q->current() != nullptr;
+    const bool lead_in = all[lead].alive && !all[lead].falling && !all[lead].burning && q && q->current() != nullptr;
     const int count = static_cast<int>(team.size()) + (lead_in ? 1 : 0);
     if (count == 0) return false;
     int& cyc = team_cycle_[n];
@@ -467,7 +464,7 @@ void StreetScreen::box_track(const FrameContext& fc,
             static_cast<float>(h.y) <= by0 || static_cast<float>(h.y + h.h) >= by1)
             continue;
         const std::size_t i = pick_index(h);
-        if (i == SIZE_MAX) continue;
+        if (i == SIZE_MAX || world_.entities().all()[i].kind != core::EntityKind::Person) continue;
         if (!inside.empty() && inside.back() == i) continue;
         inside.push_back(i);
     }

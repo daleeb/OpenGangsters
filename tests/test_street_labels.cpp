@@ -4,6 +4,8 @@
 // the 4000 ms deadline view +0x174 empties (0x709380 L119); the draw 0x70E160
 // paints exactly that list. The recode painted one over every live member of
 // the player's gang on every frame. "Street person labels".
+#include "game/world_queries.h"
+#include "game/ui/legend_windows.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
@@ -448,10 +450,83 @@ GOC_TEST(fixes4_unarmed_label_has_no_weapon_glyph) {
 // T2 (0x709380): key n steps through lieutenant n and his team -
 // the lieutenant himself only while he has an order - centres the view on
 // the man, APPENDS his label and re-arms the deadline.
+GOC_TEST(parity17_roster_and_legend_follow_the_authored_list) {
+    LabelRig r("tabs_17");
+    if (!r.ok) { goctest::skip("no install"); return; }
+    auto& w = r.book.world;
+    for (int n = 1; n <= 10; ++n) {
+        const bool loaded = r.book.session->load_scene("Scene" + std::to_string(n));
+        EXPECT(loaded);
+        if (!loaded) continue;
+        const auto tabs = goc::game::gang_roster(w);
+        const auto& gd = w.scenario_extras().gang_detail.gangs[0];
+        EXPECT_EQ(tabs.size(), gd.lieutenants_first);
+        goc::game::ui::LegendWindows legend(r.book.assets);
+        legend.sync(8, w, *r.book.wq, w.local_gang(), 768, 1);
+        EXPECT_EQ(legend.lieutenant(), tabs.empty() ? 0 : tabs[0] + 1);
+        goc::game::ui::StreetScreen street(w, *r.book.wq, r.book.assets, r.rooftop, r.city_plan);
+        street.view = r.book.session->view.get();
+        for (std::size_t i = 0; i < tabs.size(); ++i) {
+            EXPECT_EQ(w.entities().all()[tabs[i]].id, gd.lieutenants[i].id);
+            goc::core::Order o;
+            o.kind = goc::core::OrderKind::Stand;
+            w.orders().assign(tabs[i], o);
+            EXPECT(street.team_key(static_cast<int>(i), r.cam));
+            EXPECT(!street.labels().empty() && street.labels().back().ent == tabs[i]);
+        }
+        EXPECT(!street.team_key(static_cast<int>(tabs.size()), r.cam));
+        if (tabs.size() >= 2) {
+            auto& dead = r.book.ent(tabs[0]);
+            dead.alive = false;
+            dead.action = 13;
+            dead.delisted = false;
+            street.clear_labels();
+            EXPECT(street.team_key(1, r.cam));
+            EXPECT(!street.labels().empty() && street.labels().back().ent == tabs[1]);
+        }
+    }
+}
+
+GOC_TEST(parity17_car_and_van_picks_resolve_boarded_people) {
+    LabelRig r("occupants_17");
+    if (!r.ok) { goctest::skip("no install"); return; }
+    const auto who = r.member(29);
+    EXPECT(who != SIZE_MAX);
+    if (who == SIZE_MAX) return;
+    for (const int tag : {12, 13}) {
+        bool tested = false;
+        for (std::size_t i = 0; i < r.all().size() && !tested; ++i) {
+            auto& car = r.book.ent(i);
+            if (car.kind != EntityKind::Vehicle || car.raw_tag != tag || !car.alive) continue;
+            r.look_at(i);
+            auto fc = r.frame();
+            for (const auto& hit : r.street.pick_list()) {
+                if (hit.ent != &car) continue;
+                const float x = hit.x + hit.w / 2.0f, y = hit.y + hit.h / 2.0f;
+                auto& rider = r.book.ent(who);
+                car.driver_index1 = static_cast<std::uint32_t>(who + 1);
+                rider.vehicle_index1 = static_cast<std::uint32_t>(i + 1);
+                rider.aboard = true;
+                if (r.street.person_at(fc, x, y) != who) continue;
+                EXPECT(r.street.person_click(fc, x, y));
+                EXPECT(r.labelled(who));
+                rider.aboard = false;
+                EXPECT(r.street.person_at(fc, x, y) != who);
+                tested = true;
+                break;
+            }
+        }
+        EXPECT(tested);
+    }
+}
+
 GOC_TEST(u1_team_key_steps_through_a_lieutenants_team) {
     LabelRig r("u1_teamkey");
     if (skip(r)) return;
-    const std::size_t lt = r.member(28);
+    const auto tabs = goc::game::gang_roster(r.book.world);
+    EXPECT(!tabs.empty());
+    if (tabs.empty()) return;
+    const std::size_t lt = tabs.front();
     const std::size_t h0 = r.member(29), h1 = r.member(29, 1);
     EXPECT(lt != SIZE_MAX && h0 != SIZE_MAX && h1 != SIZE_MAX);
     if (lt == SIZE_MAX || h0 == SIZE_MAX || h1 == SIZE_MAX) return;
@@ -469,7 +544,7 @@ GOC_TEST(u1_team_key_steps_through_a_lieutenants_team) {
             r.book.ent(i).crew_leader_index1 = 0;
     EXPECT(!r.street.team_key(0, r.cam));
     EXPECT(r.street.labels().empty());
-    // Two hoods crewed under him (store order = the list order), one of
+    // Two hoods crewed under him, promoted in reverse storage order. One of
     // them inside a building.
     {
         int bc = -1, br = -1;
@@ -479,7 +554,15 @@ GOC_TEST(u1_team_key_steps_through_a_lieutenants_team) {
     }
     r.book.ent(h0).crew_leader_index1 = static_cast<std::uint32_t>(lt) + 1;
     r.book.ent(h1).crew_leader_index1 = static_cast<std::uint32_t>(lt) + 1;
-    const std::vector<std::size_t> cycle{std::min(h0, h1), std::max(h0, h1)};
+    EXPECT(!r.street.team_key(0, r.cam));   // neither hood leads a squad yet
+    for (const auto idx : {h1, h0}) {
+        auto& e = r.book.ent(idx);
+        e.raw_tag = 28;
+        e.type_index = 28;
+        e.detached = e.delisted = false;
+        r.book.world.remake_person(idx, 28);
+    }
+    const std::vector<std::size_t> cycle{h1, h0};
     int undrawn = 0;
     for (std::size_t step = 0; step <= cycle.size(); ++step) {
         const std::size_t who = cycle[step % cycle.size()];
@@ -519,8 +602,7 @@ GOC_TEST(u1_team_key_steps_through_a_lieutenants_team) {
     // A key past the lieutenant list does nothing (L171); the street's keys
     // and the book's roster rows are separate bindings of the same digits.
     const std::size_t before = r.street.labels().size();
-    int lts = 0;
-    while (r.member(28, static_cast<std::size_t>(lts)) != SIZE_MAX) ++lts;
+    const int lts = static_cast<int>(tabs.size());
     if (lts < 8) EXPECT(!r.street.team_key(lts, r.cam));
     EXPECT(!r.street.team_key(8, r.cam));
     EXPECT_EQ(r.street.labels().size(), before);

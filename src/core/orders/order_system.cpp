@@ -1,4 +1,5 @@
 #include "core/orders/order_system.h"
+#include "core/orders/order_display.h"
 #include "core/orders/detail_pursuit.h"
 #include "core/rng/draw_trace.h"
 
@@ -357,6 +358,8 @@ void OrderSystem::file_week_end_results(std::size_t entity_index) {
     if (e.kind != EntityKind::Person || !e.alive || e.gang < 0) return;
     const std::uint8_t v2 = e.arrested ? std::uint8_t{kResultArrested} : std::uint8_t{kResultOutOfTime};
     const auto file = [&](const Order& o, std::uint8_t code, bool list) {
+        // A held man and a team walking to a meeting have no Move to file.
+        if (internal_move(o, &o == s->q.current() && stop12_hold_of(entity_index))) return;
         // A squad man's copy is his leader's order.
         if ((o.flags & kOrderReport) == 0 || (o.flags & kOrderAutoIssued) != 0) return;
         log_order_result(entity_index, e, o.kind, o.dest_col, o.dest_row, code, {},
@@ -707,7 +710,40 @@ void OrderSystem::step_fight_emitters() {
         fight_emitters_.end());
 }
 
-void OrderSystem::assign(std::size_t entity_index, const Order& o_in, bool waiting_report) {
+// 0x568380, called by the normal completion path at 0x4C5E45. Some
+// orders never get a completion telegram, even with Priority selected.
+bool Order::priority_complete() const {
+    if (!priority_notice() || team_trip(*this)) return false;
+    const bool targeted = target_index1 != 0 || target_id != 0 || target_place != kTargetEntity;
+    const auto p = phase();
+    switch (kind) {
+        case OrderKind::GoTo:
+        case OrderKind::GuardLocation:
+        case OrderKind::RunBusiness:
+        case OrderKind::SetUpBusiness:
+        case OrderKind::BribeOfficial: return p >= 2;
+        case OrderKind::DeliverMoney:
+        case OrderKind::ExportGoods:
+        case OrderKind::Audit: return p >= 3;
+        case OrderKind::BuyPremises:
+        case OrderKind::CollectProtection:
+        case OrderKind::Explore:
+        case OrderKind::BribePerson:
+        case OrderKind::ExtortBusiness:
+        case OrderKind::Raid: return p >= 4;
+        case OrderKind::Recruit: return p >= (targeted ? 2 : 5);
+        case OrderKind::IntimidatePerson: return p >= (targeted ? 4 : 3);
+        case OrderKind::Kidnap: return targeted && p >= 7;
+        case OrderKind::AssaultPerson: return targeted && p >= (target_place == kTargetKeeper ? 4 : 5);
+        case OrderKind::KillPerson: return targeted && p >= 2;
+        case OrderKind::BombBusiness:
+        case OrderKind::SmashUpBusiness:
+        case OrderKind::TorchBusiness: return p >= ((flags & kOrderAreaSmall) ? 4 : 3);
+        default: return false;
+    }
+}
+
+void OrderSystem::assign(std::size_t entity_index, const Order& o_in) {
     Slot* s = slot_for(entity_index);
     if (!s) return;
     // (Person_CommandToOrder 0x4C8BB0, the one compiler every order
@@ -718,6 +754,23 @@ void OrderSystem::assign(std::size_t entity_index, const Order& o_in, bool waiti
     // site cannot be thrown at from the street) and the 0x4DE430 walk
     // radius 2.
     Order o = o_in;
+    // Issue 16. The original arrival test reads the selected tile's own
+    // door. Keep that test and its draws intact. With fixes enabled, route
+    // a purchase from a doorless corner to the same shop's working front.
+    if (fix_original_bugs_ && o.kind == OrderKind::BuyPremises && world_.grid &&
+        world_.civilians && world_.boarding_movement) {
+        const Cell* part = world_.grid->at(o.dest_col, o.dest_row);
+        if (part && part->master_col != 0xFFFF && part->master_row != 0xFFFF) {
+            const Cell* master = world_.grid->at(part->master_col, part->master_row);
+            const auto door = [&](const Cell& c) {
+                return world_.civilians->own_door(c.fine_col, c.fine_row, *world_.boarding_movement);
+            };
+            if (master && (master->type == 3 || master->type == 9) && !door(*part) && door(*master)) {
+                o.dest_col = master->fine_col;
+                o.dest_row = master->fine_row;
+            }
+        }
+    }
     stamp_serial(o);   // 0x566900's serial; a copy arrives with its own
     o.timer = hand_timer(o.kind);   // 0x4C8BB0: the record's +8 (crime.txt row +0 of the kind)
     if ((o.kind == OrderKind::BombBusiness ||
@@ -728,17 +781,7 @@ void OrderSystem::assign(std::size_t entity_index, const Order& o_in, bool waiti
     // An order without a picked area records its destination
     // point (the 0x5B8DC0 one-cell / one-block record).
     seed_area(o);
-    // Msg_OrderWaiting (0x481480 via 0x4041EC): an order booked
-    // BEHIND a live current one reports "I'm waiting to do the %s order."
-    // — the retail wait-state install site. Assign-when-idle is reported
-    // by the tick watch as the starting builder instead. The builder pass
-    // resolves reporter gang/position and applies the human/mute gates.
-    const bool queued_behind = s->q.has_current();
     s->q.assign(o);
-    if (waiting_report && queued_behind && telegram_order_reportable(o))
-        telegram_event(TelegramKind::OrderWaiting,
-                       static_cast<std::uint32_t>(entity_index) + 1,
-                       static_cast<std::uint8_t>(o.kind));
 }
 
 void OrderSystem::reset_slot(Slot& s) {
@@ -859,6 +902,31 @@ void OrderSystem::inherit_police_orders(std::size_t fallen, std::size_t heir) {
         reset_slot(*next);
         if (old->q.current()) next->q.assign(*old->q.current());
         next->q.pending_mutable() = old->q.pending();
+        // A guard post names its own head. The patrol leader uses zero,
+        // while the parked copies name him. Also repair suspended duties.
+        const auto heir1 = static_cast<std::uint32_t>(heir + 1);
+        const auto relink = [&](Order& duty) {
+            if (duty.target_index1 != fallen + 1) return;
+            const bool post = duty.kind == OrderKind::Stand && duty.money <= 0 &&
+                              !(duty.flags & (kOrderStop12Stand | kOrderSquadCopy));
+            if (duty.kind == OrderKind::Patrol || post || duty.kind == OrderKind::GuardPosition ||
+                duty.kind == OrderKind::GuardLocation) {
+                duty.target_index1 = heir1;
+                post_men_built_ = false;
+            }
+        };
+        const auto repair = [&](Slot& officer) {
+            if (Order* cur = officer.q.current_mutable()) relink(*cur);
+            for (auto& queued : officer.q.pending_mutable()) relink(queued);
+        };
+        repair(*next);
+        if (world_.police_squads) {
+            if (const auto* squad = world_.police_squads->find(heir1))
+                for (const auto member : squad->members)
+                    if (member) {
+                        if (Slot* follower = slot_for(member - 1)) repair(*follower);
+                    }
+        }
     }
     reset_slot(*old);
 }
@@ -1061,7 +1129,7 @@ void OrderSystem::meeting_walk_4C3DD0(std::size_t entity_index, bool leader, int
         place(o);
         o.flags = kOrderReport | kOrderCopy80 | kOrderPlanned | kOrderMeetWalk;
         s->q.delete_current();
-        assign(entity_index, o, false);
+        assign(entity_index, o);
         return;
     }
     if (Order* c = s->q.current_mutable()) {
@@ -1077,7 +1145,7 @@ void OrderSystem::meeting_walk_4C3DD0(std::size_t entity_index, bool leader, int
     Order o;
     place(o);
     o.flags = kOrderAutoIssued | kOrderPlanned | kOrderMeetStop | kOrderMeetWalk;
-    assign(entity_index, o, false);
+    assign(entity_index, o);
 }
 
 void OrderSystem::meeting_stand_4C3DD0(std::size_t entity_index,
@@ -1105,7 +1173,7 @@ void OrderSystem::meeting_stand_4C3DD0(std::size_t entity_index,
     movement.cancel_goto(entity_index);
     fresh_scratch(*s);
     s->q.delete_current();   // case 2 / 3 run with none
-    assign(entity_index, st, false);
+    assign(entity_index, st);
     const Order* mine = s->q.current();
     if (!mine) return;
     const Order copy = *mine;   // 0x568CF0 copies the record (its serial too) and its goals
@@ -1231,7 +1299,11 @@ bool OrderSystem::cancel_current(std::size_t entity_index) {
     if (!cur || cur->kind == OrderKind::ReturnToBase) return false;
     // 0x4DBF10: a schedule order (0x20) hands back to the man's team
     // (0x402040 -> 0x495770 when +0xC0 is set; no 0x80 / 0x8000 test on this site), then L80
-    // sets 0x40 before the order is deleted. (The Msg complete of is the.)
+    // sets 0x40 before deletion. Cancel at 0x4DBF89 tests the priority bits
+    // directly, without the normal end-of-order phase check.
+    if (cur->priority_notice() && !internal_move(*cur, stop12_hold_of(entity_index)) && !is_police_tag(live_store()->all()[entity_index]))
+        telegram_event(TelegramKind::OrderCompleted, static_cast<std::uint32_t>(entity_index) + 1,
+                       static_cast<std::uint8_t>(cur->kind));
     if (Order* c = s->q.current_mutable()) {
         if ((c->flags & kOrderReport) != 0) {
             order_target_handback(entity_index, c->kind);
@@ -2136,7 +2208,11 @@ bool OrderSystem::execute_kill(Slot& s, Entity& e, Order& o,
             }
             o.set_phase(2);
         }
-        if (!chase_target(s, e, *target, movement, 2, hunt)) {
+        // A street target can duck indoors while the hunter is still on
+        // approach. Let chase_target use the distance to the nearest
+        // pavement, including block centres where it is two cells out.
+        const int approach = e.week_order_mode == kModeStreetOrder ? 0 : 2;
+        if (!chase_target(s, e, *target, movement, approach, hunt)) {
             // A gang hunter keeps trying (the goal orders the walk again, 0x5DF4C0);
             // the stall counter is the police stand-ins' recode completion.
             // A live walk leg never times out; only STALLED ticks count
@@ -8710,8 +8786,7 @@ bool OrderSystem::execute_place_target(Slot& s, Entity& e, Order& o, MovementSys
 // consent drops the squad's +0xC0 crime (0x74A090). The +0x94 test precedes
 // the squad lookup. See police_consent_head for the two vt+0x104 methods.
 // The barks (13,
-// 66, 49..51; local gang only) ride take_employ_police_barks (V2.2); the vt+0x5C notify and the +68
-// nibble that skips one search in 16 are not modeled. A refusal that files
+// 66, 49..51; local gang only) ride take_employ_police_barks (V2.2); the vt+0x5C notify is not modeled. A refusal that files
 // the crime marks the officer (0x5A4780, tip_marks).
 // CHOICE: an officer gone before the enlist sends the order back to ph0.
 bool OrderSystem::execute_employ_police_area(Slot& s, Entity& e, Order& o,
@@ -8724,6 +8799,7 @@ bool OrderSystem::execute_employ_police_area(Slot& s, Entity& e, Order& o,
         // the walk over the type-10 goal); never during the ride itself.
         const bool fetch = world_.driving && world_.driving->fetching(s.entity_index);
         if ((s.leg_active && !movement.goto_done(s.entity_index)) || fetch) {
+            if ((e.look_tick & 15u) == 0) return true;   // 0x75E163, before spiral / consent
             const std::size_t recipient = employ_police_search(e, g, entities);
             if (recipient == SIZE_MAX) return true;
             const auto head1 = police_consent_head(entities.all_mutable()[recipient],
@@ -12269,7 +12345,8 @@ void OrderSystem::return_to_base(std::size_t i, MovementSystem& movement, Entity
     // result-log node, no pop of the pending queue +0x88.
     if (Order* cur = s->q.current_mutable()) {
         cur->flags = static_cast<std::uint32_t>(cur->flags | kOrderDone);
-        if (e.gang >= 0 && e.gang < kMaxGangs && (cur->flags & kOrderAggressive) != 0)
+        if (e.gang >= 0 && e.gang < kMaxGangs &&
+            (cur->flags & (kOrderAggressive | kOrderCopy80 | kOrderAutoIssued)) == kOrderAggressive)
             telegram_event(TelegramKind::OrderCompleted, static_cast<std::uint32_t>(i) + 1,
                            static_cast<std::uint8_t>(cur->kind));
         // 0x4E0AB0: `if (!(flags & 0x80))` (no 0x20 test), +0xC0 inside.
@@ -12378,10 +12455,16 @@ bool OrderSystem::squad_proceeds(const Entity& actor, const Order& o,
     for (const std::uint32_t m1 : actor.squad)
         if (m1 > 0 && m1 <= all.size()) fold(all[m1 - 1]);
     const GangDef& mine = (*world_.gangs)[static_cast<std::size_t>(g)];
+    // The manager posted inside the business is off the street list
+    // (0x4C3AA0). A multi-cell shop keeps that post on the master.
+    const Cell* site = world_.grid ? world_.grid->at(col, row) : nullptr;
+    if (site && site->master_col != 0xFFFF && site->master_row != 0xFFFF)
+        site = world_.grid->at(site->master_col, site->master_row);
     for (std::size_t pi = 0; pi < all.size(); ++pi) {
         const Entity& p = all[pi];
         if (p.kind != EntityKind::Person || !p.on_map()) continue;
         if (p.fine_col != col || p.fine_row != row) continue;
+        if (site && site->runner_entity == pi + 1 && !p.post_cleared) continue;
         // 0x4DD1B0 compares 1Dh / 1Ch / 1Fh (@0x4DD2A1-@0x4DD2A9); the
         // boss (class 30, the recode's raw_tag 31) is no danger on the cell.
         if (!field_class(person_class(p, static_cast<std::uint32_t>(pi) + 1,
@@ -13423,7 +13506,8 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
         // obs-1a: only a LIVING sender reports (dead slots clear below).
         if (s.entity_index < all.size() && all[s.entity_index].alive &&
             s.q.has_current() &&
-            telegram_order_reportable(*s.q.current()))
+            s.q.current()->priority_notice() &&
+            !internal_move(*s.q.current(), s.stop12 && s.stop12_hold))
             telegram_event(TelegramKind::OrderStarting,
                            s.entity_index + 1,
                            static_cast<std::uint8_t>(s.q.current()->kind));
@@ -13527,13 +13611,13 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
         // reports the current order with code 4 ("I lost some hood")
         // and then every queued order but ReturnToBase (kind 16, the
         // L120 loop) with the same v2 = 4.
-        if (o->flags & kOrderReport)
+        if ((o->flags & kOrderReport) && !internal_move(*o, s.stop12 && s.stop12_hold))
             log_order_result(s.entity_index, e, o->kind, o->dest_col,
                              o->dest_row, kResultReporterDead, {},
                              o->target_index1, &o->area, o->serial, true, order_terms(*o));
         for (const Order& p : s.q.pending())
             if (p.kind != OrderKind::ReturnToBase &&
-                (p.flags & kOrderReport))
+                (p.flags & kOrderReport) && !internal_move(p, false))
                 log_order_result(s.entity_index, e, p.kind, p.dest_col,
                                  p.dest_row, kResultReporterDead, {},
                                  p.target_index1, &p.area, p.serial, true, order_terms(p));
@@ -13637,6 +13721,7 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
     const OrderTerms terms_before = order_terms(*o);
     const std::uint32_t flags_before = o->flags;     // The 0x4C5D70 gate
     const bool reportable_before = telegram_order_reportable(*o);
+    const bool internal_before = internal_move(*o, s.stop12 && s.stop12_hold);
     const std::size_t fb_mark = feedback_.size();
     // The queue as the executor finds it (see the watch below).
     const std::uint32_t gen_dispatch = s.q.generation();
@@ -14341,7 +14426,7 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
                         if (!same &&
                             movement.order_goto(s.entity_index, hp.dest_col, hp.dest_row))
                             s.leg_active = true;
-                    } else if (s.leg_active && movement.goto_done(s.entity_index)) {
+                    } else if (s.leg_active && !movement.goto_active(s.entity_index)) {
                         s.leg_active = false;
                     }
                     break;
@@ -14424,7 +14509,7 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
                     const auto wp = movement.walk_probe(s.entity_index);
                     gate_copy(s, e, *o, wp.dest_col, wp.dest_row);
                 }
-            } else if (movement.goto_done(s.entity_index)) {
+            } else if (!movement.goto_active(s.entity_index)) {
                 s.leg_active = false;        // next leg picked next tick
                 if (exec_gate_applies(e, *o)) s.gate_state = 0;   // phase 1 -> 0
             }
@@ -15045,9 +15130,9 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
     // Order-report watch, in-tick half: the dispatch advanced
     // the queue. A plain-failure feedback in the window is the retail
     // Msg_OrderFailed ("%s order failed." — 0x481290; reasoned refusals
-    // stay speech-only barks); otherwise Msg_OrderCompleted ("I've
-    // completed the %s order." — 0x481860). A pending order popping in
-    // behind it reports Msg_OrderStarting (0x481670).
+    // stay speech-only barks). Priority bookings use Msg_OrderCompleted
+    // (0x481860) if they reached their final phase, then the next priority
+    // booking can report Msg_OrderStarting (0x481670).
     // Round-8 soak obs-1a: the sender must have SURVIVED the dispatch —
     // an attacker cut down by the defender roll mid-order used to wire
     // "I've completed the Kill person order" from his own corpse
@@ -15088,11 +15173,11 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
                 else reasoned = true;
             }
             if (reportable_before) {
-                if (plain_fail)
+                if (plain_fail && !internal_before)
                     telegram_event(TelegramKind::OrderFailed,
                                    s.entity_index + 1,
                                    static_cast<std::uint8_t>(kind_before));
-                else if (!reasoned && !s.kill_null_end)
+                else if (!internal_before && !reasoned && !s.kill_null_end && s.q.ended_priority())
                     telegram_event(TelegramKind::OrderCompleted,
                                    s.entity_index + 1,
                                    static_cast<std::uint8_t>(kind_before));
@@ -15123,7 +15208,7 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
                                  buy_book_.back().buyer_index1 == s.entity_index + 1 &&
                                  buy_book_.back().order.kind == kind_before &&
                                  buy_book_.back().order.serial == serial_before;
-            if (report_order && (plain_fail || !reasoned) && !in_book &&
+            if (report_order && !internal_before && (plain_fail || !reasoned) && !in_book &&
                 kind_before != OrderKind::ReturnToBase && (flags_before & kOrderHandedBack) == 0)
                 log_order_result(
                     s.entity_index, all[s.entity_index], kind_before,
@@ -15169,7 +15254,8 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
         }
         if (sender_alive) resume_walk(s, movement);
         if (sender_alive && s.q.has_current() &&
-            telegram_order_reportable(*s.q.current()))
+            s.q.current()->priority_notice() &&
+            !internal_move(*s.q.current(), s.stop12 && s.stop12_hold))
             telegram_event(TelegramKind::OrderStarting,
                            s.entity_index + 1,
                            static_cast<std::uint8_t>(s.q.current()->kind));

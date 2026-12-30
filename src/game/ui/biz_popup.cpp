@@ -88,7 +88,23 @@ BizPopupWindow::Occupier BizPopupWindow::occupier_of(const Selection& s, const c
     if (!o.person && run_gang >= 0)   // a runner-less gang cell: its command (class 30)
         o.person = alive(w.designated_boss_index1(static_cast<std::size_t>(run_gang)));
     if (o.person && (o.person->raw_tag < 26 || o.person->raw_tag > 31)) o.person = nullptr;
-    if (!o.person && cell->occupied && run_gang < 0) {
+    if (cell->type == 7 && w.grid() &&
+        w.grid()->charity_subkind(cell->fine_col, cell->fine_row) == 1 && !o.person && run_gang < 0) {
+        // The priest is a class-24 record, anchored at the first cell of
+        // the church row. All three cells refer to the same priest.
+        for (const auto& priest : all) {
+            if (!core::World::is_class24_record(priest) || priest.anchor_col < 0 ||
+                priest.anchor_row != cell->fine_row || priest.anchor_col / 5 != cell->fine_col / 5)
+                continue;
+            o.keeper = priest;
+            std::string first, nick, last;
+            if (wq_.person_triple(priest, first, nick, last))
+                o.keeper_name = first.empty() ? last : last.empty() ? first : first + " " + last;
+            break;
+        }
+        // Older cities can lack the priest record. Never invent a shopkeeper.
+        if (o.keeper_name.empty()) o.keeper_name = "Church";
+    } else if (!o.person && cell->occupied && run_gang < 0) {
         o.keeper = w.keeper_person(*cell);
         const core::World::OwnerInfo oi = w.owner_at(cell->fine_col, cell->fine_row);
         if (oi.kind == core::World::OwnerInfo::Kind::Civilian) o.keeper_name = oi.name;
@@ -433,7 +449,8 @@ void BizPopupWindow::draw(FrameContext& fc) {
             const auto& pal = A.pal;
             int ink_index = 0;
             const std::string hdr = header_text(s, ink_index);
-            const Rgba hink = pal ? (*pal)[static_cast<std::uint8_t>(ink_index)] : ink;
+            Rgba hink = pal ? (*pal)[static_cast<std::uint8_t>(ink_index)] : ink;
+            hink.a = 255;   // Ink zero is black for the vacant / unknown keeper header.
             const int hw = kBizW - L.header_x - 6;
             std::vector<std::string> hl = wrap_text(font_ptr(A), hdr, hw);
             if (hl.size() > 2) hl.resize(2);
@@ -703,8 +720,8 @@ void BizPopupWindow::follow_drag(const platform::InputFrame& in) {
     if (!in.lmb_down) {
         state.dragging = false;
     } else {
-        state.x = static_cast<float>(
-            static_cast<int>(in.mouse_x - state.drag_dx) & ~3);
+        // Keep the left edge out of the unpositioned (negative x) state.
+        state.x = static_cast<float>(std::max(0, static_cast<int>(in.mouse_x - state.drag_dx) & ~3));
         state.y = in.mouse_y - state.drag_dy;
     }
 }

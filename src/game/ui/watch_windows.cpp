@@ -15,6 +15,7 @@
 #include "game/ui/chrome.h"
 #include "game/ui/scaled_blit.h"
 #include "game/ui/watch_window.h"
+#include "game/ui/window_stack.h"
 #include "game/world_queries.h"
 #include "platform/sdl/sdl_platform.h"
 #include "present/camera/camera.h"
@@ -403,10 +404,14 @@ void WatchWindows::draw_skills(present::Framebuffer& fbr, int S,
     p.h = ph * S;
     p.px.assign(static_cast<std::size_t>(p.w) * p.h, pal[3]);
     outline_rect(p, 0, 0, p.w, p.h, 2 * S, pal[168]);
+    // Index 0 is black ink here, but the sprite palette marks it transparent.
+    // A zero-alpha SprFont tint draws the native white glyphs on white.
+    auto ink = pal[0];
+    ink.a = 255;
     for (std::size_t i = 0; i < w.skills_rows.size(); ++i) {
         const int ry = (3 + static_cast<int>(i) * fh) * S;
-        f->draw(p, 3 * S, ry, w.skills_rows[i].first, pal[0], S);
-        f->draw(p, (col + 3) * S, ry, w.skills_rows[i].second, pal[0], S);
+        f->draw(p, 3 * S, ry, w.skills_rows[i].first, ink, S);
+        f->draw(p, (col + 3) * S, ry, w.skills_rows[i].second, ink, S);
     }
     const int ox = cx0 + 2 * S, oy = y0 + 2 * S;
     const int clip_r = cx0 + w.cw * S;
@@ -456,6 +461,24 @@ bool WatchWindows::over(const FrameContext& fc, float mx, float my) const {
     for (const WatchWin& w : wins)
         if (hit_code(w, fc.wnd_scale, mx, my) != 0) return true;
     return false;
+}
+
+void WatchWindows::route_pointer(const FrameContext& fc, platform::InputFrame& in, WindowStack& stack) {
+    const float x = in.mouse_x, y = in.mouse_y;
+    if (in.right_clicked || in.zoom_mul != 1.0f) {
+        const bool raised = !in.right_clicked || stack.press_right(fc, x, y) == WindowId::Watch;
+        std::uint32_t key = 0;
+        const bool watch = stack.topmost(fc, x, y, &key) == WindowId::Watch;
+        if (watch && key == 0 && in.zoom_mul != 1.0f && scroll_tags(fc, x, y, in.zoom_mul))
+            in.zoom_mul = 1.0f;
+        // right_press walks cameras only. A list or another window above
+        // the camera must not let the press toggle the hidden skills panel.
+        if (in.right_clicked && (!raised || !watch || key == 0)) {
+            right_held_ = false;
+            return;
+        }
+    }
+    route_right(fc, in);
 }
 
 bool WatchWindows::route_right(const FrameContext& fc, platform::InputFrame& in) {
@@ -574,6 +597,7 @@ bool WatchWindows::open_tag_list(int S) {
     // list count) is non-zero: core::command_tabs, the gang page's list.
     if (hg < 0 || core::command_tabs(world_, hg, 1).empty()) return false;
     const int s = std::max(1, S);
+    tags = {};
     tags.open = true;
     tags_z_ = next_open_stamp();   // 0x62CC00: created at the front
     tags.mode = 1;
@@ -625,16 +649,7 @@ void WatchWindows::populate_tags() {
             // 0x68C450 walks +0x1C0 from the head, in 0x45C970
             // append order. Old saves without stamps retain the relative
             // store order of those earlier heads, ahead of new appends.
-            std::vector<std::size_t> heads;
-            for (std::size_t j = 0; j < all.size(); ++j) {
-                const auto& e = all[j];
-                if (j != i && e.kind == core::EntityKind::Person && e.gang == hg &&
-                    e.raw_tag == 28 && e.crew_leader_index1 == lt && !e.detached && !e.delisted)
-                    heads.push_back(j);
-            }
-            std::stable_sort(heads.begin(), heads.end(), [&](std::size_t a, std::size_t b) {
-                return all[a].team_head_seq < all[b].team_head_seq;
-            });
+            const auto heads = core::ordered_squad_heads(all, i);
             for (auto j : heads) group(static_cast<std::uint32_t>(j + 1), true);
         }
     }
@@ -658,11 +673,36 @@ void WatchWindows::populate_tags() {
     tags.ch = static_cast<int>(tags.rows.size()) * lh + th + 4;
 }
 
+// Keep the title and both mode buttons reachable. Long lists reserve a
+// navigation line above the buttons and room to move below the top strip.
+void WatchWindows::fit_tags(const FrameContext& fc) {
+    const int scale = std::max(1, fc.wnd_scale);
+    const int lh = assets_.ui_font ? std::max(1, assets_.ui_font->line_height()) : 9;
+    const int tabs = assets_.tag_buttons && assets_.tag_buttons->size() >= 4 ? (*assets_.tag_buttons)[0].h : 0;
+    const int count = static_cast<int>(tags.rows.size());
+    const int room = std::max(2, (fc.fb.h / scale - 70 - 25 - tabs - 4) / lh);
+    tags.visible = count > room ? room - 1 : count;
+    tags.first = std::clamp(tags.first, 0, count - tags.visible);
+    tags.ch = (tags.visible + (tags.visible < count ? 1 : 0)) * lh + tabs + 4;
+    tags.x = std::clamp(tags.x, 0.0f, static_cast<float>(std::max(0, fc.fb.w - (tags.cw + 8) * scale)));
+    tags.y = std::clamp(tags.y, 0.0f, static_cast<float>(std::max(0, fc.fb.h - (tags.ch + 25) * scale)));
+}
+
+bool WatchWindows::scroll_tags(const FrameContext& fc, float mx, float my, float zoom) {
+    if (!tags.open || zoom == 1.0f || tags.dragging || hit_instance(fc, 0, mx, my) < 0) return false;
+    fit_tags(fc);
+    const int limit = static_cast<int>(tags.rows.size()) - tags.visible;
+    if (!limit) return false;
+    tags.first = std::clamp(tags.first + (zoom > 1.0f ? -3 : 3), 0, limit);
+    return true;
+}
+
 void WatchWindows::draw_tags(FrameContext& fc) {
     if (!tags.open) return;
     present::Framebuffer& fbr = fc.fb;
     const int S = fc.wnd_scale;
     populate_tags();   // 0x68EB00 re-populates on any order change
+    fit_tags(fc);
     draw_chrome_window(fbr, assets_, S, static_cast<int>(tags.x),
                        static_cast<int>(tags.y), tags.cw, tags.ch,
                        "Tagged Characters");
@@ -673,11 +713,18 @@ void WatchWindows::draw_tags(FrameContext& fc) {
         fill_rect(fbr, cx0, cy0, tags.cw * S, tags.ch * S, (*assets_.pal)[240]);
     const SprFont* f = assets_.ui_font ? &*assets_.ui_font : nullptr;
     const int lh = f ? f->line_height() : 9;
-    for (std::size_t r = 0; r < tags.rows.size(); ++r) {
+    for (int r = 0; r < tags.visible; ++r) {
         const int ry = cy0 + static_cast<int>(r) * lh * S;
         if (f)
-            f->draw(fbr, cx0 + 2 * S, ry, tags.rows[r], Rgba{20, 14, 8, 255},
+            f->draw(fbr, cx0 + 2 * S, ry, tags.rows[static_cast<std::size_t>(tags.first) + static_cast<std::size_t>(r)], Rgba{20, 14, 8, 255},
                     static_cast<float>(S));
+    }
+    if (f && tags.visible < static_cast<int>(tags.rows.size())) {
+        const int y = cy0 + tags.visible * lh * S;
+        fill_rect(fbr, cx0, y, tags.cw * S, lh * S, Rgba{72, 51, 36, 255});
+        const std::string label = "< Prev    " + std::to_string(tags.first + 1) + "-" +
+            std::to_string(tags.first + tags.visible) + " / " + std::to_string(tags.rows.size()) + "    Next >";
+        f->draw_centred(fbr, cx0 + tags.cw * S / 2, y, label, Rgba{255, 234, 175, 255}, static_cast<float>(S));
     }
     // The two tabs on the client foot (0x68E010: left half / right half,
     // y = clientH - frameH - 2).
@@ -698,13 +745,20 @@ void WatchWindows::draw_tags(FrameContext& fc) {
 bool WatchWindows::click_tags(FrameContext& fc, float mx, float my) {
     if (!tags.open) return false;
     const int S = fc.wnd_scale;
+    fit_tags(fc);
     const float ox = tags.x, oy = tags.y;
     const float ow = static_cast<float>((tags.cw + 8) * S);
     const float oh = static_cast<float>((tags.ch + 25) * S);
     if (mx < ox || my < oy || mx >= ox + ow || my >= oy + oh) return false;
-    if (chrome_hit(S, static_cast<int>(ox), static_cast<int>(oy), mx, my) ==
-        400) {   // 0x68EB00: 400 closes it
-        tags.open = false;
+    const int title = chrome_hit(S, static_cast<int>(ox), static_cast<int>(oy), mx, my);
+    if (title == 400) {
+        tags.open = tags.dragging = false;
+        return true;
+    }
+    if (title == 402) {
+        tags.dragging = true;
+        tags.grab_x = mx - ox;
+        tags.grab_y = my - oy;
         return true;
     }
     const float lx = (mx - ox) / static_cast<float>(S) - 4.0f;
@@ -716,13 +770,20 @@ bool WatchWindows::click_tags(FrameContext& fc, float mx, float my) {
     if (ly >= static_cast<float>(tags.ch - th - 2)) {
         // 408 -> mode 1 (the left tab), 409 -> mode 0 (the right tab).
         tags.mode = lx < static_cast<float>(tags.cw / 2) ? 1 : 0;
+        tags.first = 0;
         populate_tags();
+        fit_tags(fc);
         return true;
     }
     const SprFont* f = assets_.ui_font ? &*assets_.ui_font : nullptr;
     const int lh = f ? f->line_height() : 9;
-    const std::size_t r =
-        static_cast<std::size_t>(ly) / static_cast<std::size_t>(lh);
+    const int row = static_cast<int>(ly) / std::max(1, lh);
+    if (row >= tags.visible) {
+        const int step = lx < tags.cw / 2.0f ? -tags.visible : tags.visible;
+        tags.first = std::clamp(tags.first + step, 0, static_cast<int>(tags.rows.size()) - tags.visible);
+        return true;
+    }
+    const auto r = static_cast<std::size_t>(tags.first) + static_cast<std::size_t>(row);
     if (r < tags.row_ent.size() && tags.row_ent[r] != 0)
         open(tags.row_ent[r], fc.fb.w / S, fc.fb.h / S, S);
     return true;
@@ -784,7 +845,14 @@ int WatchWindows::hit_instance(const FrameContext& fc, std::uint32_t key, float 
             default: return 8;   // 100..131, 400, 401
         }
     };
-    if (key == 0) return -1;   // the tag list shows no cursor of its own (an arrow below)
+    if (key == 0) {
+        if (!tags.open) return -1;
+        if (tags.dragging) return frame(402);
+        const int scale = std::max(1, fc.wnd_scale);
+        if (locked() || mx < tags.x || mx >= tags.x + (tags.cw + 8) * scale ||
+            my < tags.y || my >= tags.y + (tags.ch + 25) * scale) return -1;
+        return frame(chrome_hit(scale, static_cast<int>(tags.x), static_cast<int>(tags.y), mx, my));
+    }
     const std::size_t i = index_of(key);
     if (i >= wins.size()) return -1;
     const WatchWin& w = wins[i];
@@ -995,6 +1063,12 @@ void WatchWindows::track(const platform::InputFrame& in,
     // the time. The time is the OS setting read once at start
     // (set_double_click_ms; 0x764A70), not a fixed 500 ms.
     dbl_latch_.step(in.lmb_down || in.clicked, clock_, dbl_time_s_, dbl_lock_s_);   // ui/double_click.h
+    if (tags.open && tags.dragging) {
+        tags.x = (in.left_released ? in.release_x : in.mouse_x) - tags.grab_x;
+        tags.y = (in.left_released ? in.release_y : in.mouse_y) - tags.grab_y;
+        fit_tags(fc);
+        if (!in.lmb_down || in.left_released) tags.dragging = false;
+    }
     if (wins.empty()) return;
     // 0x7368C0 (run first by each window's update): the move step, the resize step, then the
     // releases (0x7361B0 / 0x7366F0), in that order, every frame.

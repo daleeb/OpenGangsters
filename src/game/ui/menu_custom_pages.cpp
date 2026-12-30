@@ -34,7 +34,7 @@ using goc::assets::Rgba;
 namespace {
 
 // New Custom Game.
-constexpr int kTabX = 12, kTabY = 42, kTabW = 128, kTabStep = 25;
+constexpr int kTabX = 12, kTabY = 42, kTabW = 128, kTabStep = 23;
 constexpr int kPanelX = 148, kPanelY = 40, kPanelW = 480, kPanelH = 388;
 constexpr int kRowY = 48, kRowPitch = 26, kRows = MenuScreen::kSetupRows;
 constexpr int kLabelX = 158, kPrevX = 318, kTrackX = 342, kTrackW = 150, kNextX = 496, kValueX = 522;
@@ -107,7 +107,7 @@ void MenuScreen::open_lobby_setup() {
     setup_own_ = setup_;
     const mp::MatchRules& r = mp_->game()->lobby().rules;
     setup_.match = true;
-    if (setup_tab_ == CustomSetup::kEggs) setup_tab_ = 0;
+    if (setup_tab_ >= CustomSetup::kEggs) setup_tab_ = 0;
     setup_.city = r.new_city() ? std::string() : r.city;
     setup_.rules = state.mp_custom ? state.mp_custom->rules : mp_own_choices();
     setup_.mod = state.mp_custom_mod;
@@ -134,7 +134,7 @@ void MenuScreen::layout_custom() {
     const int n = static_cast<int>(setup_rows_.size()), visible = setup_visible();
     ms.scroll = std::clamp(ms.scroll, 0, std::max(0, n - visible));
     for (int t = 0; t < CustomSetup::kTabs; ++t) {
-        if (setup_.match && t == CustomSetup::kEggs) continue;
+        if (setup_.match && t >= CustomSetup::kEggs) continue;
         const bool players = setup_.match && t == static_cast<int>(core::RulePage::You);
         std::string label = players ? "The Players" : CustomSetup::tab_name(t);
         if (const int c = setup_.changes(t)) label += " (" + std::to_string(c) + ")";
@@ -177,6 +177,36 @@ void MenuScreen::layout_custom() {
         mp_add(setup_.leader == 0 ? kIdChangeDetails : kIdOwnLeader, 240, y + 40, 128, 24,
                setup_.leader == 0 ? "Change Details" : "Your Own Leader", true);
     }
+    if (setup_tab_ == CustomSetup::kOpponents) {
+        const int n_rivals = setup_.rival_count();
+        rival_slot_ = std::clamp(rival_slot_, 1, n_rivals);
+        if (rival_partner_ == rival_slot_ || rival_partner_ > n_rivals) rival_partner_ = 0;
+        for (int g = 1; g <= n_rivals; ++g) {
+            const auto& row = setup_.rules.rivals[static_cast<std::size_t>(g)];
+            const bool named = row.leader > 0 && static_cast<std::size_t>(row.leader) <= app_.assets.historical.size();
+            const auto label = named ? app_.assets.historical[static_cast<std::size_t>(row.leader - 1)].last
+                                     : std::string("Gang ") + std::to_string(g + 1);
+            const bool change = row != core::RivalSetup{} || std::ranges::any_of(setup_.rules.rivals,
+                [g](const auto& other) { return other.stance[static_cast<std::size_t>(g)] != 0; });
+            const auto name = (named ? std::to_string(g + 1) + ". " : "") + label + (change ? " *" : "");
+            mp_add(kIdRivalRow + g, 160, 78 + 39 * (g - 1), 125, 26, name, true).selected = g == rival_slot_;
+        }
+        for (int i = 0; i < 5; ++i) {
+            const bool enabled = i == 0 ? !app_.assets.historical.empty() : i != 3 || n_rivals > 1;
+            for (int dir = 0; dir < 2; ++dir)
+                mp_add(kIdRivalField + i * 2 + dir, dir ? 588 : 314, 133 + i * 34, 23, 19,
+                       dir ? ">" : "<", enabled);
+        }
+        for (int i = 0; i < 3; ++i)
+            for (int dir = 0; dir < 2; ++dir)
+                mp_add(kIdRivalField + 10 + i * 2 + dir, 305 + i * 105 + dir * 80, 351, 21, 19,
+                       dir ? ">" : "<", setup_.new_city());
+        for (int i = 0; i < 2; ++i)
+            for (int dir = 0; dir < 2; ++dir)
+                mp_add(kIdRivalField + 16 + i * 2 + dir, 305 + i * 158 + dir * 131, 308, 21, 19,
+                       dir ? ">" : "<", true);
+        mp_add(kIdRivalReset, 160, 355, 125, 22, "Reset Gang", true);
+    }
     if (eggs) layout_eggs();
     if (preset_naming_) {
         MenuWidget& wd = mp_add(kIdEditPresetName, kTabX, kPresetY + 16, kTabW, 18, {}, true);
@@ -202,6 +232,53 @@ void MenuScreen::turn_setup_row(int row, int at) {
     if (i >= setup_rows_.size()) return;
     setup_.turn(setup_rows_[i], at);
     setup_touched_ = static_cast<int>(i);
+}
+
+void MenuScreen::change_rival(int field, int by) {
+    const auto slot = static_cast<std::size_t>(rival_slot_);
+    auto& rows = setup_.rules.rivals;
+    auto& r = rows[slot];
+    const auto next = [by](int value, int n) { return (value + by + n) % n; };
+    switch (field) {
+        case 0: {
+            const int n = 1 + static_cast<int>(std::min(core::kHistorical, app_.assets.historical.size()));
+            do {
+                r.leader = next(r.leader, n);
+                if (!r.leader) break;
+            } while (setup_.leader == core::kFirstHistorical + r.leader - 1 ||
+                     std::any_of(rows.begin() + 1, rows.begin() + 1 + setup_.rival_count(), [&](const auto& other) {
+                         return &other != &r && other.leader == r.leader;
+                     }));
+            break;
+        }
+        case 1: r.profile = next(r.profile, 25); break;
+        case 2: r.cash = 1000 * next(r.cash / 1000, 101); break;
+        case 3:
+            do { rival_partner_ = next(rival_partner_, setup_.rival_count() + 1); }
+            while (rival_partner_ == rival_slot_);
+            break;
+        case 4: {
+            auto& stance = rows[static_cast<std::size_t>(std::max(rival_slot_, rival_partner_))]
+                               .stance[static_cast<std::size_t>(std::min(rival_slot_, rival_partner_))];
+            stance = next(stance, 6);
+            break;
+        }
+        case 5: {
+            const int slot_index = next(r.hoods ? r.hoods - 2 : 0, 49);
+            r.hoods = slot_index ? slot_index + 2 : 0;
+            break;
+        }
+        case 6: r.businesses = next(r.businesses, 51); break;
+        case 8:
+        case 9: {
+            int& value = field == 8 ? r.acceptance : r.betrayal;
+            const int pos = next(value < 0 ? 0 : 1 + value / 10, 12);
+            value = pos ? 10 * (pos - 1) : -1;
+            break;
+        }
+        case 7: r.cars = next(r.cars + 1, 12) - 1; break;
+        default: break;
+    }
 }
 
 void MenuScreen::save_preset() {
@@ -255,9 +332,67 @@ void MenuScreen::draw_custom(present::Framebuffer& fb) {
         else if (setup_.number.empty()) text(kTrackX + 88, y + 6, "any", kGrey);
     }
     std::string help = n > 0 ? setup_rows_[static_cast<std::size_t>(told)].help : std::string();
+    if (setup_tab_ == CustomSetup::kOpponents) {
+        const auto& r = setup_.rules.rivals[static_cast<std::size_t>(rival_slot_)];
+        const auto peer = static_cast<std::size_t>(std::min(rival_slot_, rival_partner_));
+        const int stance = setup_.rules.rivals[static_cast<std::size_t>(std::max(rival_slot_, rival_partner_))].stance[peer];
+        const char* const stances[] = {"Use city settings", "Alliance", "Peace", "Cease-fire", "Aggression", "War"};
+        const char* const bands[] = {"Passive", "Aggressive", "Unpredictable"};
+        const bool known = r.leader > 0 && static_cast<std::size_t>(r.leader) <= app_.assets.historical.size();
+        const auto id = static_cast<core::CharacterId>(core::kFirstHistorical + r.leader - 1);
+        const std::string boss = known ? character_name(id) : "Automatic";
+        text(161, 55, "Rival gangs", kGold);
+        panel(fb, ps, 301, 48, 317, 72);
+        if (known) draw_sprite_scaled(fb, character_picture(id, true), ps.X(307), ps.Y(52), ps.W(64), ps.W(64));
+        const int title = known ? 383 : 315;
+        text(title, 64, "Gang " + std::to_string(rival_slot_ + 1), kGold);
+        text(title, 86, cut(known ? boss : "City chooses the boss", 609 - title), kWhite);
+        const std::string profile = r.profile == 0 ? "City default" :
+            std::string(bands[(r.profile - 1) / 8]) + " " + std::to_string((r.profile - 1) % 8 + 1);
+        const std::string money = r.cash ? rule_value_text(core::rule_def(core::Rule::RivalMoney), r.cash)
+                                         : "City default";
+        const std::string peer_name = rival_partner_ == 0 ? "Your gang" : "Gang " + std::to_string(rival_partner_ + 1);
+        const char* const labels[] = {"Leader", "Personality", "Starting cash", "Diplomatic partner", "Opening stance"};
+        const std::string values[] = {boss, profile, money, peer_name, stances[stance]};
+        for (int i = 0; i < 5; ++i) {
+            centred(462, 120 + i * 34, labels[i], kGrey);
+            centred(462, 136 + i * 34, cut(values[i], 238), kWhite);
+        }
+        centred(381, 292, "Accept offers", kGrey);
+        centred(539, 292, "Pact anger", kGrey);
+        centred(381, 311, r.acceptance < 0 ? "Default" : std::to_string(r.acceptance) + "%", kWhite);
+        centred(539, 311, r.betrayal < 0 ? "Default" : "+" + std::to_string(r.betrayal), kWhite);
+        const char* const assets[] = {"Hoods", "Businesses", "Cars"};
+        const int counts[] = {r.hoods, r.businesses, r.cars};
+        for (int i = 0; i < 3; ++i) {
+            const bool automatic = counts[i] == (i == 2 ? -1 : 0);
+            centred(355 + 105 * i, 334, assets[i], kGrey);
+            centred(355 + 105 * i, 355, !setup_.new_city() ? "Map" : automatic ? "Auto" : std::to_string(counts[i]),
+                    setup_.new_city() && !automatic ? kGold : kWhite);
+        }
+        help = "Pick a gang. Each personality uses one of the original AI profiles. Diplomacy can change during play.";
+        if (over(305, 118, 310, 34))
+            help = app_.assets.historical.empty() ? "No leaders were found in DefaultHST." :
+                   "Pick a historical boss or let the city choose one. A boss can lead only one gang.";
+        if (over(305, 220, 310, 70)) help = "The opening stance applies to both gangs. Either side can change it during play.";
+        if (over(305, 290, 155, 38))
+            help = "Weekly chance this gang accepts your friendlier offer. Default uses its normal diplomacy.";
+        if (over(463, 290, 155, 38))
+            help = "Extra hostility when you break a pact with this gang. Default adds no extra anger.";
+        if (over(305, 328, 310, 48))
+            help = setup_.new_city() ? "Auto uses the Rivals page. Businesses depend on available sites near headquarters."
+                                     : "Ready-made maps supply the crew, businesses and cars. Choose a new city to edit them.";
+        if (over(305, 152, 310, 34) && r.profile != 0) {
+            const auto& v = core::kGangCtorProfiles[r.profile - 1];
+            help = "Aggression " + std::to_string(v[1]) + "    Openness " + std::to_string(v[3]) +
+                   "    Hostility drift " + std::to_string(v[4]);
+        }
+    }
     if (over(kTabX, kPresetY, kTabW, 40)) help = setup_.preset_help();
     else if (setup_tab_ == CustomSetup::kEggs && n == 0)
         help = eggs_help(egg_page_, eggs_.may_lead(egg_character(egg_picked_)), egg_reset_asked_);
+    if (setup_tab_ == CustomSetup::kEggs && egg_page_ == EggPage::Secrets && over(154, 245, 168, 102))
+        help = "Meet legendary hoods to unlock these cheats. Pick one bonus for your pool. Click again to turn it off.";
     if (!setup_note_.empty()) help = setup_note_;
     const auto lines = wrap_static_lines([&](const std::string& t) { return font.text_width(t, ps.s); }, help,
                                          ps.W(kPanelW - 24));
@@ -417,6 +552,24 @@ bool MenuScreen::activate_custom(const MenuWidget& w) {
         to_page(bug_back_);
         return true;
     }
+    if (!setup_.match && setup_tab_ == CustomSetup::kOpponents) {
+        if (w.id > kIdRivalRow && w.id <= kIdRivalRow + setup_.rival_count()) {
+            rival_slot_ = w.id - kIdRivalRow;
+            rival_partner_ = 0;
+            return true;
+        }
+        if (w.id >= kIdRivalField && w.id < kIdRivalReset) {
+            const int button = w.id - kIdRivalField;
+            change_rival(button / 2, button % 2 ? 1 : -1);
+            return true;
+        }
+        if (w.id == kIdRivalReset) {
+            const auto slot = static_cast<std::size_t>(rival_slot_);
+            setup_.rules.rivals[slot] = {};
+            for (auto& r : setup_.rules.rivals) r.stance[slot] = 0;
+            return true;
+        }
+    }
     if (activate_eggs(w)) return true;
     if (w.id >= kIdSetupTab0 && w.id < kIdSetupTab0 + CustomSetup::kTabs) {
         setup_tab_ = w.id - kIdSetupTab0;
@@ -478,10 +631,28 @@ bool MenuScreen::activate_custom(const MenuWidget& w) {
             }
             game.files = std::move(*files);
         }
-        if (setup_.match) {   // these three are for one player: a preset can bring them along
+        if (setup_.match) {
+            // These settings are single-player only, even when loaded from a preset.
+            game.rules.rivals = {};
+            game.rules.elite_hoods = 0;
             for (const core::Rule r : {core::Rule::TeamNames, core::Rule::FailedOrders, core::Rule::HistoricalRivals})
                 game.rules.reset(r);
         } else {
+            for (int g = 1; g <= setup_.rival_count(); ++g) {
+                const int leader = game.rules.rivals[static_cast<std::size_t>(g)].leader;
+                if (!leader) continue;
+                if (static_cast<std::size_t>(leader) > app_.assets.historical.size() ||
+                    setup_.leader == core::kFirstHistorical + leader - 1 ||
+                    std::count_if(game.rules.rivals.begin() + 1, game.rules.rivals.begin() + g,
+                                  [leader](const auto& r) { return r.leader == leader; }) != 0) {
+                    setup_tab_ = CustomSetup::kOpponents;
+                    rival_slot_ = g;
+                    setup_note_ = "Choose an available boss for this gang, or select Automatic.";
+                    return true;
+                }
+            }
+            for (int g = setup_.rival_count() + 1; g < kMaxGangs; ++g)
+                game.rules.rivals[static_cast<std::size_t>(g)] = {};
             game.leader = setup_.leader;
             game.crew = setup_.crew;
         }

@@ -572,9 +572,11 @@ void ResourcesPage::draw_left(const BookPaint& p) const {
             draw_sprite_scaled(p.out, *pt, ps.BX(kBCardPort), ps.BY(kBCardPort),
                                ps.W(kCardPortS), ps.W(kCardPortS));
         p.put_hotB(a.mg_ll1, 1, kBCardSlip);
-        // The accountant / lawyer dial stays state 0, as on their own pages
-        // (the recode carries neither field).
-        p.put_hotB(a.mg_ll1, 30 + (target == 0 ? dial_state(ei) : 0u), kBCardDial);
+        const auto state = target == 0 ? dial_state(ei)
+                         : target == 1 ? (e.accountant_posted ? 12u : 0u)
+                         : static_cast<std::size_t>(card_dial_state(
+                               w.lawyer_time_used(human_gang_slot(w)), w.week_time() * 60));
+        p.put_hotB(a.mg_ll1, 30 + state, kBCardDial);
         // 0x5FF5E0 / psL127-128: the rows read state 2 when pay + 20 < demand
         // (colours 21 / 176 on target 0, 101 / 3 on targets 1 and 2).
         const bool low = e.paid_wage() + 20 < e.wage_demand;

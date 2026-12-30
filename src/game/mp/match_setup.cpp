@@ -98,6 +98,8 @@ bool MatchRules::custom_valid() const {
         // Only the form the game writes: the same text is the same game.
         const auto rules = core::CustomRules::parse(settings);
         if (!rules || rules->text() != settings) return false;
+        // Match the lobby's single-player exclusions even for received settings.
+        if (rules->rival_changes() != 0 || rules->elite_hoods != 0) return false;
     }
     return sound_files(files);
 }

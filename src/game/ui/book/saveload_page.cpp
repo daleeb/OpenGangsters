@@ -42,7 +42,7 @@ namespace {
 // builds button set 0 (0x4A5830,186-211): one centred Buttons fr10,
 // four pixels above the client bottom. Use the book's native chrome tier.
 struct ObjectivesBox {
-    int scale, cw, ch;
+    int scale = 1, cw = 0, ch = 0;
     WidgetRect frame, close, ok;
 };
 
@@ -1128,7 +1128,20 @@ void SaveLoadPage::draw(const BookPaint& p, float mx, float my) const {
                                                            : 0;
             const Rgba ink = pal(state == 2 ? 3 : state == 1 ? 181 : 21);
             row_text(nr, slot_label(i), ink);
-            row_text(dr, slot_date(i), ink);
+            // The paper ends before the 60-pixel date hit box at 640.
+            // Keep the locale's full date and the original click target.
+            const std::string date = slot_date(i);
+            if (a.ui_font && !date.empty()) {
+                const SprFont& font = *a.ui_font;
+                const int width = ps.hi ? dr.w : std::min(dr.w, ps.W(52));
+                float scale = ps.ts;
+                // Re-measure after shrinking: a fractional size can switch
+                // between the 640 and 800 font banks.
+                while (scale > 0.1f && font.text_width(date, scale) > width)
+                    scale -= 0.025f;
+                const int dy = (font.line_height(ps.ts) - font.line_height(scale)) / 2;
+                font.draw(p.out, dr.x, dr.y + p.text_dy() + dy, date, ink, scale);
+            }
         }
         if (st.slot_sel >= 0) {
             // The picked slot: the load preview plate (fr15) or the save

@@ -672,7 +672,7 @@ GOC_TEST(gaps1to1_shoot_goal_replaces_a_dead_target_from_his_group) {
     o.kind = OrderKind::Shoot;
     o.target_index1 = static_cast<std::uint32_t>(m2) + 1;
     o.target_id = all[m2].id;
-    w->orders().assign(looker, o, false);
+    w->orders().assign(looker, o);
     std::uint32_t seen = 0;
     bool ended = false;
     for (int t = 0; t < 40 && seen == 0 && !ended; ++t) {
@@ -1319,7 +1319,7 @@ GOC_TEST(gaps1to1_shoot_kill_host_keeps_its_original_target) {
     o.kind = OrderKind::KillPerson;
     o.target_index1 = static_cast<std::uint32_t>(m2) + 1;
     o.target_id = all[m2].id;
-    w->orders().assign(looker, o, false);
+    w->orders().assign(looker, o);
     for (int k = 0; k < 30 && !w->orders().kill_shoot_goal(looker); ++k)
         w->debug_run_ticks(1);
     std::uint32_t t1 = 0;
@@ -1360,7 +1360,7 @@ GOC_TEST(b52_a_city_with_a_cuffed_gunman_loads_again) {
     o.kind = OrderKind::KillPerson;
     o.target_index1 = static_cast<std::uint32_t>(victim) + 1;
     o.target_id = all[victim].id;
-    w->orders().assign(looker, o, false);
+    w->orders().assign(looker, o);
     for (int k = 0; k < 30 && !w->orders().kill_shoot_goal(looker); ++k) w->debug_run_ticks(1);
     EXPECT(w->orders().kill_shoot_goal(looker));
     std::size_t cop = SIZE_MAX;

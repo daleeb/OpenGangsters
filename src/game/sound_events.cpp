@@ -650,7 +650,7 @@ double SoundEventService::clip_len_s(int def) const {
 }
 
 // The per-weapon sample 0x6A89D0 plays over the base
-// gunshot for one released shot (action 7 'use'). Police 17 / FBI 19: rifle
+// gunshot for one released shot (action 7 'use'). Police 17/18 and FBI 19/20: rifle
 // 62, shotgun 44, pistol 45, twin pistols 41. Gang 28..31: the same plus the
 // tommy gun's rand&1 ? 42 : 60 (the loop pair, tail 43 / 61). Other classes
 // (and the melee / camera rows, which no recode shot produces) -> -1.
@@ -725,7 +725,9 @@ int combat_one_shot_def(int category, core::IRng& rng) {
 }
 
 int weapon_layer_def(int raw_tag, int weapon, std::uint32_t r) {
-    const bool police = raw_tag == 0x11 || raw_tag == 0x13;
+    // A promotion to squad head (including investigators) changes the class
+    // byte, but the officer still fires the same weapon.
+    const bool police = raw_tag >= 0x11 && raw_tag <= 0x14;
     const bool gang = raw_tag >= 0x1C && raw_tag <= 0x1F;
     if (!police && !gang) return -1;
     switch (weapon) {
@@ -734,7 +736,8 @@ int weapon_layer_def(int raw_tag, int weapon, std::uint32_t r) {
         case 9: return 45;
         case 10: return 41;
         case 3:
-            if (!gang) return -1;
+            // Skilled federal agents can be issued a Tommy gun.
+            if (!gang && raw_tag < 0x13) return -1;
             return (r & 1u) ? kDefTommyLoopA : kDefTommyLoopB;
         default: return -1;
     }

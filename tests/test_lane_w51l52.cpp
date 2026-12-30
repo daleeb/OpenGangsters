@@ -198,4 +198,19 @@ GOC_TEST(w51_c06_lawyer_list_gate_basics) {
     goc::core::Order b;
     b.kind = OrderKind::ResumeCrime;
     EXPECT_EQ(w->lawyer_list_refusal(0, b), goc::core::kRefusalNone);
+    auto& gang = const_cast<goc::core::GangDef&>(w->gangs()[0]);
+    if (!gang.attorney_index1) gang.attorney_index1 = w->designated_boss_index1(0);
+    EXPECT(gang.attorney_index1 != 0);
+    if (!gang.attorney_index1) return;
+    const auto lawyer = gang.attorney_index1 - 1;
+    w->orders().clear(lawyer);
+    EXPECT_EQ(w->lawyer_time_used(0), 0);
+    w->orders().assign(lawyer, b);
+    EXPECT_EQ(w->lawyer_time_used(0), 0);
+    w->orders().clear(lawyer);
+    w->orders().assign(lawyer, a);
+    EXPECT_EQ(w->lawyer_time_used(0), w->week_time());
+    EXPECT_EQ(w->lawyer_list_refusal(0, a), goc::core::kRefusalNotEnoughTime);
+    w->orders().clear(lawyer);
+    EXPECT_EQ(w->lawyer_time_used(0), 0);
 }

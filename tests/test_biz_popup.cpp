@@ -136,6 +136,10 @@ GOC_TEST(biz_popup_chrome_routing) {
     EXPECT(pop.state.x ==
            static_cast<float>(static_cast<int>(103.0f - 48.0f) & ~3));
     EXPECT(pop.state.y == 90.0f - 7.0f);
+    in.mouse_x = 2.0f;
+    pop.follow_drag(in);
+    pop.draw(fc);
+    EXPECT(pop.state.x == 0.0f && pop.state.y == 83.0f);
     in.lmb_down = false;
     pop.follow_drag(in);
     EXPECT(!pop.state.dragging);
@@ -210,6 +214,32 @@ GOC_TEST(biz_popup_strip_on_a_human_racket) {
     r.sel.fr = fr0;
     r.sel.info = *info;
     BizPopupWindow pop = r.make();
+    // The unstaffed shop uses palette 0 for its header. Verify the
+    // rendered text as well as the ink number returned by header_text.
+    if (r.assets.ui_font && r.assets.pal) {
+        const auto occupied = mut->occupied;
+        const auto runner = mut->runner_entity;
+        mut->occupied = false;
+        mut->runner_entity = 0;
+        int index = -1;
+        (void)pop.header_text(r.sel, index);
+        EXPECT_EQ(index, 0);
+        FrameContext frame{r.fb, r.cam, 1, r.sel};
+        pop.draw(frame);
+        const auto layout = pop.layout_for(r.sel, mut);
+        const int x = static_cast<int>(pop.state.x) + 4 + layout.header_x;
+        const int y = static_cast<int>(pop.state.y) + 21 + layout.content_y + 4;
+        const auto ink = (*r.assets.pal)[0];
+        int count = 0;
+        for (int row = y; row < y + pop.row_h(); ++row)
+            for (int col = x; col < x + 100; ++col) {
+                const auto p = r.fb.px[static_cast<std::size_t>(row) * r.fb.w + col];
+                if (p.a == 255 && p.r == ink.r && p.g == ink.g && p.b == ink.b) ++count;
+            }
+        EXPECT(count > 10);
+        mut->occupied = occupied;
+        mut->runner_entity = runner;
+    }
     // Re-pin (GH#1 player report; retail 0x6B4BC0): the header is the occupier's
     // name or one of the two fixed lines. No "Owner:" text and no "(gang)" / "(defiant)" /
     // "(cowed)" suffix exist in the exe (the recode's attach_owner line is retired).

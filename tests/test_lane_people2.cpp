@@ -132,7 +132,7 @@ void p2_probe_buys(World& w, const char* label, unsigned weeks) {
 // buyer's +0xC0; how often the recode's buyer has none, per gang, Scene1 and a generated city.
 GOC_TEST(people2_probe_buy_book_team_links) {
     if (!p2_env("GOC_PEOPLE2_PROBE")) {
-        std::printf("  (skipped: GOC_PEOPLE2_PROBE unset)\n");
+        goctest::skip("  (skipped: GOC_PEOPLE2_PROBE unset)");
         return;
     }
     {

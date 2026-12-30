@@ -80,6 +80,14 @@ const SetupPreset kPresets[] = {
      "map_width=51\nmap_height=51\ngangs=8\n"},
     {"Community Mix", "What players of the original liked to change: few policemen, and it is hard to become mayor.",
      "police=75\nfbi=25\nelection_blocks=400\n"},
+    {"Duel", "Two gangs start at war with equal crews, money and weapons.",
+     "gangs=2\nfirst_day=2\nhoods=12\nrival_hoods=12\nmoney=15000\nrival_money=15000\n"
+     "shotguns=3\nrival_shotguns=3\n"},
+    {"Underdog", "A small crew against richer gangs with rifles. Start at peace and build up.",
+     "money=4000\nhoods=4\nrival_money=18000\nrival_hoods=14\nrival_rifles=3\nfirst_day=1\n"},
+    {"Crossfire", "Four gangs in two alliances. Your ally is Gang 2. Both sides have Tommy guns.",
+     "tommy_guns=2\nrival_tommy_guns=2\nrival.1.stance.0=1\nrival.3.stance.2=1\n"
+     "rival.2.stance.0=5\nrival.2.stance.1=5\nrival.3.stance.0=5\nrival.3.stance.1=5\n"},
 };
 constexpr int kBuiltIn = static_cast<int>(std::size(kPresets));
 constexpr std::uintmax_t kPresetFileMax = 64 * 1024;   // a real one has a few hundred bytes
@@ -99,12 +107,14 @@ bool is_text_file(const std::filesystem::path& p) { return small_letters(util::p
 std::span<const SetupPreset> built_in_presets() { return kPresets; }
 
 const char* CustomSetup::tab_name(int tab) {
+    if (tab == kOpponents) return "Opponents";
     return tab == kShops ? "Businesses" : tab == kMods ? "Mod Files"
            : core::rule_page_name(tab == kEggs ? RulePage::Eggs : static_cast<RulePage>(tab));
 }
 
 std::vector<SetupRow> CustomSetup::rows(int tab) const {
     std::vector<SetupRow> out;
+    if (tab == kOpponents) return out;
     if (tab == kShops) {
         for (const std::string& s : shops) {
             const int v = rules.amount(s);
@@ -197,8 +207,9 @@ std::vector<SetupRow> CustomSetup::rows(int tab) const {
 }
 
 int CustomSetup::changes(int tab) const {
+    if (tab == kOpponents) return static_cast<int>(rules.rival_changes());
     int n = 0;
-    if (tab == kEggs) n = (leader != 0 ? 1 : 0) + static_cast<int>(crew.size() - static_cast<std::size_t>(std::ranges::count(crew, 0)));
+    if (tab == kEggs) n = (rules.elite_hoods ? 1 : 0) + (leader != 0 ? 1 : 0) + static_cast<int>(crew.size() - static_cast<std::size_t>(std::ranges::count(crew, 0)));
     for (const SetupRow& r : rows(tab)) n += r.changed ? 1 : 0;
     return n;
 }
@@ -225,7 +236,9 @@ void CustomSetup::turn(const SetupRow& row, int at) {
 }
 
 void CustomSetup::reset(int tab) {
+    if (tab == kOpponents) rules.rivals = {};
     if (tab == kEggs) {
+        rules.elite_hoods = 0;
         leader = 0;
         crew = {};
     }
@@ -259,6 +272,8 @@ const SetupPreset& CustomSetup::preset_at(int i) const {
 core::CustomRules CustomSetup::preset_rules(int i, const core::CustomRules& now) const {
     core::CustomRules r = core::CustomRules::parse_loose(preset_at(i).text);
     drop_unknown(r);
+    if (match) r.rivals = {};
+    if (match || r.elite_hoods > elite_limit) r.elite_hoods = 0;
     if (r.is_stock(Rule::FixOriginalBugs)) r.set(Rule::FixOriginalBugs, now.get(Rule::FixOriginalBugs));
     if (!history_found) r.reset(Rule::HistoricalRivals);   // a shared file does not unlock them
     return r;

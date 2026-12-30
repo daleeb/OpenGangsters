@@ -22,8 +22,8 @@ const Section* find(const std::vector<Section>& secs, std::uint8_t id) {
 
 // Little-endian byte reader over a section payload.
 struct LE {
-    const std::uint8_t* p;
-    std::size_t n;
+    const std::uint8_t* p = nullptr;
+    std::size_t n = 0;
     std::size_t c = 0;
     bool ok = true;
     std::uint8_t u8() { if (c >= n) { ok = false; return 0; } return p[c++]; }

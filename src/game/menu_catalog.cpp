@@ -99,13 +99,9 @@ bool natural_less(const std::string& a, const std::string& b) {
 }
 
 bool is_original_save_ext(const std::string& ext) {
-    if (ext.size() != 3 && ext.size() != 4) return false;
-    if (ext[0] != '.' || ext[1] != '0') return false;
-    for (std::size_t i = 2; i < ext.size(); ++i)
-        if (!std::isdigit(static_cast<unsigned char>(ext[i]))) return false;
-    // Slot number 1..12 (".00" is not a slot).
-    const int slot = std::atoi(ext.c_str() + 1);
-    return slot >= 1 && slot <= 12;
+    // Retail writes .0 followed by the unpadded slot number, 1 through 12.
+    if (ext.size() == 3 && ext.starts_with(".0")) return ext[2] >= '1' && ext[2] <= '9';
+    return ext == ".010" || ext == ".011" || ext == ".012";
 }
 
 MenuCatalog::MenuCatalog(const platform::Vfs& vfs,

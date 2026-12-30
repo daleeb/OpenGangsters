@@ -53,7 +53,7 @@ inline std::vector<std::uint8_t> bitgrid_outline_413430(const BitGridView& g) {
             for (int dy = -1; dy <= 1 && interior; ++dy)
                 for (int dx = -1; dx <= 1 && interior; ++dx)
                     if (!g.get(x + dx, y + dy)) interior = false;
-            if (!interior) out[static_cast<std::size_t>(y * g.w + x)] = 1;
+            if (!interior) out[static_cast<std::size_t>(y) * g.w + x] = 1;
         }
     return out;
 }

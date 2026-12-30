@@ -28,6 +28,7 @@
 #include "game/ui/verb_picker.h"
 #include "game/ui/hud_style.h"
 #include "game/ui/press_label.h"
+#include "game/ui/scaled_blit.h"
 #include "game/world_queries.h"
 #include "game/ui/world_strip.h"
 #include "present/views/city_plan_view.h"
@@ -365,10 +366,9 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
     // selection plane).
     const bool law_lit = clip.left_mode == BookLeft::Lawyer &&
                          clip.law_report == kLawRepLegal && !clip.law_hl.empty();
-    // Last Week's Orders' selection plane (0x6C8710 -> 0x6C8EA0 / 0x5B0FA0).
-    // BOOK-02: This Week's too.
+    // Report cards for orders, deaths, sightings and prisoner intel share a selection plane.
     const bool rep_lit = clip.left_mode == BookLeft::Gang &&
-                         (clip.report_tab == 0 || clip.report_tab == 1) && !clip.book_open &&
+                         clip.report_tab >= 0 && clip.report_tab <= 4 && !clip.book_open &&
                          !clip.rep_hl.empty();
     if ((clip.order_pending >= 0 || cb_lit || law_lit || rep_lit) && grid) {
         const int fw = static_cast<int>(grid->fine_width());
@@ -605,6 +605,22 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
             f.refresh_row = ui::PlanRowClock::row();
             present::CityPlanView(*grid, art).render(d, 0, 0, d.w, d.h, f);
             ui::PlanRowClock::advance(static_cast<int>(grid->height()));
+        }
+        // Draw just the selected loss, even with the Events layer off.
+        // Match the two views' Headquarters.spr frame 7 placements in
+        // design pixels, before the clipped map is scaled onto the page.
+        if (rep_lit && clip.report_tab == 2 && as.hq_bank && as.hq_bank->size() > 7) {
+            const auto grave = std::find(clip.rep_hl.begin(), clip.rep_hl.end(), 2);
+            if (grave != clip.rep_hl.end()) {
+                const auto i = static_cast<std::size_t>(grave - clip.rep_hl.begin());
+                const int col = static_cast<int>(i % grid->fine_width());
+                const int row = static_cast<int>(i / grid->fine_width());
+                const auto& icon = (*as.hq_bank)[7];
+                const bool roof = clip.map_zoom >= ui::kBookMapRoofLevel;
+                const int x = roof ? col * 20 + icon.hotspot_x : col / 5 * 32 + 6;
+                const int y = roof ? row * 20 + icon.hotspot_y : row / 5 * 32 + 6;
+                draw_sprite_scaled(d, icon, x - pj.cam_x, y - pj.cam_y, icon.w, icon.h);
+            }
         }
         for (int y = 0; y < mh; ++y) {
             const int sy = std::min(static_cast<int>(static_cast<float>(y) / pj.s),
@@ -959,7 +975,7 @@ bool MapPage::band_step(const PageSpace& ps, float press_x, float press_y,
     const auto cell_at = [&](float x, float y, int& c, int& r) {
         if (!point_in_rect(x, y, wr.x, wr.y, wr.w, wr.h)) return false;
         c = pj.cell_x(x - static_cast<float>(wr.x));
-        r = pj.cell_y(y - static_cast<float>(wr.y));
+        r = pj.band_y(y - static_cast<float>(wr.y));
         return c >= 0 && r >= 0 &&
                c < static_cast<int>(world.grid()->fine_width()) &&
                r < static_cast<int>(world.grid()->fine_height());
@@ -973,7 +989,7 @@ bool MapPage::band_step(const PageSpace& ps, float press_x, float press_y,
         const int cw = static_cast<int>(world.grid()->fine_width());
         const int ch = static_cast<int>(world.grid()->fine_height());
         c = std::clamp(pj.cell_x(x - static_cast<float>(wr.x)), 0, cw - 1);
-        r = std::clamp(pj.cell_y(y - static_cast<float>(wr.y)), 0, ch - 1);
+        r = std::clamp(pj.band_y(y - static_cast<float>(wr.y)), 0, ch - 1);
     };
     // Keep the actual press cell. The first held sample can already be
     // several blocks away, and the last movement can arrive with mouse-up.
@@ -982,7 +998,9 @@ bool MapPage::band_step(const PageSpace& ps, float press_x, float press_y,
         if (!clip.area_band) {
             if (clip.area_click_pending) {
                 c0 = clip.band_c0;
-                r0 = clip.band_r0;
+                // The click latch holds the unshifted point for a plain click.
+                r0 = pj.band_y(press_y - static_cast<float>(wr.y));
+                if (r0 < 0 || r0 >= static_cast<int>(world.grid()->fine_height())) return cancel();
             } else if (!cell_at(press_x, press_y, c0, r0)) {
                 return false;
             }

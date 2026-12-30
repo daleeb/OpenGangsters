@@ -71,6 +71,8 @@ class WorldQueries;
 
 namespace goc::game::ui {
 
+class WindowStack;
+
 // The title's marker +428 (0x4A97F0): the glyph 0x8D for a class
 // 0x1C..0x1F man of the local gang (+0x84 & 0x1F == game+1285) whose +0x84 has
 // bit 0x40 (wanted) and not bit 0x80 (arrested), else " ".
@@ -156,6 +158,9 @@ struct WatchWin {
 // watch windows' screen slot (drawn and asked first).
 struct TagList {
     bool open = false;
+    bool dragging = false;
+    float grab_x = 0, grab_y = 0;       // pointer offset from the outer title
+    int first = 0, visible = 0;         // visible range in rows
     int mode = 1;                       // this[71]
     float x = 0.0f, y = 0.0f;           // outer top-left (screen px)
     int cw = 96, ch = 96;               // client (design px)
@@ -308,6 +313,8 @@ public:
     // 0x736740 runs every held frame and starts its drag where it is top).
     // True = a window took this frame's right press.
     bool route_right(const FrameContext& fc, platform::InputFrame& in);
+    // Route wheel and right-button input before the street camera sees it.
+    void route_pointer(const FrameContext& fc, platform::InputFrame& in, WindowStack& stack);
     // Any watch window's outer frame under (x, y) (hit code != 0).
     bool over(const FrameContext& fc, float x, float y) const;
     // The double-click latch dword_7B3B78 of this frame (0x765550,
@@ -336,6 +343,7 @@ public:
     bool open_tag_list(int S);
     // Rebuild the list rows + size from the world (0x68C450 / 0x68D330).
     void populate_tags();
+    bool scroll_tags(const FrameContext& fc, float mx, float my, float zoom);
     // Per-frame drag/resize follow (the 0x736110/0x736230 model: x-drag
     // quantised & ~3; resize min client 96x96, max = the window).
     void track(const platform::InputFrame& in, const FrameContext& fc);
@@ -361,6 +369,7 @@ public:
     int help_id_at(const FrameContext& fc, float x, float y) const override;   // GAPBOOK
     // dword_7B3B7C: a move / resize holds the input lock (no raise, press or tooltip elsewhere).
     bool locked() const {
+        if (tags.open && tags.dragging) return true;
         for (const WatchWin& w : wins)
             if (w.dragging || w.resize_code != 0) return true;
         return false;
@@ -382,6 +391,7 @@ private:
     void draw_mini_map(present::Framebuffer& fbr, int S, WatchWin& w,
                        const core::Entity& at, const core::Entity& watched,
                        int cx0, int my0, int clip_b);
+    void fit_tags(const FrameContext& fc);
     void draw_tags(FrameContext& fc);
     void move_step(WatchWin& w, int mx, int my, int sw, int sh, int S);
     void resize_step(WatchWin& w, int mx, int my, int sw, int sh, int S);

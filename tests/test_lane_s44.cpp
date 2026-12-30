@@ -304,6 +304,21 @@ GOC_TEST(s44_a_rival_boss_on_the_goal_cell_does_not_stop_the_squad) {
         all[lt].fine_col = col;
         all[lt].fine_row = row;
         EXPECT(!w.orders().squad_proceeds(all[mine], o, col, row, w.entities()));
+        // Issue 16. A posted manager is indoors, absent from the street list.
+        auto* cell = const_cast<goc::core::CityGrid&>(*w.grid()).at_mutable(col, row);
+        EXPECT(cell != nullptr);
+        if (!cell) return;
+        auto* master = cell;
+        if (cell->master_col != 0xFFFF)
+            master = const_cast<goc::core::CityGrid&>(*w.grid()).at_mutable(cell->master_col, cell->master_row);
+        EXPECT(master != nullptr);
+        if (!master) return;
+        master->runner_entity = static_cast<std::uint32_t>(lt + 1);
+        all[lt].post_cleared = false;
+        o.kind = goc::core::OrderKind::Explore;
+        EXPECT(w.orders().squad_proceeds(all[mine], o, col, row, w.entities()));
+        all[lt].post_cleared = true;
+        EXPECT(!w.orders().squad_proceeds(all[mine], o, col, row, w.entities()));
     }
 }
 

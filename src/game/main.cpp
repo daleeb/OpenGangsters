@@ -1,6 +1,7 @@
 // Entry point. Usage:
 //   gangsters [--game-root <path>] [--width N] [--height N] [--frames N]
 // --game-root defaults to the GOG install; --frames >0 auto-exits (smoke test).
+#include "util/parse_number.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -75,10 +76,7 @@ LONG WINAPI write_crash_dump(EXCEPTION_POINTERS* ep) {
 #endif
 
 int parse_int(const char* s, int fallback) {
-    if (!s) return fallback;
-    char* end = nullptr;
-    long v = std::strtol(s, &end, 10);
-    return (end && *end == '\0') ? static_cast<int>(v) : fallback;
+    return s ? goc::util::int_or(s, fallback) : fallback;
 }
 
 // --fixed-dt value: decimal seconds ("0.0166667") or a fraction
@@ -298,8 +296,9 @@ int main(int argc, char** argv) {
                                  "passive|normal|aggressive)\n", v);
             }
         } else if (std::strcmp(a, "--zoom") == 0) {
-            if (const char* v = next())
-                cfg.dump_zoom = static_cast<float>(std::atof(v));
+            float z = 0.0f;
+            if (const char* v = next(); v && goc::util::parse_number(v, z) && z > 0.0f)
+                cfg.dump_zoom = z;
         } else if (std::strcmp(a, "--cutaway") == 0) {
             cfg.dump_cutaway = true;
         } else if (std::strcmp(a, "--no-hud") == 0) {

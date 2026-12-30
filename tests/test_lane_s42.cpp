@@ -80,7 +80,7 @@ std::optional<World> s42_idle(int burn) {
 // 20 calls of advance(0.25). For (retail's g1: 27 / 44 / 64 / 90 blocks at the starts
 // of counters 1-4, C5; 59-72 at counter 4-5 and 50-59 from counter 8, C8).
 GOC_TEST(s42_read_idle_racket_flow_by_week) {
-    if (s42_env_int("GOC_S42_READ", 0) == 0) { std::printf("  (skipped: GOC_S42_READ unset)\n"); return; }
+    if (s42_env_int("GOC_S42_READ", 0) == 0) { goctest::skip("  (skipped: GOC_S42_READ unset)"); return; }
     if (!s42_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     const int streams = std::max(1, s42_env_int("GOC_S42_STREAMS", 1));
     const int first = std::max(0, s42_env_int("GOC_S42_FIRST", 0));

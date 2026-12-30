@@ -31,10 +31,10 @@ inline bool is_whole(float s) {
 // fixed bank is never double-shifted.
 constexpr int kKeepHot = INT_MIN;
 struct GlyphRepair {
-    unsigned char ch;
-    int w, h;
-    const char* degenerate;  // '#' = ink, '.' = clear; w*h chars, row-major
-    const char* repaired;
+    unsigned char ch = 0;
+    int w = 0, h = 0;
+    const char* degenerate = nullptr;  // '#' = ink, '.' = clear; w*h chars, row-major
+    const char* repaired = nullptr;
     int req_hy = kKeepHot;   // guard: authored hotspot_y must equal this
     int rep_hy = kKeepHot;   // override hotspot_y (kKeepHot = unchanged)
 };

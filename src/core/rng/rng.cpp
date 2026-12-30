@@ -13,7 +13,7 @@ std::uint32_t IRng::below(std::uint32_t bound) {
     return r % bound;
 }
 
-DefaultRng::DefaultRng(std::uint32_t seed_value) { seed(seed_value); }
+DefaultRng::DefaultRng(std::uint32_t seed_value) : state_{} { seed(seed_value); }
 
 void DefaultRng::seed(std::uint32_t s) {
     // SplitMix64 to spread a 32-bit seed across the 64-bit state.

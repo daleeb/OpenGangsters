@@ -456,6 +456,7 @@ struct PickRig {
     }
     std::vector<std::size_t> hits_of(std::size_t ent) const {
         std::vector<std::size_t> idx;
+        if (ent >= all().size()) return idx;
         const auto& list = street.pick_list();
         for (std::size_t k = 0; k < list.size(); ++k)
             if (list[k].ent == &all()[ent]) idx.push_back(k);
@@ -494,16 +495,29 @@ GOC_TEST(w51l41_432_one_rect_per_layer_front_first_first_hit_wins) {
     // Consecutive layers per man.
     EXPECT_EQ(ha.back() - ha.front() + 1, ha.size());
     EXPECT_EQ(hb.back() - hb.front() + 1, hb.size());
-    // Wherever a point lies in the first rect of the list, the pick answers that rect's man.
-    const auto& first = r.street.pick_list().front();
-    const std::size_t who = r.street.person_at(
-        fc, static_cast<float>(first.x), static_cast<float>(first.y));
-    EXPECT(r.hits_of(who).size() > 0);
-    EXPECT(r.street.pick_list()[r.hits_of(who).front()].x <= first.x + first.w);
-    EXPECT(who < r.all().size() && &r.all()[who] == first.ent);
-    // Half-open edges: the pixel one past the right edge of a lone rect is not that rect.
-    EXPECT(r.street.person_at(fc, static_cast<float>(first.x - 1), static_cast<float>(first.y)) !=
-           SIZE_MAX || true);
+    // A vehicle can now be the frontmost rectangle. Find visible person
+    // pixels independently, including shared edges and overlapping layers.
+    const auto& list = r.street.pick_list();
+    const auto check_pixel = [&](int x, int y) {
+        for (const auto& h : list) {
+            if (x < h.x || y < h.y || x >= h.x + h.w || y >= h.y + h.h) continue;
+            if (!h.ent || h.ent->kind != goc::core::EntityKind::Person) return false;
+            const auto who = r.street.person_at(fc, static_cast<float>(x), static_cast<float>(y));
+            EXPECT(who < r.all().size() && &r.all()[who] == h.ent);
+            return true;
+        }
+        EXPECT(r.street.person_at(fc, static_cast<float>(x), static_cast<float>(y)) == SIZE_MAX);
+        return false;
+    };
+    bool visible = false;
+    for (const auto& h : list) {
+        if (!h.ent || h.ent->kind != goc::core::EntityKind::Person) continue;
+        visible |= check_pixel(h.x, h.y);
+        visible |= check_pixel(h.x + h.w - 1, h.y + h.h - 1);
+        check_pixel(h.x + h.w, h.y);
+        check_pixel(h.x, h.y + h.h);
+    }
+    EXPECT(visible);
 }
 
 // 0x5CC720 f.187-f.190: a dead man (and one in custody) appends nothing.

@@ -121,7 +121,7 @@ std::optional<World> v5_boot(std::uint32_t seed) {
 // the rival's men within 3 cells of the cell and their current orders.
 GOC_TEST(v5_diag_generated_human_known_weeks) {
     if (!v5_env("GOC_V5_DIAG")) {
-        std::printf("  (skipped: set GOC_V5_DIAG=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_V5_DIAG=1 to run)");
         return;
     }
     for (const std::uint32_t seed : {20260715u, 424242u}) {
@@ -194,7 +194,7 @@ GOC_TEST(v5_diag_generated_human_known_weeks) {
 // idle human's HQ and front, and the week the run ends (outcome 9 = bankrupt, 8 = boss killed).
 GOC_TEST(v5_diag_generated_human_known_census) {
     if (!v5_env("GOC_V5_DIAG")) {
-        std::printf("  (skipped: set GOC_V5_DIAG=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_V5_DIAG=1 to run)");
         return;
     }
     for (const std::uint32_t seed :

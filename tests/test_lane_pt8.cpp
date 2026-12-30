@@ -340,7 +340,7 @@ bool pt8_shot(World& w, const Pt8Render& ra, const Entity& e, const fs::path& fi
 GOC_TEST(pt8_police_walk_frames_dump) {
     char dir[512] = {};
     if (!pt8_env("GOC_PT8_FRAMES", dir, sizeof dir)) {
-        std::printf("  (skipped: GOC_PT8_FRAMES unset)\n");
+        goctest::skip("  (skipped: GOC_PT8_FRAMES unset)");
         return;
     }
     if (!pt8_install_present()) { std::printf("  (skipped: no install)\n"); return; }

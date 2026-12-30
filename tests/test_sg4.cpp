@@ -198,7 +198,7 @@ GOC_TEST(sg4_law15_generated_city_fbi_zeal_rolled_privately) {
 // closures, negative-profit cells) + a week-10 per-cell autopsy.
 GOC_TEST(sg402_cold_seed_racket_income_diag) {
     if (!diag_enabled()) {
-        std::printf("  (skipped: set GOC_SG4_DIAG=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SG4_DIAG=1 to run)");
         return;
     }
     const std::string seed_env = env_str("GOC_SG4_SEED");
@@ -444,7 +444,7 @@ GOC_TEST(citygen_front_host_earns_and_hires_home_at_hq) {
 // the 10x-slow muster watchdog starved every collection sweep).
 GOC_TEST(gangai_generated_cold_seed_solvency_20wk_soak) {
     if (!soak_enabled()) {
-        std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
         return;
     }
     auto w = boot_generated(77714001u);
@@ -561,7 +561,7 @@ GOC_TEST(gangai_generated_cold_seed_solvency_20wk_soak) {
 // adjudication's "some generated starts leave gangs unable to monetize").
 GOC_TEST(gangai_generated_fresh_seeds_solvency_12wk_soak) {
     if (!soak_enabled()) {
-        std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
         return;
     }
     for (const std::uint32_t seed : {20260715u, 424242u}) {
@@ -626,7 +626,7 @@ GOC_TEST(gangai_generated_fresh_seeds_solvency_12wk_soak) {
 // 15 at 4d454f09 (the sim log's g1 hires; g1 then died broke at week 12). GOC_SOAK class.
 GOC_TEST(s39_recruit_sweeps_after_a_walk_to_the_sites_door) {
     if (!soak_enabled()) {
-        std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
         return;
     }
     auto w = boot_generated(20260715u);
@@ -738,7 +738,7 @@ GOC_TEST(citygen_ai7_starting_books_per_setup) {
 // pressure reads at or above normal's).
 GOC_TEST(gangai_difficulty_pressure_spread_12wk_soak) {
     if (!soak_enabled()) {
-        std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
         return;
     }
     struct RunStats {
@@ -834,7 +834,7 @@ GOC_TEST(gangai_difficulty_pressure_spread_12wk_soak) {
 // counter and the day is phase 6.
 GOC_TEST(politics_election_cycle_highclaims_scenario_soak) {
     if (!soak_enabled()) {
-        std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
         return;
     }
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
@@ -1259,7 +1259,7 @@ PolRaceChecks politics_race_stream(int burn) {
 // at week 24. GOC_SOAK class.
 GOC_TEST(politics_two_candidate_war_on_campaigner_live) {
     if (!soak_enabled()) {
-        std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
         return;
     }
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }

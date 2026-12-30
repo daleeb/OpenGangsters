@@ -1089,7 +1089,7 @@ GOC_TEST(cg16_mod_links_are_not_followed) {
     const fs::path link = mods.dir / "mine" / "Data";
     // A junction needs no rights, unlike a symbolic link.
     const std::string make = "mklink /J \"" + link.string() + "\" \"" + (mods.dir / "elsewhere").string() + "\" >nul";
-    if (std::system(make.c_str()) != 0) { std::puts("  (skipped: no junction here)"); return; }
+    if (std::system(make.c_str()) != 0) { goctest::skip("  (skipped: no junction here)"); return; }
     EXPECT(fs::exists(link / "Constants.txt"));
     const std::vector<ModInfo> got = list_mods(mods.dir);
     EXPECT_EQ(got.size(), 2u);

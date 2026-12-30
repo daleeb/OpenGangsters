@@ -196,6 +196,10 @@ struct BookState {
     std::string lawyer_status;   // lawyer page feedback line
     // The diplomacy tabs (+17076 gang row, +17756 snitch, +17664 list), the
     // snitch's open offer (a gang row, -1 none), the highlighted name.
+    // Inbound settings at the last planning screen, indexed by gang slot.
+    // The first snapshot of a session never generates announcements.
+    std::vector<int> dip_previous;
+    std::vector<std::string> dip_changes;
     int dip_gang = 0;
     bool dip_unattached = false;   // Tab 713 (+17076 == 4) is the selected tab
     int dip_snitch = -1;
@@ -243,6 +247,8 @@ struct BookState {
     // clip (the selected slot's +48) and its value +16696.
     int hood_key = 0;
     int hood_sel = -1;
+    std::uint32_t hood_press_ms = 0;
+    std::size_t hood_pick = SIZE_MAX;   // entity selected on the last pool portrait press
     // 0x5FC8F0 L67 resets +14072 to 0 (the ctor, the load / new-game paths and the
     // week's re-created panel); the 724 press then re-picks via 0x418230.
     int pers_tab = 0;
@@ -598,6 +604,7 @@ struct BookConfirm {
     // The one-button box's press-latched face (0x4A6060: +389, the +1
     // frame while the button is down over the latched id); the reply fires on the release.
     bool held = false;
+    std::vector<std::string> diplomacy_lines;
 };
 // The 0x4A5800 style-9003 plate ("Generating new city. Please wait....."): text only.
 inline constexpr int kConfirmNoButtons = 9003;

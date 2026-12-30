@@ -14,8 +14,8 @@
 //  - Only `tag_name` (and `html_url`, when it is this repository's release
 //    page) is read. The newest tag seen is kept (`UpdateCheckTag`,
 //    `UpdateCheckUrl`) so the note shows on the days between checks.
-//  - Never downloads or runs anything: a newer tag only puts a note on the
-//    main menu, which opens the release page in the browser.
+//  - Get Update opens a validated release page in the browser. The game
+//    does not download or run the release.
 //  - Never in tests or tools (update_check_allowed below).
 //
 // The parsing and comparison are pure functions; UpdateChecker takes its

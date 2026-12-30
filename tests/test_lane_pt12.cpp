@@ -336,7 +336,7 @@ bool pt12_shot(World& w, int col, int row, const fs::path& file, int fw, int fh)
 GOC_TEST(pt12_generated_street_police_frames) {
     char dir[512] = {};
     if (!pt12_env("GOC_PT12_FRAMES", dir, sizeof dir)) {
-        std::printf("  (skipped: GOC_PT12_FRAMES unset)\n");
+        goctest::skip("  (skipped: GOC_PT12_FRAMES unset)");
         return;
     }
     if (!pt12_install_present()) { std::printf("  (skipped: no install)\n"); return; }

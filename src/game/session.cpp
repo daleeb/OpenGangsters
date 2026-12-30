@@ -445,6 +445,7 @@ void Session::capture_start_ids() {
 // 0x669190 - 0x669210 over the four commands (a forename-less block entry is a no-op).
 void Session::apply_start_ids() {
     for (std::size_t g = 0; g < 4; ++g) {
+        if (const auto* c = world_.custom_game(); g > 0 && c && c->rules.rivals[g].leader) continue;
         const auto& id = start_ids_[g];
         world_.apply_start_identity(g, id.first, id.nick, id.last, id.female, id.ethnic, id.face);
     }
@@ -500,6 +501,10 @@ bool Session::generate_scene(std::uint32_t seed, int difficulty,
         for (const std::string& d : data_err.details)
             std::fprintf(stderr, "[app] new-game: %s\n", d.c_str());
         data_fail_file_ = data_err.file;
+        return false;
+    }
+    if (!assets_.templates) {
+        data_fail_file_ = "Templates";
         return false;
     }
     core::AppearanceTables app_tables;

@@ -21,6 +21,7 @@
 #include "game/page_transitions.h"
 #include "game/easter_eggs.h"
 #include "game/settings.h"
+#include "game/ui/book/book_faces.h"
 #include "game/ui/bug_fixes.h"
 #include "game/ui/discord_link.h"
 #include "game/ui/hud_style.h"
@@ -389,12 +390,20 @@ std::uint32_t MenuScreen::face_bits() const {
            (static_cast<std::uint32_t>(state.mouth & 0x7) << 12) | 0x8000u;
 }
 
+bool MenuScreen::fixes_on() const {
+    const MenuPage p = state.page == MenuPage::ChangeDetails ? details_back_ : state.page;
+    return p == MenuPage::CustomGame ? setup_.rules.get(core::Rule::FixOriginalBugs) == 1 : state.opt_fix_bugs;
+}
+
 const assets::Sprite* MenuScreen::leader_portrait() {
-    const auto& heads_cat = app_.assets.heads_cat;
+    const AppAssets& as = app_.assets;
+    const bool game_hair = as.heads_cat_640 && book::other_hair_in_menu(state.head_id) && fixes_on();
+    const auto& heads_cat = game_hair ? as.heads_cat_640 : as.heads_cat;
     if (!heads_cat || heads_cat->heads().empty()) return nullptr;
     const std::uint64_t key =
         static_cast<std::uint64_t>(face_bits()) |
-        (static_cast<std::uint64_t>(state.gender != 0 ? 1 : 0) << 32);
+        (static_cast<std::uint64_t>(state.gender != 0 ? 1 : 0) << 32) |
+        (static_cast<std::uint64_t>(game_hair ? 1 : 0) << 33);
     if (key != portrait_key_) {
         // The identity's own parts (the store's DEFAULT_HAIR..MOUTH via
         // 0x63A550) on the head. B01: 0x63A550 makes a person of occupation 30 with id 0 whatever the
@@ -2121,7 +2130,9 @@ void MenuScreen::draw(FrameContext& fc) {
             a.mouth = (r.face_bits >> 12) & 7;
             a.outfit_class = outfit_for(r.occupation);
             a.seed = r.seed ? r.seed : 1;
-            const assets::Sprite pt = heads_cat->compose(a, 64);
+            // A record of a game with "Fix original bugs" on (kMenuSuit) has the game's hair colour.
+            const bool game_hair = as.heads_cat_640 && r.seed == book::kMenuSuit && book::other_hair_in_menu(a.head);
+            const assets::Sprite pt = (game_hair ? as.heads_cat_640 : heads_cat)->compose(a, 64);
             if (pt.w > 0)
                 draw_sprite_scaled(mfb, pt, ps.X(x), ps.Y(y), ps.W(64),
                                    ps.W(64));

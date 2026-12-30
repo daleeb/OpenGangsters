@@ -59,7 +59,7 @@ int s39_env_int(const char* name, int def) {
 // default 6): at each rollover, each AI gang's free men, its +0x27C list and its members, and
 // the free tag-29 men of the reserve by source and top stat.
 GOC_TEST(s39_probe_ai_free_pool_by_week) {
-    if (s39_env_int("GOC_S39_PROBE", 0) == 0) { std::printf("  (skipped: GOC_S39_PROBE unset)\n"); return; }
+    if (s39_env_int("GOC_S39_PROBE", 0) == 0) { goctest::skip("  (skipped: GOC_S39_PROBE unset)"); return; }
     if (!s39_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = s39_scene1();
     EXPECT(w.has_value());
@@ -255,7 +255,7 @@ GOC_TEST(s39_g3_men_leave_the_hq_by_its_door) {
 // gang's claimed blocks and the human's cash at weeks 5 / 10 / 14, streams burning 11 * k.
 // For (retail's g1 holds 50 blocks at week 10) and.
 GOC_TEST(s39_read_idle_blocks_by_gang) {
-    if (s39_env_int("GOC_S39_BLOCKS", 0) == 0) { std::printf("  (skipped: GOC_S39_BLOCKS unset)\n"); return; }
+    if (s39_env_int("GOC_S39_BLOCKS", 0) == 0) { goctest::skip("  (skipped: GOC_S39_BLOCKS unset)"); return; }
     if (!s39_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     const int streams = std::max(1, s39_env_int("GOC_S39_STREAMS", 3));
     const int weeks = std::max(1, s39_env_int("GOC_S39_WEEKS", 14));

@@ -1,6 +1,7 @@
 // The headless dump drivers (app_dumps.h), moved verbatim out of
 // app.cpp (the --dump-citygen writer from generate_scene, the --dump-help
 // print, the --dump-portraits sheet, the --dump-menu page-token parse).
+#include "util/parse_number.h"
 #include "game/app_dumps.h"
 
 #include <algorithm>
@@ -165,13 +166,13 @@ MenuDumpPage parse_menu_dump_page(const std::string& token) {
         // armed state is the button-bearing frame).
         d.page = MenuPage::Briefing;
         d.briefing = 0;
-        if (token.size() > 8) d.briefing = std::atoi(token.c_str() + 8);
+        if (token.size() > 8) d.briefing = util::int_or(std::string_view(token).substr(8), 0);
     }
     else if (token.rfind("custom", 0) == 0) {
         // "custom" / "customN": tab N; "customN:M" from row M on.
         d.page = MenuPage::CustomGame;
-        d.tab = std::clamp(std::atoi(token.c_str() + 6), 0, ui::CustomSetup::kTabs - 1);
-        if (const std::size_t at = token.find(':'); at != std::string::npos) d.scroll = std::atoi(token.c_str() + at + 1);
+        d.tab = std::clamp(util::int_or(std::string_view(token).substr(6, token.find(':') - 6), 0), 0, ui::CustomSetup::kTabs - 1);
+        if (const std::size_t at = token.find(':'); at != std::string::npos) d.scroll = util::int_or(std::string_view(token).substr(at + 1), 0);
     }
     else if (token == "extra") {
         d.page = MenuPage::Extra;   // The Easter Egg the settings file has as found and not read of
@@ -179,7 +180,7 @@ MenuDumpPage parse_menu_dump_page(const std::string& token) {
     else if (token.rfind("bugfixes", 0) == 0) {
         // "bugfixes" / "bugfixesN": from line N on.
         d.page = MenuPage::BugFixes;
-        d.scroll = std::atoi(token.c_str() + 8);
+        d.scroll = util::int_or(std::string_view(token).substr(8), 0);
     }
     return d;
 }

@@ -11,12 +11,14 @@
 
 #include "core/map/city_grid.h"
 #include "core/police/fbi_pool.h"
+#include "core/rules/characters.h"
 #include "core/rules/custom_rules.h"
 #include "core/rules/rule_tables.h"
 #include "core/sim/keeper_attitudes.h"
 #include "core/sim/save_state.h"
 #include "custom_rig.h"
 #include "game/command_log.h"
+#include "game/easter_eggs.h"
 
 using goc::core::CustomGame;
 using goc::core::CustomRules;
@@ -48,6 +50,43 @@ bool same_state(const goc::core::World& a, const goc::core::World& b) {
 std::uint8_t moved(int v, int by) { return static_cast<std::uint8_t>(std::clamp(v + by, 0, 255)); }
 
 }  // namespace
+
+GOC_TEST(custom_crew_wages_scale_once_on_both_city_types) {
+    CustomRig rig("crew_wages");
+    if (!rig.ok) { std::puts("  (skipped: no install)"); return; }
+    CustomGame game;
+    game.crew[0] = goc::core::kDiamonds;
+    game.rules.set(Rule::Wages, 200);
+    for (const char* pick : {"Scene1", "new:20260712"}) {
+        EXPECT(rig.session->start_pick(pick, 1, 1, "", std::make_shared<const CustomGame>(game)).started);
+        int found = 0;
+        const auto& record = rig.assets.hoods_table->record(game.crew[0] - 1u);
+        for (const auto& e : rig.world.entities().all()) {
+            if (e.kind != EntityKind::Person || e.gang != 0 || e.raw_tag != 29 ||
+                !goc::core::is_of_record(e, record)) continue;
+            ++found;
+            EXPECT_EQ(static_cast<int>(e.wage), goc::core::wage_quote(e, 200));
+            EXPECT_EQ(e.wage_demand, e.wage);
+        }
+        EXPECT_EQ(found, 1);
+    }
+}
+
+GOC_TEST(custom_goals_accept_classic_placement_but_not_edited_rivals) {
+    CustomRig rig("goals_placement");
+    if (!rig.ok) { std::puts("  (skipped: no install)"); return; }
+    // The spacing setting added to older saves at load must not invalidate a run.
+    CustomRules rules = rules_with({{Rule::FixOriginalBugs, 1}, {Rule::HqSpacing, 0}});
+    EXPECT(start(rig, "Scene1", &rules));
+    EXPECT(goc::game::goals_count(rig.world, false));
+    rules.set(Rule::HqSpacing, 2);
+    EXPECT(start(rig, "Scene1", &rules));
+    EXPECT(!goc::game::goals_count(rig.world, false));
+    rules = CustomRules{};
+    rules.rivals[1].cash = 1000;
+    EXPECT(start(rig, "Scene1", &rules));
+    EXPECT(!goc::game::goals_count(rig.world, false));
+}
 
 GOC_TEST(cg16_map_nothing_changed_is_the_original) {
     CustomRig normal("map_normal"), custom("map_custom");

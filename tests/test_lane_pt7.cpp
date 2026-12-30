@@ -182,7 +182,7 @@ bool pt7_env(const char* name, char* out, std::size_t cap) {
 GOC_TEST(pt7_walk_frames_dump) {
     char dir[512] = {};
     if (!pt7_env("GOC_PT7_FRAMES", dir, sizeof dir)) {
-        std::printf("  (skipped: GOC_PT7_FRAMES unset)\n");
+        goctest::skip("  (skipped: GOC_PT7_FRAMES unset)");
         return;
     }
     if (!pt7_install_present()) { std::printf("  (skipped: no install)\n"); return; }

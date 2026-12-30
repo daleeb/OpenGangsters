@@ -2136,6 +2136,7 @@ public:
     // 0x760880 over the lawyer's whole list, the new order last: each listed lawyer order
     // (kinds 38 / 41 / 42 / 43 of his queue and, while planning, his week-plan entries) through the
     // per-kind arms, then the order-time sum (city[1470 + 8 * kind]) > 12000 -> -1.
+    int lawyer_time_used(std::size_t g) const;
     int lawyer_list_refusal(std::size_t g, const Order& next) const;
 
 private:
@@ -3330,6 +3331,7 @@ private:
     void commit_human_teams();
     // Lane GAPMISC: the lawyer's weekly 0x760E00 over his week plans, and 0x75F2A0, one plan
     // becoming an order on his queue. Returns the plans removed.
+    int lawyer_schedule(std::size_t g, const Order* next, int& used) const;
     int run_lawyer_week(std::size_t g);
     void lawyer_start_plan(std::size_t g, std::size_t lawyer_index, Order& plan);
     // Per-person wage satisfaction + defection (Person_weeklyReset

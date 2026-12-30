@@ -1,3 +1,4 @@
+#include "util/parse_number.h"
 #include "data/xtx/combat_tables.h"
 
 #include <cctype>
@@ -25,7 +26,7 @@ std::vector<int> int_stream(const std::string& text) {
         } else if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
             std::size_t j = i + 1;
             while (j < n && std::isdigit(static_cast<unsigned char>(text[j]))) ++j;
-            out.push_back(std::atoi(text.substr(i, j - i).c_str()));
+            out.push_back(util::int_or(std::string_view(text).substr(i, j - i), 0));
             i = j;
         } else {
             ++i;
@@ -109,7 +110,7 @@ int HitDamageTables::hit(int row, int range_cells) const {
 int HitDamageTables::damage(int row, int range_cells, int roll7) const {
     if (row < 0 || static_cast<std::size_t>(row) >= dmg_.size()) return 0;
     const auto& r = dmg_[static_cast<std::size_t>(row)];
-    const std::size_t idx = static_cast<std::size_t>(8 * range_cells + (roll7 & 7));
+    const std::size_t idx = 8 * static_cast<std::size_t>(range_cells) + (roll7 & 7);
     if (range_cells < 0 || idx >= r.size()) return 0;
     return r[idx];
 }
@@ -136,7 +137,7 @@ std::optional<CrimeTable> CrimeTable::parse(const std::string& text) {
         }
         if (!cur.empty()) f.push_back(cur);
         if (f.size() < 11) continue;
-        const auto num = [](const std::string& s) { return std::atoi(s.c_str()); };
+        const auto num = [](const std::string& s) { return util::int_or(s, 0); };
         if (f[0].find_first_not_of("-0123456789 ") != std::string::npos) continue;
         CrimeRow r;
         r.order_time = num(f[0]);

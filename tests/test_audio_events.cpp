@@ -1857,7 +1857,7 @@ GOC_TEST(audio_rnd4_flying_projectile_blasts_once_on_impact) {
     EXPECT(w->fire().projectiles().empty());
 }
 
-GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
+static void check_shot_playback(int audio_class) {
     // (the 0x6A89D0 latch-bit model): gunfire is one
     // one-shot per shot the resolver RELEASES. Two identical worlds run the
     // same armed standoff tick for tick: world B drains the OrderSystem's
@@ -1958,7 +1958,14 @@ GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
             ++rel_now;
         }
         int play_now = 0;
-        for (const AudioEvent& ev : svc.update(*wa, lis, 0.05)) {
+        // Exercise the real released-shot queue and sound board for the
+        // officer classes, keeping the combatants in the two sims identical.
+        auto& tag = wa->entities_mutable().all_mutable()[shooter].raw_tag;
+        const auto original = tag;
+        if (audio_class) tag = static_cast<std::uint8_t>(audio_class);
+        const auto events = svc.update(*wa, lis, 0.05);
+        tag = original;
+        for (const AudioEvent& ev : events) {
             if (ev.type != AudioEvent::Type::Clip ||
                 std::strcmp(ev.what, "weapon shot") != 0)
                 continue;
@@ -1988,6 +1995,15 @@ GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
     EXPECT(played <= released);
     EXPECT(played >= released - 1);   // none lost: at most the newest still waits on its action
     EXPECT_EQ(mismatched_frames, 0);
+}
+
+GOC_TEST(audio_aud1_one_gunshot_per_released_shot) {
+    check_shot_playback(0);
+}
+
+GOC_TEST(rc18_squad_leader_gunshots_reach_the_sound_board) {
+    check_shot_playback(18);
+    check_shot_playback(20);
 }
 
 GOC_TEST(audio_construction_sounds_stay_out_of_play_702520) {
@@ -2153,7 +2169,7 @@ GOC_TEST(regrade24_stop_all_clears_speech_and_loops) {
 // over the base gunshot, by shooter class and weapon (= the animSet).
 GOC_TEST(aud1b_weapon_layer_table) {
     using goc::game::weapon_layer_def;
-    for (int tag : {0x11, 0x13, 0x1C, 0x1D, 0x1E, 0x1F}) {
+    for (int tag : {0x11, 0x12, 0x13, 0x14, 0x1C, 0x1D, 0x1E, 0x1F}) {
         EXPECT_EQ(weapon_layer_def(tag, 1, 0), 62);   // rifle
         EXPECT_EQ(weapon_layer_def(tag, 2, 0), 44);   // shotgun
         EXPECT_EQ(weapon_layer_def(tag, 9, 0), 45);   // pistol
@@ -2161,6 +2177,10 @@ GOC_TEST(aud1b_weapon_layer_table) {
     }
     EXPECT_EQ(weapon_layer_def(0x1C, 3, 1), 42);      // tommy: rand&1 ? 42
     EXPECT_EQ(weapon_layer_def(0x1C, 3, 0), 60);      //                : 60
+    for (int tag : {0x13, 0x14}) {
+        EXPECT_EQ(weapon_layer_def(tag, 3, 1), 42);
+        EXPECT_EQ(weapon_layer_def(tag, 3, 0), 60);
+    }
     EXPECT_EQ(weapon_layer_def(0x11, 3, 1), -1);      // police: no tommy row
     EXPECT_EQ(weapon_layer_def(0x10, 1, 0), -1);      // civilian class
     EXPECT_EQ(weapon_layer_def(0x1A, 9, 0), -1);      // 26/27 not in the table

@@ -583,6 +583,48 @@ GOC_TEST(w51_435_grey_faces_read_the_fc_list_and_the_specialists) {
     gd.attorney_index1 = att;
 }
 
+GOC_TEST(parity17_tagged_characters_drag_scroll_and_release) {
+    Rig r("tags17");
+    if (!r.usable()) { goctest::skip("no install"); return; }
+    for (int scale : {1, 2}) {
+        goc::game::FrameContext fc{r.fb, r.cam, scale, r.sel};
+        goc::game::ui::WatchWindows ww{r.book.world, r.book.assets, *r.book.wq, r.book.session->view};
+        EXPECT(ww.open_tag_list(scale));
+        auto& t = ww.tags;
+        ww.draw_instance(fc, 0);
+        const float dx = 50.0f * scale, dy = 10.0f * scale;
+        EXPECT_EQ(ww.hit_instance(fc, 0, t.x + dx, t.y + dy), 11);
+        EXPECT(ww.click_instance(fc, 0, t.x + dx, t.y + dy));
+        EXPECT(ww.locked() && ww.wins.empty());
+        goc::platform::InputFrame in;
+        in.lmb_down = true;
+        in.mouse_x = 40.0f + dx;
+        in.mouse_y = 32.0f + dy;
+        ww.track(in, fc);
+        EXPECT(t.x == 40 && t.y == 32);
+        in.lmb_down = false;
+        in.left_released = true;
+        in.release_x = 60.0f + dx;
+        in.release_y = 44.0f + dy;
+        ww.track(in, fc);
+        EXPECT(t.x == 60 && t.y == 44 && !ww.locked());
+        ww.draw_instance(fc, 0);
+        EXPECT(t.x == 60 && t.y == 44);
+        t.rows.resize(120, "A gangster");
+        t.row_ent.resize(120, 0);
+        EXPECT(ww.scroll_tags(fc, t.x + dx, t.y + dy, 0.8f));
+        EXPECT(t.first == 3 && t.visible > 0 && t.visible < 120);
+        EXPECT(t.y + (t.ch + 25) * scale <= r.fb.h);
+        EXPECT(ww.click_instance(fc, 0, t.x + dx, t.y + dy));
+        in.release_x = 9999;
+        in.release_y = -50;
+        ww.track(in, fc);
+        EXPECT(t.x + (t.cw + 8) * scale <= r.fb.w && t.y == 0);
+        EXPECT(ww.click_instance(fc, 0, t.x + 10 * scale, t.y + dy));
+        EXPECT(!t.open && !ww.locked());
+    }
+}
+
 GOC_TEST(w51_435_tag_list_opens_only_with_a_fc_entry) {
     Rig r("w37_435");
     if (!r.usable()) {

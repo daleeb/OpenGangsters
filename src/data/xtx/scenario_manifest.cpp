@@ -1,3 +1,4 @@
+#include "util/parse_number.h"
 #include "data/xtx/scenario_manifest.h"
 
 #include <cctype>
@@ -42,7 +43,7 @@ std::optional<ScenarioManifest> ScenarioManifest::parse(const std::string& text)
     const std::vector<std::string> tok = tokenize(text);
     std::size_t i = 0;
     if (i >= tok.size()) return std::nullopt;
-    const int count = std::atoi(tok[i++].c_str());
+    const int count = util::int_or(tok[i++], 0);
     if (count <= 0 || count > 1000) return std::nullopt;
 
     ScenarioManifest m;
@@ -134,7 +135,7 @@ std::optional<TutorialPageList> TutorialPageList::parse(const std::string& text)
     std::size_t i = 0;
     const auto count_tok = next_line_token(text, i);
     if (!count_tok) return std::nullopt;
-    const int count = std::atoi(count_tok->c_str());
+    const int count = util::int_or(*count_tok, 0);
     if (count <= 0 || count > 1000) return std::nullopt;
     TutorialPageList l;
     for (int p = 0; p < count; ++p) {

@@ -387,7 +387,7 @@ GOC_TEST(pt5_shoot_frames_dump) {
 #else
     if (const char* d = std::getenv("GOC_PT5_FRAMES")) std::snprintf(dir, sizeof dir, "%s", d);
 #endif
-    if (!*dir) { std::printf("  (skipped: GOC_PT5_FRAMES unset)\n"); return; }
+    if (!*dir) { goctest::skip("  (skipped: GOC_PT5_FRAMES unset)"); return; }
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto ow = shoot_world();
     EXPECT(ow.has_value());

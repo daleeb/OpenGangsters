@@ -13,6 +13,7 @@
 // --focus/--zoom/--size switch from the whole-map fit to a windowed view;
 // --ticks runs N sim ticks AND feeds the view animation timebase (train/tram
 // followers, signal phases) so movement evidence renders headlessly.
+#include "util/parse_number.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,18 +54,19 @@ int main(int argc, char** argv) {
     int dump_cells_c = -1, dump_cells_r = -1, dump_cells_rad = 0;
     for (int i = 4; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--focus") && i + 2 < argc) {
-            focus_col = std::atoi(argv[++i]);
-            focus_row = std::atoi(argv[++i]);
+            if (!util::parse_number(argv[++i], focus_col)) return 2;
+            if (!util::parse_number(argv[++i], focus_row)) return 2;
         } else if (!std::strcmp(argv[i], "--zoom") && i + 1 < argc) {
-            zoom = static_cast<float>(std::atof(argv[++i]));
+            if (!util::parse_number(argv[++i], zoom) || zoom <= 0.0f) return 2;
         } else if (!std::strcmp(argv[i], "--size") && i + 2 < argc) {
-            win_w = std::atoi(argv[++i]);
-            win_h = std::atoi(argv[++i]);
+            if (!util::parse_number(argv[++i], win_w)) return 2;
+            if (!util::parse_number(argv[++i], win_h)) return 2;
+            if (win_w <= 0 || win_h <= 0 || win_w > 16384 || win_h > 16384) return 2;
         } else if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) {
-            ticks = std::atoi(argv[++i]);
+            if (!util::parse_number(argv[++i], ticks)) return 2;
         } else if (!std::strcmp(argv[i], "--ignite") && i + 2 < argc) {
-            ignite_col = std::atoi(argv[++i]);
-            ignite_row = std::atoi(argv[++i]);
+            if (!util::parse_number(argv[++i], ignite_col)) return 2;
+            if (!util::parse_number(argv[++i], ignite_row)) return 2;
         } else if (!std::strcmp(argv[i], "--cutaway")) {
             cutaway = true;
         } else if (!std::strcmp(argv[i], "--remove-buildings")) {
@@ -77,9 +79,9 @@ int main(int argc, char** argv) {
         } else if (!std::strcmp(argv[i], "--dump-mobiles")) {
             dump_mobiles = true;   // print person/vehicle positions post-tick
         } else if (!std::strcmp(argv[i], "--dump-cells") && i + 3 < argc) {
-            dump_cells_c = std::atoi(argv[++i]);
-            dump_cells_r = std::atoi(argv[++i]);
-            dump_cells_rad = std::atoi(argv[++i]);
+            if (!util::parse_number(argv[++i], dump_cells_c)) return 2;
+            if (!util::parse_number(argv[++i], dump_cells_r)) return 2;
+            if (!util::parse_number(argv[++i], dump_cells_rad)) return 2;
         }
     }
 

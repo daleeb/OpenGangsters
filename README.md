@@ -10,7 +10,7 @@
 
 [![Multiplayer: 2 to 4 players](https://img.shields.io/badge/multiplayer-2--4%20players-8A2BE2)](#multiplayer)
 [![Up to 8 gangs](https://img.shields.io/badge/gangs-up%20to%208-B22222)](#new-custom-game)
-[![57 bugs of the original fixed](https://img.shields.io/badge/original%20bugs%20fixed-57-orange)](docs/bug_fixes.md)
+[![59 bugs of the original fixed](https://img.shields.io/badge/original%20bugs%20fixed-59-orange)](docs/bug_fixes.md)
 [![The original game: Gangsters: Organised Crime](https://img.shields.io/badge/original%20game-Gangsters%3A%20Organised%20Crime-6B4F2A)](#credits-and-licences)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)](#building-from-source)
 [![SDL 3](https://img.shields.io/badge/SDL-3-1D3557)](https://www.libsdl.org)
@@ -32,7 +32,7 @@ and on the Mac.
 
 ### Windows
 
-Get `OpenGangsters-Setup-1.7.exe` from the [Releases](../../releases) page and run it.
+Get `OpenGangsters-Setup-1.8.exe` from the [Releases](../../releases) page and run it.
 
 The setup:
 
@@ -45,7 +45,7 @@ No Visual C++ redistributable or other runtime is needed.
 
 ### Linux (64-bit)
 
-Get `OpenGangsters-1.7-linux-x86_64.tar.gz` from the same page, unpack it anywhere and run `./OpenGangsters`. SDL3 comes
+Get `OpenGangsters-1.8-linux-x86_64.tar.gz` from the same page, unpack it anywhere and run `./OpenGangsters`. SDL3 comes
 in the archive. OpenSSL 3 is needed and part of every current distribution.
 
 The game folder comes from a Windows install, a Wine prefix, or the GOG.com installer unpacked with `innoextract`.
@@ -57,7 +57,7 @@ You can also start it with `--game-root <folder>`. Saves and settings go to `~/.
 
 ### macOS 11 or later (Apple silicon and Intel)
 
-Get `OpenGangsters-1.7-macos.zip` from the same page, unpack it and open `OpenGangsters.app`. The app is not signed with
+Get `OpenGangsters-1.8-macos.zip` from the same page, unpack it and open `OpenGangsters.app`. The app is not signed with
 an Apple Developer ID, so macOS blocks it the first time: close the warning, open *System Settings > Privacy & Security*,
 scroll down to the message about OpenGangsters and click *Open Anyway*.
 
@@ -78,7 +78,8 @@ your own network or host one, macOS may ask whether OpenGangsters may find devic
   up to eight gangs in cities of up to 51 x 51 blocks. See [New Custom Game](#new-custom-game).
 - **Multiplayer.** Two to four players in one city, with computer gangs in the empty seats. See
   [Multiplayer](#multiplayer).
-- **Fix original bugs.** A switch for new games that corrects [57 bugs of the 1998 game](docs/bug_fixes.md). It is off
+- **Assign hoods quickly.** Choose a lieutenant, then double-click a hood in the pool or select one and press Space or Enter.
+- **Fix original bugs.** A switch for new games that corrects [59 bugs of the 1998 game](docs/bug_fixes.md). It is off
   unless you turn it on.
 - **Runs natively on 64-bit Windows.** No compatibility modes, no virtual machine, no 256-colour desktop tricks.
 - **Modern display sizes.** Windowed or borderless fullscreen, from 640x480 up to 3840x2160.
@@ -91,7 +92,7 @@ your own network or host one, macOS may ask whether OpenGangsters may find devic
   plain-text files in the game's own `Data` folder (for example `Constants.txt`) are read before the `.xtx` files, and
   then count for every game.
 - **Cutscenes and soundtrack.** The original Smacker videos and the GOG.com soundtrack play as they did.
-- **Tested.** More than 3,500 automated tests check the rules of the game.
+- **Tested.** More than 4,000 automated tests check the rules of the game.
 
 ## New Custom Game
 
@@ -99,13 +100,18 @@ On the main menu. Every setting starts at the original's value, so you change on
 [guide](docs/custom_game_guide.md) lists them all.
 
 - A new city, or one of the original's own maps.
-- 65 settings, and how many there are of every kind of business.
+- Choose from 74 settings, including starting weapons. You can also adjust the number of each kind of business.
+- Set headquarters spacing for generated cities. Use **Spread out** for a two-gang duel.
+- Under **Opponents**, pick rival bosses, personalities, starting assets and diplomatic relationships.
+  You can also set their chance of accepting your offers and how much hostility breaking a pact adds.
+- In **Easter Eggs → Secrets**, meet 1, 5 or 15 different legendary hoods to unlock a bonus of 1, 3 or 5
+  five-star recruits. Using a bonus disables discovery goals for that game.
 - Two to eight gangs, and cities from the original's 40 x 32 blocks up to 51 x 51.
-- Presets such as Sandbox, Gang War and Hard Times. You can save your own and send them to a friend.
+- Presets include Duel, Underdog, Crossfire, Sandbox and Gang War. You can save your own and send them to a friend.
 - [Mods](docs/mods_guide.md): folders with edited copies of the original's data files. The original's folder is not
   touched.
 
-Normal games stay as they were.
+Opponent settings and recruit bonuses are for single-player custom games only.
 
 ## Multiplayer
 
@@ -147,11 +153,11 @@ Matches*.
 
 ## Update check
 
-*Check for Updates* on the main menu asks GitHub whether there is a newer version. Nothing is sent until you press it.
+*Check for Updates* on the main menu asks GitHub whether there is a newer version. Automatic checks are optional.
 
 Each press sends one request to `api.github.com`, asking for the latest OpenGangsters release. The request carries the
-game's version (`User-Agent: OpenGangsters/1.7`) and nothing else: no ID, no statistics, no cookies. Like any web
-request, it shows GitHub your IP address. If a newer version is out, a line on the main menu says so; click it to open
+game's version (`User-Agent: OpenGangsters/1.8`) and nothing else: no ID, no statistics, no cookies. Like any web
+request, it shows GitHub your IP address. When a newer version is available, the button changes to **Get Update**. Click it to open
 the release page in your browser. The game never downloads or installs anything itself.
 
 The game can also check by itself, at most once a day. That is off unless you turn it on, or said yes in an earlier

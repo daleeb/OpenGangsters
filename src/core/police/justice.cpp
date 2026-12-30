@@ -433,15 +433,18 @@ bool JusticeSystem::witness_sweep(CrimeEvent& ev, EntityStore& entities, const E
         if (w1 > 0 && w1 <= all.size()) listed[w1] = 1;
 
     // The civilians on the cells of the square, per cell, in chain order.
-    std::vector<std::vector<std::size_t>> on_cell(
-        static_cast<std::size_t>((2 * radius + 1) * (2 * radius + 1)));
+    const std::size_t side = 2 * static_cast<std::size_t>(radius) + 1;
+    const auto cell_index = [=](int dx, int dy) {
+        return static_cast<std::size_t>(dy + radius) * side + (dx + radius);
+    };
+    std::vector<std::vector<std::size_t>> on_cell(side * side);
     for (std::size_t i = 0; i < all.size(); ++i) {
         const Entity& w = all[i];
         if (w.kind != EntityKind::Person || !w.on_map() || w.raw_tag != 16) continue;
         const int dx = static_cast<int>(w.fine_col) - cx;
         const int dy = static_cast<int>(w.fine_row) - cy;
         if (dx < -radius || dx > radius || dy < -radius || dy > radius) continue;
-        on_cell[static_cast<std::size_t>((dy + radius) * (2 * radius + 1) + (dx + radius))]
+        on_cell[cell_index(dx, dy)]
             .push_back(i);
     }
     for (auto& v : on_cell)
@@ -453,8 +456,7 @@ bool JusticeSystem::witness_sweep(CrimeEvent& ev, EntityStore& entities, const E
         if (grid && !vc) return true;
         const bool building = grid && get_type(vc) != 0;
         if (building && (x != cx || y != cy)) return true;
-        for (std::size_t i : on_cell[static_cast<std::size_t>((y - cy + radius) * (2 * radius + 1) +
-                                                              (x - cx + radius))]) {
+        for (std::size_t i : on_cell[cell_index(x - cx, y - cy)]) {
             const Entity& w = all[i];
             const std::uint32_t w1 = static_cast<std::uint32_t>(i) + 1;
             if (listed[w1]) continue;
@@ -1870,8 +1872,9 @@ void JusticeSystem::fbi_gang_suspicion_weekly(std::vector<GangDef>& gangs,
             v2 = ai ? skill : 2 * skill / 3;
         }
         if (v2 == 0) v2 = 1;
+        const auto whole_income = illegal / base;   // retail divides before conversion
         const double r =
-            (static_cast<double>(illegal / base) -
+            (static_cast<double>(whole_income) -
              (static_cast<double>(v2) * 0.12 + 9.88)) *
             2.0;
         std::int64_t rise = static_cast<std::int64_t>(r);

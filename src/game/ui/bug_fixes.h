@@ -15,7 +15,7 @@ struct BugFix {
 };
 
 struct BugGroup {
-    const char* title;
+    const char* title = nullptr;
     std::span<const BugFix> fixes;
 };
 

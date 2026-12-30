@@ -2,6 +2,7 @@
 // run() (video_env + the three [video] knobs, VideoSkipMark, video_reel_name,
 // video_shot, prepare_reel, play_prepared, play_video and the boot-reel
 // block).
+#include "util/parse_number.h"
 #include "game/reel_player.h"
 
 #include <cctype>
@@ -54,7 +55,7 @@ ReelPlayer::ReelPlayer(const platform::Vfs& vfs, platform::Window& window,
       toggle_fullscreen_(std::move(toggle_fullscreen)) {
     timing_ = !video_env("GOC_VIDEO_TIMING").empty();
     const std::string v = video_env("GOC_VIDEO_AUTOSKIP_MS");
-    autoskip_ms_ = v.empty() ? -1 : std::atoi(v.c_str());
+    autoskip_ms_ = util::int_or(v, -1);
     shot_dir_ = video_env("GOC_VIDEO_SHOT_DIR");
 }
 

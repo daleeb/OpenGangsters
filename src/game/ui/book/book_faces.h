@@ -78,6 +78,18 @@ constexpr std::uint32_t hall_of_fame_seed(std::size_t place) {
     return place == 0 ? 1u : static_cast<std::uint32_t>(place);
 }
 std::uint32_t hall_of_fame_seed(const AppAssets& a, const core::Entity& e);
+// ("Fix original bugs"): the front end dresses the boss you make off srand(0) (0x63A550 makes a person without
+// an id), the game off srand(+0x40 + city+0x16E0), so he comes into the game in other clothes. This number rolls what
+// 0 rolls (the rolls never see its one bit) and is not taken for "none" in a Hall of Fame record.
+constexpr std::uint32_t kMenuSuit = 0x80000000u;
+// With the switch on: the boss of a gang that a player leads, under the name and face from the menu.
+bool wears_menu_suit(const core::World& w, const core::Entity& e);
+// The number of the suit he keeps then: kMenuSuit, or his own of the Hall of Fame for one of the eleven. Else 0.
+std::uint32_t menu_suit_seed(const AppAssets& a, const core::World& w, const core::Entity& e);
+// These four have another hair colour in Menu\Faces, the front end's art, than in Interface\*\Faces.
+constexpr bool other_hair_in_menu(std::uint32_t head) {
+    return head == 19 || head == 31 || head == 49 || head == 58;
+}
 // The portrait seed bias of the world as it is NOW (the section-2
 // header word +20, city+0x16E0; 0 without a grid). Read at use: the shell
 // used to capture it once from the boot scene, so every later session's

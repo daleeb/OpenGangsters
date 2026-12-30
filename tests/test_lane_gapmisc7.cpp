@@ -211,6 +211,9 @@ GOC_TEST(gapmisc7_kind_rows_name_ten_tabs_count_or_none) {
     EXPECT_EQ(w.list.rows[0], std::string("Bar") + std::string(10, '\x01') + "3");
     EXPECT_EQ(w.list.rows[1], std::string("Cafe") + std::string(10, '\x01') + "7");
     EXPECT_EQ(w.pick(), 5);
+    EXPECT_EQ(w.list.w, 4 * 6 + 8 + 6 + 4 + 13);
+    w.set_rows({0, 1}, {"Bar", "Acupuncture Clinic"}, {153, 1}, nullptr, 11, 13, 17, 480, m);
+    EXPECT_EQ(w.list.w, m("Acupuncture Clinic") + 8 + m("153") + 4 + 13);
     w.set_rows({}, {}, {}, nullptr, 11, 13, 17, 480, m);
     G7_REQUIRE(w.list.rows.size() == 1);
     EXPECT_EQ(w.list.rows[0], std::string("--------NONE--------"));

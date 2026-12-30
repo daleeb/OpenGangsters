@@ -110,9 +110,10 @@ public:
     // claims it (the caller's armed-mode override applies then).
     int cursor(const FrameContext& fc, float x, float y) const;
     // The first window (front to back) answering the point - the
-    // 0x62D850 loop's hovered window.
+    // 0x62D850 loop's hovered window. The optional key distinguishes
+    // individual cameras from the tagged list, which share WindowId::Watch.
     std::optional<WindowId> topmost(const FrameContext& fc, float x,
-                                    float y) const;
+                                    float y, std::uint32_t* key = nullptr) const;
     // Paint back-to-front.
     void draw(FrameContext& fc);
 

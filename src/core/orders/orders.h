@@ -338,6 +338,13 @@ struct Order {
     // Copied queues share an immutable snapshot. Deleting the host drops it.
     std::shared_ptr<const struct InterruptedWalk> interrupted;
 
+    // The card's Priority toggle is bit 1. Ordinary bookings also carry bit 5.
+    bool priority_notice() const {
+        constexpr auto required = kOrderReport | kOrderAggressive;
+        return (flags & (required | kOrderCopy80 | kOrderAutoIssued)) == required;
+    }
+    bool priority_complete() const;
+
     // Exec phase machine state, stored in flags bits 10-14 exactly like the
     // original OTGT (phase 0 = regroup/approach for every multi-phase exec).
     std::uint8_t phase() const {
@@ -444,6 +451,9 @@ public:
     }
     // Completion pops the next pending order into current (spec 0x4C5D70).
     void complete_current() {
+        // The executor may advance the phase on its last update. Check the
+        // finished order before the queue replaces it with the next one.
+        if (current_ && current_->priority_complete()) priority_end_ = generation_ + 1;
         if (pending_.empty()) {
             current_.reset();
         } else {
@@ -483,11 +493,13 @@ public:
     // to place the retail starting/completed builders without hooking the
     // ~40 complete_current() sites.
     std::uint32_t generation() const { return generation_; }
+    bool ended_priority() const { return generation_ != 0 && priority_end_ == generation_; }
 
 private:
     std::optional<Order> current_;
     std::deque<Order> pending_;
     std::uint32_t generation_ = 0;
+    std::uint32_t priority_end_ = 0;   // transient, like generation_
 };
 
 }  // namespace goc::core

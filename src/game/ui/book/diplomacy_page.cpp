@@ -607,7 +607,7 @@ void draw_diplomacy_tabs(const BookContext& bx, const BookPaint& p, float mx, fl
     present::Framebuffer strip;
     strip.w = ps.hi ? 46 : 34;
     strip.h = ps.hi ? 534 + 65 : 416 + 52;
-    strip.px.assign(static_cast<std::size_t>(strip.w * strip.h), Rgba{0, 0, 0, 0});
+    strip.px.assign(static_cast<std::size_t>(strip.w) * strip.h, Rgba{0, 0, 0, 0});
     draw_tab_strips(bx, BookPaint{strip, native, p.assets});
     assets::Tile art;
     art.w = strip.w;
@@ -817,6 +817,38 @@ void diplomacy_begin(BookState& st, const core::World& w) {
         st.second_gangs = w.gangs()[static_cast<std::size_t>(h)].colour_index >= kGangs;
     }
     snitch_fill_tabs(st, w);
+
+    // Compare current settings towards this seat, not our outgoing offers.
+    // Group simultaneous changes into a single notice after the newspaper.
+    std::vector<int> current(w.gangs().size(), -1);
+    st.dip_changes.clear();
+    if (h >= 0 && static_cast<std::size_t>(h) < w.gangs().size() && w.gangs()[h].active) {
+        for (std::size_t i = 0; i < w.gangs().size(); ++i) {
+            const auto& rival = w.gangs()[i];
+            if (i == static_cast<std::size_t>(h) || !rival.active) continue;
+            const int next = rival.stance[h];
+            if (next > core::kStanceWar) continue;
+            current[i] = next;
+            if (i >= st.dip_previous.size()) continue;
+            const int prev = st.dip_previous[i];
+            if (prev < 0 || prev == next) continue;
+            const char* change = nullptr;
+            switch (next) {
+                case core::kStanceAlliance: change = " offered an alliance!"; break;
+                case core::kStancePeace:
+                    change = prev == core::kStanceAlliance ? " cancelled the alliance!" : " wants to make peace!";
+                    break;
+                case core::kStanceCeaseFire: change = " offered you a ceasefire!"; break;
+                case core::kStanceAggression:
+                    change = prev == core::kStanceWar ? " called off the war!" : " told us to stay away!";
+                    break;
+                case core::kStanceWar: change = " declared war on you!"; break;
+                default: continue;
+            }
+            st.dip_changes.push_back((rival.name.empty() ? w.command_surname(i) : rival.name) + change);
+        }
+    }
+    st.dip_previous = std::move(current);
 }
 
 namespace {

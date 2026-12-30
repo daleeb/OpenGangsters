@@ -161,6 +161,25 @@ constexpr RuleDef kDefs[] = {
     {Rule::HistoricalRivals, "historical_rivals", Eggs, Choice, "Historical rivals",
      "The men of the original Hall of Fame lead the other gangs, which play as they always did.", 0, 1, 1, 0,
      {"Off", "On"}},
+    {Rule::TwinPistols, "twin_pistols", Combat, Number, "Your twin pistols",
+     "Extra pairs of twin pistols for your gang at the start of the game.", 0, 25, 1, 0},
+    {Rule::Shotguns, "shotguns", Combat, Number, "Your shotguns",
+     "Extra shotguns for your gang at the start of the game.", 0, 25, 1, 0},
+    {Rule::Rifles, "rifles", Combat, Number, "Your rifles",
+     "Extra rifles for your gang at the start of the game.", 0, 25, 1, 0},
+    {Rule::TommyGuns, "tommy_guns", Combat, Number, "Your Tommy guns",
+     "Extra Tommy guns for your gang at the start of the game.", 0, 25, 1, 0},
+    {Rule::RivalTwinPistols, "rival_twin_pistols", Combat, Number, "Rival twin pistols",
+     "Extra pairs of twin pistols for each rival gang at the start of the game.", 0, 25, 1, 0},
+    {Rule::RivalShotguns, "rival_shotguns", Combat, Number, "Rival shotguns",
+     "Extra shotguns for each rival gang at the start of the game.", 0, 25, 1, 0},
+    {Rule::RivalRifles, "rival_rifles", Combat, Number, "Rival rifles",
+     "Extra rifles for each rival gang at the start of the game.", 0, 25, 1, 0},
+    {Rule::RivalTommyGuns, "rival_tommy_guns", Combat, Number, "Rival Tommy guns",
+     "Extra Tommy guns for each rival gang at the start of the game.", 0, 25, 1, 0},
+    {Rule::HqSpacing, "hq_spacing", City, Choice, "Gang HQ spacing",
+     "Auto spreads gangs when you customize a city. Classic keeps the original placement.",
+     0, 2, 1, 1, {"Classic", "Auto", "Spread out"}},
 };
 static_assert(std::size(kDefs) == kRuleCount);
 
@@ -241,6 +260,7 @@ const RuleDef* find_rule(std::string_view key) {
 
 bool rule_needs_new_city(Rule id) {
     switch (id) {
+        case Rule::HqSpacing:
         case Rule::MapWidth:
         case Rule::MapHeight:
         case Rule::River:
@@ -304,8 +324,39 @@ void CustomRules::set_amount(std::string_view kind, std::int32_t percent) {
     }
 }
 
+std::size_t CustomRules::rival_changes() const {
+    return static_cast<std::size_t>(std::ranges::count_if(rivals, [](const RivalSetup& r) {
+        return r != RivalSetup{};
+    }));
+}
+
+static bool read_single_player(CustomRules& rules, std::string_view key, int v) {
+    if (key == "elite_hoods" && (v == 0 || v == 1 || v == 3 || v == 5)) {
+        rules.elite_hoods = v;
+        return true;
+    }
+    if (!key.starts_with("rival.") || key.size() < 9 || key[7] != '.') return false;
+    const int g = key[6] - '0';
+    if (g < 1 || g >= kMaxGangs || v < 0) return false;
+    auto& r = rules.rivals[static_cast<std::size_t>(g)];
+    const auto field = key.substr(8);
+    if (field == "leader" && v <= 11) r.leader = v;
+    else if (field == "profile" && v <= 24) r.profile = v;
+    else if (field == "cash" && (v == 0 || (v >= 1000 && v <= 100000))) r.cash = v;
+    else if (field == "hoods" && (v == 0 || (v >= 3 && v <= 50))) r.hoods = v;
+    else if (field == "businesses" && v <= 50) r.businesses = v;
+    else if (field == "cars" && v <= 10) r.cars = v;
+    else if (field == "acceptance" && v <= 100 && v % 10 == 0) r.acceptance = v;
+    else if (field == "betrayal" && v <= 100 && v % 10 == 0) r.betrayal = v;
+    else if (field.starts_with("stance.") && field.size() == 8 &&
+             field[7] >= '0' && field[7] < '0' + g && v <= 5)
+        r.stance[static_cast<std::size_t>(field[7] - '0')] = v;
+    else return false;
+    return true;
+}
+
 std::size_t CustomRules::changed_count() const {
-    return amounts_.size() + static_cast<std::size_t>(std::ranges::count_if(
+    return (elite_hoods ? 1u : 0u) + rival_changes() + amounts_.size() + static_cast<std::size_t>(std::ranges::count_if(
                                  kDefs, [this](const RuleDef& d) { return get(d.id) != d.stock; }));
 }
 
@@ -315,6 +366,22 @@ std::string CustomRules::text() const {
         if (get(d.id) != d.stock) out += std::string(d.key) + "=" + std::to_string(get(d.id)) + "\n";
     for (const auto& [kind, percent] : amounts_)
         out += std::string(kAmountPrefix) + kind + "=" + std::to_string(percent) + "\n";
+    if (elite_hoods) out += "elite_hoods=" + std::to_string(elite_hoods) + "\n";
+    for (std::size_t g = 1; g < rivals.size(); ++g) {
+        const auto& r = rivals[g];
+        const auto emit = [&](const std::string& field, int value) {
+            if (value) out += "rival." + std::to_string(g) + "." + field + "=" + std::to_string(value) + "\n";
+        };
+        emit("leader", r.leader);
+        emit("profile", r.profile);
+        emit("cash", r.cash);
+        emit("hoods", r.hoods);
+        emit("businesses", r.businesses);
+        if (r.cars >= 0) out += "rival." + std::to_string(g) + ".cars=" + std::to_string(r.cars) + "\n";
+        if (r.acceptance >= 0) out += "rival." + std::to_string(g) + ".acceptance=" + std::to_string(r.acceptance) + "\n";
+        if (r.betrayal >= 0) out += "rival." + std::to_string(g) + ".betrayal=" + std::to_string(r.betrayal) + "\n";
+        for (std::size_t j = 0; j < g; ++j) emit("stance." + std::to_string(j), r.stance[j]);
+    }
     return out;
 }
 
@@ -333,7 +400,7 @@ std::optional<CustomRules> CustomRules::parse(std::string_view text, std::string
                       if (in_range(key, v, 0, kAmountMax)) r.set_amount(kind, v);
                   } else if (const RuleDef* d = find_rule(key)) {
                       if (in_range(key, v, d->lo, d->hi)) r.v_[static_cast<std::size_t>(d->id)] = v;
-                  } else {
+                  } else if (!read_single_player(r, key, v)) {
                       note("unknown setting '" + std::string(key.substr(0, 60)) + "'");
                   }
               },
@@ -352,7 +419,7 @@ CustomRules CustomRules::parse_loose(std::string_view text, std::vector<std::str
               [&](std::string_view key, std::int32_t v) {
                   if (const std::string_view kind = amount_kind(key); !kind.empty()) r.set_amount(kind, v);
                   else if (const RuleDef* d = find_rule(key)) r.set(d->id, v);
-                  else skip(key);
+                  else if (!read_single_player(r, key, v)) skip(key);
               },
               skip);
     return r;

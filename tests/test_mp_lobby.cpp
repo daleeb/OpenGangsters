@@ -1125,6 +1125,11 @@ GOC_TEST(review_the_planning_time_shown_is_the_matchs) {
 
 // B34: with no sound there is no narration to wait for, so the Overview has its buttons at once.
 GOC_TEST(b34_the_overview_can_be_left_without_sound) {
+    struct RestoreSound {
+        bool enabled = audio().sfx_enabled();
+        ~RestoreSound() { audio().set_sfx_enabled(enabled); }
+    } restore;
+    audio().set_sfx_enabled(false);
     Lan lan;
     Pc p(lan, "Anna", "Hart");
     const std::vector<Pc*> all{&p};

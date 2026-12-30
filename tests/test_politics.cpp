@@ -512,7 +512,7 @@ GOC_TEST(flow5_outcome_precedence_and_flow15_conviction_coin_flip) {
 // the other VERIFY soaks.
 GOC_TEST(politics_election_gate_pacing_45wk_soak) {
     if (!soak_enabled()) {
-        std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
         return;
     }
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }

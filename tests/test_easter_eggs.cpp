@@ -803,6 +803,96 @@ struct EggPage : goctest::menu::PaintRig {
 
 }  // namespace
 
+GOC_TEST(rc18_bonus_unlocks_are_exclusive_and_resettable) {
+    EggPage r("rc18_unlock");
+    if (!r.ok) { goctest::skip("no install"); return; }
+    r.settings->set_str("CUSTOM_GAME", "elite_hoods=5|");
+    r.open(4);
+    EXPECT(!r.press(kIdEliteHoods));
+    EXPECT_EQ(r.begin().rules.elite_hoods, 0);
+    for (int i = 0; i < 3; ++i) {
+        const int found = i == 0 ? 1 : i == 1 ? 5 : 15;
+        r.find(0, (1ull << found) - 1);
+        r.open(4);
+        if (i < 2) EXPECT(!r.press(kIdEliteHoods + i + 1));
+        EXPECT(r.press(kIdEliteHoods + i));
+        EXPECT_EQ(r.menu->setup().rules.elite_hoods, 2 * i + 1);
+        EXPECT(r.press(kIdEliteHoods + i));
+        EXPECT_EQ(r.menu->setup().rules.elite_hoods, 0);
+    }
+    EXPECT(r.press(kIdEliteHoods));
+    EXPECT(r.press(kIdEliteHoods + 2));
+    EXPECT_EQ(r.begin().rules.elite_hoods, 5);
+    r.open(4);
+    EXPECT(r.press(kIdEggReset));
+    EXPECT(r.press(kIdEggReset));
+    EXPECT_EQ(r.begin().rules.elite_hoods, 0);
+}
+
+GOC_TEST(rc18_diplomacy_at_begin_respects_acceptance_and_broken_pacts) {
+    CustomRig rig("rc18_pacts");
+    if (!rig.ok) { goctest::skip("no install"); return; }
+    auto& w = rig.world;
+    for (int chance : {0, 100}) {
+        core::CustomRules rules;
+        rules.rivals[1].stance[0] = core::kStanceWar + 1;
+        rules.rivals[1].acceptance = chance;
+        if (!start(rig, "new:20260712", game_of(0, rules))) { EXPECT(false); return; }
+        w.set_planning_enabled(true);
+        w.enter_planning();
+        w.set_player_stance(0, 1, core::kStanceCeaseFire);
+        EXPECT_EQ(w.gangs()[1].stance[0], core::kStanceWar);
+        w.begin_working_week();
+        EXPECT((w.gangs()[1].stance[0] == core::kStanceCeaseFire) == (chance == 100));
+    }
+    int base = 0;
+    for (int anger : {0, 100}) {
+        core::CustomRules rules;
+        rules.rivals[1].stance[0] = core::kStanceAlliance + 1;
+        rules.rivals[1].betrayal = anger;
+        if (!start(rig, "new:20260712", game_of(0, rules))) { EXPECT(false); return; }
+        w.set_planning_enabled(true);
+        w.enter_planning();
+        w.set_player_stance(0, 1, core::kStanceWar);
+        w.set_player_stance(0, 1, core::kStanceAlliance);
+        EXPECT_EQ(w.gangs()[1].hostility[0], 106);
+        w.set_player_stance(0, 1, core::kStancePeace);
+        w.begin_working_week();
+        if (!anger) base = w.gangs()[1].hostility[0];
+        else EXPECT(w.gangs()[1].hostility[0] > base + 50);
+    }
+}
+
+GOC_TEST(rc18_five_star_recruits_survive_a_save_once) {
+    CustomRig a("rc18_bonus"), b("rc18_load");
+    if (!a.ok || !b.ok) { goctest::skip("no install"); return; }
+    const fs::path file = goctest::temp_fixture("rc18_recruits");
+    const auto count = [](const World& w) {
+        int n = 0;
+        for (const auto& e : w.entities().all())
+            if (e.alive && e.gang == 0 && e.raw_tag == 29 && !e.crew_leader_index1 &&
+                stats_of(e) == kLeaders[0].stats) ++n;
+        return n;
+    };
+    for (const char* pick : {"new:20260712", "Scene1"}) {
+        core::CustomRules rules;
+        rules.elite_hoods = 5;
+        rules.rivals[1].acceptance = 70;
+        rules.rivals[1].betrayal = 30;
+        EXPECT(core::CustomRules::parse(rules.text()) == rules);
+        EXPECT(start(a, pick, game_of(0, rules)));
+        EXPECT_EQ(count(a.world), 5);
+        EXPECT(a.world.cheated() && !goc::game::goals_count(a.world, false));
+        EXPECT(core::save_world_state(a.world, a.session->scene_name, file.string()));
+        EXPECT(b.session->start_save(file.string(), 1, 1, "").started);
+        EXPECT(b.world.custom_game() && b.world.custom_game()->rules == rules);
+        EXPECT_EQ(count(b.world), 5);
+        EXPECT(b.world.cheated());
+        EXPECT_EQ(replay_state_hash(a.world), replay_state_hash(b.world));
+    }
+    fs::remove(file);
+}
+
 GOC_TEST(cg16_egg_page_leaders) {
     EggPage r("egg_leaders");
     if (!r.ok) { std::puts("  (skipped: no install)"); return; }
@@ -1011,9 +1101,11 @@ GOC_TEST(review_a_preset_does_not_unlock_the_rivals) {
     shared.rules.set(Rule::Police, 25);
     shared.rules.set(Rule::HistoricalRivals, 1);
     shared.history_found = true;
+    shared.elite_limit = 5;
+    shared.rules.elite_hoods = 3;
     EXPECT(shared.save_preset("From a friend"));
     for (const bool found : {false, true}) {
-        r.find(found ? bit(Secret::Historical) : 0u);
+        r.find(found ? bit(Secret::Historical) : 0u, found ? 31ull : 0ull);
         r.settings->set_str("CUSTOM_GAME", "");
         r.build();
         r.menu->preset_folder = dir.string();
@@ -1024,6 +1116,7 @@ GOC_TEST(review_a_preset_does_not_unlock_the_rivals) {
         const CustomGame g = r.begin();
         EXPECT_EQ(g.rules.get(Rule::Police), 25);
         EXPECT_EQ(g.rules.get(Rule::HistoricalRivals), found ? 1 : 0);
+        EXPECT_EQ(g.rules.elite_hoods, found ? 3 : 0);
     }
     fs::remove_all(dir, ec);
 }

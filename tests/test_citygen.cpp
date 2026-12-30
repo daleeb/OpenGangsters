@@ -1845,12 +1845,12 @@ GOC_TEST(citygen_soak_seed20260712_20wk) {
         char buf[8];
         std::size_t len = 0;
         if (getenv_s(&len, buf, sizeof(buf), "GOC_SOAK") != 0 || len == 0) {
-            std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+            goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
             return;
         }
 #else
         if (!std::getenv("GOC_SOAK")) {
-            std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+            goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
             return;
         }
 #endif

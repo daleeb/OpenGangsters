@@ -193,7 +193,7 @@ GOC_TEST(w51_291_most_wanted_portrait_hook_and_nick_quotes) {
         if (e.raw_tag == 31 && n < 3) { e.suspicion = 50; ++n; }
     r.world.rebuild_top_six();
     const auto rows = r.screen->court.most_wanted();
-    if (rows.empty()) { std::printf("  (no suspects - skip)\n"); return; }
+    if (rows.empty()) { goctest::skip("  (no suspects - skip)"); return; }
     std::vector<std::size_t> asked;
     r.screen->court.set_portrait([&](std::size_t e) -> const goc::assets::Sprite* {
         asked.push_back(e);

@@ -132,6 +132,8 @@ public:
     const assets::Sprite* photo(std::uint32_t seed, bool hi = false);
     // The same photo for the person at entity index `index1` (retail composes
     // from the person object; ids collide across sections 5 / 15).
+    // Apply the print screen to the final newspaper image only.
+    static assets::Sprite print_photo(const assets::Sprite& photo);
     const assets::Sprite* lead_photo(const Lead& lead, bool hi = false);
     const assets::Sprite* photo_index1(std::uint32_t index1, bool hi = false);
 

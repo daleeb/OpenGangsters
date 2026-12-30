@@ -27,7 +27,7 @@ public:
     std::uint16_t raw(int anim_set, int action) const {
         if (anim_set < 0 || anim_set >= kRows || action < 0 || action >= kCols)
             return 0xFFFF;
-        return t_[static_cast<std::size_t>(anim_set * kCols + action)];
+        return t_[static_cast<std::size_t>(anim_set) * kCols + action];
     }
 
 private:

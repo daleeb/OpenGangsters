@@ -5317,6 +5317,12 @@ std::optional<CityGenResult> generate_city(
         for (int gi = 0; gi < n_gangs; ++gi) {
             GangStart& s = starts[static_cast<std::size_t>(gi)];
             s = custom_start(*params.rules, player(gi), s.cars);
+            if (gi == 0 || player(gi)) continue;
+            const auto& rival = params.rules->rivals[static_cast<std::size_t>(gi)];
+            if (rival.cash >= 1000 && rival.cash <= 100000) s.cash = rival.cash;
+            if (rival.hoods >= 3 && rival.hoods <= 50) s.hoods = rival.hoods;
+            if (rival.businesses >= 1 && rival.businesses <= 50) s.businesses = rival.businesses;
+            if (rival.cars >= 0 && rival.cars <= 10) s.cars = rival.cars;
         }
     out.gangs.clear();
     std::uint32_t next_id = 1;
@@ -5740,8 +5746,20 @@ std::optional<CityGenResult> generate_city(
     if (out.boot) q_start = static_cast<int>(g.R() % static_cast<unsigned>(parts));
     // No later headquarters within this many blocks of one: ten in the original, less where the parts are small.
     const int hq_reach = parts == kGangs ? 10 : std::clamp((std::min(W / part_cols, H / part_rows) - 1) / 2, 1, 10);
+    // An untouched custom setup is a normal New Game, including its save.
+    // Legacy custom saves request Classic explicitly when read.
+    const int spacing = params.rules ? params.rules->get(Rule::HqSpacing) : 0;
+    const bool spread = spacing == 2 || (spacing == 1 && params.rules->changed());
+    // Aim for 55% of the map diagonal in a duel, or 85% of a district's
+    // shorter side with more gangs. Measure between office blocks.
+    const int side = std::min(W / part_cols, H / part_rows);
+    const int goal_sq = n_gangs == 2 ? (W * W + H * H) * 55 * 55 / 10000
+                                     : side * side * 85 * 85 / 10000;
     for (int gi = 0; gi < n_gangs; ++gi) {
-        const int q = (gi - q_start + parts) % parts;
+        // A two-gang city has two spare quarters. Use the one diagonally
+        // opposite the player's, without consuming an extra random draw.
+        const int q = spread && n_gangs == 2 && gi == 1 ? ((parts - q_start) % parts) ^ 3
+                                                         : (gi - q_start + parts) % parts;
         int x0, y0, x1, y1;
         hq_quadrant_rect(q, x0, y0, x1, y1);
         auto in_rect = [&](int fx, int fy) {
@@ -5853,6 +5871,43 @@ std::optional<CityGenResult> generate_city(
                 front = kRecPerfume;
             }
             if (front >= 0) { hx = x; hy = y; break; }
+        }
+        if (spread && gi > 0) {
+            const auto separation_sq = [&](int fx, int fy) {
+                int nearest = goal_sq;
+                for (int other = 0; other < gi; ++other) {
+                    const auto& gang = out.gangs[static_cast<std::size_t>(other)];
+                    if (gang.hq_col < 0 || gang.hq_row < 0) continue;
+                    const int dx = fx / 5 - gang.hq_col / 5;
+                    const int dy = fy / 5 - gang.hq_row / 5;
+                    nearest = std::min(nearest, dx * dx + dy * dy);
+                }
+                return nearest;
+            };
+            // Keep the usual economic front when it already has room.
+            // Otherwise use the existing fallback front types, but rank
+            // sites by distance from the closest gang. Break ties near
+            // the seeded hangout so offices needn't all sit in corners.
+            if (hx < 0 || separation_sq(hx, hy) < goal_sq) {
+                int best = hx < 0 ? -1 : separation_sq(hx, hy);
+                int best_walk = hx < 0 ? 0 : (hx - px) * (hx - px) + (hy - py) * (hy - py);
+                for (int x = 5 * x0; x < std::min(5 * x1, FW); ++x) {
+                    for (int y = 5 * y0; y < std::min(5 * y1, FH); ++y) {
+                        const Cell* c = fcell(x, y);
+                        if (!c || (c->type != 3 && c->type != 9) || is_part(*c)) continue;
+                        const Cell* centre = fcell(x - x % 5 + 2, y - y % 5 + 2);
+                        if (!centre || centre->type != 1) continue;
+                        const int distance = separation_sq(x, y);
+                        const int walk = (x - px) * (x - px) + (y - py) * (y - py);
+                        if (distance < best || (distance == best && walk >= best_walk)) continue;
+                        best = distance;
+                        best_walk = walk;
+                        hx = x;
+                        hy = y;
+                        front = c->type == 9 ? kRecPerfume : kRecBuilders;
+                    }
+                }
+            }
         }
         if (hx < 0) {   // never on a stock map: the nearest in-quadrant master
             if (alt_x < 0) continue;   // degenerate map; gang stays HQ-less

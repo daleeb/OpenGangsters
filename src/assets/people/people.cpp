@@ -17,8 +17,8 @@ namespace goc::assets {
 namespace {
 
 struct Cur {
-    const std::uint8_t* p;
-    std::size_t n;
+    const std::uint8_t* p = nullptr;
+    std::size_t n = 0;
     std::size_t c = 0;
     bool ok = true;
 

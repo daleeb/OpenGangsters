@@ -329,8 +329,8 @@ void MsgReader::follow_drag(bool lmb_down, float mouse_x, float mouse_y) {
     if (!lmb_down) {
         inbox.dragging = false;
     } else {
-        inbox.x = static_cast<float>(
-            static_cast<int>(mouse_x - inbox.drag_dx) & ~3);
+        // A negative x means the window has never been positioned.
+        inbox.x = static_cast<float>(std::max(0, static_cast<int>(mouse_x - inbox.drag_dx) & ~3));
         inbox.y = mouse_y - inbox.drag_dy;
     }
 }
@@ -644,8 +644,9 @@ void MsgReader::draw(FrameContext& fc) {
             // A line flushed under a 0x02 escape draws in that
             // palette ink (the seen person's gang colour / pal 1).
             const int pi = li < inks.size() ? inks[li] : -1;
-            const assets::Rgba lnk =
+            assets::Rgba lnk =
                 pi >= 0 && pal ? present::ink_colour(*pal, static_cast<std::uint8_t>(pi)) : ink0;
+            lnk.a = 255;   // Palette zero is black ink here, even though it keys out sprites.
             draw_run(out, *ui_font, cx0, ty, body_lines[li], lnk,
                      static_cast<float>(S));
             ty += lh;

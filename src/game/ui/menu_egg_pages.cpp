@@ -28,6 +28,8 @@ namespace {
 
 constexpr int kPageY = 46, kPageW = 92, kPageStep = 94;            // the five pages' buttons
 constexpr int kLeftX = 158, kLeftW = 160, kTitleY = 73, kTilesY = 90;
+constexpr std::array<int, 3> kRecruits{1, 3, 5};
+constexpr std::array<int, 3> kRequired{1, 5, 15};
 constexpr int kUseY = 348, kCountY = 373;
 constexpr int kPaperX = 338, kPaperY = 71, kPaperW = 275, kPaperH = 314;
 constexpr int kPhotoX = kPaperX + 28, kPhotoY = kPaperY + 12;      // the frame; the picture is 3, 3 inside
@@ -87,8 +89,9 @@ bool MenuScreen::egg_known(core::CharacterId who) const {
 
 // The portrait the game itself makes of him: of a hood in his work clothes, of a leader in a suit.
 const assets::Sprite& MenuScreen::character_picture(core::CharacterId who, bool leads) {
-    assets::Sprite& s = character_pictures_[who + (leads ? 256 : 0)];
     const AppAssets& as = app_.assets;
+    const bool fixed = leads && !core::is_historical(who) && as.heads_cat_640 && fixes_on();
+    assets::Sprite& s = character_pictures_[who + (leads ? 256 : 0) + (fixed ? 512 : 0)];
     // Menu\Faces holds the bosses' clothes in the pages' colours, no work clothes (B144).
     const auto& cat = leads || core::is_historical(who) || !as.heads_cat_640 ? as.heads_cat : as.heads_cat_640;
     if (s.w == 0 && cat)
@@ -103,7 +106,9 @@ const assets::Sprite& MenuScreen::character_picture(core::CharacterId who, bool 
                 a.outfit_class = 3;
                 a.seed = book::hall_of_fame_seed(static_cast<std::size_t>(who - core::kFirstHistorical));
             }
-            if (a.head < cat->heads().size()) s = cat->compose(a, 64);
+            const bool game_hair = fixed && book::other_hair_in_menu(a.head);   // As leader_portrait
+            const auto& portrait = game_hair ? as.heads_cat_640 : cat;
+            if (portrait && a.head < portrait->heads().size()) s = portrait->compose(a, 64);
         }
     return s.w > 0 ? s : shadow_picture();
 }
@@ -115,6 +120,10 @@ std::string MenuScreen::character_name(core::CharacterId who) const {
 
 void MenuScreen::read_eggs() {
     eggs_ = Discoveries::read(app_.settings);
+    setup_.elite_limit = 0;
+    for (std::size_t i = 0; i < kRecruits.size(); ++i)
+        if (eggs_.hoods_met() >= kRequired[i]) setup_.elite_limit = kRecruits[i];
+    if (setup_.match || setup_.rules.elite_hoods > setup_.elite_limit) setup_.rules.elite_hoods = 0;
     setup_.names_file = std::ranges::any_of(app_.assets.unused.team_names, [](const std::string& s) { return !s.empty(); });
     setup_.excuses_file = !app_.assets.unused.failed_orders.empty();
     setup_.keep_found([this](core::CharacterId who) { return eggs_.may_lead(who) && character(app_.assets, who, true); },
@@ -158,6 +167,13 @@ void MenuScreen::layout_eggs() {
             wd.cells = {{kLeftX, secret_text(s).title}, {kLeftX + 122, eggs_.has(s) ? "Found" : "???"}};
             wd.selected = i == egg_picked_;
         }
+        for (std::size_t i = 0; i < kRecruits.size(); ++i) {
+            const bool open = !setup_.match && kRecruits[i] <= setup_.elite_limit;
+            const int n = open ? kRecruits[i] : kRequired[i];
+            const std::string label = (open ? "+" : "Meet ") + std::to_string(n) + (n == 1 ? " hood" : " hoods");
+            mp_add(kIdEliteHoods + static_cast<int>(i), kLeftX, 264 + 27 * static_cast<int>(i), kLeftW, 22,
+                   label, open).selected = open && setup_.rules.elite_hoods == n;
+        }
         mp_add(kIdEggReset, kLeftX, kUseY, kLeftW, 22, egg_reset_asked_ ? "Sure?" : "Forget Everything", eggs_.all() != 0);
     }
 }
@@ -188,6 +204,7 @@ void MenuScreen::draw_eggs(present::Framebuffer& fb) {
         return;
     }
     text(kLeftX, kTitleY, kPageTitles[static_cast<std::size_t>(egg_page_)], kGold);
+    if (egg_page_ == EggPage::Secrets) text(kLeftX, 246, "5-star recruits", kGold);
     text(kLeftX, kCountY,
          egg_page_ == EggPage::Hoods
              ? std::to_string(eggs_.hoods_met()) + " of " + std::to_string(core::kTemplates) + " discovered"
@@ -315,7 +332,13 @@ void MenuScreen::draw_egg_tip(present::Framebuffer& fb) {
 bool MenuScreen::activate_eggs(const MenuWidget& w) {
     const bool sure = egg_reset_asked_ && w.id == kIdEggReset;
     egg_reset_asked_ = false;
-    if (w.id >= kIdEggPage0 && w.id < kIdEggPage0 + static_cast<int>(kPageNames.size())) {
+    if (w.id >= kIdEliteHoods && w.id < kIdEliteHoods + static_cast<int>(kRecruits.size())) {
+        const int count = kRecruits[static_cast<std::size_t>(w.id - kIdEliteHoods)];
+        if (setup_.match || setup_tab_ != CustomSetup::kEggs || egg_page_ != EggPage::Secrets ||
+            count > setup_.elite_limit) return false;
+        auto& bonus = setup_.rules.elite_hoods;
+        bonus = bonus == count ? 0 : count;
+    } else if (w.id >= kIdEggPage0 && w.id < kIdEggPage0 + static_cast<int>(kPageNames.size())) {
         egg_page_ = static_cast<EggPage>(w.id - kIdEggPage0);
         egg_picked_ = 0;
         setup_touched_ = 0;

@@ -443,7 +443,7 @@ GOC_TEST(loaderguard_scene2_40x36_leftover_rejected) {
     const fs::path p =
         fs::path(GOC_GAME_ROOT) / "Scenarios" / "Scene2_40x36.dat";
     std::error_code ec;
-    if (!fs::exists(p, ec)) { std::printf("  [skip] no Scene2_40x36.dat\n"); return; }
+    if (!fs::exists(p, ec)) { goctest::skip("  [skip] no Scene2_40x36.dat"); return; }
     std::ifstream f(p, std::ios::binary);
     Bytes raw{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
     const auto t0 = std::chrono::steady_clock::now();

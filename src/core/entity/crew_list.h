@@ -22,6 +22,24 @@ inline void append_team_head(const std::vector<Entity>& all, Entity& head) {
     ++head.team_head_seq;
 }
 
+// +0x1C0 contains squad heads, separate from the idle pool at +0x1A0.
+// Ties (including pre-stamp saves) retain their storage order.
+inline std::vector<std::size_t> ordered_squad_heads(const std::vector<Entity>& all, std::size_t lt) {
+    std::vector<std::size_t> heads;
+    if (lt >= all.size()) return heads;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto& e = all[i];
+        if (i != lt && e.kind == EntityKind::Person && e.gang == all[lt].gang &&
+            e.raw_tag == 28 && e.type_index != 31 && e.crew_leader_index1 == lt + 1 &&
+            !e.detached && !e.delisted)
+            heads.push_back(i);
+    }
+    std::stable_sort(heads.begin(), heads.end(), [&](std::size_t a, std::size_t b) {
+        return all[a].team_head_seq < all[b].team_head_seq;
+    });
+    return heads;
+}
+
 // A crew head's +0x114 list, the ONE crew list every reader walks: the
 // crime filer 0x4DB700 (suspects, heat, cop count), the class-29 challenge forward 0x6F8F90
 // (to the +0xBC head), the submit's crew hold 0x4D9FB0 and the escort / weekly banks

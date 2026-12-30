@@ -666,7 +666,7 @@ GOC_TEST(gangai_solvency_downsizes_instead_of_bankrupt) {
 // fast). Run with GOC_SIM_DEBUG=1 to capture the digest evidence.
 GOC_TEST(gangai_soak_scene1_25wk_war_and_solvency) {
     if (!soak_enabled()) {
-        std::printf("  (skipped: set GOC_SOAK=1 to run)\n");
+        goctest::skip("  (skipped: set GOC_SOAK=1 to run)");
         return;
     }
     if (!install_present()) { std::printf("  (skipped: no install)\n"); return; }

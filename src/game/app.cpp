@@ -2351,6 +2351,12 @@ int run(const AppConfig& cfg) {
         game::hof_fill_scored(nr, hm, bonus, command_person_id(world, hg),
                               world.career_stamp());
         game::hof_fill_leader(nr, world, hg, session.start_leader(hg));
+        // His clothes there too. Without a career id the number is the row's key (hof_insert) and stays.
+        if (const std::uint32_t boss = world.designated_boss_index1(static_cast<std::size_t>(hg));
+            nr.career != 0 && boss != 0 && boss <= world.entities().all().size())
+            if (const std::uint32_t suit =
+                    ui::book::menu_suit_seed(app_assets, world, world.entities().all()[boss - 1]))
+                nr.seed = suit;
         nr.goals_count = goals_count(world, mp_in_play);   // EGG-02
         const int slot = game::hof_insert(hof, nr);
         if (slot >= 0) {
@@ -2601,7 +2607,7 @@ int run(const AppConfig& cfg) {
         const int colour = played ? played->colour_index : menu_state.colour;
         Session::StartResult sr = session.start_pick(
             pick, menu_state.economy % 3, menu_state.opponents,
-            leader_name(), restart ? session.custom_game() : std::move(custom), restart);
+            leader_name(), restart ? session.custom_game() : custom, restart);
         // A loaded GOCS snapshot rebuilt the store: re-derive the book's
         // cached roster rows before anything reads them.
         if (sr.gsv_loaded) {
@@ -3693,7 +3699,7 @@ int run(const AppConfig& cfg) {
                             "[app] screenshot -> %s (t=%.0fs week %u)\n",
                             shot.c_str(), play_seconds, world.week());
                 }
-                if (want_auto_shot) auto_shot_done = true;
+                auto_shot_done = true;
             }
             // QA-script shot of the frame just presented; auto-exit at the
             // end. (family: the modal book once starved this tail,
@@ -3789,7 +3795,8 @@ int run(const AppConfig& cfg) {
         // The full-screen map's sound listener (0x754E30 0x4EC770
         // -> 0x6A6D60): the Rooftop's pointer (its view centre at speed byte >= 5 or
         // while dragged), the City Plan's city centre; the street's camera otherwise.
-        if (state == AppState::Playing && (egg_wait += static_cast<float>(dt)) >= 1.0f) {
+        if (state == AppState::Playing) egg_wait += static_cast<float>(dt);
+        if (state == AppState::Playing && egg_wait >= 1.0f) {
             egg_wait = 0.0f;
             look_at_eggs();
         }
@@ -4040,14 +4047,14 @@ int run(const AppConfig& cfg) {
             // Retail has no right-press disarm (the right button's
             // only street readers are the drag 0x736740 and the MEN spinner
             // 0x5B1600), so the press is only routed to the watch windows.
-            if (!clip.open && in.right_clicked)
-                overlays.press_right(frame, in.mouse_x, in.mouse_y);
             if (!clip.open)
-                (void)watch_windows.route_right(frame, in);
+                watch_windows.route_pointer(frame, in, overlays);
             if (!clip.open)
                 street.arm_keys(act, pick, cmd, ui_cues);
             city_plan.mouse_rev = rooftop.mouse_rev = menu_state.opt_mouse_rev;
-            if (!clip.open)
+            // These views consume their own pan input later in view_input.
+            // Do not change the street's zoom while it is hidden.
+            if (!clip.open && !city_plan.active() && !rooftop.active())
                 ui::StreetScreen::camera_input(frame, in, zoom,
                                                menu_state.opt_mouse_rev);
             ui::StreetScreen::glide_step(pick, dt, cam);
@@ -4375,7 +4382,9 @@ int run(const AppConfig& cfg) {
             }
             // 0x7045F0, the frame after the plate was raised. The plate comes from the
             // open book (Game Options), so this runs before the book's frame ends below.
-            if (new_city_wait > 0 && --new_city_wait == 0) {
+            const bool starting_new_city = new_city_wait == 1;
+            if (new_city_wait > 0) --new_city_wait;
+            if (starting_new_city) {
                 switch (new_city_route(world.description().has_value(), world.tutorial())) {
                     case NewCityRoute::EndToScenarios: end_session_to_menu(MenuPage::Scenarios); break;
                     case NewCityRoute::EndToTutorials: end_session_to_menu(MenuPage::Tutorials); break;

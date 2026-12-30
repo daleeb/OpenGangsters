@@ -332,7 +332,7 @@ GOC_TEST(n3_released_guard_stops_his_step) {
         mid = w->movement().goto_active(m) && n3_walking(*w, m);
     }
     if (!mid) {
-        std::printf("  (the ring spot is where he stands - no walk to cut, skip)\n");
+        goctest::skip("  (the ring spot is where he stands - no walk to cut, skip)");
         return;
     }
     // The hold: wait_hold would put a GuardPosition hold over the order; the guard order

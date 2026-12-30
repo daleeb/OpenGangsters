@@ -220,7 +220,7 @@ GOC_TEST(uc2btn_click_without_the_daily_check_still_checks_at_once) {
         EXPECT_EQ(f.requests, 1);
         un.update(fc.fc, idle, true);
         EXPECT_EQ(un.feedback_lines(),
-                  (std::vector<std::string>{"OpenGangsters 1.9 is available -", "click for the release page"}));
+                  (std::vector<std::string>{"Version 1.9 available on GitHub"}));
         EXPECT_EQ(s.get_int(uc::kKeyConsent, -1), said_no ? 0 : -1);
         // The next start, days later: still no request of its own.
         f.now += 10 * uc::kInterval;
@@ -264,7 +264,7 @@ GOC_TEST(uc2btn_tag_yes_keeps_the_daily_gate) {
 }
 
 // The result states map to the right text; the result stays until the page
-// changes; a newer release shows the clickable note.
+// changes. A newer release changes the button's action.
 GOC_TEST(uc2btn_result_states_map_to_text) {
     struct Case {
         UpdateChecker::Reply reply;
@@ -272,7 +272,7 @@ GOC_TEST(uc2btn_result_states_map_to_text) {
     };
     const Case cases[] = {
         {{true, 200, kCanned},
-         {"OpenGangsters 1.9 is available -", "click for the release page"}},
+         {"Version 1.9 available on GitHub"}},
         {{true, 200, R"({"html_url":"x","tag_name":"v1.0"})"}, {"You have the latest version"}},
         {{true, 200, R"({"html_url":"x","tag_name":"v1.1"})"}, {"You have the latest version"}},
         {{false, 0, ""}, {"Could not reach GitHub"}},
@@ -304,10 +304,41 @@ GOC_TEST(uc2btn_result_states_map_to_text) {
         // A page change wipes the transient lines (the note, if any, stays).
         un.update(fc.fc, idle, false);
         un.update(fc.fc, idle, true);
-        if (c.want.size() == 2) EXPECT_EQ(un.feedback_lines(), c.want);
+        const bool newer = c.want.front() == "Version 1.9 available on GitHub";
+        EXPECT_EQ(un.button_label(), std::string(newer ? "Get Update" : "Check for Updates"));
+        if (newer) EXPECT_EQ(un.feedback_lines(), c.want);
         else EXPECT(un.feedback_lines().empty());
         drop(path);
     }
+}
+
+GOC_TEST(uc2btn_get_update_opens_the_release_without_rechecking) {
+    const auto path = temp_ini("goc_uc2btn_release.ini");
+    Settings s(path);
+    Fake f;
+    goc::game::AppAssets assets;
+    UpdateNotice un(assets, UpdateChecker(s, "1.1", f.deps()), true);
+    Fc fc(640, 480, 1);
+    const auto r = UpdateNotice::button_rect(640, 480);
+    const auto click = [&] { return click_at(static_cast<float>(r.x + 5), static_cast<float>(r.y + 5)); };
+    EXPECT_EQ(un.button_label(), std::string("Check for Updates"));
+    auto check = click();
+    un.update(fc.fc, check, true);
+    EXPECT(un.checking());
+    EXPECT_EQ(un.button_label(), std::string("Check for Updates"));
+    auto coincident = click();
+    un.update(fc.fc, coincident, true);
+    EXPECT(!coincident.clicked && !un.checking());
+    EXPECT_EQ(un.button_label(), std::string("Get Update"));
+    auto text = click_at(static_cast<float>(r.x + 5), static_cast<float>(r.y + r.h + 6));
+    un.update(fc.fc, text, true);
+    EXPECT(text.clicked);
+    auto get = click();
+    un.update(fc.fc, get, true);
+    EXPECT(!get.clicked && !un.checking());
+    EXPECT_EQ(f.requests, 1);
+    EXPECT_EQ(un.button_label(), std::string("Get Update"));
+    drop(path);
 }
 
 // A click while a request is already running waits for it; it does not send a
@@ -338,7 +369,7 @@ GOC_TEST(uc2btn_second_click_while_checking_sends_nothing_more) {
     goc::platform::InputFrame idle;
     un.update(fc.fc, idle, true);
     EXPECT(!un.checking());
-    EXPECT_EQ(un.feedback_lines().size(), static_cast<std::size_t>(2));   // the note
+    EXPECT_EQ(un.feedback_lines().size(), static_cast<std::size_t>(1));   // the note
     drop(path);
 }
 
@@ -373,7 +404,7 @@ GOC_TEST(uc2btn_staged_mode_is_canned_and_never_networks) {
         std::vector<std::string> want;
     };
     const Stage stages[] = {
-        {"v9.9", {"OpenGangsters 9.9 is available -", "click for the release page"}},
+        {"v9.9", {"Version 9.9 available on GitHub"}},
         {"v0.1", {"You have the latest version"}},
         {"offline", {"Could not reach GitHub"}},
     };
@@ -485,7 +516,7 @@ GOC_TEST(uc2btn_staged_hold_keeps_checking_for_n_frames) {
         }
         un.update(fc.fc, idle, true);
         EXPECT(!un.checking());
-        EXPECT_EQ(un.feedback_lines().size(), static_cast<std::size_t>(2));
+        EXPECT_EQ(un.feedback_lines().size(), static_cast<std::size_t>(1));
     }
     drop(path);
 #ifdef _WIN32

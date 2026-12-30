@@ -113,7 +113,7 @@ int s34_median(std::vector<int> v) {
 // Scene1's week 0, cut at the exec's phase steps, against C16's table (speed 1: walk0
 // median 694 ticks, 122 a Manhattan cell; walk1 86; dwell 334; block 1,116).
 GOC_TEST(s34_probe_ai_collect_block_timeline) {
-    if (!s34_env("GOC_S34_PROBE")) { std::printf("  (skipped: GOC_S34_PROBE unset)\n"); return; }
+    if (!s34_env("GOC_S34_PROBE")) { goctest::skip("  (skipped: GOC_S34_PROBE unset)"); return; }
     if (!s34_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     auto w = s34_scene1();
     EXPECT(w.has_value());
@@ -420,7 +420,7 @@ GOC_TEST(s34_ai_collect_head_hands_in_to_himself) {
 // C3 week 5 g1 22,650 illegal / 1,432 legal; C3 counter 4 illegal 18,311 / 17,975 / 23,320;
 // C16 counter 4 24,921 / 17,355 / 21,815.
 GOC_TEST(s34_read_ai_lanes_by_week) {
-    if (!s34_env("GOC_S34_LANES")) { std::printf("  (skipped: GOC_S34_LANES unset)\n"); return; }
+    if (!s34_env("GOC_S34_LANES")) { goctest::skip("  (skipped: GOC_S34_LANES unset)"); return; }
     if (!s34_install_present()) { std::printf("  (skipped: no install)\n"); return; }
     int streams = 1, weeks = 6;
 #ifdef _MSC_VER
