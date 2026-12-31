@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -148,6 +149,13 @@ struct Entity {
     // consumer in the original); serialized in GOCS v14 (the
     // rider — retail carries the field in its save entity record).
     std::int32_t skim_kept = 0;
+    // Gross receipts for the accountant (+0x138). Old saves kept only the cut.
+    std::optional<std::int32_t> audit_takings = 0;
+    void add_audit_takings(std::int32_t amount) {
+        // The original adds the cash boxes as 32-bit words (0x48F6E7, 0x48F740).
+        audit_takings = static_cast<std::int32_t>(
+            static_cast<std::uint32_t>(audit_takings.value_or(0)) + static_cast<std::uint32_t>(amount));
+    }
     // The accountant's 16-week evasion ring (person +0xB0 i32[16] + the
     // +0xF0 slot byte, accountant class): the accountant
     // weekly 0x4BEF30 advances slot = (slot+1)&15 and zeroes it ahead of
@@ -967,6 +975,7 @@ inline std::int32_t bank_team_box(Entity& e, bool underpaid, int block) {
         const auto f = static_cast<std::uint8_t>((block + 256) >> 1);
         cut = static_cast<std::int32_t>((static_cast<std::int64_t>(e.team_box) * f) >> 8);
     }
+    e.add_audit_takings(e.team_box);
     e.skim_kept = cut;
     const std::int32_t banked = e.team_box - cut;
     e.team_box = 0;

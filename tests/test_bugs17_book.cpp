@@ -1,5 +1,6 @@
 // The planning book bugs of the 1.6 review (B102).
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -841,4 +842,57 @@ GOC_TEST(g12_every_control_of_the_book_names_itself) {
     EXPECT_EQ(row(book::right_caption(r.st, book::kResBackId)), std::string("Go to Weapon Pool"));
     r.st.res_section = book::kResVehiclePool;
     EXPECT_EQ(row(book::right_caption(r.st, book::kResMoveId0)), std::string("Move/Sell Vehicle"));
+}
+
+GOC_TEST(audit_report_draws_takings_declared_and_shortfall) {
+    BookRig r("audit_amounts");
+    if (!r.load()) {
+        std::printf(kSkip);
+        return;
+    }
+    const auto acct = retain(r, 26);
+    const auto& all = r.world.entities().all();
+    std::size_t lt = SIZE_MAX;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].alive && all[i].gang == r.human() && all[i].raw_tag == 28 && all[i].type_index == 31) {
+            lt = i;
+            break;
+        }
+    }
+    EXPECT(acct != SIZE_MAX && lt != SIZE_MAX);
+    if (acct == SIZE_MAX || lt == SIZE_MAX) return;
+    book::set_pages(r.st, r.confirm, BookLeft::Accountant, BookRight::Map);
+    r.st.news = false;
+    r.st.acct_audit = true;
+    r.ent(acct).audit_target1 = static_cast<std::uint32_t>(lt + 1);
+    for (int w : {640, 800}) {
+        const int h = w * 3 / 4;
+        const PageSpace ps = ui::page_space(w, h);
+        const auto rows = [&](int gross, int cut) {
+            r.ent(lt).audit_takings = gross;
+            r.ent(lt).skim_kept = cut;
+            Shot s(w, h);
+            r.screen->accountant.draw(book::BookPaint{s.fb, ps, r.assets}, -1.0f, -1.0f);
+            std::array<std::vector<goc::assets::Rgba>, 3> out;
+            for (int k = 0; k < 3; ++k) {
+                const int x = w == 640 ? 146 : 184;
+                const int y = w == 640 ? 309 + 39 * k : 385 + 64 * k;
+                for (int j = 0; j < 14; ++j) {
+                    const auto start = s.fb.px.begin() + (y + j) * w + x;
+                    out[static_cast<std::size_t>(k)].insert(out[static_cast<std::size_t>(k)].end(), start, start + 88);
+                }
+            }
+            return out;
+        };
+        const auto zero = rows(0, 0);
+        const auto full = rows(1000, 0);
+        const auto skim = rows(1000, 746);
+        const auto declared = rows(254, 0);
+        EXPECT(differing(zero[0], full[0]) > 0);
+        EXPECT(differing(zero[1], full[1]) > 0);
+        EXPECT_EQ(differing(full[0], skim[0]), 0);
+        EXPECT(differing(full[1], skim[1]) > 0);
+        EXPECT_EQ(differing(declared[1], skim[1]), 0);
+        EXPECT(differing(full[2], skim[2]) > 0);
+    }
 }

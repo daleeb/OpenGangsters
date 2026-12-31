@@ -1420,7 +1420,8 @@ constexpr char kMagic[4] = {'G', 'O', 'C', 'S'};
 //       the keepers as the base city has them, those serials 0, no
 //       marks, the terms unknown, every stamp renewed, and the block claims counted again from what is held
 //       (a set-up on several lots, a warehouse or a soup kitchen left some behind for good).
-constexpr std::uint32_t kVersion = 308;
+//   v309 (1.8): sparse Audit receipts by entity. Before v309 a previous week's gross is unknown.
+constexpr std::uint32_t kVersion = 309;
 
 // v305: a custom game's block, with room to spare for what the menu can make of it.
 constexpr std::uint32_t kMaxRulesText = 32 * 1024, kMaxModFile = 1024 * 1024;
@@ -6266,6 +6267,20 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
         for (const OrderSystem::BuyBookEntry& b : w.orders_.buy_book_) o.put<std::uint16_t>(b.order.serial);
     }
     mk("v308");
+    {
+        std::uint32_t count = 0;
+        for (const Entity& e : ents)
+            if (e.audit_takings != 0) ++count;
+        o.put<std::uint32_t>(count);
+        for (std::size_t i = 0; i < ents.size(); ++i) {
+            const auto& gross = ents[i].audit_takings;
+            if (gross == 0) continue;
+            o.put<std::uint32_t>(static_cast<std::uint32_t>(i));
+            o.put<std::uint8_t>(gross ? 1 : 0);
+            if (gross) o.put<std::int32_t>(*gross);
+        }
+    }
+    mk("v309");
     // Hash mode (debug_save_section_hashes): the marks are recorded off the
     // finished image; hand the bytes out and skip checksum + file IO.
     if (g_hash_mode) {
@@ -12604,6 +12619,25 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
         const auto nb = in.get<std::uint32_t>();
         if (!in.ok || nb != w.orders_.buy_book_.size()) return false;
         for (OrderSystem::BuyBookEntry& b : w.orders_.buy_book_) b.order.serial = in.get<std::uint16_t>();
+        if (!in.ok) return false;
+    }
+    for (Entity& e : ents) {
+        e.audit_takings = 0;
+        if (version < 309 && e.kind == EntityKind::Person && e.raw_tag == 28 && (w.week_ || e.skim_kept))
+            e.audit_takings.reset();
+    }
+    if (version >= 309) {
+        const auto count = in.get<std::uint32_t>();
+        if (!in.ok || count > ents.size()) return false;
+        std::uint32_t previous = 0;
+        for (std::uint32_t k = 0; k < count; ++k) {
+            const auto idx = in.get<std::uint32_t>();
+            const auto known = in.get<std::uint8_t>();
+            if (!in.ok || idx >= ents.size() || (k && idx <= previous) || known > 1) return false;
+            previous = idx;
+            if (known) ents[idx].audit_takings = in.get<std::int32_t>();
+            else ents[idx].audit_takings.reset();
+        }
         if (!in.ok) return false;
     }
     // A gang command has one +0x7C, the gang's word; an earlier file's personal word on

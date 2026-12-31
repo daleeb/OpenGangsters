@@ -16683,6 +16683,7 @@ void World::release_gang_member(std::size_t entity_index, bool retail_release, b
         e.team_box = 0;
         e.team_name.clear();
         e.till = 0;
+        e.audit_takings = 0;
         e.skim_kept = 0;
         e.second_list = false;
         remake_person(entity_index, 29);
@@ -23460,8 +23461,10 @@ void World::run_weekly_crew_morale() {
         // The remit (weekly_finance_pass) no longer zeroes it.
         for (Entity& e : all)
             if (e.kind == EntityKind::Person && e.gang == static_cast<int>(g) &&
-                e.raw_tag == 28 && e.type_index == 31 && on_gang_lists(e, static_cast<int>(g), all))
+                e.raw_tag == 28 && e.type_index == 31 && on_gang_lists(e, static_cast<int>(g), all)) {
+                e.audit_takings = 0;   // 0x48E271: reset both sums even when the man is held.
                 e.skim_kept = 0;
+            }
         int defected = 0;
         // The gang's lists in 0x6CFB30's order (weekly_reset_order), taken before
         // the walk; a leaver's release below changes no man's place in it.
@@ -23886,6 +23889,7 @@ void World::run_weekly_crew_morale() {
                 // runs after his reset at L1312, in no lane, with no cut); the
                 // remit no longer sees him once he is released.
                 if (e.till != 0 && e.raw_tag == 28 && e.type_index == 31) {
+                    e.add_audit_takings(e.till);
                     me.cash += e.till;
                     if (g < last_week_.gang_net.size())
                         last_week_.gang_net[g] += static_cast<long>(e.till);

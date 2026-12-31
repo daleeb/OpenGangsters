@@ -1994,7 +1994,7 @@ int where_they_part(const Pc& h, const Pc& a) {
     F(sub_y) F(sprite_row) F(facing) F(frame) F(detail) F(anim_id) F(pcore_suppressed) F(ctor_gap54) \
     F(target_col) F(target_row) F(heading_off) F(anim_set) F(action) F(stealth) F(intimidation) \
     F(firearms) F(business) F(organisation) F(skills_aux) F(police_stats) F(wage) F(till) F(team_box) \
-    F(aux_n) F(aux_phase) F(aux_dir) F(aux_cursor) F(skim_kept) F(evasion_ring) F(evasion_slot) \
+    F(aux_n) F(aux_phase) F(aux_dir) F(aux_cursor) F(skim_kept) F(audit_takings) F(evasion_ring) F(evasion_slot) \
     F(evade_tax) F(audit_target1) F(gender) F(face_bits) F(weapon) F(lt_armory) F(lt_bombs_counted) \
     F(team_name) F(wage_demand) F(intelligence) F(ethnic) F(first_name) F(second_name) F(nick_name) \
     F(name_first) F(name_nick) F(name_last) F(home_col) F(home_row) F(has_home) F(post_cleared) \

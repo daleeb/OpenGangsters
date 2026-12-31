@@ -618,10 +618,12 @@ void AccountantPage::draw(const BookPaint& p, float, float) const {
         const std::size_t aud = audited();   // acct+0xF4
         if (aud < all.size()) {
             const core::Entity& l = all[aud];
-            // SHORTFALL = L+0x13C (Entity::skim_kept). TAKINGS = L+0x138 and
-            // DECLARED = +0x138 - +0x13C need the lieutenant's week take,
-            // which the recode does not carry (6.12 GAP): those
-            // two value boxes stay empty — recorded, not invented.
+            // 0x51F764: report the audited man's gross and gross less his cut.
+            // Pre-1.8 saves have no gross until the next weekly settlement.
+            const auto& gross = l.audit_takings;
+            p.textB(kBAudValue[0], gross ? format_money(*gross) : "N/A", ink(74));
+            p.textB(kBAudValue[1], gross ? format_money(static_cast<long long>(*gross) - l.skim_kept)
+                                         : "N/A", ink(74));
             p.textB(kBAudValue[2], format_money(l.skim_kept), ink(74));
             if (const assets::Sprite* lp = portrait(aud))
                 draw_sprite_scaled(out, *lp, ps.BX(kBAudPortrait),

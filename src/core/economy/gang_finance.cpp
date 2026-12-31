@@ -163,6 +163,7 @@ void unpost_displaced(std::vector<Entity>& ents, std::uint32_t old1, std::uint32
 
 // 0x4C3AA0, the money after the gate.
 std::int64_t bank_posted_take(Entity& e, GangDef& gang, int home_type) {
+    e.audit_takings = e.till;   // 0x4C3C79: the posted man's gross, before any cut.
     const int g = e.gang;
     const int disgruntle =
         g >= 0 && g < kMaxGangs
@@ -433,6 +434,7 @@ void weekly_finance_pass(std::vector<GangDef>& gangs, EntityStore& entities,
                     // (World::posted_weekly, ahead of this pass), so only the till's drop is left.
                     e.till = 0;
                 } else if (e.till != 0) {
+                    e.add_audit_takings(e.till);
                     gang.cash += e.till;
                     track(gang_net, g, e.till);
                     e.till = 0;

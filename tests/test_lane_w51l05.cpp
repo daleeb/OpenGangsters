@@ -403,14 +403,18 @@ GOC_TEST(w51_audit_shortfall_keeps_the_box_cut) {
     EXPECT_EQ(e.skim_kept, 746);   // 1000 * 191 >> 8
     EXPECT_EQ(e.team_box, 0);
     EXPECT_EQ(w.gangs()[g].ledger.illegal_income - ill0, 254);
+    EXPECT(e.audit_takings == 1000);
+    e.till = 80;
     // The finance pass's remit no longer zeroes it.
     std::vector<GangLedger> snap;
     goc::core::weekly_finance_pass(const_cast<std::vector<GangDef>&>(w.gangs()), w.entities_mutable(),
                                    const_cast<CityGrid*>(w.grid()), nullptr, nullptr, &snap);
     EXPECT_EQ(all[lt].skim_kept, 746);
+    EXPECT(all[lt].audit_takings == 1080);
     // The next rollover with no box: the prolog zero reads 0.
     w.debug_run_weekly_crew_morale();
     EXPECT_EQ(all[lt].skim_kept, 0);
+    EXPECT(all[lt].audit_takings == 0);
 }
 
 GOC_TEST(w51_006_snitch_buy_posts_no_ledger) {
@@ -758,4 +762,25 @@ GOC_TEST(w51_008_hosted_front_keeps_its_stock) {
     (void)w.debug_run_master_money(*front);
     EXPECT_EQ(static_cast<int>(front->biz_stock_stolen), 40);
     EXPECT_EQ(static_cast<int>(front->biz_stock_cfeit), 30);
+}
+
+GOC_TEST(audit_posted_runner_reports_the_current_till_before_the_cut) {
+    Entity e{};
+    GangDef gang{};
+    e.gang = 0;
+    e.till = 1000;
+    e.wage = 10;
+    e.wage_demand = 60;
+    e.attitude_hostility[0] = 255;
+    e.attitude_fear[0] = 128;
+    const auto paid = goc::core::bank_posted_take(e, gang, 3);
+    EXPECT(e.audit_takings == 1000);
+    EXPECT_EQ(e.skim_kept, 746);
+    EXPECT_EQ(paid, 254);
+    EXPECT_EQ(e.till, 0);
+    e.till = 89;
+    e.attitude_hostility[0] = 128;
+    EXPECT_EQ(goc::core::bank_posted_take(e, gang, 3), 89);
+    EXPECT(e.audit_takings == 89);
+    EXPECT_EQ(e.skim_kept, 0);
 }

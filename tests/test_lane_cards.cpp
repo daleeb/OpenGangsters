@@ -392,16 +392,22 @@ GOC_TEST(cards_audit_f4_saved_v236_and_dropped_by_the_weekly_0x4BEF30) {
     set_pages(r.st, r.confirm, BookLeft::Accountant, BookRight::Map);
     EXPECT_EQ(r.screen->accountant.report_states()[4], 2);
     r.ent(acct).audit_target1 = static_cast<std::uint32_t>(lt) + 1;
+    r.ent(lt).audit_takings = 1000;
+    r.ent(lt).skim_kept = 74;
     EXPECT_EQ(r.screen->accountant.report_states()[4], 0);
     EXPECT_EQ(r.screen->accountant.audited(), lt);
     r.ent(acct).accountant_posted = true;
     const std::string path = goctest::temp_fixture("goc_cards_audit_v236");
     EXPECT(goc::core::save_world_state(r.world, "Scene1", path));
     r.ent(acct).audit_target1 = 0;
+    r.ent(lt).audit_takings = 0;
+    r.ent(lt).skim_kept = 0;
     r.ent(acct).accountant_posted = false;
     EXPECT(goc::core::load_world_state(r.world, "Scene1", path));
     EXPECT_EQ(r.screen->accountant.order_badge(), 12);
     EXPECT_EQ(r.world.entities().all()[acct].audit_target1, static_cast<std::uint32_t>(lt) + 1);
+    EXPECT(r.ent(lt).audit_takings == 1000);
+    EXPECT_EQ(r.ent(lt).skim_kept, 74);
     // Check two actual rollovers. A fixed count of fractional frames
     // can stop just before the first boundary at the default week length.
     r.world.set_ticks_per_week(32);
