@@ -397,7 +397,16 @@ GOC_TEST(parity17_numeric_input_is_bounded_and_complete) {
     EXPECT(!goc::util::parse_number("inf", zoom));
     EXPECT(!goc::util::parse_number("nan", zoom));
     EXPECT(zoom == 1.0f);
+    for (const char* bad : {"", " ", ".", "-", "+-1", "1.25x", "1.2.5", "1,25", "0x10", "1e", "e5", "1 2", "1e99", "1e-99"})
+        EXPECT(!goc::util::parse_number(bad, zoom));
+    EXPECT(zoom == 1.0f);
     EXPECT(goc::util::parse_number("1.25", zoom) && zoom == 1.25f);
+    EXPECT(goc::util::parse_number(" +2.5 ", zoom) && zoom == 2.5f);
+    EXPECT(goc::util::parse_number("-3", zoom) && zoom == -3.0f);
+    EXPECT(goc::util::parse_number(".5", zoom) && zoom == 0.5f);
+    EXPECT(goc::util::parse_number("2.", zoom) && zoom == 2.0f);
+    EXPECT(goc::util::parse_number("1.5e2", zoom) && zoom == 150.0f);
+    EXPECT(goc::util::parse_number("0e-99", zoom) && zoom == 0.0f);
 }
 
 GOC_TEST(parity17_opponents_menu_and_presets) {
