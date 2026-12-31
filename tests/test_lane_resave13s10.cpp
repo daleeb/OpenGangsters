@@ -80,14 +80,6 @@ std::uint32_t file_stamp(const std::string& path) {
 // The scene-boot store's identity by index: kind, tag, class, section, art row and owner of every
 // entity below the runtime records (the garage cohort is in it).
 using Sig = std::tuple<int, int, int, int, int, int>;
-std::vector<Sig> boot_signature(const World& w) {
-    std::vector<Sig> out;
-    for (const Entity& e : w.entities().all())
-        if (e.source_section < 0xFE)
-            out.emplace_back(static_cast<int>(e.kind), e.raw_tag, static_cast<int>(e.type_index),
-                             e.source_section, e.sprite_row, e.gang);
-    return out;
-}
 // Only the garage vehicles' part: where the staged and exact stores differ.
 std::vector<Sig> garage_signature(const World& w) {
     std::vector<Sig> out;

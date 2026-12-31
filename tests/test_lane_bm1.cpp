@@ -94,7 +94,7 @@ bool bm1_pick_business(World& w, const Entity& me, int& dc, int& dr) {
 goc::core::Order bm1_bomb(int dc, int dr, bool plant) {
     goc::core::Order o;
     o.kind = OrderKind::BombBusiness;
-    o.flags = plant ? goc::core::kOrderAreaSmall : 0;
+    o.flags = plant ? static_cast<std::uint32_t>(goc::core::kOrderAreaSmall) : 0u;
     o.dest_col = static_cast<std::uint16_t>(dc);
     o.dest_row = static_cast<std::uint16_t>(dr);
     return o;

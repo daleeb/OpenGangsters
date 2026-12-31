@@ -80,15 +80,6 @@ Cell* w6_free_shop(CityGrid& grid, const Cell* skip = nullptr) {
     return nullptr;
 }
 
-std::size_t w6_live_member(const World& w, int g, int tag) {
-    const auto& all = w.entities().all();
-    for (std::size_t i = 0; i < all.size(); ++i)
-        if (all[i].kind == goc::core::EntityKind::Person && all[i].alive && all[i].gang == g &&
-            all[i].raw_tag == tag)
-            return i;
-    return SIZE_MAX;
-}
-
 bool w6_park_near(World& w, std::size_t ent, int tc, int tr) {
     auto& all = const_cast<goc::core::EntityStore&>(w.entities()).all_mutable();
     auto& mv = w.movement();

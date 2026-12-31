@@ -961,8 +961,7 @@ static std::vector<std::uint8_t> report_mark(const BookContext& bx, const Report
         const core::OrderResult& r = w.orders().result_log()[rc.result];
         const auto n = static_cast<std::size_t>(rc.name_cursor);
         if (rc.name_cells && n < r.list_cells.size()) return cell_mark(w, r.list_cells[n].first, r.list_cells[n].second);
-        if (!rc.name_cells && n < r.names_index1.size() && r.names_index1[n] > 0 && r.names_index1[n] <= all.size() &&
-            all[r.names_index1[n] - 1].home_col != 0xFFFF)
+        if (!rc.name_cells && n < r.names_index1.size() && r.names_index1[n] > 0 && r.names_index1[n] <= all.size())
             return cell_mark(w, all[r.names_index1[n] - 1].home_col, all[r.names_index1[n] - 1].home_row);
         return order_sheet_mark(w, order_of_result(w, r), &r.area);
     }
@@ -3591,7 +3590,6 @@ void GangPage::draw(const BookPaint& p, float mx, float my) const {
     // [MSS] "skill-tab" label: sack / kill / demote /
     // team-attributes toggle / edit pay). piece3 triplets — the +1
     // frame is the authored lit face (hover/active).
-    static const int* const kCardBtnFr = kCardBtnFr0;
     // U17: each button record's tooltip id (gang table +228 / +242 /
     // +256 / +270 / +284, 640 0x7A5BA4..: ids 101 / 102 / 104 / 103 / 106, tips
     // 118 / 119 / 121 / 120 / 123), as Tooltips.dat rows (id - 1): "Sack

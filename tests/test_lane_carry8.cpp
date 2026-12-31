@@ -139,20 +139,6 @@ C8Cast c8_cast(World& w) {
     return c;
 }
 
-// n more men of the victim's gang beside his head (the counts of 0x4C6600 read them).
-void c8_crowd(World& w, const C8Cast& c, int n) {
-    auto& all = c8_all(w);
-    const int g = all[c.v].gang;
-    for (std::size_t i = 0; i < all.size() && n > 0; ++i) {
-        Entity& e = all[i];
-        if (i == c.v || i == c.h || e.kind != EntityKind::Person || !e.alive || e.gang != g) continue;
-        if (e.raw_tag != 29 && e.raw_tag != 28) continue;
-        if (!c8_put(w, i, all[c.h].fine_col, all[c.h].fine_row)) continue;
-        w.orders().clear(i);
-        --n;
-    }
-}
-
 std::size_t c8_tagged(World& w, int tag, std::size_t skip = SIZE_MAX) {
     const auto& all = w.entities().all();
     for (std::size_t i = 0; i < all.size(); ++i)
@@ -169,11 +155,6 @@ int c8_under_attack_telegrams(World& w, std::size_t reporter) {
             ev.reporter_index1 == static_cast<std::uint32_t>(reporter) + 1)
             ++n;
     return n;
-}
-
-const Order* c8_cur(World& w, std::size_t i) {
-    const auto* q = w.orders().queue(i);
-    return q && q->has_current() ? q->current() : nullptr;
 }
 
 

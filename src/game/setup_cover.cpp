@@ -962,6 +962,7 @@ EmployPoliceTypes employ_police_types(const core::World& w, std::size_t g) {
     if (!grid || g >= w.gangs().size()) return out;
     const int fw = static_cast<int>(grid->fine_width());
     const int fh = static_cast<int>(grid->fine_height());
+    if (fw <= 0 || fh <= 0) return out;
     const std::size_t n = static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh);
     for (auto& pl : out.plane) pl.assign(n, 0);   // 0x411F40 clears, state 2
     const auto put = [&](std::vector<std::uint8_t>& pl, int c, int r) {   // 0x411E80

@@ -383,6 +383,7 @@ static CmdResult apply_payload(SimCommands& sc, const CommandRecord& r) {
         return as<std::monostate>(r) ? sc.call() : bad_payload(); \
     } while (0)
     switch (r.id) {
+        case CmdId::None: return bad_payload();
         case CmdId::IssueOrder: GOC_APPLY(IssueOrderCmd, issue_order);
         case CmdId::ArmedMove:
         case CmdId::ArmedKill:

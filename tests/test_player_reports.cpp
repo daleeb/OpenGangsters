@@ -366,7 +366,7 @@ GOC_TEST(reports_last_week_pages_every_listed_name) {
     const auto& all = r.world.entities().all();
     for (std::size_t i = 0; i < all.size() && who.size() < 3; ++i)
         if (all[i].kind == goc::core::EntityKind::Person && all[i].alive && all[i].gang != r.human() &&
-            all[i].home_col != 0xFFFF && all[i].home_col < r.world.grid()->fine_width() &&
+            all[i].home_col < r.world.grid()->fine_width() &&
             all[i].home_row < r.world.grid()->fine_height() &&
             (who.empty() || all[i].home_col != all[who.back() - 1].home_col))
             who.push_back(static_cast<std::uint32_t>(i + 1));

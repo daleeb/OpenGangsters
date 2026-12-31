@@ -88,8 +88,8 @@ GOC_TEST(w51_c11_unknown_office_names_its_front) {
     if (!w || !w->grid()) return;
     const goc::core::Cell* office = nullptr;
     for (const auto& c : w->grid()->cells())
-        if (c.type == 2 && c.premises && c.premises->tile_col != 0xFFFF && c.fine_col >= 0 &&
-            c.fine_row >= 0 && (c.fine_col != static_cast<int>(c.premises->tile_col) ||
+        if (c.type == 2 && c.premises && c.premises->tile_col != 0xFFFF &&
+            (c.fine_col != static_cast<int>(c.premises->tile_col) ||
                                 c.fine_row != static_cast<int>(c.premises->tile_row))) {
             office = &c;
             break;

@@ -80,8 +80,6 @@ void GraphsPage::draw(const BookPaint& p, float mx, float my) const {
     static const char* kSeries[7] = {
         "Overall Power Rating", "Assets",       "Territory Controlled", "Manpower",
         "Gang Loyalty",         "Crimes",       "Suspicion"};
-    static const char* kYTitle[7] = {"Power (%)", "Assets ($)", "Territory (Blocks)",
-                                     "Manpower", "Loyalty (%)", "Crimes", "Suspicion"};
     const int si = std::clamp(clip.graph_series, 0, 6);
     p.put_hotB(mg_gs1, 0, ui::kBGraphPlate);
     p.textB(ui::B{110, 56, 146, 67}, kSeries[si], (*bx_.app.assets.pal)[21]);

@@ -2462,7 +2462,7 @@ GOC_TEST(r16_smash_up_strikes_a_civic_building_and_a_raid_ends_at_a_warehouse) {
     for (int i = 0; i < 2; ++i) {   // the walk-in arm, and the one that throws from the street
         const int events = w.fire().stats().events;
         const int n = run(goc::core::OrderKind::SmashUpBusiness, *civic[static_cast<std::size_t>(i)],
-                          i == 0 ? goc::core::kOrderAreaSmall : 0);
+                          i == 0 ? static_cast<std::uint8_t>(goc::core::kOrderAreaSmall) : std::uint8_t{0});
         for (int t = 0; t < 400 && w.fire().stats().events == events; ++t) w.debug_run_ticks(1);
         std::printf("  smash %d: %d ticks, %d strike(s)\n", i, n, w.fire().stats().events - events);
         EXPECT(n > 20);

@@ -380,8 +380,8 @@ GOC_TEST(w51_386_backdrop_decode_and_paint) {
     EXPECT_EQ(fb.px[(20u + 2u * 240u) * 1500u + (110u + 2u * 320u)].r, centre.r);
     std::string shot_dir;   // viewing aid (QA tooling): GOC_UIB_SHOT_DIR
     {
-        char buf[260] = {};
 #ifdef _MSC_VER
+        char buf[260] = {};
         std::size_t n = 0;
         if (getenv_s(&n, buf, sizeof(buf), "GOC_UIB_SHOT_DIR") == 0 && n != 0) shot_dir = buf;
 #else

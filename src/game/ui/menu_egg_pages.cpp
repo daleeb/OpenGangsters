@@ -233,8 +233,9 @@ void MenuScreen::draw_eggs(present::Framebuffer& fb) {
 
     const bool secrets = egg_page_ == EggPage::Secrets;
     const core::CharacterId who = secrets ? secret_leader(static_cast<Secret>(egg_picked_)) : egg_character(egg_picked_);
-    const std::optional<Secret> secret = secrets ? static_cast<Secret>(egg_picked_)
-                                         : egg_page_ == EggPage::Hoods ? std::nullopt : secret_of(who);
+    std::optional<Secret> secret;
+    if (secrets) secret = static_cast<Secret>(egg_picked_);
+    else if (egg_page_ != EggPage::Hoods) secret = secret_of(who);
     const bool known = secrets ? eggs_.has(*secret) : egg_known(who);
     const auto person = known && who != 0 ? character(app_.assets, who, egg_page_ != EggPage::Hoods) : std::nullopt;
 
