@@ -1234,6 +1234,10 @@ void clipboard_open(const BookContext& bx) {
     cb.search.clear();
     clipboard_take_keyboard(bx);
     cb.highlight.clear();
+    // The mask alone picks the column (0x5ED910-0x5EDA50). A category left from the last time would pass for a pick
+    // below, and the Audit card (mode 2) then came up with the last list, such as the officials.
+    cb.cat = -1;
+    cb.sub = -1;
     // 0x5ED8F0: People if the mask allows, else Buildings, else 2, else 3.
     if (m[0] & 1) set_mode(bx, 0);
     if (cb.cat < 0 && (m[0] & 2)) set_mode(bx, 1);

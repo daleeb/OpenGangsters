@@ -575,6 +575,7 @@ public:
     // The squads the police weekly's goal-33 arm walks (set by the World before the
     // weekly pass, list order), and the docket sort the investigation former opens with (0x576B30
     // L38: 0x57E890 over the police docket with 0x57A1E0's priority table).
+    void set_fix_original_bugs(bool enabled) { fix_original_bugs_ = enabled; }
     void set_investigation_squads(std::vector<InvestigationSquadRef> v) {
         inv_squads_ = std::move(v);
     }
@@ -633,6 +634,7 @@ private:
     // goal-33 arm (@0x742FE4-@0x74325F), over the police docket's Investigating crimes.
     void police_investigation_weekly(EntityStore& entities, JusticeWeekly& out, IRng& rng);
     std::vector<InvestigationSquadRef> inv_squads_;
+    bool fix_original_bugs_ = false;
     // The F.B.I. detail's weekly 0x580360, its crime arm (LABEL_154,
     // @0x580DC4-@0x581002), over the F.B.I. docket's Investigating crimes.
     void fbi_investigation_weekly(EntityStore& entities, JusticeWeekly& out, IRng& rng);

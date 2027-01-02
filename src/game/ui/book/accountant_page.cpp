@@ -365,13 +365,16 @@ void AccountantPage::layout(const PageSpace& ps, WidgetList& wl) const {
                }
            });
     // The Reports strip (719-723, while +5217): disabled items hit 11
-    // (no id, 0x62ACA0 tail) — they take no widget.
+    // (no id, 0x62ACA0 tail) — they take no press, but have their caption.
     if (st.acct_strip == BookState::kAcctStripReports) {
         const auto rs = report_states();
         for (int i = 0; i < kAcctReports; ++i) {
-            if (rs[static_cast<std::size_t>(i)] == 2) continue;
             int wx = 0, wy = 0;
             strip_item_xy(ps, i, &wx, &wy);
+            if (rs[static_cast<std::size_t>(i)] == 2) {
+                wl.add(kAcctReportId0 + i, {wx, wy, ps.W(34), ps.W(34)}).live = false;
+                continue;
+            }
             wl.add(kAcctReportId0 + i, {wx, wy, ps.W(34), ps.W(34)},
                    [this, &st, i, ai, click] {
                        click();
@@ -419,14 +422,17 @@ void AccountantPage::layout(const PageSpace& ps, WidgetList& wl) const {
     }
     // The Orders strip (729 Audit, while +5218): the job card for the Audit order
     // (open_audit_card).
-    if (st.acct_strip == BookState::kAcctStripOrders &&
-        audit_order_state() != 2) {
+    if (st.acct_strip == BookState::kAcctStripOrders) {
         int wx = 0, wy = 0;
         strip_item_xy(ps, 0, &wx, &wy);
-        wl.add(kAcctAuditOrderId, {wx, wy, ps.W(34), ps.W(34)}, [this] {
-            bx_.cues.play(UiCue::Click);   // 0x5E84B0 L296: the click
-            open_audit_card();
-        });
+        const WidgetRect at{wx, wy, ps.W(34), ps.W(34)};
+        if (audit_order_state() == 2)
+            wl.add(kAcctAuditOrderId, at).live = false;   // dim: no press, but its caption
+        else
+            wl.add(kAcctAuditOrderId, at, [this] {
+                bx_.cues.play(UiCue::Click);   // 0x5E84B0 L296: the click
+                open_audit_card();
+            });
     }
     // 'm' the officer card's button (+652, while +14559; 0x591250 tests it before +246).
     payroll_card_layout(bx_, ps, wl);
@@ -567,13 +573,15 @@ void AccountantPage::draw(const BookPaint& p, float, float) const {
         // FU1: 'j' lit (its second frame) while the clip is open (+5206 = 1).
         p.putB(a.mg_ll, bx_.st.pay_clip_spec == 1 ? 19u : 18u, ui::kBCardBtn[2]);
         p.put_hotB(a.mg_al, evade_face, ui::kBCardBtn[3]);   // 0x6A0820 adds the hotspot: 640 hot (-1,0)
-        // The counter digit (+90/+94/+76, LL1 d0 fr43): person +0xAC != 0
-        // — the personal-car pointer (0x4BFE00), the recode's bound
-        // car (Entity::vehicle_index1).
+        // The counter digit (+90/+94/+76, LL1 d0 fr43): 1 while his car slot +0xAC is not 0
+        // (0x4747C0 @0x474B30). Give Vehicle and the shop fill the slot (0x683F10, 0x684660):
+        // the car on his list, whether he sits in it or not.
         if (a.mg_ll1)
             draw_digits(out, *p.bk(a.mg_ll1), 43,
                         ps.BX(ui::kBCardDigit[2]), ps.BY(ui::kBCardDigit[2]),
-                        ps.W(18), ps.W(13), e.vehicle_index1 != 0 ? 1 : 0,
+                        ps.W(18), ps.W(13),
+                        e.gang >= 0 && !world.car_list(static_cast<std::size_t>(e.gang),
+                                                       static_cast<std::uint32_t>(ai) + 1).empty() ? 1 : 0,
                         false, ps.s);
         // Intelligence pips (+260+6k LL1 fr3 full, +290+6k fr4 half): the shared records.
         draw_int_pips(p, a.mg_ll1, e.intelligence);

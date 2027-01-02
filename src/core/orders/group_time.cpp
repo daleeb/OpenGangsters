@@ -292,49 +292,97 @@ int cmp_assignee_id(const OrderTimeEnv& env, const GroupTimeTeam& team, const Bi
 // sum of 0x60ACF0 from the position to each record's 0x5674D0 location in LIST order (0x499D30
 // reads one record twice, so it never reorders), a location with col -1 adding nothing but still
 // becoming the position; the later candidate wins only when strictly shorter (L157).
-Pos team_start_pos(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
-                   const OrderTimeEnv& env) {
-    Pos hq;
-    if (!team.route_start) {
-        hq.col = team.from_col;
-        hq.row = team.from_row;
-        hq.sx = team.from_sub_x;
-        hq.sy = team.from_sub_y;
-        return hq;
-    }
-    hq.col = team.hq_col;
-    hq.row = team.hq_row;
-    hq.sx = team.hq_sub_x;
-    hq.sy = team.hq_sub_y;
-    const auto route = [&](Pos at) {
-        int sum = 0;
-        for (std::size_t i = 0; i < recs.size(); ++i) {
-            // 0x499820,142-153 compares the first remaining order
-            // against every other one. 0x499D30 actually resolves that
-            // first order twice, as do the distance and position reads.
-            const Pos loc = order_location(*recs[i], env);
-            if (loc.valid() && env.rng && env.rng->imported_play()) {
-                for (std::size_t k = 1; k < 2 * (recs.size() - i); ++k)
-                    (void)order_location(*recs[i], env);
-            }
-            if (loc.valid()) sum += pos_dist(at, loc);
-            at = loc;
-        }
-        return sum;
-    };
-    Pos best = hq;
-    int best_sum = route(hq);
+std::vector<Pos> team_bases(const GroupTimeTeam& team) {
+    std::vector<Pos> out(1);
+    out[0].col = team.hq_col;
+    out[0].row = team.hq_row;
+    out[0].sx = team.hq_sub_x;
+    out[0].sy = team.hq_sub_y;
     for (const auto& [col, row] : team.offices) {
         Pos st;   // 0x606340: sub 48 / 48
         st.col = col;
         st.row = row;
-        const int sum = route(st);
+        out.push_back(st);
+    }
+    return out;
+}
+
+int base_route(Pos at, const std::vector<const Order*>& recs, const OrderTimeEnv& env) {
+    int sum = 0;
+    for (std::size_t i = 0; i < recs.size(); ++i) {
+        // 0x499820,142-153 compares the first remaining order
+        // against every other one. 0x499D30 actually resolves that
+        // first order twice, as do the distance and position reads.
+        const Pos loc = order_location(*recs[i], env);
+        if (loc.valid() && env.rng && env.rng->imported_play()) {
+            for (std::size_t k = 1; k < 2 * (recs.size() - i); ++k)
+                (void)order_location(*recs[i], env);
+        }
+        if (loc.valid()) sum += pos_dist(at, loc);
+        at = loc;
+    }
+    return sum;
+}
+
+Pos team_start_pos(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
+                   const OrderTimeEnv& env) {
+    if (!team.route_start) {
+        Pos given;
+        given.col = team.from_col;
+        given.row = team.from_row;
+        given.sx = team.from_sub_x;
+        given.sy = team.from_sub_y;
+        return given;
+    }
+    const std::vector<Pos> bases = team_bases(team);
+    Pos best = bases[0];
+    int best_sum = base_route(best, recs, env);
+    for (std::size_t i = 1; i < bases.size(); ++i) {
+        const int sum = base_route(bases[i], recs, env);
         if (best_sum > sum) {
             best_sum = sum;
-            best = st;
+            best = bases[i];
         }
     }
     return best;
+}
+
+// May the team start from another base than 0x499820's?
+bool tries_every_base(const GroupTimeTeam& team, const OrderTimeEnv& env) {
+    return env.grid && env.grid->fix_original_bugs() && team.route_start && !team.offices.empty();
+}
+
+// The team's bases but `taken`, the shortest way over `recs` first. `still` must not draw.
+std::vector<Pos> other_bases(const GroupTimeTeam& team, const Pos& taken,
+                             const std::vector<const Order*>& recs, const OrderTimeEnv& still) {
+    std::vector<std::pair<int, Pos>> by_way;
+    for (const Pos& b : team_bases(team))
+        if (b.col != taken.col || b.row != taken.row) by_way.emplace_back(base_route(b, recs, still), b);
+    std::stable_sort(by_way.begin(), by_way.end(),
+                     [](const auto& p, const auto& e) { return p.first < e.first; });
+    std::vector<Pos> out;
+    for (const auto& [way, b] : by_way) out.push_back(b);
+    return out;
+}
+
+Pos group_start_pos(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
+                    const OrderTimeEnv& env) {
+    const Pos first = team_start_pos(team, recs, env);
+    if (!tries_every_base(team, env)) return first;
+    const OrderTimeEnv still = env.without_draws();
+    const auto fits = [&](const Pos& from) {
+        int sum = 0;
+        for (const Order* o : recs) {
+            const int t = order_time_cost(*o, from.col, from.row, team.car, still);
+            sum += t;
+            if (t < 0 || sum > still.week()) return false;
+        }
+        return true;
+    };
+    if (fits(first)) return first;
+    for (const Pos& b : other_bases(team, first, recs, still))
+        if (fits(b)) return b;
+    return first;
 }
 
 struct Packer {
@@ -642,6 +690,12 @@ TeamStart team_start(const GroupTimeTeam& team, const std::vector<const Order*>&
     return TeamStart{p.col, p.row, p.sx, p.sy};
 }
 
+TeamStart group_start(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
+                      const OrderTimeEnv& env) {
+    const Pos p = group_start_pos(team, recs, env);
+    return TeamStart{p.col, p.row, p.sx, p.sy};
+}
+
 std::vector<std::size_t> TeamList::walk() const {
     std::vector<std::size_t> out;
     out.reserve(orders.size());
@@ -650,17 +704,26 @@ std::vector<std::size_t> TeamList::walk() const {
     return out;
 }
 
-TeamList team_list(const GroupTimeTeam& team, const OrderTimeEnv& env) {
+namespace {
+
+// The team's orders as 0x4917D0 walks them, the newest first (0x493D10: +0x68 descending).
+struct SortedOrders {
+    std::vector<std::size_t> at;      // places in team.orders
+    std::vector<const Order*> recs;   // the same orders
+    SortedOrders(const GroupTimeTeam& team, const OrderTimeEnv& env) : at(team.orders.size()) {
+        for (std::size_t i = 0; i < at.size(); ++i) at[i] = i;
+        retail_list_sort(at, [](std::size_t p, std::size_t e) {
+            return e > p ? 1 : e < p ? -1 : 0;
+        }, env.rng);
+        for (const std::size_t i : at) recs.push_back(team.orders[i]);
+    }
+};
+
+// 0x493D40 over the team's orders, from one start.
+TeamList list_from(const GroupTimeTeam& team, const std::vector<std::size_t>& sorted,
+                   const TeamStart& start, const OrderTimeEnv& env) {
     TeamList out;
-    std::vector<std::size_t> sorted(team.orders.size());
-    for (std::size_t i = 0; i < sorted.size(); ++i) sorted[i] = i;
-    // 0x493D10: +0x68 descending.
-    retail_list_sort(sorted, [](std::size_t p, std::size_t e) {
-        return e > p ? 1 : e < p ? -1 : 0;
-    }, env.rng);
-    std::vector<const Order*> recs;
-    for (const std::size_t i : sorted) recs.push_back(team.orders[i]);
-    out.start = team_start(team, recs, env);
+    out.start = start;
     for (std::size_t i = 0; i < team.orders.size(); ++i) {
         if (splits_over_crew(*team.orders[i])) continue;
         out.orders.push_back(team.orders[i]);
@@ -692,8 +755,70 @@ TeamList team_list(const GroupTimeTeam& team, const OrderTimeEnv& env) {
     return out;
 }
 
+// For time and people only. Money, guns and dynamite are the same from every base and have
+// refusals of their own; without them booking and the start of the week ask the same question.
+GroupTimeTeam time_and_people(const GroupTimeTeam& team) {
+    GroupTimeTeam t = team;
+    t.cash = 1LL << 60;
+    t.others_money = 0;
+    t.ai_gang = true;   // no guns test
+    t.bombs = 1 << 20;
+    t.commit = false;
+    return t;
+}
+
+bool short_of_time_or_people(int r) {
+    return r == kRefusalNotEnoughTime || r == kRefusalNotEnoughPeople;
+}
+
+// `list` made again from the first other base where it fits the week; false when there is none.
+// `no_time`: seen from one of those, a place is farther than a week however many people there are.
+bool fit_from_another_base(const GroupTimeTeam& team, const SortedOrders& sorted,
+                           const OrderTimeEnv& still, TeamList& list, bool& no_time) {
+    const GroupTimeTeam ask = time_and_people(team);
+    Pos taken;
+    taken.col = list.start.col;
+    taken.row = list.start.row;
+    for (const Pos& b : other_bases(team, taken, sorted.recs, still)) {
+        TeamList other = list_from(team, sorted.at, TeamStart{b.col, b.row, b.sx, b.sy}, still);
+        const int r = group_time_check(ask, other, still, nullptr);
+        if (r == kRefusalNotEnoughTime)
+            for (const Order* o : other.orders) {
+                const int t = order_time_cost(*o, b.col, b.row, team.car, still);
+                if (t < 0 || t > still.week()) no_time = true;
+            }
+        if (r < 0) continue;
+        list = std::move(other);
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TeamList team_list(const GroupTimeTeam& team, const OrderTimeEnv& env) {
+    const SortedOrders sorted(team, env);
+    TeamList out = list_from(team, sorted.at, team_start(team, sorted.recs, env), env);
+    if (!tries_every_base(team, env)) return out;
+    const OrderTimeEnv still = env.without_draws();
+    bool no_time = false;
+    if (short_of_time_or_people(group_time_check(time_and_people(team), out, still, nullptr)))
+        fit_from_another_base(team, sorted, still, out, no_time);
+    return out;
+}
+
 int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env) {
-    return group_time_check(team, team_list(team, env), env, nullptr);
+    const SortedOrders sorted(team, env);
+    TeamList list = list_from(team, sorted.at, team_start(team, sorted.recs, env), env);
+    const int r = group_time_check(team, list, env, nullptr);
+    if (!short_of_time_or_people(r) || !tries_every_base(team, env)) return r;
+    const OrderTimeEnv still = env.without_draws();
+    bool no_time = false;
+    if (fit_from_another_base(team, sorted, still, list, no_time))
+        return group_time_check(team, list, still, nullptr);
+    // From the one base the people are short, from the other the way is too long: more people would not
+    // help, and the player is told so. The rivals keep the original's answer (at -2 they give the team a car).
+    return no_time && !team.ai_gang ? kRefusalNotEnoughTime : r;
 }
 
 int order_distance_from(const Order& o, int col, int row, const OrderTimeEnv& env) {
@@ -831,7 +956,7 @@ int group_time_check(const GroupTimeTeam& team, const TeamList& list, const Orde
     }
     int group_crew = 0;
     for (Group& gr : groups) {
-        gr.start = team_start_pos(team, gr.recs, env);
+        gr.start = group_start_pos(team, gr.recs, env);
         int most = 0;
         for (const Order* o : gr.recs) most = std::max<int>(most, o->crew);
         group_crew += most;

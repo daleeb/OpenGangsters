@@ -284,14 +284,7 @@ bool setup_restore(SetupPicker& p, int mode, int kind) {
 bool setup_site_ok(const core::World& w, const SetupPicker& p, int fc, int fr, int human) {
     if (p.kind < 0 || p.mode == 0 || human < 0 || !w.grid()) return false;
     const SiteMask* m = setup_row_mask(p.sites, p.mode, p.size);
-    if (!m || !m->test(fc, fr)) return false;
-    if (p.mode != 2) return true;
-    const data::EconState* st = w.econ_state();
-    if (!st || p.kind >= static_cast<int>(st->illegal_records.size())) return false;
-    const core::Cell* c =
-        w.grid()->at(static_cast<std::uint32_t>(fc), static_cast<std::uint32_t>(fr));
-    const auto& rec = st->illegal_records[static_cast<std::size_t>(p.kind)];
-    return c && c->land_value >= rec.lv_min && c->land_value <= rec.lv_max;
+    return m && m->test(fc, fr);
 }
 
 bool setup_stage_ok(const core::World& w, const SetupPicker& p, int fc, int fr, int human) {
@@ -334,7 +327,7 @@ SetupHover setup_hover(const core::World& w, const SetupPicker& p, int human, in
     // panel +0x2E08) points at the panel's +0x2E08. 0x542540 has just copied the
     // staged row's mask there: 0x5AAE30 (ecx = +0x2DAC, `add ecx, 5Ch`) per size, then
     // +0x10C for a mode-2 row. So the hover is the row's mask alone: no land-value
-    // test (the card's setup_site_ok CHOICE) and no human gate.
+    // test and no human gate.
     (void)w;
     (void)human;
     const SiteMask* mask = p.kind >= 0 ? setup_row_mask(p.sites, p.mode, p.size) : nullptr;
@@ -384,6 +377,19 @@ SetupCells setup_footprint(int size, int col, int row) {
             break;
     }
     return out;
+}
+
+int setup_size(const data::EconState& st, int mode, int kind) {
+    int rec = -1;
+    switch (mode) {
+        case 2: return 1;
+        case 3: rec = kind; break;
+        case 6: rec = st.group_starts[4] + kind; break;
+        case 7: rec = st.group_starts[5] + kind; break;
+        case 9: rec = st.group_starts[7] + kind; break;
+        default: return 0;
+    }
+    return rec >= 0 && rec < static_cast<int>(st.records.size()) ? st.records[static_cast<std::size_t>(rec)].size : 0;
 }
 
 std::pair<int, int> setup_mean_cell(const SetupCells& cells) {

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "core/sim/world.h"
+#include "game/ui/book/lawyer_page.h"
 #include "game/world_queries.h"
 
 namespace goc::game::ui::book {
@@ -163,6 +164,16 @@ void set_pages(BookState& st, BookConfirm& confirm, BookLeft l, BookRight r,
         r = BookRight::Court;
     if (l == BookLeft::Keep) l = st.left_mode;   // setMode(0, x)
     if (l == BookLeft::Restore) l = st.prev_left;
+    // 0x414BA0 @0x4152EE: leaving the lawyer's page closes his report first (0x6C7A90), and closing the Election
+    // Campaign gives right page 8 back to the map (case 3: setMode(0, 2)). So the way back does not find the page
+    // without its report.
+    if (st.left_mode == BookLeft::Lawyer && l != BookLeft::Lawyer && st.law_report == kLawRepElection) {
+        if (st.right_mode != BookRight::Map) {
+            st.prev_right = st.right_mode;
+            st.right_mode = BookRight::Map;
+        }
+        st.law_report = kLawRepNone;
+    }
     if (r == BookRight::Restore) r = st.prev_right;
     // Graphs own the SPREAD (retail 705 -> setMode(12,12)). A switch
     // to a left page that would strand a stale graphs right half degrades

@@ -8,6 +8,7 @@
 #include "core/map/city_grid.h"
 #include "core/sim/world.h"
 #include "data/scenario/econ_state.h"
+#include "game/ui/book/setup_picker.h"
 #include "game/world_queries.h"
 
 namespace goc::game {
@@ -725,6 +726,15 @@ SetupSites build_setup_sites(const core::CityGrid& grid,
             }
     }
 
+    // The jump table at 0x5ADFF2 begins with class 0x15, so no policeman is ever on the card, although the
+    // Clipboard opens its Police tab for it (mask 25), he has his price (an investigator on your crime: 0x74AA20,
+    // Constants 110 / 111) and 0x75F940 has his arm: the crime he works on is dropped.
+    if (grid.fix_original_bugs())
+        for (std::size_t i = 0; i < ents.size(); ++i)
+            if (ents[i].kind == core::EntityKind::Person && ents[i].alive && (ents[i].raw_tag == 17 || ents[i].raw_tag == 18) &&
+                std::find(s.official_men.begin(), s.official_men.end(), i) == s.official_men.end())
+                s.official_men.push_back(i);
+
     build_s389(s);
     return s;
 }
@@ -1164,14 +1174,120 @@ bool setup_front(const core::CityGrid& grid, const std::vector<core::Entity>& en
 }
 
 const StripCover& StripCoverCache::refresh(const core::World& w) {
-    if (valid && week == w.week()) return cover;
-    valid = true;
-    week = w.week();
-    sites = w.grid() ? build_setup_sites(*w.grid(), w.entities().all(), human_gang_idx(w),
-                                         &w.movement().walk_quad_rows(), &w.newspaper_orgs())
-                     : SetupSites{};
-    cover = strip_cover_of(sites);
+    if (!valid || week != w.week()) {
+        valid = true;
+        week = w.week();
+        sites = w.grid() ? build_setup_sites(*w.grid(), w.entities().all(), human_gang_idx(w),
+                                             &w.movement().walk_quad_rows(), &w.newspaper_orgs())
+                         : SetupSites{};
+        cover = strip_cover_of(sites);
+        collect_all = sites.collect;
+        explore_all = sites.explore;
+        taken.clear();
+    }
+    if (w.planning()) follow_book(w);
     return cover;
+}
+
+std::vector<std::uint8_t> booked_ground(const core::World& w, const core::Order& o) {
+    std::vector<std::uint8_t> sel;
+    const core::CityGrid* grid = w.grid();
+    if (!grid) return sel;
+    const int fw = static_cast<int>(grid->fine_width()), fh = static_cast<int>(grid->fine_height());
+    sel.assign(static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh), 0);
+    const auto put = [&](int c, int r) {
+        if (c >= 0 && r >= 0 && c < fw && r < fh)
+            sel[static_cast<std::size_t>(r) * static_cast<std::size_t>(fw) + static_cast<std::size_t>(c)] = 1;
+    };
+    const data::EconState* econ = w.econ_state();
+    const auto& all = w.entities().all();
+    switch (o.kind) {
+        case core::OrderKind::GuardLocation:   // 01, 06, 1F: +0x10 / +0x12
+        case core::OrderKind::BuyPremises:
+        case core::OrderKind::ExportGoods:
+            put(o.dest_col, o.dest_row);
+            break;
+        case core::OrderKind::AdjustProtection:   // 05, 07, 0C: 0x5B0E10, the inner 3x3 cells of each block
+        case core::OrderKind::CollectProtection:
+        case core::OrderKind::Explore:
+            for (int by = 0; by < o.area.h; ++by)
+                for (int bx = 0; bx < o.area.w; ++bx)
+                    if (o.area.test(bx, by))
+                        for (int y = 1; y < 4; ++y)
+                            for (int x = 1; x < 4; ++x) put(5 * bx + x, 5 * by + y);
+            break;
+        case core::OrderKind::IntimidatePerson:   // 13: the target's cell (+0x18), else the cells
+            if (o.target_index1 > 0 && o.target_index1 <= all.size()) {
+                put(all[o.target_index1 - 1].fine_col, all[o.target_index1 - 1].fine_row);
+                break;
+            }
+            if (o.target_place != core::Order::kTargetEntity) {
+                put(o.dest_col, o.dest_row);
+                break;
+            }
+            [[fallthrough]];
+        case core::OrderKind::ExtortBusiness:   // 12: its own cells
+            for (int y = 0; y < o.area.h; ++y)
+                for (int x = 0; x < o.area.w; ++x)
+                    if (o.area.test(x, y)) put(x, y);
+            break;
+        case core::OrderKind::SetUpBusiness:   // 09: 0x541E60's size round the place (0x5B0C40); no 0x688BA0
+            for (const auto& [x, y] : ui::book::setup_footprint(
+                     econ ? ui::book::setup_size(*econ, o.setup_mode, o.bkind) : 1, o.dest_col, o.dest_row))
+                put(x, y);
+            return sel;
+        default:
+            return {};
+    }
+    footprint_paint_all(*grid, econ, sel);
+    return sel;
+}
+
+// The pages follow the book. 0x688440, the last step of the planning screen's build (0x5FD8A0 @0x5FDAE7), takes
+// the ground of every order the teams already have off its page: the ones that repeat, and after a load all of
+// them. 0x687E10 gives back what the orders of a man sacked, killed or demoted held (0x67C390, 0x67C7B0,
+// 0x67D3D0 ..). Booking, Edit and Cancel do their own part at once (note_booked / note_unbooked); doing it again
+// here changes nothing. (1.9: neither was there, so a repeated order's blocks stayed lit and could be sent twice.)
+void StripCoverCache::follow_book(const core::World& w) {
+    const int human = human_gang_idx(w);
+    if (!w.grid() || human < 0 || static_cast<std::size_t>(human) >= w.gangs().size()) return;
+    const core::GangDef& gd = w.gangs()[static_cast<std::size_t>(human)];
+    const auto same = [](const core::Order& a, const core::Order& b) {
+        return a.kind == b.kind && a.dest_col == b.dest_col && a.dest_row == b.dest_row &&
+               a.target_index1 == b.target_index1 && a.target_place == b.target_place && a.target_org == b.target_org &&
+               a.setup_mode == b.setup_mode && a.bkind == b.bkind && a.area.w == b.area.w && a.area.h == b.area.h &&
+               a.area.bits == b.area.bits;
+    };
+    std::vector<const core::Order*> book;
+    for (const core::CapturedOrder& e : w.week_plan(static_cast<std::size_t>(human)).entries)
+        if (e.unit_index1 != 0 && e.unit_index1 != gd.attorney_index1 && e.unit_index1 != gd.accountant_index1 &&
+            !core::is_squad_seat(e))
+            book.push_back(&e.order);
+    if (std::equal(book.begin(), book.end(), taken.begin(), taken.end(),
+                   [&](const core::Order* a, const core::Order& b) { return same(*a, b); }))
+        return;
+    std::vector<char> known(book.size(), 0);
+    std::vector<core::Order> gone;
+    for (core::Order& t : taken) {
+        std::size_t k = 0;
+        while (k < book.size() && (known[k] || !same(*book[k], t))) ++k;
+        if (k < book.size()) known[k] = 1;
+        else gone.push_back(std::move(t));
+    }
+    const int fw = static_cast<int>(w.grid()->fine_width());
+    for (const core::Order& o : gone) {
+        const auto ground = booked_ground(w, o);
+        if (!ground.empty()) note_unbooked(static_cast<int>(o.kind), ground, fw, o.dest_col, o.dest_row);
+    }
+    taken.clear();
+    for (std::size_t k = 0; k < book.size(); ++k) {
+        if (!known[k]) {
+            const auto ground = booked_ground(w, *book[k]);
+            if (!ground.empty())
+                note_booked(static_cast<int>(book[k]->kind), ground, fw, book[k]->dest_col, book[k]->dest_row);
+        }
+        taken.push_back(*book[k]);
+    }
 }
 
 namespace {
@@ -1265,9 +1381,14 @@ void StripCoverCache::note_unbooked(int kind, const std::vector<std::uint8_t>& s
     }
     SiteMask* plane = page_plane_of(sites, kind);
     if (!plane) return;
-    for (std::size_t i = 0; i < sel.size(); ++i)
-        if (sel[i]) plane->set(static_cast<int>(i % static_cast<std::size_t>(fw)),
-                               static_cast<int>(i / static_cast<std::size_t>(fw)));
+    // 0x412320: an order over whole blocks gives back only what the page had there (+0xCC for Adjust and
+    // Collect, +0xAC for Explore), not the streets and the other houses of the block.
+    const SiteMask* all = kind == 0x05 || kind == 0x07 ? &collect_all : kind == 0x0C ? &explore_all : nullptr;
+    for (std::size_t i = 0; i < sel.size(); ++i) {
+        const int x = static_cast<int>(i % static_cast<std::size_t>(fw));
+        const int y = static_cast<int>(i / static_cast<std::size_t>(fw));
+        if (sel[i] && (!all || all->w <= 0 || all->test(x, y))) plane->set(x, y);
+    }
 }
 
 }  // namespace goc::game

@@ -134,6 +134,7 @@ void StreetScreen::draw(FrameContext& fc) {
         city_plan_.gang_rows = gang_rows(world_);   // map+0x214
         city_plan_.entities = &world_.entities().all();
         city_plan_.gangs = &world_.gangs();
+        city_plan_.civic = world_.civic_moods();
         city_plan_.legends.sync(city_plan_.layers, world_, wq_, human_gang_idx(world_), fb.h, kWndScale);
         city_plan_.lt_blocks = world_.lieutenant_area(city_plan_.legends.lieutenant());
         city_plan_.econ = world_.economics_table();
@@ -147,6 +148,7 @@ void StreetScreen::draw(FrameContext& fc) {
             world_.lieutenant_area(rooftop_.legends.lieutenant());
         rooftop_.gang_rows = gang_rows(world_);   // map+0x214
         rooftop_.gangs = &world_.gangs();
+        rooftop_.civic = world_.civic_moods();
         rooftop_.econ = world_.economics_table();   // A mod may bring its own
         rooftop_.draw(fb, kWndScale, *world_.grid(),
                       &world_.entities().all(), human_gang_idx(world_),
@@ -938,6 +940,12 @@ void StreetScreen::finish_issue(const core::Order& o, const std::vector<std::siz
     StreetGroupCmd gc;
     gc.gang = static_cast<std::uint32_t>(hg);
     gc.order = o;
+    // GitHub #20: every street verb marks its order aggressive, the card's Priority (+8 |= 2: Kill
+    // 0x70C780 @0x70CA65, Assault 0x70CB40 @0x70CE24, Tail 0x70CF00 @0x70D21F, Go To 0x70D2F0
+    // @0x70D5B0; the network's 0x489300 @0x48937C too). 0x6DA6D0 copies it into the man's order
+    // +0xC (@0x6DBA9E), where the odds 0x4CA9D0 take one off: without it every crew ran from even
+    // numbers.
+    gc.order.flags |= core::kOrderAggressive;
     for (const std::size_t m : men) gc.men.push_back(static_cast<std::uint32_t>(m));
     cmd.street_group_order(gc);
     std::printf("[armed] %s -> %zu men target %u dest %u,%u%s\n", am.name, men.size(),

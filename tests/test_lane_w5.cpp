@@ -256,9 +256,8 @@ GOC_TEST(w5_clipboard_list_11_is_the_known_rival_commands) {
 // ---- item 3: the Set Up hover's predicate (0x756790 -> 0x401CC1) ------------
 
 // 0x756790 tests the panel's +0x2E08, the staged row's mask: an illegal row (mode 2,
-// size 1) lights a block centre in the mask whose land value is outside the type's
-// LVMin..LVMax, which the card's setup_site_ok refuses. Red (the hover used
-// setup_site_ok).
+// size 1) lights a block centre in the mask whatever its land value. Red (the
+// hover used setup_site_ok, which had a land value rule of our own until 1.9).
 GOC_TEST(w5_setup_hover_tests_the_rows_mask_alone) {
     rev3::BookRig rig{"w5_hover"};
     if (!rig.load() || !rig.world.grid() || !rig.world.econ_state()) {
@@ -288,7 +287,7 @@ GOC_TEST(w5_setup_hover_tests_the_rows_mask_alone) {
     p.sites.ill.reset(static_cast<int>(g.fine_width()), static_cast<int>(g.fine_height()));
     p.sites.s1.reset(static_cast<int>(g.fine_width()), static_cast<int>(g.fine_height()));
     p.sites.ill.set(c, r);
-    EXPECT(!bk::setup_site_ok(rig.world, p, c, r, h));   // the card's land-value CHOICE
+    EXPECT(bk::setup_site_ok(rig.world, p, c, r, h));   // 1.9: the card tests the row's mask alone, as the hover does
     const bk::SetupHover hv = bk::setup_hover(rig.world, p, h, 20 * c + 5, 20 * r + 5);
     EXPECT(hv.on);
     EXPECT_EQ(hv.x0, 20 * c);

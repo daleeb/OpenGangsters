@@ -244,7 +244,7 @@ GOC_TEST(book_resources_sweep2_weapons_and_vehicles) {
     {
         WidgetList wl;
         r.screen->resources.layout(ps, wl);
-        EXPECT(find_widget(wl, book::kResMoveId0) == nullptr);   // shop: no click
+        EXPECT(find_widget(wl, book::kResMoveId0) != nullptr);   // 0x5E98F0: the press asks for a sale
     }
     // The left kind-0 icon berth (51,175) on the 640 rung.
     const int code = r.screen->resources.drag_source(ps, 60.0f, 185.0f);
@@ -453,7 +453,14 @@ GOC_TEST(book_lawyer_page_chips_rows_and_plates) {
     // 0x475570: the header's sack / kill / pay (with a lawyer), the column
     // toggles 118 / 119 and the Reports strip 719-724 (no report open: no pager,
     // no type strip).
-    for (const auto& w : wl.widgets()) EXPECT(w.live);
+    // A grey report is laid out too, dead, for its caption (0x62ACA0 writes the caption before the state test).
+    const auto rs0 = r.screen->lawyer.report_states();
+    for (const auto& w : wl.widgets()) {
+        const int rep = w.id - book::kLawReportId0;
+        const bool grey = rep >= 0 && rep < static_cast<int>(rs0.size()) && rs0[static_cast<std::size_t>(rep)] == 2;
+        EXPECT_EQ(w.live, !grey);
+        if (grey) EXPECT(!w.on_click && !w.on_release);
+    }
     for (const auto& w : wl.widgets()) EXPECT(w.id != book::kLawPrevId);
     bool saw719 = false;
     for (const auto& w : wl.widgets()) saw719 = saw719 || w.id == book::kLawReportId0;
@@ -466,10 +473,13 @@ GOC_TEST(book_lawyer_page_chips_rows_and_plates) {
     bool saw729 = false, saw731 = false;
     for (const auto& w : ol.widgets()) {
         saw729 = saw729 || w.id == book::kLawOrderId0;
-        saw731 = saw731 || w.id == book::kLawOrderId0 + 2;
+        if (w.id == book::kLawOrderId0 + 2) {
+            saw731 = true;
+            EXPECT(!w.live && !w.on_click && !w.on_release);
+        }
     }
     EXPECT(saw729);
-    EXPECT(!saw731);
+    EXPECT(saw731);   // there for its caption, and dead
     // Its Confirm files the order and asks nothing (0x5B8DC0 case 0x1B); a refusal names itself.
     r.st.law_order = 2;
     WidgetList cl;
@@ -510,8 +520,10 @@ GOC_TEST(book_lawyer_page_chips_rows_and_plates) {
     r.confirm = book::BookConfirm{};
     // (lane PAY1): Scene1 files no human-gang crime, so Crimes is state 2 (0x600940
     // every type state 2) and takes no press.
-    EXPECT(!rep_click(book::kLawRepCrimes));
+    const auto right_before = r.st.right_mode;
+    (void)rep_click(book::kLawRepCrimes);   // a dead hit: nothing opens
     EXPECT_EQ(r.st.law_report, -1);
+    EXPECT(r.st.right_mode == right_before);
     r.st.left_mode = goc::game::ui::BookLeft::Lawyer;
     EXPECT(rep_click(book::kLawRepMostWanted));
     EXPECT(r.st.right_mode == goc::game::ui::BookRight::Court);
@@ -1804,9 +1816,12 @@ GOC_TEST(book_accountant_page_sweep1) {
     for (const auto& w : wl.widgets()) {
         if (w.id == book::kAcctReportId0)
             fin = rect_is(w, ps, 260, 82, 34, 34);
-        if (w.id == book::kAcctReportId0 + 4) audit_res = true;
+        if (w.id == book::kAcctReportId0 + 4) {   // there for its caption (0x62ACA0), and dead
+            audit_res = true;
+            EXPECT(!w.live && !w.on_click && !w.on_release);
+        }
     }
-    EXPECT(fin && !audit_res);
+    EXPECT(fin && audit_res);
     // Finances -> the ledger on the right, the item lit; again -> closed.
     EXPECT(book::BookScreen::page_click(r.screen->accountant, ps, 270.0f,
                                         90.0f));

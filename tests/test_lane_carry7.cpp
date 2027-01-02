@@ -362,6 +362,135 @@ GOC_TEST(carry_455_armed_head_engages_the_shooters_group) {
     EXPECT_EQ(st.flees, before.flees);
 }
 
+// GitHub #20: the whole sum of 0x4CA9D0 case 4 for a leader on a Kill, 1 to 3 men a side.
+// His own men near him, himself among them (0x4C6600), + 1 + b - the other side's, as a byte; 3 or
+// more and a gun: he fights (0x4C8520), else the crew runs (0x4CB790). b = 1 for the Kill, - 1 when
+// the order is marked (+0xC bit 1), + 1 for a grudge (0x5A4400 > 0x80), - 1 for his wits
+// (+0x80 > 0x20), and the byte is cut to 3. So b = 0 / 1 unmarked and 3 / 0 marked, without / with
+// the grudge. At two men short a sum of -1 wraps to 255: he fights. That is the original's own.
+GOC_TEST(gh20_the_odds_of_a_leader_shot_at_on_a_kill_order) {
+    if (!c7_install()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = c7_world();
+    EXPECT(w.has_value());
+    if (!w) return;
+    const C7Cast c = c7_cast(*w);
+    EXPECT(c.ok());
+    if (!c.ok()) return;
+    auto& all = c7_all(*w);
+    const std::size_t rival = static_cast<std::size_t>(all[c.ah].gang);
+    const std::size_t civilian = c7_tagged(*w, 16);
+    EXPECT(civilian != SIZE_MAX);
+    if (civilian == SIZE_MAX) return;
+    const auto men = [&](int gang, std::size_t not_him) {
+        std::vector<std::size_t> out;
+        for (std::size_t i = 0; i < all.size() && out.size() < 2; ++i)
+            if (i != not_him && all[i].kind == EntityKind::Person && all[i].alive && all[i].on_map() &&
+                all[i].gang == gang && all[i].raw_tag == 29)
+                out.push_back(i);
+        return out;
+    };
+    const auto own = men(all[c.h].gang, c.h), foes = men(all[c.ah].gang, c.ah);
+    EXPECT(own.size() == 2 && foes.size() == 2);
+    if (own.size() != 2 || foes.size() != 2) return;
+    // [marked][grudge][own men - their men + 2]
+    constexpr bool fights[2][2][5] = {{{true, false, false, false, true}, {false, false, false, true, true}},
+                                      {{false, true, true, true, true}, {true, false, false, false, true}}};
+    const std::vector<Entity> keep = all;
+    for (const int marked : {0, 1})
+        for (const int grudge : {0, 1})
+            for (int a = 1; a <= 3; ++a)
+                for (int b = 1; b <= 3; ++b) {
+                    all = keep;
+                    for (const std::size_t i : {c.v, c.a}) all[i].fine_col = all[i].fine_row = 5;
+                    c7_put(*w, c.h, 60, 60);
+                    c7_put(*w, c.ah, 63, 60);
+                    for (int k = 1; k < a; ++k) c7_put(*w, own[static_cast<std::size_t>(k - 1)], 60, 60);
+                    for (int k = 1; k < b; ++k) c7_put(*w, foes[static_cast<std::size_t>(k - 1)], 63, 60);
+                    all[c.h].intelligence = 64;
+                    all[c.h].attitude_hostility[rival] = grudge ? 100 : 0;
+                    all[c.h].attitude_fear[rival] = 0;
+                    Order kill;
+                    kill.kind = OrderKind::KillPerson;
+                    kill.target_index1 = static_cast<std::uint32_t>(c.ah) + 1;
+                    kill.target_id = all[c.ah].id;
+                    kill.flags = goc::core::kOrderCopy80 | (marked ? goc::core::kOrderAggressive : 0u);
+                    w->orders().set_order(c.h, kill);
+                    Order back;
+                    back.kind = OrderKind::Shoot;
+                    back.target_index1 = static_cast<std::uint32_t>(c.h) + 1;
+                    back.target_id = all[c.h].id;
+                    w->orders().set_order(c.ah, back);
+                    w->debug_street_look_ring(civilian);   // the cell index reads the new places
+                    const auto before = w->street_look_stats();
+                    w->person_message(c.h, c.ah, 4);
+                    const auto& st = w->street_look_stats();
+                    const bool want = fights[marked][grudge][a - b + 2];
+                    const bool ok = (st.engages > before.engages) == want && (st.flees > before.flees) == !want;
+                    EXPECT(ok);
+                    if (!ok) std::printf("  marked %d grudge %d, %d against %d: want %s\n", marked, grudge, a, b, want ? "fight" : "flight");
+                    for (const std::size_t i : {c.h, c.ah, own[0], own[1]}) w->orders().clear(i);
+                }
+}
+
+// GitHub #20 in play: a man on a street Kill and a rival leader who really fires at him, one against one,
+// no grudge. The gunshot's notify (code 4) reaches 0x4C9A60 case 4, and 0x4CA9D0 sends him running
+// (0x4CB790) from the first shot without the street order's mark; with it he stays on his Kill. The
+// shooter has to be a leader: for a class 29 shooter 0x4C9A60 weighs his +0xBC instead.
+GOC_TEST(gh20_a_street_killer_under_real_fire) {
+    if (!c7_install()) { std::printf("  (skipped: no install)\n"); return; }
+    for (const int dist : {2, 4})
+        for (const bool marked : {false, true}) {
+            auto w = c7_world();
+            EXPECT(w.has_value());
+            if (!w) return;
+            const C7Cast c = c7_cast(*w);
+            EXPECT(c.ok());
+            if (!c.ok()) return;
+            auto& all = c7_all(*w);
+            const auto own = static_cast<std::size_t>(all[c.v].gang);
+            const auto rival = static_cast<std::size_t>(all[c.a].gang);
+            for (const std::size_t i : {c.h, c.ah}) all[i].fine_col = all[i].fine_row = 5;
+            c7_put(*w, c.v, 60, 60);
+            c7_put(*w, c.a, 60 + dist, 60);
+            for (const std::size_t i : {c.v, c.a}) {
+                all[i].intelligence = 64;
+                all[i].firearms = 0;   // neither hits much: the nerve is the matter here
+                for (std::size_t g = 0; g < 4; ++g) all[i].attitude_hostility[g] = all[i].attitude_fear[g] = 0;
+            }
+            const auto order_on = [&](OrderKind kind, std::size_t t, bool mark) {
+                Order o;
+                o.kind = kind;
+                o.target_index1 = static_cast<std::uint32_t>(t) + 1;
+                o.target_id = all[t].id;
+                o.dest_col = all[t].fine_col;
+                o.dest_row = all[t].fine_row;
+                o.flags = mark ? goc::core::kOrderAggressive : 0u;
+                return o;
+            };
+            // Both take a street order (0x6DA6D0 makes each the leader of his group).
+            EXPECT_EQ(w->street_group_order(own, {c.v}, order_on(OrderKind::KillPerson, c.a, marked)), 1);
+            EXPECT_EQ(w->street_group_order(rival, {c.a}, order_on(OrderKind::KillPerson, c.v, true)), 1);
+            EXPECT(all[c.v].raw_tag == 28 && all[c.a].raw_tag == 28);
+            w->orders().set_order(c.a, order_on(OrderKind::Shoot, c.v, true));   // no search first
+            (void)w->orders().take_released_shots();
+            int at_him = 0;
+            bool ran = false;
+            for (int t = 0; t < 400 && at_him < 5 && !ran; ++t) {
+                w->debug_run_ticks(1);
+                for (const auto& shot : w->orders().take_released_shots())
+                    if (shot.shooter_index == c.a && shot.target_index1 == c.v + 1) ++at_him;
+                ran = all[c.v].flee_from1 != 0;
+                if (!all[c.v].alive || !all[c.a].alive) break;
+            }
+            EXPECT(at_him > 0 || ran);
+            EXPECT_EQ(ran, !marked);
+            const Order* o = c7_cur(*w, c.v);
+            if (marked && all[c.v].alive && all[c.a].alive) EXPECT(o && o->kind == OrderKind::KillPerson);
+            std::printf("  %d cells, %s: %d shots at him, he %s\n", dist, marked ? "marked" : "unmarked", at_him,
+                        ran ? "runs" : "stays");
+        }
+}
+
 // 0x5D6B70 case 4: the civilian, the accountant, the lawyer and the command flee the
 // shooter (vt+0xF8 0x5DBF30) unless in goal 13 (vt+0xB0); they never engage.
 GOC_TEST(carry_455_civilian_flees_when_shot_at) {

@@ -511,6 +511,7 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
         d.w = pj.dw;
         d.h = pj.dh;
         d.px.assign(static_cast<std::size_t>(d.w) * d.h, Rgba{0, 0, 0, 0});
+        const core::CivicMoods civic = world.civic_moods();
         if (clip.map_zoom >= ui::kBookMapRoofLevel) {
             present::RooftopArt art;
             art.roofs = as.roof_tiles ? &*as.roof_tiles : nullptr;
@@ -526,6 +527,7 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
             f.layers = clip.map_layers;
             f.local_gang = human_g;
             f.gangs = &world.gangs();
+            f.civic = &civic;
             plan_child_live_ = false;         // the Rooftop child replaces the plan
             f.mobiles = !world.planning();   // B: city+0x16E8 (0x756FE0 L828 / L1137)
             f.gang_rows = gang_rows(world);   // map+0x214
@@ -594,12 +596,12 @@ void MapPage::rebuild(const PageSpace& ps, float mx, float my) const {
             // Refresh-all when the plan child is created, then the
             // rotating row of every draw (0x4EE5B0).
             ui::WorldPlanHook hook(*grid, human_g, &world.entities().all(),
-                                   &world.gangs());
+                                   &world.gangs(), &civic);
             if (!plan_child_live_ || plan_window_ != clip.map_window) {
                 plan_child_live_ = true;
                 plan_window_ = clip.map_window;
                 core::refresh_all_block_overlays(*grid, human_g, &world.entities().all(),
-                                                 &world.gangs());
+                                                 &world.gangs(), &civic);
             }
             f.hook = &hook;
             f.refresh_row = ui::PlanRowClock::row();

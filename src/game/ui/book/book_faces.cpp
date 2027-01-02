@@ -140,6 +140,28 @@ const assets::Sprite* person_portrait(BookState& st, const AppAssets& a,
     return compose_person(st, a, *cat, hi ? 80 : 64, hi ? 0x80000000u : 0u, e, seed_bias, world);
 }
 
+core::Entity first_mayor_person(const core::World& w) {
+    core::Entity mayor;
+    mayor.kind = core::EntityKind::Person;
+    mayor.raw_tag = 32;
+    const core::World::OfficialPerson who = w.politics().mayor_person_index1 == 0
+                                                ? w.official_person(core::World::kOfficialMayor)
+                                                : w.first_mayor();
+    mayor.ethnic = static_cast<decltype(mayor.ethnic)>(who.ethnic);
+    mayor.first_name = static_cast<decltype(mayor.first_name)>(who.first);
+    mayor.second_name = static_cast<decltype(mayor.second_name)>(who.second);
+    mayor.gender = static_cast<std::uint8_t>(who.female ? 2 : 1);
+    if (const auto& saved = w.scenario_extras().mayor_person) {
+        mayor.id = saved->id;
+        mayor.face_bits = saved->face_bits;
+        mayor.sprite_row = saved->sprite_row;
+    } else {
+        mayor.face_bits = w.first_mayor().face_bits;
+        mayor.sprite_row = w.first_mayor().sprite_row;
+    }
+    return mayor;
+}
+
 const assets::Sprite* popup_portrait(BookState& st, const AppAssets& a, const core::Entity& e,
                                      std::uint32_t seed_bias, const core::World* world) {
     // 0x6B4BC0 f.32-39: `ecx = dword_7C0018`, the Interface\640 bank at 64 px on every rung.

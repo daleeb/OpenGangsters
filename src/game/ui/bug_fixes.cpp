@@ -16,6 +16,10 @@ constexpr BugFix kRivals[] = {
 };
 
 constexpr BugFix kStreet[] = {
+    {71, "Hoods and crew leaders who are beaten up get to their feet and carry on with their job as if nothing "
+         "had happened.",
+     "They drop the job and walk home. For the rest of the week they only follow orders you give them in the "
+     "street."},
     {2, "A bomb or Molotov thrown in the street only hurts people on the exact square it lands on, not "
         "someone right beside it on the next square.",
      "It hurts everyone close by."},
@@ -52,8 +56,25 @@ constexpr BugFix kKidnap[] = {
 };
 
 constexpr BugFix kPolice[] = {
+    {73, "Your lawyer can't bribe the policemen who investigate your crimes. His list leaves them out.",
+     "They are on his list. An investigator who takes the money drops the case."},
+    {72, "With Hostility switched on, City Hall and the police headquarters always have the same colour on the "
+         "map.",
+     "The colour shows what the mayor and the police chief think of you."},
     {11, "Police who arrest a gang boss make him stop, but don't take him with them.",
      "They take him in."},
+    {74, "When police investigate a crime, a witness who is ready to talk is struck off, and the case falls "
+         "apart. Hardly anyone you see arrested is ever put on trial.",
+     "A witness who is ready to talk stays. Only one who is afraid of the gang drops out, so cases reach the "
+     "court."},
+    {75, "A witness your men threaten stays a witness. Only a bribe gets him out of the case.",
+     "He drops out of the case, as he does for a bribe."},
+    {76, "When a trial can't be held because no juror is left, everyone accused of the crime goes to prison.",
+     "They go free."},
+    {77, "Of several men convicted together, every second one is never taken away. One who was still at large stays on the street for good.",
+     "All of them are taken away."},
+    {78, "A gangster held for two crimes walks free as soon as one of the cases is dropped or ends in an acquittal. His other trial then ends too, because nobody is in the cell.",
+     "He stays in the cell while another trial or a solved case waits for him."},
     {35, "A police squad goes out to investigate a crime once at most, then waits at the station.",
      "Each new week it gets another chance to go out."},
     {10, "A policeman picking his next target can overlook a gangster who has no lieutenant, even in plain "
@@ -82,6 +103,9 @@ constexpr BugFix kOrders[] = {
      "Every job gets hours of its own."},
     {65, "When a crew has no time for a bombing, it still takes the dynamite for it from the store.",
      "The dynamite stays in the store."},
+    {79, "With more than one base, a crew can say it needs more people although it has enough: the newest job "
+         "alone decides which base everybody starts from.",
+     "Every base is tried before a job is turned down."},
 };
 
 constexpr BugFix kGangs[] = {

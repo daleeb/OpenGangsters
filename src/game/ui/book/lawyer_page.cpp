@@ -1,5 +1,6 @@
 #include "game/ui/book/clipboard_panel.h"
 #include "game/ui/book/gang_page.h"   // FU1: the specialists' clip
+#include "game/ui/book/election_report.h"
 #include "game/ui/book/hire_page.h"
 #include "core/sim/person_identity.h"
 #include "game/playing_tables.h"
@@ -219,6 +220,12 @@ std::array<int, 4> LawyerPage::order_states() const {
 void LawyerPage::hold_states() const {
     BookState& st = bx_.st;
     const core::World& w = bx_.app.world;
+    // CHOICE: the race is over and its record empty (0x4BD585), so the Election Campaign has nobody left to show.
+    if (st.law_report == kLawRepElection && w.politics().race_phase == 0) {
+        st.law_report = kLawRepNone;
+        if (st.right_mode == BookRight::Court)
+            set_pages(st, bx_.confirm, BookLeft::Keep, BookRight::Map);
+    }
     if (page_specialist_free(w, BookLeft::Lawyer)) return;
     if (st.law_orders) {
         st.law_orders = false;
@@ -246,17 +253,20 @@ void LawyerPage::open_report(int rep) const {
     // Clicking the open report again closes it (0x6C7A90).
     if (old == rep) {
         st.law_report = kLawRepNone;
-        if (rep == kLawRepMostWanted)
+        if (rep == kLawRepMostWanted || rep == kLawRepElection)   // cases 0 and 3: setMode(0, 2)
             set_pages(st, bx_.confirm, BookLeft::Lawyer, BookRight::Map,
                       lawyer_retained(w));
         bx_.cues.play(UiCue::Click);
         return;
     }
+    // 0x5E9239: the open report closes before the next one opens, so the two that fill right page 8 give the map back.
+    if ((old == kLawRepMostWanted || old == kLawRepElection) && st.right_mode == BookRight::Court)
+        set_pages(st, bx_.confirm, BookLeft::Keep, BookRight::Map);
     st.law_report = rep;
     st.law_idx = 0;
     st.law_person = 0;
-    if (rep == kLawRepMostWanted) {
-        // 719: +14786 = 1; setMode(0, 8).
+    if (rep == kLawRepMostWanted || rep == kLawRepElection) {
+        // 719: +14786 = 1; setMode(0, 8). 722: 0x6C91A0, +14940 = 1; setMode(0, 8).
         set_pages(st, bx_.confirm, BookLeft::Lawyer, BookRight::Court);
         st.law_report = rep;
     } else if (rep == kLawRepSquealers || rep == kLawRepPolice) {
@@ -558,12 +568,13 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
     if (so.law_orders) {
         const std::array<int, 4> os = order_states();
         for (int i = 0; i < 4; ++i) {
-            if (os[static_cast<std::size_t>(i)] == 2) continue;   // a state-2 icon takes no press
-            wl.add(kLawOrderId0 + i,
-                   ps.hi ? grid_widget(ps, ui::kBCatCol.x8 + ui::kCatItemX8,
-                                       ui::kRepItemY8[i], 34, 34)
-                         : page_widget(ps, ui::kCatColX + ui::kCatSlotX,
-                                       ui::kRepItemY6[i], 34, 34),
+            const WidgetRect at = ps.hi ? grid_widget(ps, ui::kBCatCol.x8 + ui::kCatItemX8, ui::kRepItemY8[i], 34, 34)
+                                        : page_widget(ps, ui::kCatColX + ui::kCatSlotX, ui::kRepItemY6[i], 34, 34);
+            if (os[static_cast<std::size_t>(i)] == 2) {   // a state-2 icon takes no press; it has its caption (0x62ACA0)
+                wl.add(kLawOrderId0 + i, at).live = false;
+                continue;
+            }
+            wl.add(kLawOrderId0 + i, at,
                    [this, i] {
                        BookState& c = bx_.st;
                        c.law_order = c.law_order == i ? -1 : i;
@@ -598,19 +609,18 @@ void LawyerPage::layout(const PageSpace& ps, WidgetList& wl) const {
     }
     // ---- the Reports strip (ids 719-724; the click arms of
     // 0x5E8D70 psL235-297). Squealers and Employed Police
-    // open the Clipboard; the Election report body is NOT DONE.
+    // open the Clipboard; the Election Campaign is book/election_report.
     const AppAssets& a = bx_.app.assets;
     BookState& st = bx_.st;
-    // (lane PAY1): a state-2 tab takes no press.
+    // (lane PAY1): a state-2 tab takes no press; it has its caption (0x62ACA0 writes it first).
     const std::array<int, 6> rs = report_states();
     for (int rep = 0; rep < ui::kRepTabs && !st.law_orders; ++rep) {
-        if (rs[static_cast<std::size_t>(rep)] == 2) continue;
-        wl.add(kLawReportId0 + rep,
-               ps.hi ? grid_widget(ps, ui::kBCatCol.x8 + ui::kCatItemX8,
-                                   ui::kRepItemY8[rep], 34, 34)
-                     : page_widget(ps, ui::kCatColX + ui::kCatSlotX,
-                                   ui::kRepItemY6[rep], 34, 34),
-               [this, rep] { open_report(rep); });
+        const WidgetRect at = ps.hi ? grid_widget(ps, ui::kBCatCol.x8 + ui::kCatItemX8, ui::kRepItemY8[rep], 34, 34)
+                                    : page_widget(ps, ui::kCatColX + ui::kCatSlotX, ui::kRepItemY6[rep], 34, 34);
+        if (rs[static_cast<std::size_t>(rep)] == 2)
+            wl.add(kLawReportId0 + rep, at).live = false;
+        else
+            wl.add(kLawReportId0 + rep, at, [this, rep] { open_report(rep); });
     }
     // The pager 223 / 224 (release 0x5E9640 psL48-80): Legal Proceedings
     // steps the case node, Crimes steps +14936 (0x6C8650 / 0x6C8680).
@@ -772,13 +782,16 @@ void LawyerPage::draw(const BookPaint& p) const {
         // FU1: 'j' lit (its piece's second frame) while the clip is open (+5206 = 1).
         p.put_hotB(a8.mg_ll, clip.pay_clip_spec == 2 && clip.pay_clip_ent == le ? 19u : 18u,
                    ui::kBCardBtn[2]);
-        // 0x475570 the card's car digit (0x408CD8 on the lawyer's +0xEC,
-        // the personal car; the accountant page draws it the same way) and the Intelligence
+        // 0x475570 the card's car digit (@0x4758DC: 1 while the lawyer's car
+        // slot +0xEC is not 0, the car on his list, whether he sits in it or not; the accountant
+        // page draws it the same way) and the Intelligence
         // pips (+240 / +270 records, count from +14612).
         if (a8.mg_ll1)
             draw_digits(out, *p.bk(a8.mg_ll1), 43, ps.BX(ui::kBCardDigit[2]),
                         ps.BY(ui::kBCardDigit[2]), ps.W(18), ps.W(13),
-                        lp.vehicle_index1 != 0 ? 1 : 0, false, ps.s);
+                        lp.gang >= 0 && !world.car_list(static_cast<std::size_t>(lp.gang),
+                                                        static_cast<std::uint32_t>(le) + 1).empty() ? 1 : 0,
+                        false, ps.s);
         draw_int_pips(p, a8.mg_ll1, lp.intelligence);
     }
     // ---- the Reports strip (LawyerLeft fr0 at the gang column
@@ -789,14 +802,14 @@ void LawyerPage::draw(const BookPaint& p) const {
         p.put_hotB(a8.mg_ll, !law_free ? 40u : clip.law_orders ? 39u : 38u, ui::kBTogOrders);
         p.put_hotB(a8.mg_ll, clip.law_orders ? 35 : 36, ui::kBTogReports);
     }
-    // The strip record +352 (0x7A8358: LawyerLeft base fr1, lit fr14+i, dim fr19+i, n 4,
-    // ids 729-732).
+    // The strip record +352 (0x7A8358 at 640: LawyerLeft base fr1, lit fr14+i, dim fr19+i, n 4,
+    // ids 729-732; 0x7AD048 at 800: the same with dim fr18+i, that sheet has one lit face less).
     if (clip.law_orders) {
         const std::array<int, 4> os = order_states();
         for (std::size_t i = 0; i < os.size(); ++i) {
             if (os[i] != 2) continue;
             if (ps.hi)
-                p.put_at(mg_lwl, 19 + i,
+                p.put_at(mg_lwl, 18 + i,
                          ps.BX(ui::kBCatCol) + static_cast<int>(ui::kCatItemX8 * ps.s),
                          ps.oy + static_cast<int>(ui::kRepItemY8[i] * ps.s), true);
             else
@@ -840,8 +853,10 @@ void LawyerPage::draw(const BookPaint& p) const {
     }
     const auto& pal = *bx_.app.assets.pal;
     const Rgba kCol87 = pal[87], kCol101 = pal[101];
+    // At the frame's own offset: at 800 the two dim pieces of the knob (fr43 / fr44, 12 px wide) carry (12, 0) and
+    // (12, 16), the 640 sheet's are all 0.
     const auto pager = [&](const LRec& r, bool on) {
-        p.putB(mg_lwl, r.f[on ? 0 : 2], r.b);
+        p.put_hotB(mg_lwl, r.f[on ? 0 : 2], r.b);
     };
     if (clip.law_report != kLawRepLegal && clip.law_map_node != -1) {
         clip.law_map_node = -1;   // 0x6C7A90 case 4: the report close clears the overlay
@@ -867,6 +882,8 @@ void LawyerPage::draw(const BookPaint& p) const {
         }
         pager(kLPrev, n > 0 && clip.law_idx > 0);
         pager(kLNext, n > 0 && clip.law_idx < n - 1);
+    } else if (clip.law_report == kLawRepElection) {
+        draw_election_report(bx_, p, true);   // 0x475570 from 0x475AF0; the others on right page 8
     } else if (clip.law_report == kLawRepLegal) {
         // Legal Proceedings (0x6C7D50 psL40-210): states 0/1/2 print one
         // line; in court the Judge / Attorney / person rows + the status.

@@ -1,12 +1,15 @@
 // (sweep 2026-11-11): the top-level section-15 records carry the person
 // bytes of their stream, as the nested walks' records always did. The
 // byte cases build their own records; the Scene1 cases skip without the install.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "core/sim/world.h"
@@ -181,7 +184,7 @@ GOC_TEST(rev5_top_level_section15_records_keep_their_person_bytes) {
 // Scene1's city mobile list (section 15, top level): 377 constables and a sergeant,
 // and 44 gang units (36 class-28 teams, 8 class-31 scheduled teams spawned as rank 28)
 // carrying gang codes 10 / 8 / 11 / 15. Every one of the 422 now has the name indices,
-// the face and the gender of its stream; the 44 also have a home cell, their
+// the face, the gender and the home cell of its stream; the 44 also have their
 // Intelligence, skills, age, demand and the +0xB8 order-ended bit. None carries a
 // weapon byte. The 29 class-24 sites walk an M base too and stay props.
 GOC_TEST(rev5_scene1_mobile_list_persons_carry_their_authored_bytes) {
@@ -193,6 +196,7 @@ GOC_TEST(rev5_scene1_mobile_list_persons_carry_their_authored_bytes) {
     int units = 0, named = 0, faced = 0, female = 0, homed = 0, waged = 0, live_wage = 0;
     int armed = 0, ended = 0, armoury = 0, off_128 = 0, skilled = 0, aged = 0;
     int prop_bytes = 0;
+    std::map<std::pair<int, int>, int> police_homes;
     long baked[4] = {0, 0, 0, 0};
     int per_gang[4] = {0, 0, 0, 0};
     for (const goc::core::Entity& e : sc.mobiles) {
@@ -208,6 +212,7 @@ GOC_TEST(rev5_scene1_mobile_list_persons_carry_their_authored_bytes) {
             police_faced += e.face_bits != 0 ? 1 : 0;
             police_female += e.gender == 2 ? 1 : 0;
             police_home += e.has_home ? 1 : 0;
+            ++police_homes[{e.home_col, e.home_row}];
         } else if (e.raw_tag == 28) {
             ++units;
             named += has_name ? 1 : 0;
@@ -246,7 +251,12 @@ GOC_TEST(rev5_scene1_mobile_list_persons_carry_their_authored_bytes) {
     EXPECT_EQ(police, 378);
     EXPECT_EQ(police_named, 378);
     EXPECT_EQ(police_faced, 378);
-    EXPECT_EQ(police_home, 0);              // no AO2 block: the home stays unset
+    // The M base read 0x44CC60 takes the home cell (+0x3E / +0x3F, stream bytes 32 / 33) for every class.
+    EXPECT_EQ(police_home, 378);
+    EXPECT_EQ(police_homes.count({0, 0}), std::size_t{0});
+    int at_headquarters = 0;
+    for (const auto& [cell, n] : police_homes) at_headquarters = std::max(at_headquarters, n);
+    EXPECT_EQ(at_headquarters, 301);        // the other 77 live at a station
     EXPECT_EQ(units, 44);
     EXPECT_EQ(per_gang[0], 10);
     EXPECT_EQ(per_gang[1], 8);

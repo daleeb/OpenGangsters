@@ -355,6 +355,7 @@ bool OrderSystem::end_bout_at_reset(std::size_t i, MovementSystem& movement) {
 void OrderSystem::bout_pop(std::size_t i, MovementSystem& movement, IRng& rng) {
     BoutRecord* live = bout_of(i);
     if (!live) return;
+    if (live->phase != kBoutWalkBack && outcome(live->word) != 0) note_beaten(i);
     auto& all = world_.store->all_mutable();
     if (live->phase != kBoutWalkBack && !live->back.empty() && i < all.size()) {
         // 0x466240 arm 2 pushed the walk back UNDER goal 13 (0x405461): the 13 pops and the walk back is
@@ -591,6 +592,7 @@ void OrderSystem::bout_notify19(std::size_t rx, MovementSystem& movement, IRng& 
     // (bout_stop_step), the loser of an arm-2 pair walking back to where he stood.
     std::vector<BoutRecord::WalkLeg> keep = std::move(r->back);
     e.beaten = static_cast<std::uint8_t>(outcome(r->word));
+    if (e.beaten != 0) note_beaten(rx);
     bout_erase(rx, movement);
     bout_beaten_react(rx, movement, rng);
     if (!keep.empty()) {
@@ -1297,6 +1299,11 @@ void OrderSystem::bout_update(std::size_t i, MovementSystem& movement, IRng& rng
         // The crew is down (0x404A84 = 0x4E1AC0) -> 0x4010D7 = 0x4E0AB0, then the base update
         // (LABEL_197): the old order and the goal 13 on its stack are destroyed (0x4E0AB0;
         // a get-up Stop 0x5DE580 pushes onto the NEW order when his action names one).
+        if (crew_down(i, *world_.store) && fix_original_bugs_) {
+            note_beaten(i);   // The same way home as after any other lost fight
+            bout_pop(i, movement, rng);
+            return;
+        }
         if (crew_down(i, *world_.store)) {
             return_to_base(i, movement, *world_.store, rng);   // erases his record
             return;

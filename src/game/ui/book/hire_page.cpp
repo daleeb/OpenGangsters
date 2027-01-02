@@ -78,16 +78,18 @@ std::vector<std::size_t> pool_hoods(const core::World& w) {
     std::vector<std::size_t> out;
     const auto& all = w.entities().all();
     // GH#2 (player report, 2026-12-03; 1a / 1c): a man running a business is a posted
-    // class-28 head on the command's +0x1BC (0x48E140 @0x48F0DB-@0x48F0FF; a posted lieutenant
-    // too,),
+    // class-28 head on the command's +0x1BC (0x48E140 @0x48F0DB-@0x48F0FF; a posted lieutenant too,),
     // never on the pool +0x13C the HOODS page walks. That man is raw 28 (A
     // promotes the human's row men; 0x525710 posts a class 28 / 31 occupier only), so the
     // class-29 test alone drops him; a class-29 occupier is not posted and stays in the pool.
     // Lane simrest round 4: the +0x114 man of the +0x1BC re-make's retired head (GW10) keeps
     // crew link 0 but is on that record's list, not on +0x13C (0x6CFB30 frees no man):
     // core::on_retired_record drops him, as the planner's +0x13C walk does (World::ai_field_units).
+    // The men of this PC's player. human_member_live is true for every player's men, so in a match
+    // the page mixed in the other players' hoods, and a press on one of them did nothing.
+    const int mine = human_gang_idx(w);
     for (std::size_t i = 0; i < all.size(); ++i)
-        if (all[i].raw_tag == 29 && all[i].crew_leader_index1 == 0 && w.human_member_live(i) &&
+        if (all[i].raw_tag == 29 && all[i].crew_leader_index1 == 0 && all[i].gang == mine && w.human_member_live(i) &&
             !core::on_retired_record(all[i], all))
             out.push_back(i);
     return out;

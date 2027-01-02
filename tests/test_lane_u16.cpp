@@ -342,6 +342,127 @@ GOC_TEST(u16_armed_go_to_reaches_every_man_in_the_list) {
     EXPECT(r.street.street_marked().empty());
 }
 
+// ---- GitHub #20: the mark on a street order -----------------------------------
+
+namespace {
+
+// A rival lieutenant on the next street cell, in view, and the Kill / Assault / Tail / Go To of
+// `mode` given to hood `a` by the real press. Returns the man who carries the order (SIZE_MAX none).
+std::size_t gh20_street_order(StreetRig& r, int mode, std::size_t& target) {
+    const std::size_t a = r.member(29);
+    const std::size_t head = r.member(28);   // 0x6DA370: a hood with no head gets no order
+    target = SIZE_MAX;
+    for (std::size_t i = 0; i < r.all().size() && target == SIZE_MAX; ++i) {
+        const Entity& e = r.all()[i];
+        if (e.kind == EntityKind::Person && e.alive && e.raw_tag == 28 && e.gang >= 0 && e.gang < 4 &&
+            e.gang != r.book.human())
+            target = i;
+    }
+    EXPECT(a != SIZE_MAX && head != SIZE_MAX && target != SIZE_MAX);
+    if (a == SIZE_MAX || head == SIZE_MAX || target == SIZE_MAX) return SIZE_MAX;
+    if (r.book.world.planning()) r.book.world.begin_working_week();
+    r.book.ent(a).head_index1 = static_cast<std::uint32_t>(head) + 1;
+    for (std::size_t i = 0; i < r.all().size(); ++i) {   // nobody else of theirs, no police
+        Entity& e = r.book.ent(i);
+        if (e.kind == EntityKind::Person && e.alive && e.raw_tag >= 17 && e.raw_tag <= 31) {
+            e.fine_col = e.fine_row = 5;
+            r.book.world.orders().clear(i);
+        }
+    }
+    r.stand_outdoors(a, 0);
+    r.stand_outdoors(target, 1);
+    r.book.ent(a).weapon = r.book.ent(target).weapon = 9;
+    r.book.ent(head).weapon = 9;   // a Kill asks for his head's gun
+    r.look_at(target);
+    r.street.debug_select(a);
+    PickMode pick = PickArmed{mode};
+    auto fc = r.frame();
+    goc::platform::InputFrame in;
+    in.clicked = true;
+    if (mode == 3) {
+        in.click_x = 6.0f;
+        in.click_y = 400.0f;
+    } else {
+        r.map_point(target, in.click_x, in.click_y);
+        in.click_y -= 20.0f;   // his body
+    }
+    in.mouse_x = in.click_x;
+    in.mouse_y = in.click_y;
+    r.street.armed_click(fc, in, pick, 1.0f, r.book.cmd, r.book.cues, mode != 3);
+    EXPECT(std::holds_alternative<PickIdle>(pick));   // issued
+    constexpr OrderKind kinds[4] = {OrderKind::KillPerson, OrderKind::AssaultPerson,
+                                    OrderKind::TailPerson, OrderKind::GoTo};
+    for (std::size_t i = 0; i < r.all().size(); ++i) {
+        if (r.all()[i].kind != EntityKind::Person || r.all()[i].gang != r.book.human()) continue;
+        const goc::core::OrderQueue* q = r.book.world.orders().queue(i);
+        if (q && q->has_current() && q->current()->kind == kinds[mode] &&
+            (q->current()->flags & goc::core::kOrderCopy80) != 0)
+            return i;
+    }
+    return SIZE_MAX;
+}
+
+}  // namespace
+
+// 0x70C780 @0x70CA65 (Kill), 0x70CB40 @0x70CE24 (Assault), 0x70CF00 @0x70D21F (Tail) and 0x70D2F0
+// @0x70D5B0 (Go To) set bit 1 of the order; 0x6DA6D0 @0x6DBA9E copies it into the man's order +0xC.
+GOC_TEST(gh20_every_street_order_is_marked_aggressive) {
+    for (int mode = 0; mode < 4; ++mode) {
+        StreetRig r("gh20_mark");
+        if (skip(r)) return;
+        std::size_t target = SIZE_MAX;
+        const std::size_t man = gh20_street_order(r, mode, target);
+        EXPECT(man != SIZE_MAX);
+        if (man == SIZE_MAX) continue;
+        const Order& o = *r.book.world.orders().queue(man)->current();
+        EXPECT((o.flags & goc::core::kOrderAggressive) != 0);
+        if (mode != 3) EXPECT_EQ(o.target_index1, static_cast<std::uint32_t>(target) + 1);
+    }
+}
+
+// The report itself: one man sent by a street Kill, one armed target who fires back. 0x4CA9D0 case 4:
+// an order of kind 26 counts 1, its mark takes 1, his wits (+0x80 > 0x20) take 1 more, and the byte
+// under zero is cut to 3: 1 man + 1 + 3 - 1 target = 4, not under 3, so a man with no grudge stands
+// (0x4C8520). Unmarked it was 1 and he ran (0x4CB790).
+GOC_TEST(gh20_a_street_killer_stands_when_his_target_fires_back) {
+    StreetRig r("gh20_stand");
+    if (skip(r)) return;
+    std::size_t target = SIZE_MAX;
+    const std::size_t man = gh20_street_order(r, 0, target);
+    EXPECT(man != SIZE_MAX);
+    if (man == SIZE_MAX) return;
+    goc::core::World& w = r.book.world;
+    for (std::size_t i = 0; i < r.all().size(); ++i)   // his own crew stays away
+        if (i != man && r.all()[i].kind == EntityKind::Person && r.all()[i].gang == r.book.human())
+            r.book.ent(i).fine_col = r.book.ent(i).fine_row = 5;
+    r.stand_outdoors(man, 0);
+    Entity& e = r.book.ent(man);
+    const std::size_t rival = static_cast<std::size_t>(r.all()[target].gang);
+    e.weapon = 9;
+    e.intelligence = 64;   // the lowest of a shipped hood type
+    e.attitude_hostility[rival] = e.attitude_fear[rival] = 0;
+    Order back;
+    back.kind = OrderKind::Shoot;
+    back.target_index1 = static_cast<std::uint32_t>(man) + 1;
+    back.target_id = e.id;
+    w.orders().set_order(target, back);
+    for (std::size_t i = 0; i < r.all().size(); ++i)   // the cell index reads the new places
+        if (r.all()[i].kind == EntityKind::Person && r.all()[i].alive && r.all()[i].raw_tag == 16) {
+            w.debug_street_look_ring(i);
+            break;
+        }
+    const auto before = w.street_look_stats();
+    w.person_message(man, target, 4);
+    EXPECT_EQ(w.street_look_stats().event4, before.event4 + 1);
+    EXPECT_EQ(w.street_look_stats().flees, before.flees);
+    EXPECT_EQ(r.all()[man].flee_from1, 0u);
+    // He stands on the spot with the Kill at hand, which is his Shoot goal already: 0x6F7360 leaves
+    // him in it (vt+0xB4), so no new fight is counted here. gh20_the_odds_... counts those.
+    const goc::core::OrderQueue* q = w.orders().queue(man);
+    EXPECT(q && q->has_current() && q->current()->kind == OrderKind::KillPerson &&
+           q->current()->target_index1 == static_cast<std::uint32_t>(target) + 1);
+}
+
 // ---- the 0x707460 / 0x7073D0 pair -------------------------------
 
 // The Rooftop replaces the street window (0x707B80: this[13] = 1); the new one

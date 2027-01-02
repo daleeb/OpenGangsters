@@ -353,6 +353,8 @@ void SpreadChrome::layout_tail(const PageSpace& ps, WidgetList& wl) const {
                 continue;
             }
             wl.add(kRosterId0 + i, rh.tab(ti), [this, &clip, i] {
+                   if (clip.left_mode == BookLeft::Resources && clip.roster_sel != i)
+                       ResourcesPage::lieutenant_changed(clip);
                    clip.roster_sel = i;
                    // "reverting = click the lieutenant's tab".
                    clip.team_sel = SIZE_MAX;

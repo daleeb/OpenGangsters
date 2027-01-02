@@ -35,13 +35,13 @@ class WorldPlanHook final : public present::PlanOverlayHook {
 public:
     WorldPlanHook(const core::CityGrid& grid, int local,
                   const std::vector<core::Entity>* entities,
-                  const std::vector<core::GangDef>* gangs)
-        : grid_(grid), local_(local), entities_(entities), gangs_(gangs) {}
+                  const std::vector<core::GangDef>* gangs, const core::CivicMoods* civic = nullptr)
+        : grid_(grid), local_(local), entities_(entities), gangs_(gangs), civic_(civic) {}
     void refresh_security(std::size_t blk) override {
         core::refresh_block_security(grid_, blk, local_, entities_);
     }
     void refresh_hostility(std::size_t blk) override {
-        core::refresh_block_hostility(grid_, blk, local_, entities_, gangs_);
+        core::refresh_block_hostility(grid_, blk, local_, entities_, gangs_, civic_);
     }
 
 private:
@@ -49,6 +49,7 @@ private:
     int local_;
     const std::vector<core::Entity>* entities_;
     const std::vector<core::GangDef>* gangs_;
+    const core::CivicMoods* civic_;
 };
 
 }  // namespace goc::game::ui

@@ -128,6 +128,11 @@ void World::group_time_env(OrderTimeEnv& env, bool draw) const {
         const auto& quads = mv->walk_quad_rows();
         return cl->shape < quads.size() && quads[cl->shape] != 0;
     };
+    if (snap) {
+        OrderTimeEnv still;
+        group_time_env(still, false);
+        env.walkable_still = std::move(still.walkable);
+    }
 }
 
 // 0x49C890: only a 200 x 160 area (0x407603 / 0x40306C; here the city's fine size) with a set
@@ -509,8 +514,12 @@ bool World::commit_team(std::size_t g, std::uint32_t h1, std::vector<CapturedOrd
         // run over the team's WHOLE list (+0x258: the head's own records and the preferred men's);
         // the group sorts reset +0x250 to that start, so the packer starts there (team.commit).
         team.orders.clear();
-        for (const std::size_t i : idx) team.orders.push_back(&planned[i].order);
-        const TeamList list = team_list(team, env);
+        team.assignees.clear();
+        for (const std::size_t i : idx) {
+            team.orders.push_back(&planned[i].order);
+            team.assignees.push_back(planned[i].unit_index1 != h1 ? planned[i].unit_index1 : 0u);
+        }
+        const TeamList list = team_list(team, env);   // The base the booking took
         // The records from here on: the booked orders and, for one split, its routes.
         std::vector<CapturedOrder> recs;
         for (std::size_t n = 0; n < list.orders.size(); ++n) {
@@ -642,14 +651,23 @@ bool World::commit_team(std::size_t g, std::uint32_t h1, std::vector<CapturedOrd
         // The start of a preferred man's group: 0x499820 over his own records (@0x406F23 on the
         // group's list). With no Office it is the HQ for every list. Named reduction: the extra
         // search draws nothing (the booking's sorts keep their place in the shared stream).
+        // His records stand as the sort by the men's ids leaves them (@0x4909B4, 0x4939D0), the same
+        // as in the booking's pass 2 (@0x491BCB): for one man the oldest first.
+        std::vector<std::pair<std::int32_t, std::size_t>> by_man;
+        for (const std::size_t n : list_walk)
+            if (recs[n].unit_index1 != h1 && recs[n].unit_index1 != 0 && recs[n].unit_index1 <= all.size())
+                by_man.emplace_back(static_cast<std::int32_t>(all[recs[n].unit_index1 - 1].id), n);
+        retail_list_sort(by_man, [](const auto& p, const auto& e) {
+            return p.first < e.first ? -1 : p.first > e.first ? 1 : 0;
+        }, nullptr);
         const auto group_start = [&](std::uint32_t man1) {
             if (team.offices.empty()) return list.start;
             std::vector<const Order*> mine;
-            for (const std::size_t n : list_walk)
+            for (const auto& [id, n] : by_man)
                 if (recs[n].unit_index1 == man1) mine.push_back(&recs[n].order);
             OrderTimeEnv quiet = env;
             quiet.rng = nullptr;
-            return team_start(team, mine, quiet);
+            return goc::core::group_start(team, mine, quiet);
         };
         const std::size_t n_ord = recs.size();
         std::vector<std::uint32_t> runner(n_ord, 0);   // 0 = dropped
@@ -940,7 +958,8 @@ void World::team_upkeep_494D50(TeamSchedule& ts) {
     for (TeamRow& row : ts.rows) {
         if (row.man1 != 0) {
             const Entity* m = row.man1 <= all.size() ? &all[row.man1 - 1] : nullptr;
-            if (!m || m->kind != EntityKind::Person || !m->alive || m->arrested || m->custody) {
+            if (!m || m->kind != EntityKind::Person || !m->alive || m->arrested || m->custody ||
+                m->beaten_week == Entity::kBeatenOut) {
                 sim_log("team upkeep: g%d team #%u row man #%u leaves (alive %d arrested %d custody %d)",
                         ts.gang, ts.head1 - 1, row.man1 - 1, m ? (m->alive ? 1 : 0) : -1,
                         m ? (m->arrested ? 1 : 0) : -1, m ? (m->custody ? 1 : 0) : -1);
@@ -1454,6 +1473,28 @@ bool World::team_row_man(std::size_t person) const {
         for (const TeamRow& row : ts.rows)
             if (row.man1 == person + 1) return true;
     return false;
+}
+
+// A beaten man walks home by himself. He leaves his meeting (0x522570), and a hood of a crew is made a
+// gangster off his leader's list, as 0x6DA6D0 makes the man who walks for a street order: so he takes street
+// orders, and goes on home after one (0x4C3DD0 with no order). His row of the week goes at the next 0x494D50.
+void World::beaten_leaves(std::size_t person) {
+    auto& all = entities_.all_mutable();
+    if (person >= all.size()) return;
+    const auto p1 = static_cast<std::uint32_t>(person) + 1;
+    (void)meetings_.leave_522570(p1, entities_);
+    Entity& e = all[person];
+    if (e.raw_tag == 29 && (e.head_index1 != 0 || e.squad_leader1 != 0)) {
+        orders_.leave_squads(person, entities_);
+        e.raw_tag = 28;
+        e.type_index = 28;
+        link_head(all, person, 0);
+        append_team_head(all, e);
+    }
+    e.week_order_mode = 0;   // kModeNormal
+    const std::uint32_t team = box_head_of(all, p1);
+    for (TeamSchedule& t : team_scheds_)
+        if (team != 0 && t.head1 == team && t.gang == e.gang) t.want_handout = true;
 }
 
 // The team tick 0x496DF0 (`if (+0x179) { 0x404877; +0x179 := 0 }`) per team,

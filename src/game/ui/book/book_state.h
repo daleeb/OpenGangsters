@@ -309,6 +309,8 @@ struct BookState {
     bool res_buy = false;
     bool res_sell = false;
     int res_kind = -1;
+    // The shop's lit Move/Sell button, its kind or row (+15085+k / +15129+r == 1); -1 = none.
+    int res_move_lit = -1;
     // Orders book (finisher, ui/verb_picker.h):
     // opened by the LieutLeft fr28/29 icon pair; the 4 order-category
     // tabs (retail ids 729-732, left page (243,44)) pick the RIGHT-page

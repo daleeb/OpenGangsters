@@ -189,7 +189,25 @@ void reset_quote(BookState& st) {
     st.res_kind = -1;
 }
 
+// 0x530EC0: a sale on the clip - half the price of the pick, sale mode, Accept and Reject up. Before
+// it 0x532670 / 0x532740 put every lit button out and the one of the kind is lit (0x5E98F0
+// @0x5E9C6D-0x5E9D40 / @0x5E9DEE-0x5E9E65 on the press, 0x5E9FD0 on the drag of the icon).
+void quote_sale(BookState& st, int kind, int full) {
+    st.res_kind = kind;
+    st.res_price = full >> 1;
+    st.res_sell = true;
+    st.res_buy = false;
+    st.res_move_lit = kind;
+}
+
 }  // namespace
+
+// 0x5E98F0 @0x5E9EB4-0x5E9F54: another lieutenant's tab shows his own stock (0x5306E0 / 0x5308F0, no
+// button lit) and takes a sale off the clip (0x531830, +15144 := 0); a purchase stays for the new man.
+void ResourcesPage::lieutenant_changed(BookState& st) {
+    st.res_move_lit = -1;
+    if (!st.res_buy) reset_quote(st);
+}
 
 void ResourcesPage::enter_weapons(BookState& st, BookConfirm& cf) {
     // Already on the spread: only the section switches (re-entering would
@@ -200,6 +218,7 @@ void ResourcesPage::enter_weapons(BookState& st, BookConfirm& cf) {
     st.res_section = BookState::kResSectionWeapons;
     st.res_view = kResWeaponPool;
     st.res_target = 0;   // the weapons always arm the selected lieutenant
+    st.res_move_lit = -1;
     reset_quote(st);
 }
 
@@ -211,6 +230,7 @@ void ResourcesPage::enter_vehicles(BookState& st, BookConfirm& cf,
     st.res_section = BookState::kResSectionVehicles;
     st.res_view = kResVehiclePool;
     st.res_target = (target >= 0 && target <= 2) ? target : 0;
+    st.res_move_lit = -1;
     reset_quote(st);
 }
 
@@ -233,7 +253,8 @@ std::uint32_t ResourcesPage::target_index1() const {
 
 // Accept's state (+15105): off with no quote and while a purchase beats the cash (0x530E00 /
 // 0x5306E0 psL95-98). SHOP-03: neither tests the 200 a man can hold, so in the original Accept goes on
-// past it; "Fix original bugs" stops it there, as the shop's own picks stop.
+// past it; "Fix original bugs" stops it there, as the shop's own picks stop. The accountant's and the
+// lawyer's own 0x530AD0 / 0x530C50 do turn it off once he has a car (@0x530C0E-0x530C37).
 bool ResourcesPage::accept_on() const {
     const core::World& w = bx_.app.world;
     const BookState& st = bx_.st;
@@ -241,6 +262,7 @@ bool ResourcesPage::accept_on() const {
     if (!st.res_buy) return true;
     if (w.gangs()[human_gang_slot(w)].cash < st.res_price) return false;
     const std::uint32_t t1 = target_index1();
+    if (!weapons_up(st.res_view) && st.res_target != 0) return w.res_vehicle_room(t1, st.res_kind);
     const int held = weapons_up(st.res_view) ? w.res_person_weapons(t1, st.res_kind)
                                              : w.res_person_vehicles(t1, st.res_kind);
     return !w.fix_original_bugs() || held < core::World::kResCap;
@@ -281,9 +303,12 @@ void ResourcesPage::run(int cmd, int item) const {
     bx_.cues.play(UiCue::Click);
     // 0x683B40 / 0x685CC0: the last one sold disables Accept / Reject and
     // clears the price (0x531830).
+    // 0x684660 @0x684D73-0x684D8A: with his one car bought the accountant's / lawyer's clip goes too.
     const core::World& w = bx_.app.world;
+    st.res_move_lit = -1;   // 0x5306E0 / 0x5308F0 / 0x530AD0 set the buttons anew after each command
     if ((cmd == 30 && w.res_person_weapons(t1, item) == 0) ||
-        (cmd == 34 && w.res_person_vehicles(t1, item) == 0))
+        (cmd == 34 && w.res_person_vehicles(t1, item) == 0) ||
+        (cmd == 33 && st.res_target != 0))
         reset_quote(st);
 }
 
@@ -345,8 +370,7 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
         }
     } else if (sec == kResVehiclePool) {
         for (int r = 0; r < W::kResVehicleRows; ++r) {
-            const bool on = w.res_vehicle_pool(g, r) > 0 &&
-                            w.res_person_vehicles(t1, r) < W::kResCap;
+            const bool on = w.res_vehicle_pool(g, r) > 0 && w.res_vehicle_room(t1, r);
             add(kResGiveId0 + 2 * r, kRVhGive[r], a.mg_spres, on,
                 [this, r] { run(31, r); });
         }
@@ -358,6 +382,7 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
                 // 0x530E00: price = word 4769+k, the pick lit, buy mode;
                 // Accept is off while the price beats the gang cash.
                 BookState& s = bx_.st;
+                s.res_move_lit = -1;   // 0x532670
                 s.res_kind = kind;
                 s.res_price = W::res_weapon_price(kind, arms);
                 s.res_buy = true;
@@ -367,9 +392,10 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
         }
     } else {
         for (int r = 0; r < W::kResVehicleRows; ++r) {
-            const bool on = w.res_person_vehicles(t1, r) < W::kResCap;
+            const bool on = w.res_vehicle_room(t1, r);
             add(kResPickId0 + r, kRVpPick[r], a.mg_spres, on, [this, r, arms = w.arms_percent()] {
                 BookState& s = bx_.st;
+                s.res_move_lit = -1;   // 0x532740
                 s.res_kind = r;
                 s.res_price = W::res_vehicle_price(r, arms);
                 s.res_buy = true;
@@ -385,6 +411,7 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
             BookState& s = bx_.st;
             s.res_view =
                 sec == kResWeaponPool ? kResBlackMarket : kResVehiclePurchase;
+            s.res_move_lit = -1;
             reset_quote(s);
             bx_.cues.play(UiCue::Click);
         });
@@ -396,27 +423,36 @@ void ResourcesPage::layout(const PageSpace& ps, WidgetList& wl) const {
                 BookState& s = bx_.st;
                 s.res_view = sec == kResBlackMarket ? kResWeaponPool
                                                        : kResVehiclePool;
+                s.res_move_lit = -1;
                 reset_quote(s);
                 bx_.cues.play(UiCue::Click);
             });
     }
-    // The left page's Move/Sell column (234+2k): the pool sections return
-    // one to the pool (cmd 28 / 32); in a shop section the click does
-    // nothing (selling is by dragging, 0x5E9FD0 psL20-75) — no widget.
-    if (st.left_mode != BookLeft::Resources || shop(sec)) return;
-    if (sec == kResWeaponPool) {
+    // The left page's Move/Sell column (234+2k): the pool sections return one to the pool (cmd 28 /
+    // 32, on the release 0x5E9FD0); in a shop the press puts the sale on the clip (0x5E98F0, the
+    // manual's page 65 / 66) and its Accept sells one. The button is live by the same rule in both
+    // (0x5306E0 / 0x5308F0 / 0x530AD0: he has one and the gang's pool is below 200).
+    if (st.left_mode != BookLeft::Resources) return;
+    const bool selling = shop(sec);
+    if (weapons_up(sec)) {
         for (int k = 0; k < W::kResKinds; ++k) {
             const bool on = w.res_person_weapons(t1, k) > 0 &&
                             w.res_weapon_pool(g, k) < W::kResCap;
-            add(kResMoveId0 + 2 * k, kLWpMove[k], a.mg_spres, on,
-                [this, k] { run(28, k); });
+            add(kResMoveId0 + 2 * k, kLWpMove[k], a.mg_spres, on, [this, k, selling, arms = w.arms_percent()] {
+                if (!selling) return run(28, k);
+                quote_sale(bx_.st, k, W::res_weapon_price(k, arms));
+                bx_.cues.play(UiCue::Click);
+            });
         }
     } else {
         for (int r = 0; r < W::kResVehicleRows; ++r) {
             const bool on = w.res_person_vehicles(t1, r) > 0 &&
                             w.res_vehicle_pool(g, r) < W::kResCap;
-            add(kResMoveId0 + 2 * r, kLVhMove[r], a.mg_spres, on,
-                [this, r] { run(32, r); });
+            add(kResMoveId0 + 2 * r, kLVhMove[r], a.mg_spres, on, [this, r, selling, arms = w.arms_percent()] {
+                if (!selling) return run(32, r);
+                quote_sale(bx_.st, r, W::res_vehicle_price(r, arms));
+                bx_.cues.play(UiCue::Click);
+            });
         }
     }
 }
@@ -467,7 +503,7 @@ void ResourcesPage::draw(const BookPaint& p) const {
         p.put_hotB(a.mg_spres1, 15, kRVhPlate);
         for (int r = 0; r < W::kResVehicleRows; ++r) {
             const int pool = w.res_vehicle_pool(g, r);
-            const bool full = w.res_person_vehicles(t1, r) >= W::kResCap;
+            const bool full = !w.res_vehicle_room(t1, r);
             p.put_hotB(a.mg_spres,
                        static_cast<std::size_t>(kRVhIconFr[r] +
                                                 (pool != 0 && !full)),
@@ -492,8 +528,8 @@ void ResourcesPage::draw(const BookPaint& p) const {
         for (int r = 0; r < W::kResVehicleRows; ++r) {
             const int state =
                 st.res_buy && st.res_kind == r ? 1
-                : w.res_person_vehicles(t1, r) >= W::kResCap ? 2
-                                                             : 0;
+                : !w.res_vehicle_room(t1, r) ? 2
+                                             : 0;
             put(a.mg_spres, kRVpPick[r], state);
         }
         put(a.mg_spres, kRVpBack, 0);
@@ -638,8 +674,8 @@ void ResourcesPage::draw_left(const BookPaint& p) const {
                 p.put_hotB(a.mg_ll, 37, kBTogReports);   // +308
                 p.put_hotB(a.mg_ll, 40, kBTogOrders);    // +322
             }
-            // L96 / L140: the one digit: the person holds a car (+0xAC / +0xEC).
-            tally(2, e.vehicle_index1 != 0 || vehicles != 0 ? 1 : 0);
+            // L96 / L140: the one digit: a car is in his slot (+0xAC / +0xEC), driven or not.
+            tally(2, vehicles != 0 ? 1 : 0);
             // 0x4766B0 the Intelligence pips of the accountant (target 1,
             // +260 / +290) and the lawyer (target 2, +240 / +270), the same records the
             // staff pages draw.
@@ -657,7 +693,7 @@ void ResourcesPage::draw_left(const BookPaint& p) const {
             p.put_hotB(a.mg_spres, static_cast<std::size_t>(37 + 2 * k + on),
                        kLWpIcon[k]);
             digits(p, a.mg_spres1, 1, kLWpCount[k], held & 0xFF, false);
-            put(kLWpMove[k], on ? 0 : 2);
+            put(kLWpMove[k], !on ? 2 : shop(sec) && st.res_move_lit == k ? 1 : 0);
         }
     } else {
         p.put_hotB(a.mg_spres1, 14, kLVhPlate);
@@ -668,7 +704,7 @@ void ResourcesPage::draw_left(const BookPaint& p) const {
             p.put_hotB(a.mg_spres,
                        static_cast<std::size_t>(kLVhIconFr[r] + on), kLVhIcon[r]);
             digits(p, a.mg_spres1, 1, kLVhCount[r], held & 0xFF, false);
-            put(kLVhMove[r], on ? 0 : 2);
+            put(kLVhMove[r], !on ? 2 : shop(sec) && st.res_move_lit == r ? 1 : 0);
         }
     }
 }
@@ -696,14 +732,14 @@ int ResourcesPage::drag_source(const PageSpace& ps, float x, float y) const {
     } else if (sec == kResVehiclePool) {
         for (int r = 0; r < W::kResVehicleRows; ++r)
             if (over(a.mg_spres, kRVhIconFr[r], kRVhIcon[r]) &&
-                w.res_vehicle_pool(g, r) > 0 &&
-                w.res_person_vehicles(t1, r) < W::kResCap)
+                w.res_vehicle_pool(g, r) > 0 && w.res_vehicle_room(t1, r))
                 return kResDragPoolVehicle + r;
     } else {
         // The shop picks drag only while Accept is up (+15105 != 2). SHOP-02: the press on a pick
         // quotes the purchase first (0x5EAB70: +15156 := kind, 0x40605A = 0x530E00), so a sale
         // quote left on the clip is never what a purchase pays.
         const auto quote = [&](int kind, int price) {
+            st.res_move_lit = -1;   // 0x532670 / 0x532740
             st.res_kind = kind;
             st.res_price = price;
             st.res_buy = true;
@@ -731,7 +767,7 @@ int ResourcesPage::drag_source(const PageSpace& ps, float x, float y) const {
             if (on_clip) return 0;
             for (int r = 0; r < W::kResVehicleRows; ++r)
                 if (over(a.mg_spres, rec_fr(kRVpPick[r], ps, 0), kRVpPick[r].b) &&
-                    w.res_person_vehicles(t1, r) < W::kResCap)
+                    w.res_vehicle_room(t1, r))
                     return quote(r, W::res_vehicle_price(r, w.arms_percent()))
                                ? kResDragShopVehicle + r
                                : 0;
@@ -746,11 +782,7 @@ int ResourcesPage::drag_source(const PageSpace& ps, float x, float y) const {
                 w.res_person_weapons(t1, k) <= 0)
                 continue;
             if (sec == kResBlackMarket) {
-                // 0x530EC0: the sell quote = the buy word >> 1.
-                st.res_kind = k;
-                st.res_price = W::res_weapon_price(k, w.arms_percent()) >> 1;
-                st.res_sell = true;
-                st.res_buy = false;
+                quote_sale(st, k, W::res_weapon_price(k, w.arms_percent()));
             } else if (w.res_weapon_pool(g, k) >= W::kResCap) {
                 continue;
             }
@@ -762,10 +794,7 @@ int ResourcesPage::drag_source(const PageSpace& ps, float x, float y) const {
                 w.res_person_vehicles(t1, r) <= 0)
                 continue;
             if (sec == kResVehiclePurchase) {
-                st.res_kind = r;
-                st.res_price = W::res_vehicle_price(r, w.arms_percent()) >> 1;
-                st.res_sell = true;
-                st.res_buy = false;
+                quote_sale(st, r, W::res_vehicle_price(r, w.arms_percent()));
             } else if (w.res_vehicle_pool(g, r) >= W::kResCap) {
                 continue;
             }

@@ -5977,6 +5977,9 @@ std::optional<CityGenResult> generate_city(
             office.kind_code = 2;
             office.cls = CellClass::Building;
         }
+        // The gang moves in through vt+0xAC (@0x657569 -> 0x6EC830 -> 0x525710), whose tail clears the
+        // vacant flag. (1.9: the Lot's flag stayed on, so Set Up offered the player his own office.)
+        set_vacant(office, false);
         CellPremises pr;
         pr.ill_type = 10;      // Office
         pr.status = 0;

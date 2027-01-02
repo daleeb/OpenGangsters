@@ -109,19 +109,7 @@ const assets::Sprite* Newspaper::lead_photo(const Lead& lead, bool hi) {
     if (lead.stranger) return photo_of(&*lead.stranger, lead.stranger->id + 1, hi);
     if (lead.photo_index1) return photo_index1(lead.photo_index1, hi);
     if (!lead.embedded_mayor) return lead.photo_seed ? photo(lead.photo_seed, hi) : nullptr;
-    core::Entity mayor;
-    mayor.kind = core::EntityKind::Person;
-    mayor.raw_tag = 32;
-    const auto& saved = app_.world.scenario_extras().mayor_person;
-    if (saved) {
-        mayor.id = saved->id;
-        mayor.face_bits = saved->face_bits;
-        mayor.sprite_row = saved->sprite_row;
-    } else {
-        const auto official = app_.world.official_person(core::World::kOfficialMayor);
-        mayor.face_bits = official.face_bits;
-        mayor.sprite_row = official.sprite_row;
-    }
+    const core::Entity mayor = book::first_mayor_person(app_.world);
     return photo_of(&mayor, mayor.id + 1, hi);
 }
 
@@ -455,18 +443,10 @@ std::vector<std::string> Newspaper::section_stories(
         // the two leaders (tallies sorted descending — the
         // exchange sort, swaps on strict <); phase 6 prints the result.
         if (pol.race_phase >= 1 && pol.race_phase <= 5) {
-            struct Cand { std::uint32_t index1; std::int32_t tally; };
+            struct Cand { std::string name; std::int32_t tally; };
             std::vector<Cand> cands;
             const auto person_of = [&](int slot) -> std::uint32_t {
-                if (slot == 1) {
-                    if (pol.principal_a_index1 != 0)
-                        return pol.principal_a_index1;
-                    if (!pol.principal_a_is_mayor) return 0;
-                    if (pol.mayor_gang >= 0)
-                        return world.designated_boss_index1(
-                            static_cast<std::size_t>(pol.mayor_gang));
-                    return pol.mayor_person_index1;
-                }
+                if (slot == 1) return pol.principal_a_index1;
                 if (slot == 2) return pol.principal_b_index1;
                 const std::int8_t g =
                     pol.race_extras[static_cast<std::size_t>(slot - 3)];
@@ -475,17 +455,22 @@ std::vector<std::string> Newspaper::section_stories(
                               : 0;
             };
             const int n = core::election::candidate_count(pol);
-            for (int s = 1; s <= n && s <= core::election::kSlots; ++s)
-                if (const std::uint32_t p = person_of(s))
-                    cands.push_back(
-                        {p, pol.tallies[static_cast<std::size_t>(s - 1)]});
+            for (int s = 1; s <= n && s <= core::election::kSlots; ++s) {
+                // Place 1 is City Hall's man while he stands again (0x4BC170), the city's first mayor too.
+                const std::uint32_t p = person_of(s);
+                std::string name = p != 0 ? world.news_person_name(p)
+                                   : s == 1 && pol.principal_a_is_mayor ? world.city_hall_name()
+                                                                        : std::string();
+                if (!name.empty())
+                    cands.push_back({std::move(name), pol.tallies[static_cast<std::size_t>(s - 1)]});
+            }
             if (cands.size() > 1) {
                 for (std::size_t i = 0; i < cands.size(); ++i)
                     for (std::size_t j = i + 1; j < cands.size(); ++j)
                         if (cands[i].tally < cands[j].tally)
                             std::swap(cands[i], cands[j]);
-                const std::string a = world.news_person_name(cands[0].index1);
-                const std::string b = world.news_person_name(cands[1].index1);
+                const std::string& a = cands[0].name;
+                const std::string& b = cands[1].name;
                 if (cands[0].tally == cands[1].tally)
                     stories.push_back(a + " level with " + b);
                 else
@@ -500,8 +485,7 @@ std::vector<std::string> Newspaper::section_stories(
             std::string who =
                 mayor >= 0 ? world.news_command_display_name(
                                  static_cast<std::size_t>(mayor))
-                : d.mayor_person ? world.news_person_name(d.mayor_person)
-                                 : std::string();
+                           : world.city_hall_name();
             stories.push_back("The mayor " + who + " has been re-elected!");
         } else if (d.election_result == 3 && d.result_person > 0) {
             stories.push_back("The new mayor, " +

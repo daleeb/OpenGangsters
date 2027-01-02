@@ -155,7 +155,8 @@ GOC_TEST(reports16_the_lawyer_page_without_a_lawyer) {
 }
 
 // 0x600940: the campaign waits for the race's phases 1..4, going straight for the gate
-// 0x761B00; a grey icon takes no press. The Confirm asks nothing (0x5B8DC0 cases 0x1B / 0x1C).
+// 0x761B00; a grey icon takes no press. It is laid out all the same, dead, for its caption (0x62ACA0 writes the caption
+// before it asks for the state). The Confirm asks nothing (0x5B8DC0 cases 0x1B / 0x1C).
 GOC_TEST(reports16_go_straight_and_the_campaign_wait_for_their_conditions) {
     BookRig r("rep16_orders");
     if (!r.load()) {
@@ -179,7 +180,12 @@ GOC_TEST(reports16_go_straight_and_the_campaign_wait_for_their_conditions) {
         const bool open = phase >= 1 && phase <= 4;
         EXPECT_EQ(r.screen->lawyer.order_states()[3], open ? 0 : 2);
         rev3::WidgetList wl;
-        EXPECT((laid_out(wl, r.screen->lawyer, book::kLawOrderId0 + 3) != nullptr) == open);
+        const rev3::Widget* w = laid_out(wl, r.screen->lawyer, book::kLawOrderId0 + 3);
+        EXPECT(w != nullptr);
+        if (!w) return;
+        EXPECT_EQ(w->live, open);
+        EXPECT_EQ(static_cast<bool>(w->on_click), open);
+        EXPECT(!w->on_release);
     }
     pol.race_phase = 0;
     pol.campaigning[human] = true;   // Withdraw stays there
@@ -188,7 +194,10 @@ GOC_TEST(reports16_go_straight_and_the_campaign_wait_for_their_conditions) {
     const bool gate = r.world.go_straight_gate(human) == goc::core::World::StraightGate::kOk;
     EXPECT(!gate);   // the start of a game: under $250,000
     EXPECT_EQ(r.screen->lawyer.order_states()[2], 2);
-    EXPECT(!press(r.screen->lawyer, ps, book::kLawOrderId0 + 2));
+    rev3::WidgetList grey;
+    const rev3::Widget* straight = laid_out(grey, r.screen->lawyer, book::kLawOrderId0 + 2);
+    EXPECT(straight && !straight->live && !straight->on_click && !straight->on_release);
+    (void)press(r.screen->lawyer, ps, book::kLawOrderId0 + 2);   // a dead hit: nothing is picked
     EXPECT_EQ(r.st.law_order, -1);
     EXPECT_EQ(r.screen->lawyer.order_states()[0], 0);
     EXPECT_EQ(r.screen->lawyer.order_states()[1], 0);

@@ -136,6 +136,12 @@ std::string World::news_person_name_plain(std::uint32_t index1) const {
     return first + " " + last;   // 0x597171-0x597197
 }
 
+std::string World::city_hall_name() const {
+    if (politics_.mayor_person_index1 != 0) return news_person_name_plain(politics_.mayor_person_index1);
+    std::string first, last;
+    return official_name(kOfficialMayor, first, last) ? first + " " + last : std::string();
+}
+
 std::string World::news_command_display_name(std::size_t g) const {
     const std::uint32_t b1 =
         g < gang_boss_index1_.size() ? gang_boss_index1_[g] : 0;

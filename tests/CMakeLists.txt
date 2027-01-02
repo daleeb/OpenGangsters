@@ -257,6 +257,7 @@ add_executable(goc_tests
     test_meetings.cpp
     test_weekplan.cpp
     test_group_time.cpp
+    test_team_bases.cpp
     test_lane_b7.cpp
     test_violence.cpp
     test_reactive.cpp
@@ -407,6 +408,12 @@ add_executable(goc_tests
     test_issue16_police.cpp
     test_bugs17_custom.cpp
     test_bugs17_orders.cpp
+    test_hotfix181_fists.cpp
+    test_hotfix181_law.cpp
+    test_hotfix181_reports.cpp
+    test_v19_book_map.cpp
+    test_v19_shop.cpp
+    test_v19_election_page.cpp
     test_bugs17_reports.cpp
     test_bugs17_files.cpp
     test_lane_cards.cpp
@@ -480,6 +487,7 @@ add_executable(goc_tests
     test_net_session.cpp
     test_mp_game.cpp
     test_mp_lobby.cpp
+    test_mp_hoods_page.cpp
     test_online_list.cpp
     test_online_room.cpp
     test_same_everywhere.cpp

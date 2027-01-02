@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -29,12 +30,25 @@ namespace goc::core {
 // vt+0xE4 0x524720 on a master cell: 0..15 men standing on it.
 // lot_security (0x524720) lives in core/sim/lot_security.h (one body).
 
+// What the mayor and the police chief think of each gang, at the master cells of City Hall and the police
+// headquarters. The occupier of those two (cell+0x2C) is the office (city+9212, ctor 0x4C2E20; city+9200, ctor
+// 0x56BCD0), not the man: its base ctor 0x5F1960 keeps one list pointer at both +0x18 and +0x1C, where 0x5A4400 reads
+// hostility and fear, so the view shows the same colour for ever. World::civic_moods fills this with the option only.
+struct CivicMoods {
+    struct Head {
+        int col = -1, row = -1;
+        PerGang<std::uint8_t> hostility{}, fear{};
+    };
+    std::array<Head, 2> heads;
+};
+
 // 0x5A4400 on the vt+0xA8 record of a master cell toward gang g: -1 = no
 // record. Order (cell_owner_of): the runner person, the gang command of a
 // gang-run lot (cmd+0x18+g, +0x1C = 0), the keeper (occ_hostility / occ_fear).
 int lot_record_hostility(const Cell& master, int g,
                          const std::vector<Entity>* entities,
-                         const std::vector<GangDef>* gangs);
+                         const std::vector<GangDef>* gangs,
+                         const CivicMoods* civic = nullptr);
 
 // vt+0x5C || vt+0x64 of the local command: run by it, or racket-held by it.
 bool lot_owned_or_held_by(const Cell& master, int local);
@@ -45,7 +59,8 @@ std::uint8_t block_security_value(const CityGrid& grid, std::size_t blk, int loc
 // 0x555C10: the value stored at block+0x72.
 std::uint8_t block_hostility_value(const CityGrid& grid, std::size_t blk, int local,
                                    const std::vector<Entity>* entities,
-                                   const std::vector<GangDef>* gangs);
+                                   const std::vector<GangDef>* gangs,
+                                   const CivicMoods* civic = nullptr);
 // 0x558C70.
 bool block_any_known_lot(const CityGrid& grid, std::size_t blk, int local);
 
@@ -54,10 +69,12 @@ void refresh_block_security(const CityGrid& grid, std::size_t blk, int local,
                             const std::vector<Entity>* entities);
 void refresh_block_hostility(const CityGrid& grid, std::size_t blk, int local,
                              const std::vector<Entity>* entities,
-                             const std::vector<GangDef>* gangs);
+                             const std::vector<GangDef>* gangs,
+                             const CivicMoods* civic = nullptr);
 // 0x4EB070.
 void refresh_all_block_overlays(const CityGrid& grid, int local,
                                 const std::vector<Entity>* entities,
-                                const std::vector<GangDef>* gangs);
+                                const std::vector<GangDef>* gangs,
+                                const CivicMoods* civic = nullptr);
 
 }  // namespace goc::core

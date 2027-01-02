@@ -213,9 +213,9 @@ int RooftopView::security(const goc::core::Cell& m,
 
 int RooftopView::hostility(const goc::core::Cell& m, int g,
                            const std::vector<goc::core::Entity>* entities,
-                           const std::vector<goc::core::GangDef>* gangs) {
+                           const std::vector<goc::core::GangDef>* gangs, const goc::core::CivicMoods* civic) {
     // 0x5A4400 on the vt+0xA8 record (the gang command included).
-    return goc::core::lot_record_hostility(m, g, entities, gangs);
+    return goc::core::lot_record_hostility(m, g, entities, gangs, civic);
 }
 
 int RooftopView::rail_col() const {
@@ -372,8 +372,8 @@ void RooftopView::render(Framebuffer& fb, int x0, int y0, int w, int h,
             } else if ((f.layers & kLayerSecurity) && lot && m->known_to(lg)) {
                 tint = kRamp[security(*m, entities) >> 1];
             } else if ((f.layers & kLayerHostility) && lot && m->known_to(lg) &&
-                       hostility(*m, lg, entities, f.gangs) >= 0) {
-                tint = kRamp[hostility(*m, lg, entities, f.gangs) >> 5];
+                       hostility(*m, lg, entities, f.gangs, f.civic) >= 0) {
+                tint = kRamp[hostility(*m, lg, entities, f.gangs, f.civic) >> 5];
             } else if ((f.layers & kLayerHotSpots) && c->type != 0) {
                 const auto be = grid_.block_events(c->fine_col / 5u,
                                                    c->fine_row / 5u);

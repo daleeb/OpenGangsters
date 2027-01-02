@@ -120,9 +120,10 @@ void NewsDigestFeed::rollover(const World& w) {
             else if (mayor_now >= 0)
                 digest_.election_result = 2;   // re-elected
             else {
+                // City Hall's man is the one of last week: he held. The city's first mayor has no index1
+                // of his own (0), and he can win again like any other.
                 digest_.election_result =
-                    pol.mayor_person_index1 != 0 &&
-                            pol.mayor_person_index1 == digest_.mayor_person
+                    pol.mayor_org && pol.mayor_person_index1 == digest_.mayor_person
                         ? 2    // the incumbent official held
                         : 3;   // an official takes office
                 digest_.result_person = pol.mayor_person_index1;

@@ -58,6 +58,8 @@ public:
     // selected lieutenant, 1 the accountant, 2 the lawyer).
     static void enter_weapons(BookState& st, BookConfirm& cf);
     static void enter_vehicles(BookState& st, BookConfirm& cf, int target = 0);
+    // Another lieutenant's tab was pressed (0x5E98F0 @0x5E9EB4-0x5E9F54).
+    static void lieutenant_changed(BookState& st);
 
     // The section's target person (entity index + 1; 0 = none).
     std::uint32_t target_index1() const;

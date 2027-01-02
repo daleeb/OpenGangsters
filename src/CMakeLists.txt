@@ -237,6 +237,7 @@ add_library(goc_game STATIC
     game/ui/book/book_state.cpp
     game/ui/book/drag_verbs.cpp
     game/ui/book/court_page.cpp
+    game/ui/book/election_report.cpp
     game/ui/book/diplomacy_page.cpp
     game/ui/book/gang_tabs.cpp
     game/ui/book/accountant_page.cpp

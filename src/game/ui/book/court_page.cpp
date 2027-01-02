@@ -7,6 +7,7 @@
 
 #include "core/sim/world.h"
 #include "game/playing_tables.h"
+#include "game/ui/book/election_report.h"
 #include "game/ui/book/hire_page.h"
 #include "game/ui/book/lawyer_page.h"
 #include "game/ui/scaled_blit.h"
@@ -39,7 +40,12 @@ void CourtPage::draw(const BookPaint& p) const {
     const core::World& world = bx_.app.world;
     const auto& all = world.entities().all();
     const auto& pal = *bx_.app.assets.pal;
-    if (bx_.st.law_report != 0) return;   // the report is closed
+    if (bx_.st.law_report == kLawRepElection) {   // 0x475DA0 from 0x476267
+        p.put_hotB(bx_.app.assets.mg_ll, 62, kBMwCorner);
+        draw_election_report(bx_, p, false);
+        return;
+    }
+    if (bx_.st.law_report != kLawRepMostWanted) return;   // the report is closed
     const std::vector<std::size_t> rows = most_wanted();
     const data::NamesDat* names = playing_names(world, bx_.app.assets);
     // The Most Wanted's page corner (0x475DA0 L26, drawn with the plate while the report is
@@ -97,10 +103,11 @@ void CourtPage::layout(const PageSpace& ps, WidgetList& wl) const {
         BookState& st = bx_.st;
         const core::World& w = bx_.app.world;
         // 0x5E4500: +14596 (the gang's lawyer) non-null and id 145 / 146: the click-ack
-        // (0x602FD0) then 0x6C7A90 closes the report +5324 names (case 0: the Most Wanted).
+        // (0x602FD0) then 0x6C7A90 closes the report +5324 names (case 0: the Most Wanted, case 3: the
+        // Election Campaign; both call setMode(0, 2)).
         if (!lawyer_retained(w)) return;
         bx_.cues.play(UiCue::Click);
-        if (st.law_report == 0) {
+        if (st.law_report == kLawRepMostWanted || st.law_report == kLawRepElection) {
             st.law_report = -1;
             set_pages(st, bx_.confirm, BookLeft::Lawyer, BookRight::Map, true);
         }

@@ -1466,7 +1466,7 @@ void JusticeSystem::police_investigation_weekly(EntityStore& entities, JusticeWe
                 } else {
                     const int skill = head.police_stats[0];   // the squad's +0x70
                     const int skill4 = skill >> 2;   // `shr al, 2` on the u8
-                    for (std::size_t j = 0; j < c.witnesses.size(); ++j) {
+                    for (std::size_t j = 0; j < c.witnesses.size();) {
                         const std::uint32_t w1 = c.witnesses[j];
                         int hostility = 0, fear = 0;
                         if (faction < kMaxGangs && w1 > 0 && w1 <= all.size()) {
@@ -1474,10 +1474,15 @@ void JusticeSystem::police_investigation_weekly(EntityStore& entities, JusticeWe
                                 all[w1 - 1].attitude_hostility[static_cast<std::size_t>(faction)];
                             fear = all[w1 - 1].attitude_fear[static_cast<std::size_t>(faction)];
                         }
-                        if (skill4 + hostility - fear > 0) {
+                        // The program strikes off the witness who will talk and keeps the one who is
+                        // afraid, though only a man with hostility - fear > 64 becomes a witness (0x4DBD10).
+                        const bool talks = skill4 + hostility - fear > 0;
+                        if (talks != fix_original_bugs_) {
                             (void)strike_witness_723BB0(c, w1, &all);   // 0x723BB0
                             c.suspicion = 20 * c.suspicion / 100;      // @0x7430DD-@0x7430EE
-                        }   // j steps on after a removal too (@0x7430F1-@0x743108)
+                            if (fix_original_bugs_) continue;   // the next man stands in this slot now
+                        }
+                        ++j;   // after a removal too (@0x7430F1-@0x743108)
                     }
                     if (!c.witnesses.empty() &&
                         c.suspicion + static_cast<int>(rng.below(50)) + skill > 300) {
@@ -1559,10 +1564,21 @@ bool JusticeSystem::investigator_lost(const CrimeEvent& c, const EntityStore& en
 // too (@0x724FA9 &= ~0x40 then @0x724FAE &= ~0x80, no list unlink, no move): `arrested` and,
 // for a raided command, `held_standing` (the sub-state of it). The recode's 0x80 is `arrested` OR
 // `custody` (police_look.cpp held()), so a banked man's custody ends with it (free_suspect).
+// Both this delete and an acquittal (0x485030 @0x485202-@0x485227) free the man although another case, solved or
+// in court, names him too: a hood named in several cases walks out with the first one dropped, and the court then
+// closes his trial because nobody is held. With the correction such a man stays wanted and held.
+static bool wanted_elsewhere(const std::vector<CrimeEvent>& crimes, const CrimeEvent& c, std::uint32_t idx1) {
+    return std::any_of(crimes.begin(), crimes.end(), [&](const CrimeEvent& o) {
+        return &o != &c && (o.state == CrimeState::Solved || o.state == CrimeState::InCourt) &&
+               std::find(o.suspects.begin(), o.suspects.end(), idx1) != o.suspects.end();
+    });
+}
+
 void JusticeSystem::release_dropped_suspects(const CrimeEvent& c, EntityStore& entities,
                                              const std::vector<GangDef>* gangs,
                                              JusticeWeekly& out) {
-    for (const std::uint32_t s1 : c.suspects) free_suspect(entities, s1, gangs, out);
+    for (const std::uint32_t s1 : c.suspects)
+        if (!fix_original_bugs_ || !wanted_elsewhere(crimes_, c, s1)) free_suspect(entities, s1, gangs, out);
 }
 
 void JusticeSystem::free_suspect(EntityStore& entities, std::uint32_t idx1,
@@ -2214,7 +2230,8 @@ void JusticeSystem::case_delete(CourtCase& cc, EntityStore& entities,
     // GL2 (0x4849C0 @0x484B9D-@0x484BA0 + 0x723A60): each visited suspect leaves the crime's array
     // by value (the tail slides down one) while the loop index keeps stepping, so every second
     // suspect is never visited: he stays on the jailed list, alive and convicted.
-    for (std::size_t idx = 0; idx < crime->suspects.size(); ++idx) {
+    // With the correction nobody is passed over.
+    for (std::size_t idx = 0; idx < crime->suspects.size(); idx += fix_original_bugs_ ? 0 : 1) {
         const std::uint32_t s1 = crime->suspects[idx];
         if (s1 != 0 && s1 <= all.size()) {
             Entity& s = all[s1 - 1];
@@ -2309,9 +2326,12 @@ void JusticeSystem::court_case_sync(EntityStore& entities,
                               ? "GUILTY"
                               : (cc.verdict == 1 ? "acquitted" : "void"),
                           crime->suspicion);
-                if (cc.verdict == 1) {   // acquitted: free + unwanted
+                // 0x485030 L177 asks for `verdict == 1` alone, so a trial that could not be held (3: no
+                // juror, no judge or no D.A. left) ends as a conviction.
+                if (cc.verdict == 1 || (fix_original_bugs_ && cc.verdict == 3)) {   // free + unwanted
                     for (const std::uint32_t s1 : crime->suspects)
-                        free_suspect(entities, s1, gangs, out);
+                        if (!fix_original_bugs_ || !wanted_elsewhere(crimes_, *crime, s1))
+                            free_suspect(entities, s1, gangs, out);
                     ++out.acquittals;
                 } else {   // guilty, or void (3): GL1, 0x485030 L177 tests only `verdict == 1`
                     // (lane LAW2): 0x485030 case 1's guilty arm walks EVERY

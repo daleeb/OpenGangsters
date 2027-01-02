@@ -66,6 +66,10 @@ const assets::Sprite* person_portrait(BookState& st, const AppAssets& a,
                                       const core::Entity& e,
                                       std::uint32_t seed_bias = 0,
                                       const core::World* world = nullptr);
+// The city's first mayor (the person inside the City Hall record, game+0x2A4 + 0x48, class 32) for a name or a
+// portrait: the only mayor without an entity. His names stand in City Hall's record until another man has the office.
+core::Entity first_mayor_person(const core::World& w);
+
 // The street business popup's occupier plate (0x6B4BC0: dword_7C0018, the
 // Interface\640 bank at 64 px whatever the screen size); its own cache key space.
 const assets::Sprite* popup_portrait(BookState& st, const AppAssets& a, const core::Entity& e,

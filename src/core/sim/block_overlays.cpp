@@ -40,10 +40,14 @@ bool is_part(const Cell& c) {
 
 
 int lot_record_hostility(const Cell& m, int g, const std::vector<Entity>* entities,
-                         const std::vector<GangDef>* gangs) {
+                         const std::vector<GangDef>* gangs, const CivicMoods* civic) {
     if (g < 0 || g >= kMaxGangs) return -1;
     const auto gi = static_cast<std::size_t>(g);
     int h = -1, fe = 0;
+    if (civic)
+        for (const CivicMoods::Head& head : civic->heads)
+            if (head.col == m.fine_col && head.row == m.fine_row)
+                return static_cast<std::uint8_t>((head.hostility[gi] - head.fear[gi] + 256) >> 1);
     if (m.runner_entity > 0 && entities && m.runner_entity <= entities->size()) {
         const Entity& r = (*entities)[m.runner_entity - 1];
         h = r.attitude_hostility[gi];
@@ -86,7 +90,7 @@ std::uint8_t block_security_value(const CityGrid& grid, std::size_t blk, int loc
 
 std::uint8_t block_hostility_value(const CityGrid& grid, std::size_t blk, int local,
                                    const std::vector<Entity>* entities,
-                                   const std::vector<GangDef>* gangs) {
+                                   const std::vector<GangDef>* gangs, const CivicMoods* civic) {
     int n = 0, sum = 0;
     inner_cells(grid, blk, [&](const Cell& c) {
         const int t = c.type;
@@ -96,7 +100,7 @@ std::uint8_t block_hostility_value(const CityGrid& grid, std::size_t blk, int lo
         // so the anchor's record counts once per part.
         const Cell& m = master_of(grid, c);
         if (!m.known_to(local)) return;     // vt+0x90 (0x5256A0)
-        const int r = lot_record_hostility(m, local, entities, gangs);
+        const int r = lot_record_hostility(m, local, entities, gangs, civic);
         if (r < 0) return;                  // vt+0xA8 null
         ++n;
         sum += r;
@@ -119,17 +123,17 @@ void refresh_block_security(const CityGrid& grid, std::size_t blk, int local,
 
 void refresh_block_hostility(const CityGrid& grid, std::size_t blk, int local,
                              const std::vector<Entity>* entities,
-                             const std::vector<GangDef>* gangs) {
-    grid.set_block_hostility(blk, block_hostility_value(grid, blk, local, entities, gangs));
+                             const std::vector<GangDef>* gangs, const CivicMoods* civic) {
+    grid.set_block_hostility(blk, block_hostility_value(grid, blk, local, entities, gangs, civic));
 }
 
 void refresh_all_block_overlays(const CityGrid& grid, int local,
                                 const std::vector<Entity>* entities,
-                                const std::vector<GangDef>* gangs) {
+                                const std::vector<GangDef>* gangs, const CivicMoods* civic) {
     const std::size_t n = static_cast<std::size_t>(grid.width()) * grid.height();
     for (std::size_t i = 0; i < n; ++i) {
         refresh_block_security(grid, i, local, entities);
-        refresh_block_hostility(grid, i, local, entities, gangs);
+        refresh_block_hostility(grid, i, local, entities, gangs, civic);
     }
 }
 

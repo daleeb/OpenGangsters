@@ -171,6 +171,15 @@ struct OrderTimeEnv {
     std::function<bool(int, int)> walkable;
     // Resolve compound parts before counting visits to a block (0x568080).
     std::function<bool(int, int)> is_anchor;
+    // `walkable` without its pavement rolls; set only where that one draws (an imported play).
+    std::function<bool(int, int)> walkable_still;
+    // The same world for a trial: nothing in it draws.
+    OrderTimeEnv without_draws() const {
+        OrderTimeEnv e = *this;
+        e.rng = nullptr;
+        if (walkable_still) e.walkable = walkable_still;
+        return e;
+    }
     // The team's week: kGroupTimeBudget, or a custom game's own length.
     int week() const { return crimes ? crimes->week() : kGroupTimeBudget; }
 };
@@ -225,6 +234,10 @@ struct TeamStart {
 };
 TeamStart team_start(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
                      const OrderTimeEnv& env);
+// The start of a preferred man's group over his own records. With the fixes on, another base
+// when his orders take longer than the week from that one.
+TeamStart group_start(const GroupTimeTeam& team, const std::vector<const Order*>& recs,
+                      const OrderTimeEnv& env);
 
 // 0x4917D0 and 0x48FF60, the list both walk: the team list sorted by +0x68
 // (0x493D10, the shared LCG), the start 0x499820 gives over it (team +0x250), then 0x493D40.
@@ -253,6 +266,11 @@ struct TeamList {
     // Positions in `orders` as the list holds them: the newest whole order first, then the copies.
     std::vector<std::size_t> walk() const;
 };
+//
+// 0x499820 goes by the newest order alone, so one more order can move the team to another
+// base, where an area already booked takes a route more than it has men. With the fixes on a list
+// that does not fit the week from there is made from the other bases, the shortest way first, and
+// the first that fits is taken. Needs team.assignees and team.members, as group_time_check does.
 TeamList team_list(const GroupTimeTeam& team, const OrderTimeEnv& env);
 
 // 0x5679E0: one order's time cost from (from_col, from_row); -1 when a GoTo
@@ -263,7 +281,8 @@ int order_time_cost(const Order& o, int from_col, int from_row, bool car,
 // 0x4917D0: when the team list fits, team +0x174 (>= 0, the share of the
 // team's person-time the week grid uses, scaled to 12000); else the retail
 // reason (-1 / -2 / -6 / -7 / -12, or a negative order time). `team.orders`
-// is in booking order (the +0x68 counter).
+// is in booking order (the +0x68 counter). With the fixes on, a -1 or a -2 is the answer
+// only when no base of the team does any better (team_list).
 int group_time_check(const GroupTimeTeam& team, const OrderTimeEnv& env);
 
 // One record's place on 0x4917D0's bin grid: the first person row and the

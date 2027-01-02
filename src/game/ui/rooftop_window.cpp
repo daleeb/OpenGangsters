@@ -247,6 +247,7 @@ void RooftopWindow::draw(present::Framebuffer& fb, int S,
     f.layers = layers;
     f.local_gang = local_gang;
     f.gangs = gangs;
+    f.civic = &civic;
     f.mobiles = mobiles;   // B
     f.gang_rows = gang_rows;
     f.plane_phase = phase_;

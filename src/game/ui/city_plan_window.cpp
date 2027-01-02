@@ -260,10 +260,10 @@ void CityPlanWindow::draw(present::Framebuffer& fb, int S,
         oy = 0;
     }
     // 0x4EB070 at create, then the rotating row of every draw.
-    WorldPlanHook hook(grid, local_gang, entities, gangs);
+    WorldPlanHook hook(grid, local_gang, entities, gangs, &civic);
     if (refresh_all_pending_) {
         refresh_all_pending_ = false;
-        core::refresh_all_block_overlays(grid, local_gang, entities, gangs);
+        core::refresh_all_block_overlays(grid, local_gang, entities, gangs, &civic);
     }
     f.hook = &hook;
     f.refresh_row = PlanRowClock::row();

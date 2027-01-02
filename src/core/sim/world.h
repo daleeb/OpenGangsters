@@ -36,6 +36,7 @@
 #include "core/move/traffic.h"
 #include "core/orders/group_time.h"
 #include "core/orders/order_system.h"
+#include "core/sim/block_overlays.h"
 #include "core/police/justice.h"
 #include "core/police/police_squad.h"
 #include "core/police/raid_squad.h"
@@ -1052,6 +1053,10 @@ public:
         }
         return official_persons_[which == kOfficialMayor ? 0u : 1u];
     }
+    // The mayor of the city's first day, whoever sits in City Hall now: he has no entity of his own, and in the week
+    // after he lost his office the lawyer's Election Campaign report still shows him (0x4BD310 keeps his pointer in
+    // the race record until the next refresh 0x4BD090).
+    const OfficialPerson& first_mayor() const { return first_mayor_; }
     // false when the pools are not loaded.
     bool official_name(int which, std::string& first, std::string& surname) const;
     void debug_set_official_bribed(int which, std::uint8_t mask) {
@@ -1069,6 +1074,7 @@ public:
         }
         return official_post_[which == kOfficialMayor ? 0u : 1u];
     }
+    CivicMoods civic_moods() const;   // Empty without Fix original bugs
     // The Courthouse post (city+9218): section 2's fourth Pos6 of the bank, or the
     // generator's door; col -1 when neither is known.
     OfficialPost courthouse_post() const { return courthouse_post_; }
@@ -1086,6 +1092,9 @@ public:
     // The retail "%s %s" of 0x596640 row m (0x597171-0x597197): vt+0x70(15) and
     // vt+0x74(15), a literal space even when the surname is empty.
     std::string news_person_name_plain(std::uint32_t index1) const;
+    // City Hall's own person (game+0x2A4 + 0x48), first name and surname. The city's first mayor is the one person
+    // the paper names who has no index1.
+    std::string city_hall_name() const;
     // The class-24 (priest) record on the city +0x4 list: the one predicate the
     // 0x4692D0 spread (0x660B70), the drift walk and the paper's row m (0x596FEF) all use.
     static bool is_class24_record(const Entity& e) {
@@ -2030,6 +2039,7 @@ public:
     void team_handback(std::size_t person, const Order& o);
     void team_poke(std::size_t person);
     bool team_row_man(std::size_t person) const;   // +0xB8 bit 0
+    void beaten_leaves(std::size_t person);
     void pump_team_schedules();
     const std::vector<TeamSchedule>& team_schedules() const { return team_scheds_; }
     std::vector<TeamSchedule>& team_schedules_mutable() { return team_scheds_; }
@@ -2528,6 +2538,10 @@ public:
     // The person's own count (entity index + 1; 0 on a bad index).
     int res_person_weapons(std::uint32_t index1, int kind) const;
     int res_person_vehicles(std::uint32_t index1, int row) const;
+    // True while the person can take one more car of the row (Give Vehicle and the shop's picks are
+    // live): a lieutenant up to kResCap of each (0x5308F0), the accountant and the lawyer only while
+    // they have none at all: their +0xAC / +0xEC is one car, not a list (0x530AD0 / 0x530C50).
+    bool res_vehicle_room(std::uint32_t index1, int row) const;
     // The eight appliers (table): 27 give weapon (pool -1,
     // person +1, 0x683270), 28 take (0x683530), 29 buy (cash -= price,
     // person +1, 0x683800), 30 sell (person -1, cash += price, 0x683B40),
@@ -2649,6 +2663,7 @@ private:
     VictoryInfo victory_;
     data::ScenarioExtras extras_;   // load-time capture (scenario_extras())
     std::array<OfficialPerson, 2> official_persons_{};   // GOCS v59
+    OfficialPerson first_mayor_{};   // official_persons_[0] as the city began; the scene gives it back after a load
     // The police chief's identity (city+0x29C + 0x48), GOCS v191; his bribed
     // bits live in chief_ (this copy's `bribed` stays 0).
     OfficialPerson chief_person_{};

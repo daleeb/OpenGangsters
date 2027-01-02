@@ -627,6 +627,15 @@ ScenarioContent parse_scenario_content(const std::vector<Section>& sections,
             // here and take none.)
             if (e.kind == goc::core::EntityKind::Person) {
                 goc::data::apply_person_bytes(e, m);
+                // The M base read 0x44CC60 takes +0x3E / +0x3F (stream bytes 32 / 33) for every class, so a
+                // policeman keeps his authored home (Scene1: the headquarters for 301, a station for 77). The
+                // loader dropped it: the weekly home gate (0x56D5E0) sent each of them to a new one
+                // from (0, 0), and the lawyer had nowhere to go with a bribe (0x75F940 @0x75F9C3).
+                if (m.has_m && !m.has_ao2) {
+                    e.home_col = m.home_col;
+                    e.home_row = m.home_row;
+                    e.has_home = true;
+                }
                 // A unit on the city's mobile list stands on no gang list, so
                 // retail's wage bill 0x6D3B20 (the command, the two
                 // specialists and the gang's own lists) never reaches its

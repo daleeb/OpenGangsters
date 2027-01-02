@@ -64,6 +64,7 @@
 #include "assets/tyl/tyl.h"
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/sim/block_overlays.h"
 #include "core/sim/gang.h"
 #include "data/xtx/xtx_tables.h"
 #include "present/views/gang_text.h"
@@ -91,6 +92,7 @@ struct RooftopFrame {
     // The gang commands (map[132] kin) the 0x200 arm reads for a
     // gang-run lot's record (0x5A4400 on cmd+0x18+local).
     const std::vector<goc::core::GangDef>* gangs = nullptr;
+    const goc::core::CivicMoods* civic = nullptr;   // The mayor's and the chief's feelings
     // map+0x214, each gang's colour row (the rings,
     // HQ circles, stars and plane edges all index their art by it).
     poi::GangRows gang_rows = poi::kIdentityRows;
@@ -229,7 +231,8 @@ public:
     // kind-0x1E occupier of a gang-run lot: hostility[local], +0x1C = 0).
     static int hostility(const goc::core::Cell& m, int g,
                          const std::vector<goc::core::Entity>* entities,
-                         const std::vector<goc::core::GangDef>* gangs = nullptr);
+                         const std::vector<goc::core::GangDef>* gangs = nullptr,
+                         const goc::core::CivicMoods* civic = nullptr);
 
 private:
     int rail_col() const;

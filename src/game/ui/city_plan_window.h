@@ -34,6 +34,7 @@
 
 #include "core/entity/entity.h"
 #include "core/map/city_grid.h"
+#include "core/sim/block_overlays.h"
 #include "core/sim/gang.h"
 #include "game/app_assets.h"
 #include "game/ui/legend_windows.h"
@@ -67,6 +68,7 @@ public:
     // rule read (the caller points them at the session's world each frame).
     const std::vector<core::Entity>* entities = nullptr;
     const std::vector<core::GangDef>* gangs = nullptr;
+    core::CivicMoods civic;
     // LEGEND-BOOK: 0x4EBF00 opens the same three legend windows as the Rooftop's 0x754960 (types 3 /
     // 23 / 12 at (400,70), the slots this[83] / this[84] / this[85]); 0x4EE5B0 reads their picks for
     // the bits 8 / 0x20 / 0x100. `econ` = the playing game's business table (null: the player's).

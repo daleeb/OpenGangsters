@@ -129,8 +129,8 @@ struct PoliticsState {
     // principal_a_is_mayor: slot 1 holds the incumbent mayor ORG record
     // (city[169]+72), not a drawn official — its attitude pair is the
     // CivicSentiment channel. tallies = +0x24 u32[6] (percentages, slot
-    // order A, B, extras; recomputed by every tally call — derived, not
-    // saved). drafted = the officials whose byte +0x80 "drafted" flag a
+    // order A, B, extras; written by every tally call, saved since 1.9).
+    // drafted = the officials whose byte +0x80 "drafted" flag a
     // race begin / top-up set (never cleared by the election machine).
     std::uint8_t race_phase = 0;
     bool race_repeat = false;
@@ -391,6 +391,8 @@ struct OrderWorldContext {
     // (round 12): the man's +0xB8 bit 0, a row man of a team's schedule
     // (World::team_row_man). Optional: unset = no man is one.
     std::function<bool(std::size_t)> team_row_man;
+    // A beaten man leaves his crew and his meeting before he walks home (World::beaten_leaves). Optional.
+    std::function<void(std::size_t)> beaten_leaves;
     // (lane squads r6): the person's vt+0x88 0x5DD630(r, mask, code, now)
     // from the order executors (the crime execs' code 0xA, immediate, mask 2), sender = entity
     // index (World::police_broadcast). Optional.
@@ -1640,6 +1642,10 @@ public:   // (also the pins' door)
     // 0x4E1AC0, "the crew is down": he is in goal 13 with stamina <= 2 and his action
     // in {13, 18, 22..26, 28..31}, and every man of +0x114 is in goal 13 with stamina <= 2.
     bool crew_down(std::size_t i, const EntityStore& entities) const;
+    // ("Fix original bugs"): who loses a fistfight goes home and is out for the week. note_beaten marks him
+    // when his goal 13 ends, beaten_goes_home sends him off at his next step. True when he went.
+    void note_beaten(std::size_t i);
+    bool beaten_goes_home(std::size_t slot_i, MovementSystem& movement, EntityStore& entities, IRng& rng);
     // 4A / 0x4D6060 and 0x4D45B0, the shot-at answer of
     // an Assault / Kidnap executor: vt+0x148 (person_arms.h vt148_armed) ? (vt+0xB4 == -1 ->
     // vt+0x14C(target)) : 0x4010D7 = 0x4E0AB0 (return_to_base). True when he went home (the

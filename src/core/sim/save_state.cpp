@@ -332,7 +332,7 @@ constexpr char kMagic[4] = {'G', 'O', 'C', 'S'};
 //       order, City Hall's org-present flag and its 22-week counter
 //       (record +0x70), and the officials' drafted (+0x80) set {u8 phase,
 //       u8 flags, 4 x i8 extras, i32 counter, u32 n, n x u32 index1}. The
-//       tallies are derived (every tally call recomputes them). Pre-v33
+//       tallies stand in two retired fields of the v22 tail since 1.9. Pre-v33
 //       files: a live race maps onto the phase the old week%26 cadence had
 //       reached, its campaigners stand in index order, its two officials
 //       count as drafted, and the org restarts its counter at 4.
@@ -2888,10 +2888,18 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
     o.put<std::uint32_t>(w.politics_.principal_a_index1);
     o.put<std::uint32_t>(w.politics_.principal_b_index1);
     o.put<std::uint32_t>(w.politics_.mayor_person_index1);
-    // The 4 retired audit stamps (v236: retail's Audit keeps no week stamp,
-    // zero padding), the 4 retired snitch stamps (v187: zero padding), the employed-police books.
-    for (int g = 0; g < 4; ++g) o.put<std::uint32_t>(0);
-    for (int g = 0; g < 4; ++g) o.put<std::uint32_t>(0);
+    // The 4 retired audit stamps (v236: retail's Audit keeps no week stamp) and
+    // the 4 retired snitch stamps (v187), zero padding since. 1.9: the race record's shares of the
+    // vote stand in them, a byte each (percent); the original saves its six (0x4BBD30 @0x4BBD85)
+    // and the lawyer's Election Campaign shows them. Then the employed-police books.
+    {
+        constexpr std::size_t kPad = 2 * 4 * sizeof(std::uint32_t);
+        static_assert(kPad >= 2 + kMaxGangs);
+        for (std::size_t k = 0; k < kPad; ++k)
+            o.put<std::uint8_t>(k < w.politics_.tallies.size()
+                                    ? static_cast<std::uint8_t>(std::clamp(w.politics_.tallies[k], 0, 100))
+                                    : std::uint8_t{0});
+    }
     for (int g = 0; g < slots; ++g)
         o.put<std::int32_t>(
             w.politics_.employed_police[static_cast<std::size_t>(g)]);
@@ -4015,12 +4023,12 @@ bool save_world_state(const World& w, const std::string& scene, const std::strin
         const auto& beat = w.entities_.all();
         std::uint32_t nb = 0;
         for (const Entity& e : beat)
-            if (e.beaten != 0) ++nb;
+            if (e.beaten != 0 || e.beaten_week != 0) ++nb;
         o.put<std::uint32_t>(nb);
         for (std::size_t i = 0; i < beat.size(); ++i)
-            if (beat[i].beaten != 0) {
+            if (beat[i].beaten != 0 || beat[i].beaten_week != 0) {
                 o.put<std::uint32_t>(static_cast<std::uint32_t>(i));
-                o.put<std::uint8_t>(beat[i].beaten);
+                o.put<std::uint8_t>(static_cast<std::uint8_t>(beat[i].beaten | beat[i].beaten_week << 4));
             }
     }
     mk("v60");
@@ -8013,6 +8021,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
     // ---- v22 tail: mayor channels + race -------------
     // Pre-v22 defaults: calm channels + no live race (the load() reset
     // already zeroed both) — those binaries had neither model.
+    w.politics_.tallies.fill(0);
     if (version >= 22) {
         const std::size_t nstore = w.entities_.all().size();
         for (int g = 0; g < slots; ++g)
@@ -8032,11 +8041,13 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             w.politics_.mayor_person_index1 > nstore)
             return false;
         // v236: the 4 x u32 audit week stamps are retired (retail's Audit
-        // 0x4C0780 keeps none); the words stay as zero padding and are discarded.
-        for (int g = 0; g < 4; ++g) (void)in.get<std::uint32_t>();
-        // (v187): the 4 x u32 snitch week stamps are retired (the once-a-week state is the
-        // spy's +0x9A); the words stay in the stream as zero padding and are discarded.
-        for (int g = 0; g < 4; ++g) (void)in.get<std::uint32_t>();
+        // 0x4C0780 keeps none), (v187) the 4 x u32 snitch week stamps (the once-a-week state
+        // is the spy's +0x9A). Since 1.9 the shares of the vote stand in the words; they are zero
+        // from v236 up to the saves of 1.8, and an older save has its stamps there.
+        for (std::size_t k = 0; k < 2 * 4 * sizeof(std::uint32_t); ++k) {
+            const std::uint8_t share = in.get<std::uint8_t>();
+            if (version >= 236 && k < w.politics_.tallies.size()) w.politics_.tallies[k] = share;
+        }
         for (int g = 0; g < slots; ++g)
             w.politics_.employed_police[static_cast<std::size_t>(g)] =
                 in.get<std::int32_t>();
@@ -8463,7 +8474,6 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 if (pol.principal_b_index1) pol.drafted.push_back(pol.principal_b_index1);
             }
         }
-        pol.tallies.fill(0);   // derived: every tally call recomputes it
     }
 
     // ---- v34 tail: payroll / police / economy leftovers ----------
@@ -9591,7 +9601,7 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 e.age_base = static_cast<std::uint8_t>(e.legacy_age(w.week_));
     // ---- v60 tail: goal 13. Pre-v60: nobody fighting or beaten.
     w.orders_.bouts_.clear();
-    for (Entity& e : w.entities_.all_mutable()) e.beaten = 0;
+    for (Entity& e : w.entities_.all_mutable()) e.beaten = e.beaten_week = 0;
     if (version >= 60) {
         const std::size_t ents_n = w.entities_.all().size();
         const bool heavy = in.get<std::uint8_t>() != 0;
@@ -9632,7 +9642,8 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             const std::uint32_t i = in.get<std::uint32_t>();
             const std::uint8_t b = in.get<std::uint8_t>();
             if (!in.ok || i >= ents_n) return false;
-            beat[i].beaten = b;
+            beat[i].beaten = b & 0xFu;
+            beat[i].beaten_week = b >> 4;   // 0 in every save before 1.9
         }
     }
     // ---- v61 tail: person +0xB8 bit 1. Pre-v61: the
@@ -10124,6 +10135,11 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
             g->cells_mutable()[i].vacant = true;
         }
     }
+    // 1.9: a new city of an earlier version left the flag on every gang's office. A gang that is in clears
+    // it (0x525710's tail), so an office with its gang in it never has it.
+    if (w.grid_)
+        for (Cell& c : w.grid_->cells_mutable())
+            if (c.type == 2 && c.premises && c.premises->ill_type == 10 && c.premises->owner_gang >= 0) c.vacant = false;
     // ---- v92 tail: the +0x40 nibbles. Pre-v92: the scene load's pack bytes.
     if (version >= 92) {
         CityGrid* g = w.grid_ ? &*w.grid_ : nullptr;
@@ -13209,6 +13225,11 @@ bool load_world_state(World& w, const std::string& scene, const std::string& pat
                 c.fire_flags = 0;
             }
         }
+    // A save of 1.8 or older holds no shares of the vote: count them now, or the Election Campaign
+    // would show nought percent for everybody until the next week.
+    if (w.politics_.race_phase != 0 &&
+        std::all_of(w.politics_.tallies.begin(), w.politics_.tallies.end(), [](std::int32_t t) { return t == 0; }))
+        w.election_tally();
     return true;
 }
 

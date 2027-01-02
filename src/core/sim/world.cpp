@@ -1085,6 +1085,7 @@ void World::set_fix_original_bugs(bool enabled) {
     civilians_.set_fix_original_bugs(enabled);
     orders_.set_fix_original_bugs(enabled);
     meetings_.set_fix_original_bugs(enabled);
+    justice_.set_fix_original_bugs(enabled);
 }
 
 void World::reset_session_state() {
@@ -2079,6 +2080,7 @@ void World::finalize_load(std::vector<NameRoller::Grids> name_grids, const Gener
         ctx.team_handback = [this](std::size_t i, const Order& o) { team_handback(i, o); };
         ctx.team_poke = [this](std::size_t i) { team_poke(i); };
         ctx.team_row_man = [this](std::size_t i) { return team_row_man(i); };
+        ctx.beaten_leaves = [this](std::size_t i) { beaten_leaves(i); };
         ctx.kidnap_reclass_hood = [this](std::size_t i) { return kidnap_reclass_hood(i); };   // FG round 8
         ctx.export_unload = [this](int g, std::uint32_t t1) { return export_unload_41FD70(g, t1); };   // r21
         ctx.export_board = [this](std::size_t i, std::uint32_t t1, std::uint16_t c, std::uint16_t r) {
@@ -2606,6 +2608,7 @@ void World::reanchor_systems() {
         ctx.team_handback = [this](std::size_t i, const Order& o) { team_handback(i, o); };
         ctx.team_poke = [this](std::size_t i) { team_poke(i); };
         ctx.team_row_man = [this](std::size_t i) { return team_row_man(i); };
+        ctx.beaten_leaves = [this](std::size_t i) { beaten_leaves(i); };
         ctx.kidnap_reclass_hood = [this](std::size_t i) { return kidnap_reclass_hood(i); };   // FG round 8
         ctx.export_unload = [this](int g, std::uint32_t t1) { return export_unload_41FD70(g, t1); };   // r21
         ctx.export_board = [this](std::size_t i, std::uint32_t t1, std::uint16_t c, std::uint16_t r) {
@@ -3134,6 +3137,7 @@ int World::advance(double real_dt_seconds, const FrameClock* fast) {
         // done elsewhere moves it).
         run_weekly_crew_morale();
         delete_human_week_orders();
+        for (Entity& e : entities_.all_mutable()) e.beaten_week = 0;   // A new week, he works again
         mint_gang_candidates();   // 0x6CFB30, ahead of the L1248 ladder
         // A: every gang's command (the AI's too) clears his goal stack in the gang weekly
         // (0x6CFB30 f.300-f.301 / f.868-f.869: `if (+0x54) 0x407FD1`), so a close-combat record
@@ -5619,6 +5623,27 @@ void World::mayor_home(int& col, int& row) const {
     const OfficialPost p = official_post(kOfficialMayor);
     col = p.col;
     row = p.row;
+}
+
+// The values the bribe's own 0x5A4400 reads on the man (mayor +0x18 / +0x1C, chief A / B), at his building.
+CivicMoods World::civic_moods() const {
+    CivicMoods out;
+    if (!fix_original_bugs_ || !grid_) return out;
+    for (std::size_t k = 0; k < out.heads.size(); ++k) {
+        const bool mayor = k == 0;
+        if (mayor && !politics_.mayor_org) continue;
+        const OfficialPost at = official_post(mayor ? kOfficialMayor : kOfficialPoliceChief);
+        const Cell* c = at.col < 0 || at.row < 0
+                            ? nullptr
+                            : grid_->at(static_cast<std::uint32_t>(at.col), static_cast<std::uint32_t>(at.row));
+        if (!c) continue;
+        CivicMoods::Head& head = out.heads[k];
+        head.col = c->master_col != 0xFFFF ? c->master_col : c->fine_col;
+        head.row = c->master_row != 0xFFFF ? c->master_row : c->fine_row;
+        head.hostility = mayor ? mayor_.hostility : chief_.a;
+        head.fear = mayor ? mayor_.counter : chief_.b;
+    }
+    return out;
 }
 
 int World::bribe_official_quote(std::size_t g, BribeTarget t, std::uint32_t official_index1) const {
@@ -13933,8 +13958,8 @@ bool World::install_premises(std::uint32_t fc, std::uint32_t fr, int ill_type,
 // The recode's premises machine keeps the count / status / pool on CellPremises
 // (status 4, count = weeks, as install_premises). The 0x100 bit is set by
 // 0x6EC500. 0x6ED000 reveals the stack on completion.
-// 0x4CD2E0's first-tick calls run at the end. The recode's LVmin..LVmax gate of
-// install_premises (section 8.2) is kept. The base suspicion is computed off the
+// 0x4CD2E0's first-tick calls run at the end. No land value refuses it: 0x556110 case 2
+// (@0x5561D0-@0x5562F3) reads none, and neither does 0x4CD2E0. The base suspicion is computed off the
 // front (0x6EC950 reads the +86 cell; the premises tick 0x6ED000 calls it).
 bool World::install_illegal(std::uint32_t fc, std::uint32_t fr, int type, int gang,
                             std::int32_t money, std::uint16_t front_col,
@@ -13944,7 +13969,6 @@ bool World::install_illegal(std::uint32_t fc, std::uint32_t fr, int type, int ga
     Cell* c = grid_->at_mutable(fc, fr);
     if (!c || c->type != 1 || c->premises.has_value()) return false;   // @0x556238
     auto& rec = econ_state_->illegal_records[static_cast<std::size_t>(type)];
-    if (c->land_value < rec.lv_min || c->land_value > rec.lv_max) return false;
     // vt+0xAC(0) on the Lot: its holder leaves (the 0x525710 removal arm).
     if (c->runner_gang >= 0 && c->runner_gang != gang)
         if (!fix_original_bugs_) conceal_cell_from_gang(*c, c->runner_gang);
@@ -15371,6 +15395,7 @@ void World::seed_official_persons() {
             p.sprite_row = e.sprite_row;
         }
     }
+    first_mayor_ = official_persons_[0];
 }
 
 // / S16: the police chief's per-gang bytes. A stock
@@ -16785,6 +16810,16 @@ int World::res_person_vehicles(std::uint32_t index1, int row) const {
     return n;
 }
 
+bool World::res_vehicle_room(std::uint32_t index1, int row) const {
+    const auto& all = entities_.all();
+    if (index1 == 0 || index1 > all.size() || row < 0 || row >= kResVehicleRows) return false;
+    const Entity& p = all[index1 - 1];
+    if (p.raw_tag != 26 && p.raw_tag != 27) return res_person_vehicles(index1, row) < kResCap;
+    for (int r = 0; r < kResVehicleRows; ++r)
+        if (res_person_vehicles(index1, r) != 0) return false;
+    return true;
+}
+
 bool World::res_apply(int cmd, std::uint32_t index1, int item,
                       std::int64_t price) {
     auto& all = entities_.all_mutable();
@@ -16812,6 +16847,11 @@ bool World::res_apply(int cmd, std::uint32_t index1, int item,
     const int head_slot = weapon ? res_person_weapon_slot(item) : 0;
     if (head_slot < 0) return false;
     std::int32_t* held = weapon ? &p.lt_armory[static_cast<std::size_t>(head_slot)] : nullptr;
+    // 0x530AD0 / 0x530C50: with a car in his slot the accountant's and the lawyer's Give and picks are
+    // dim, so neither 0x683F10 nor 0x684660 ever runs for a second one.
+    if ((cmd == 31 || cmd == 33) && (p.raw_tag == 26 || p.raw_tag == 27) &&
+        !res_vehicle_room(index1, item))
+        return false;
     switch (cmd) {
         case 27:   // 0x683270 / 0x683530: the crew-head armory moves
             return give_weapon(index1, item);
@@ -18961,9 +19001,10 @@ bool World::front_page_ladder(const NewsDigest& d, NewsLead& out) const {
         // 0x599780's result pairs: the named person's photo.
         const int mg = politics_.mayor_gang;
         std::string who;
-        if (d.election_result == 3 && d.result_person > 0) {
-            who = news_person_nick_sur(d.result_person - 1);
-            out.subject_index1 = d.result_person;
+        if (d.election_result == 3 || mg < 0) {
+            // City Hall's own man, first name and surname ("%s %s", @0x599B5C / @0x599DA7).
+            out.subject_index1 = d.election_result == 3 ? d.result_person : politics_.mayor_person_index1;
+            who = out.subject_index1 != 0 ? news_person_name_plain(out.subject_index1) : city_hall_name();
         } else if (mg >= 0) {
             const auto g = static_cast<std::size_t>(mg);
             const std::uint32_t b1 = designated_boss_index1(g);
@@ -18973,6 +19014,11 @@ bool World::front_page_ladder(const NewsDigest& d, NewsLead& out) const {
         }
         if (!index1_ok(out.subject_index1))
             out.subject_index1 = politics_.mayor_person_index1;
+        for (char& ch : who) {   // in capitals: @0x599BCF / @0x599E1A
+            const auto u = static_cast<unsigned char>(ch);
+            if ((u >= 0x61 && u <= 0x7A) || (u >= 0xE0 && u <= 0xF6) || (u >= 0xF8 && u != 0xFF))
+                ch = static_cast<char>(u - 32);
+        }
         if (d.election_result == 2) {
             out.headline = "MAYOR RE-ELECTED!";
             out.subline = who.empty() ? std::string("THE INCUMBENT ENTERS OFFICE "
@@ -25176,14 +25222,12 @@ void World::run_ai_think() {
             for (int sweep = 0; sweep < 2; ++sweep) {
                 std::vector<IllegalSite>& sites = sweep == 0 ? owned_sites : free_sites;
                 for (const int kind : kinds) {
-                    const data::IllegalRecord& rec =
-                        econ_state_->illegal_records[static_cast<std::size_t>(kind)];
                     site_classes(sites, kind);
                     for (const IllegalSite& site : sites) {
                         const Cell* centre = grid_->at(site.bx * 5 + 2, site.by * 5 + 2);
                         if (!centre || !site.host || site.cls == 0) continue;
-                        if (centre->land_value < rec.lv_min || centre->land_value > rec.lv_max)
-                            continue;
+                        // No limit on the land's value: 0x6937D0 reads the block's +0x68 for the price alone (0x693999,
+                        // 0x6943F4, 0x6944B6: (band + 15) / 15), and 0x692140 classes a site without it.
                         int price = 0;
                         int legal = -1;
                         if (site.cls == 1) {

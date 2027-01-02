@@ -546,6 +546,10 @@ struct Entity {
     // p+0x64 bits 20-21, the outcome goal 13 left him with (0 up, 1 knees,
     // 2 down; 3 once 0x5DE580 has run). GOCS v60 tail, sparse.
     std::uint8_t beaten = 0;
+    // (a recode mark, set with "Fix original bugs" only): he lost a fistfight this week. kBeatenLeaves until he
+    // is off home, then kBeatenOut until the week ends. Saved in the high half of the byte above (the v60 tail).
+    static constexpr std::uint8_t kBeatenLeaves = 1, kBeatenOut = 2;
+    std::uint8_t beaten_week = 0;
     // Carry r16: p+0x64 bits 0 and 1 (retail keeps them on the person, not on a goal): bit 0 (value 1) the kerb
     // wait, set by 0x5D2740 L754 when a walker parks at a kerb (Stop(0, 16) over his walk) and cleared on the
     // next committed step (L827); read by the walk's head (L573), 0x5D7110 case 2 (L127) and the idle pick

@@ -30,6 +30,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/orders/orders.h"
+
 namespace goc::data { struct EconState; }
 namespace goc::core {
 class CityGrid;
@@ -351,8 +353,14 @@ struct StripCoverCache {
     std::uint32_t week = 0;
     SetupSites sites;
     StripCover cover;
+    // The pages as they were built: +0xCC (Collect, and Adjust's too) and +0xAC (Explore). An order over
+    // whole blocks gives back only what stood there (0x412320 in 0x5B3440 and 0x687E10).
+    SiteMask collect_all, explore_all;
+    // The teams' booked orders whose ground is off the pages.
+    std::vector<core::Order> taken;
 
-    // The snapshot for the world's current week (built on the first read).
+    // The snapshot for the world's current week (built on the first read). In the planning phase it follows
+    // the book: see the .cpp, follow_book.
     const StripCover& refresh(const core::World& w);
     void invalidate() { valid = false; }
     // 0x5B9C00 case 2 (@0x5BA250): a booked Set Up at a block centre drops
@@ -367,6 +375,13 @@ struct StripCoverCache {
     // selection (+0x2DF8) on a `fw`-wide fine grid; (fc, fr) the staged site.
     void note_booked(int kind, const std::vector<std::uint8_t>& sel, int fw, int fc, int fr);
     void note_unbooked(int kind, const std::vector<std::uint8_t>& sel, int fw, int fc, int fr);
+
+private:
+    void follow_book(const core::World& w);
 };
+// The ground a booked order takes off its page (0x688440's arms, a fine plane): the building of its place, the
+// inner 3x3 cells of its blocks, its own cells, the target's cell or a Set Up's footprint, then the whole
+// buildings (0x688BA0). Empty for a kind without a page, such as Patrol.
+std::vector<std::uint8_t> booked_ground(const core::World& w, const core::Order& o);
 
 }  // namespace goc::game

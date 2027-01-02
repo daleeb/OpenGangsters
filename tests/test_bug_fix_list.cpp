@@ -39,6 +39,6 @@ GOC_TEST(bug_fix_list_has_every_correction_once) {
         }
     }
     EXPECT_EQ(static_cast<int>(seen.size()), goc::game::ui::bug_fix_count());
-    EXPECT_EQ(seen.size(), 59u);
-    for (int ob = 1; ob <= 70; ++ob) EXPECT_EQ(seen.count(ob) + left_out.count(ob), 1u);
+    EXPECT_EQ(seen.size(), 68u);
+    for (int ob = 1; ob <= 79; ++ob) EXPECT_EQ(seen.count(ob) + left_out.count(ob), 1u);
 }

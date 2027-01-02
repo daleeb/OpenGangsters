@@ -155,10 +155,11 @@ bool setup_restore(SetupPicker& p, int mode, int kind);
 // The staged type's site gate (U12, item 4): the cell is in
 // the staged row's mask (0x542540 -> 0x5AAE30: the human's own held vacant
 // cells, size 1 / 3 / 8 / 9, or the held vacant block centres for an illegal
-// row). CHOICE (named, kept from U9): an illegal row also needs the cell's
-// land value inside the type's LVMin..LVMax, the settle's placement gate
-// (World::install_premises), so the card never
-// books a set-up the settle refuses. False with no type staged.
+// row). The land value does not count: of the play code only the quote 0x5271C0
+// (@0x527251 / @0x52725C) reads an illegal type's LVMin / LVMax (city+0xA70 /
+// +0xA71). False with no type staged. (1.9: the recode had a test of its own here
+// and in World::install_illegal, so a card game was refused where a gambling den was
+// taken.)
 bool setup_site_ok(const core::World& w, const SetupPicker& p, int fc, int fr, int human);
 
 // GAPUI (Buy-premises footprint, -GAPUI): the Set Up card's selection is the staged type's
@@ -174,6 +175,8 @@ bool setup_site_ok(const core::World& w, const SetupPicker& p, int fc, int fr, i
 // is the block centre.
 using SetupCells = std::vector<std::pair<int, int>>;
 SetupCells setup_footprint(int size, int col, int row);
+// 0x541E60: the size class of a type by its (mode, kind): 1 for an illegal one, else its Economics record's.
+int setup_size(const data::EconState& st, int mode, int kind);
 // 0x411FF0 over a footprint (empty -> (-1, -1)).
 std::pair<int, int> setup_mean_cell(const SetupCells& cells);
 // The Rooftop press (0x756A60 gated by the hover 0x756790): the footprint when the pointer cell is a
@@ -212,8 +215,7 @@ std::int32_t setup_quote(const core::World& w, const SetupPicker& p, int fc, int
 // `map_x` / `map_y` are the pointer in map px (the camera added, no +3).
 // The site test is 0x401CC1 on the Rooftop's +0x1F8 bitmap, the panel's
 // +0x2E08, where 0x542540 copied the staged row's mask (setup_row_mask): no
-// land-value test, so an illegal row lights a block centre the card's
-// setup_site_ok CHOICE refuses. `w` and `human` are unused (no gang gate).
+// land-value test, as the card's setup_site_ok. `w` and `human` are unused (no gang gate).
 struct SetupHover {
     bool on = false;
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;   // map px

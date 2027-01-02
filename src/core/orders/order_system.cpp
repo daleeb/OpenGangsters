@@ -9636,11 +9636,16 @@ bool OrderSystem::resolve_intimidation(Slot& s, Entity& e, const Order& o,
                 if (victim) person_add_fear(*victim, g, 10);
                 return true;
             }
+            // The program looks for a case that lists the man who threatens (`push edi` @0x4DE287), so
+            // it finds none and the witness stays. The bribe's twin 0x4DD7A8 looks for the witness, in a case
+            // against the briber's gang.
             const auto actor1 = static_cast<std::uint32_t>(s.entity_index) + 1;
             CrimeEvent* hit = nullptr;
             for (std::uint8_t docket = 0; docket < 2 && !hit; ++docket)
                 for (CrimeEvent& c : crimes)
-                    if (c.owner == docket && lists(c, actor1)) {
+                    if (c.owner == docket &&
+                        (fix_original_bugs_ ? lists(c, person_index1) && crime_has_suspect_of(c, g, vall)
+                                            : lists(c, actor1))) {
                         hit = &c;
                         break;
                     }
@@ -12193,9 +12198,12 @@ void OrderSystem::held_object_4DCC30(std::size_t i, MovementSystem& movement,
         if (holder1 == 0) return;
         const auto& people = recs[r - 1].people;
         if (std::find(people.begin(), people.end(), holder1) != people.end()) return;
+        sim_log("upkeep: #%zu let go, his holder #%u (tag %u) is not on record %u (%zu on it) (0x4DCC30)", i, holder1 - 1,
+                holder1 <= all.size() ? all[holder1 - 1].raw_tag : 0u, r, people.size());
         movement.record_remove(r, me1);
         movement.record_set_done(r);
     } else {
+        sim_log("upkeep: #%zu let go, his record %u is done (holder #%u) (0x4DCC30)", i, r, p.escort_officer - 1);
         movement.record_remove(r, me1);
     }
     p.marker1 = 0;
@@ -12407,6 +12415,81 @@ void OrderSystem::return_to_base(std::size_t i, MovementSystem& movement, Entity
     // stock change.
     hood_set_weapon(e, 0, rng);
     for (const std::uint32_t m1 : men) hood_set_weapon(all[m1 - 1], 0, rng);
+}
+
+// (a correction, only with "Fix original bugs"). The manual, p. 80: "Any hood successfully assaulted will head
+// for home, ignoring any orders that the Lieutenant tries to give them. They will still be able to perform Street
+// Orders". The original has the way home (0x4E0AB0) but asks for it after a fight in one place, for a leader whose
+// whole crew is down to 2 stamina (0x4E1AC0); a fight starts at 15 and its first knock-down ends it, so that does not
+// happen. What it does write is the outcome, +0x64 bits 20-21, which only the get-up pause 0x5DE580 reads. Here it
+// counts: a hood, lieutenant or leader (29 / 28 / 31) on his knees or down when his goal 13 ends is beaten.
+void OrderSystem::note_beaten(std::size_t i) {
+    if (!fix_original_bugs_ || !world_.store) return;
+    auto& all = world_.store->all_mutable();
+    if (i >= all.size()) return;
+    Entity& e = all[i];
+    if (e.kind != EntityKind::Person || !e.alive || e.gang < 0 || e.gang >= kMaxGangs) return;
+    const int cls = person_class(e, static_cast<std::uint32_t>(i) + 1, world_.gang_command);
+    if (cls == 28 || cls == 29 || cls == 31) e.beaten_week = Entity::kBeatenLeaves;
+}
+
+bool OrderSystem::beaten_goes_home(std::size_t slot_i, MovementSystem& movement, EntityStore& entities, IRng& rng) {
+    Slot& s = slots_[slot_i];
+    const std::size_t i = s.entity_index;
+    auto& all = entities.all_mutable();
+    if (i >= all.size() || all[i].beaten_week == 0) return false;
+    // His orders are over: 0x4C7DE0's node for each, with the code the original has for it (6, "%s got hurt.") and
+    // gives to nobody.
+    const auto file = [&](const Order& o, bool current) {
+        if (internal_move(o, current && s.stop12 && s.stop12_hold) || o.kind == OrderKind::ReturnToBase ||
+            (o.flags & (kOrderReport | kOrderAutoIssued | kOrderHandedBack)) != kOrderReport)
+            return;
+        log_order_result(i, all[i], o.kind, o.dest_col, o.dest_row, kResultHurt, {}, o.target_index1, &o.area, o.serial,
+                         current, order_terms(o));
+        if (current && o.priority_notice())
+            telegram_event(TelegramKind::OrderFailed, static_cast<std::uint32_t>(i) + 1, static_cast<std::uint8_t>(o.kind));
+    };
+    if (all[i].beaten_week == Entity::kBeatenOut) {
+        // Booked work that still reaches him (the meeting he was the host of hands it out) is not done. Street orders
+        // (retail 0x80) are.
+        const Order* o = s.q.current();
+        if (!o || all[i].squad_leader1 != 0 || o->kind == OrderKind::ReturnToBase ||
+            (o->flags & (kOrderReport | kOrderAutoIssued | kOrderCopy80)) != kOrderReport)
+            return false;
+        file(*o, true);
+        movement.cancel_goto(i);
+        drop_current(i);
+        return true;
+    }
+    {
+        const Entity& e = all[i];
+        if (!e.alive || !e.on_map() || e.aboard || e.arrested || e.custody || e.burning || e.held_by1 != 0)
+            return false;   // when he is free again
+        for (const Abduction& ab : abductions_)
+            if (ab.status == 0 && ab.captive_index1 == i + 1) return false;
+    }
+    const bool member = all[i].squad_leader1 != 0;
+    const Order* cur = s.q.current();
+    // An Assault that he lost himself still ends its own way (0x4D6060 phases 2 and 5: the grudge and the crime), and a
+    // gun fight comes first.
+    if (cur && !member && ((cur->kind == OrderKind::AssaultPerson && cur->phase() >= 2) || cur->kind == OrderKind::Shoot))
+        return false;
+    all[i].beaten_week = Entity::kBeatenOut;
+    // On his way to a car: the trip was the old order's goal (0x4E0AB0 destroys them all). He walks.
+    if (world_.driving && world_.driving->riding(i)) world_.driving->end_ride(entities, i, movement);
+    if (cur && !member) file(*cur, true);
+    for (const Order& o : s.q.pending()) file(o, false);
+    s.q.pending_mutable().clear();
+    if (member) {
+        movement.cancel_goto(i);
+        s.q.clear();   // the leader's order, which goes on without him
+    } else if (Order* c = s.q.current_mutable()) {
+        c->flags = static_cast<std::uint32_t>(c->flags & ~static_cast<std::uint32_t>(kOrderAggressive));   // not "completed"
+    }
+    if (world_.beaten_leaves) world_.beaten_leaves(i);
+    sim_log("beaten: g%d #%zu lost his fight and goes home", all[i].gang, i);
+    return_to_base(i, movement, entities, rng);
+    return true;
 }
 
 bool OrderSystem::shoot_back_or_go_home(std::size_t i, std::uint32_t target_index1,
@@ -13423,7 +13506,8 @@ void OrderSystem::idle_home_4c3dd0(std::size_t slot_i, MovementSystem& movement,
         br = e.home_row;
     }
     if (bc == e.fine_col && br == e.fine_row) return;
-    if (has_gang && world_.team_row_man && world_.team_row_man(s.entity_index)) return;   // +0xB8 bit 0
+    if (has_gang && e.beaten_week == 0 && world_.team_row_man && world_.team_row_man(s.entity_index))
+        return;   // +0xB8 bit 0
     // +0x150 bit 0: the cell names him and nothing cleared the bit (World's posted_managers).
     if (!e.post_cleared && world_.grid) {
         if (!posted_men_built_) {
@@ -13589,7 +13673,12 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
     }
     if (!o) {
         // 0x4C3DD0 with no current order (+0x54 null).
-        if (person_update_) idle_home_4c3dd0(slot_i, movement, entities, rng);
+        if (!person_update_) return;
+        if (s.entity_index < all.size() && all[s.entity_index].beaten_week == Entity::kBeatenLeaves &&
+            all[s.entity_index].flee_from1 == 0 && !bout_holds_orders(s.entity_index) &&
+            beaten_goes_home(slot_i, movement, entities, rng))
+            return;
+        idle_home_4c3dd0(slot_i, movement, entities, rng);
         return;
     }
     if (s.entity_index >= all.size()) { s.q.clear(); return; }
@@ -13645,6 +13734,10 @@ void OrderSystem::step_slot(std::size_t slot_i, MovementSystem& movement, Entity
     // choreography's alternator, which sits on the other tick). The dead reporter's report
     // above stays on every tick (the recode's list upkeep).
     if (!person_update_) return;
+    // Ahead of a meeting's Stop, which he leaves too.
+    if (e.beaten_week != 0 && !bout_holds_orders(s.entity_index) && (e.flee_from1 == 0 || e.flee_walk) &&
+        beaten_goes_home(slot_i, movement, entities, rng))
+        return;
     // gapai: the meeting's head Stop (0x49C1A0's 0x565C30(0, n)) holds every goal under it.
     if (s.lead_stop > 1 && rng.imported_play()) meeting_idle_step(e, movement, rng);
     if (waiting(s.lead_stop)) return;
@@ -15419,7 +15512,11 @@ void OrderSystem::tick_prelude(MovementSystem& movement, EntityStore& entities, 
                 continue;
             }
         }
-        bool live = off1 <= all.size() && all[off1 - 1].on_map();
+        // 0x4DA9D0 asks for the holder's life state (+0x24 & 0x38000000) alone: an officer who rides to
+        // the station with his man (World::escort_ride) is off the map but still holds him. Freeing him here
+        // left a leader in the cell without bit 0x80, and the court (0x485030) then found nobody held.
+        const auto holds = [&](const Entity& h) { return h.alive && !h.custody && !h.detached; };
+        bool live = off1 <= all.size() && holds(all[off1 - 1]);
         if (live) {
             const Slot* os = slot_for(off1 - 1);
             const Order* oo = os && os->q.has_current() ? os->q.current() : nullptr;

@@ -2952,6 +2952,84 @@ GOC_TEST(squads_r15_escort_squad_waits_for_its_car_746950_5737D0) {
     EXPECT(d1 < d0 || d0 <= 3);               // it drove to him
 }
 
+// 1.9, a player's report ("arrested gangsters get no trial"): 0x4DA9D0 lets a held leader go when his holder's
+// life state is not normal. Ours let him go as soon as the officer sat in the car to the station, so the leader came to
+// the cell without bit 0x80 (Entity::arrested) and the court (0x485030) closed his case: nobody held.
+GOC_TEST(h181_a_prisoner_stays_arrested_in_the_police_car_4DA9D0) {
+    if (!sq_install()) { std::printf("  (skipped: no install)\n"); return; }
+    auto w = sq_scene1();
+    EXPECT(w.has_value());
+    if (!w) return;
+    sq_tick(*w);
+    auto men = sq_constables(*w, 2);
+    const std::size_t g = sq_hood(*w, 1, 1);
+    auto& ents = w->entities_mutable();
+    auto& all = ents.all_mutable();
+    int sc = -1, sr = -1, pc = -1, pr = -1;
+    EXPECT(w->debug_police_dept_pos6(sc, sr));
+    for (const Entity& at : all) {   // somebody's place in the street, too far from the station to walk (1800 units)
+        if (at.kind != EntityKind::Person || !at.on_map()) continue;
+        const int d = std::max(std::abs(at.fine_col - sc), std::abs(at.fine_row - sr));
+        const auto* cell = w->grid()->at(at.fine_col, at.fine_row);
+        if (d < 25 || d > 60 || !cell || cell->type != 0 || !w->movement().walkable(at.fine_col, at.fine_row)) continue;
+        pc = at.fine_col;
+        pr = at.fine_row;
+        break;
+    }
+    EXPECT(men.size() == 2 && g < all.size() && pc >= 0);
+    if (men.size() != 2 || g >= all.size() || pc < 0) return;
+    const std::size_t h = men[0];
+    const auto g1 = static_cast<std::uint32_t>(g) + 1;
+    for (const std::size_t x : men) w->orders().clear(x);
+    w->orders().clear(g);
+    EXPECT(goc::core::promote_to_squad_head(ents, w->police_squads(), h, SquadList::Patrol));
+    EXPECT(goc::core::squad_add_member(ents, w->police_squads(), h, men[1]));
+    for (const std::size_t x : {h, men[1], g}) sq_place(all[x], pc, pr);
+    all[g].type_index = 28;
+    all[g].raw_tag = 28;   // a crew leader, wanted for a solved murder
+    all[g].arrested = all[g].custody = all[g].held_standing = false;
+    all[g].wanted = true;
+    goc::core::CrimeEvent c;
+    c.serial = w->justice().next_serial();
+    w->justice().set_next_serial(c.serial + 1);
+    c.order_type = 26;
+    c.state = goc::core::CrimeState::Solved;
+    c.grace = 8;
+    c.gang = all[g].gang;
+    c.suspicion = 300;
+    c.col = static_cast<std::uint16_t>(pc);
+    c.row = static_cast<std::uint16_t>(pr);
+    c.suspects.push_back(g1);
+    w->justice().crimes_mutable().push_back(c);
+    Order esc = sq_order(OrderKind::ArrestEscort, goc::core::kOrderAutoIssued | goc::core::kOrderPoliceSquad, 0, g1);
+    esc.target_id = all[g].id;
+    w->orders().assign(h, esc);
+    int cuffed = -1, rode = 0, lost = -1, t = 0;
+    for (; t < 20000 && !all[g].custody; ++t) {
+        sq_tick(*w);
+        if (cuffed < 0 && all[g].arrested) cuffed = t;
+        if (cuffed >= 0 && all[h].aboard) ++rode;
+        if (cuffed >= 0 && lost < 0 && !all[g].arrested) lost = t;
+    }
+    std::printf("  arrested at tick %d, %d ticks in the car, mark lost at %d, in the cell at %d\n", cuffed, rode, lost, t);
+    EXPECT(cuffed >= 0);
+    EXPECT(rode > 0);
+    EXPECT_EQ(lost, -1);
+    EXPECT(all[g].custody);
+    EXPECT(all[g].arrested);
+    // The court: open this week, and still open a week later because he sits there.
+    const auto state = [&] {
+        for (const auto& k : w->justice().crimes())
+            if (k.serial == c.serial) return k.state;
+        return goc::core::CrimeState::Deleting;
+    };
+    w->debug_run_justice_weekly();
+    EXPECT_EQ(static_cast<int>(state()), static_cast<int>(goc::core::CrimeState::InCourt));
+    w->debug_run_justice_weekly();
+    EXPECT_EQ(static_cast<int>(state()), static_cast<int>(goc::core::CrimeState::InCourt));
+    EXPECT(all[g].custody && all[g].arrested);
+}
+
 // 0x74A360 and 0x5871C0. A Kill over a station
 // escort does not release the prisoner. A timed goal 1 is above
 // the earlier cuff, only the captive head needs pavement.
